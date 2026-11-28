@@ -1,0 +1,128 @@
+name: KristaTech Core CI
+
+on:
+  push:
+    branches:
+      - develop
+      - main
+  pull_request:
+    branches:
+      - develop
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Ubuntu 24.04 Build & Test Suite
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            libtool \
+            autotools-dev \
+            automake \
+            pkg-config \
+            bsdmainutils \
+            python3 \
+            curl \
+            ca-certificates \
+            ccache \
+            libssl-dev \
+            libevent-dev \
+            libboost-system-dev \
+            libboost-filesystem-dev \
+            libboost-program-options-dev \
+            libboost-thread-dev \
+            libboost-chrono-dev \
+            libboost-test-dev \
+            libgmp-dev \
+            libdb++-dev \
+            libminiupnpc-dev \
+            libzmq3-dev \
+            libqrencode-dev \
+            libprotobuf-dev \
+            protobuf-compiler \
+            qtbase5-dev \
+            qttools5-dev \
+            qttools5-dev-tools \
+            libqt5svg5-dev \
+            libqt5charts5-dev
+
+      - name: Cache blst v0.3.13
+        id: cache-blst
+        uses: actions/cache@v4
+        with:
+          path: ~/.blst-0.3.13
+          key: blst-${{ runner.os }}-x86_64-0.3.13
+
+      - name: Build and install blst v0.3.13
+        run: |
+          if [ ! -f "$HOME/.blst-0.3.13/lib/libblst.a" ]; then
+            WORKDIR=$(mktemp -d)
+            curl -fsSL -o "$WORKDIR/v0.3.13.tar.gz" \
+              "https://github.com/supranational/blst/archive/refs/tags/v0.3.13.tar.gz"
+            echo "89772cef338e93bc0348ae531462752906e8fa34738e38035308a7931dd2948f  $WORKDIR/v0.3.13.tar.gz" | sha256sum -c -
+            tar -xzf "$WORKDIR/v0.3.13.tar.gz" -C "$WORKDIR"
+            pushd "$WORKDIR/blst-0.3.13"
+            CFLAGS="-O2 -fPIC -D__BLST_PORTABLE__" ./build.sh
+            mkdir -p "$HOME/.blst-0.3.13/lib" "$HOME/.blst-0.3.13/include"
+            cp libblst.a "$HOME/.blst-0.3.13/lib/"
+            cp bindings/blst.h bindings/blst.hpp bindings/blst_aux.h "$HOME/.blst-0.3.13/include/"
+            popd
+            rm -rf "$WORKDIR"
+          fi
+          sudo mkdir -p /usr/local/lib /usr/local/include
+          sudo cp "$HOME/.blst-0.3.13/lib/libblst.a" /usr/local/lib/
+          sudo cp "$HOME/.blst-0.3.13/include/"* /usr/local/include/
+
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: ccache-${{ runner.os }}-ubuntu2404-${{ github.sha }}
+          restore-keys: |
+            ccache-${{ runner.os }}-ubuntu2404-
+
+      - name: Configure and build KristaTech Core
+        run: |
+          ccache -M 2G
+          ccache -z
+          ./autogen.sh
+          ./configure \
+            --with-incompatible-bdb \
+            --with-boost-libdir=/usr/lib/x86_64-linux-gnu \
+            --enable-tests \
+            --disable-bench \
+            --with-gui=qt5 \
+            CC="ccache gcc" \
+            CXX="ccache g++" \
+            CPPFLAGS="-I/usr/local/include" \
+            LDFLAGS="-L/usr/local/lib"
+          make -C src -j"$(nproc)" \
+            kristatechd \
+            kristatech-cli \
+            kristatech-tx \
+            qt/kristatech-qt \
+            test/test_kristatech \
+            qt/test/test_kristatech-qt
+          ccache -s
+
+      - name: Run Boost C++ unit tests
+        run: |
+          ./src/test/test_kristatech --log_level=test_suite
+
+      - name: Run Qt GUI unit tests
+        run: |
+          QT_QPA_PLATFORM=minimal ./src/qt/test/test_kristatech-qt

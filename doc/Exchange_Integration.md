@@ -1,6 +1,6 @@
 # KristaTech (KRISTA) — Exchange & Atomic Swap Integration Guide
 
-**Target Node Version:** `v1.5.9.0` (`PROTOCOL_VERSION = 70983`, `MIN_PEER_PROTO_VERSION = 70983`; including `UPGRADE_HARDENING_V4` / `"Hardening_v4"`, active at Block `1` across Mainnet, Testnet, and Regtest)  
+**Target Node Version:** `v1.6.0.0` (`PROTOCOL_VERSION = 70984`, `MIN_PEER_PROTO_VERSION = 70984`; including `UPGRADE_HARDENING_V4` / `"Hardening_v4"`, active at Block `1` across Mainnet, Testnet, and Regtest, plus Spork removal & slot-aligned LLMQ view-change fix)  
 **Scope:** Centralized Exchange (CEX) Custody/Daemon Integration & Non-Custodial Atomic Swap / DEX Integration (`Komodo DeFi Framework` & `BasicSwap DEX`)
 
 ---
@@ -31,9 +31,7 @@
 | Upgrade / Milestone | Activation Height | Impact on Exchanges / Integrators |
 |---|---|---|
 | `UPGRADE_HARDENING_V1`, `V2`, `V3`, `V4`, `UPGRADE_DIP3`, `UPGRADE_FAIRNESS` | `1` | Strict DER ECDSA (`DERSIG`), `SCRIPT_VERIFY_TAPROOT_BIP341` (lexicographical `ComputeTapBranchHash` `memcmp`, strict `SIGHASH_DEFAULT = 0`, BIP341 Tapscript sighash for 33/65-byte ECDSA keys, Schnorr sigcache, base `SCRIPT_VERIFY_NULLFAIL`), `bad-cs-in-pow` PoW CoinStake ban, KTDIP3 v2 BLS masternodes (`100`-block `ProUpRegTx` cooldown), LLMQ 2/3 BFT supermajority (`4-of-5`..`11-of-15`) |
-| `UPGRADE_POS`, `UPGRADE_BIP65`, `UPGRADE_TIME_PROTOCOL_V2`, `UPGRADE_ADAM` | `200` | PoS blocks + `OP_CHECKLOCKTIMEVERIFY` (`BIP65`) + ADAM cooperative PoW committee |
-| `UPGRADE_POMBL` | `4,800` | BLS LLMQ quorums active |
-| `UPGRADE_MODELD` | `5,000` | Full Model D block reward distribution active |
+| `UPGRADE_POS`, `UPGRADE_BIP65`, `UPGRADE_TIME_PROTOCOL_V2`, `UPGRADE_ADAM`, `UPGRADE_ADAM_V2`, `UPGRADE_POMBL`, `UPGRADE_MODELD`, `UPGRADE_STAKE_MIN_DEPTH_V2` | `200` | Unified Mainnet/Testnet consensus activation: PoS blocks (`600`-conf depth on Mainnet; live at `#601+`), `OP_CHECKLOCKTIMEVERIFY`, 15-seat Dual-Track ADAM committee, BLS LLMQ quorums (`v12`), Balanced Model D block reward distribution, and LLMQ Treasury spend authorization |
 
 ### Genesis Hashes
 
@@ -248,7 +246,7 @@ Standard `mm2` `coins` JSON historically expects single-byte `pubtype` / `p2shty
 Before approaching Tier-2/Tier-3 CEXs or submitting PRs to DEX coin registries:
 
 1. **Zero Chain Resets:** Commit to permanent, uninterrupted Mainnet continuity post-`UPGRADE_HARDENING_V4`.
-2. **Reproducible Release Artifacts:** Publish signed GitHub Releases (`v1.5.9.x`+) with Linux x86_64 binaries (`kristatechd`, `kristatech-cli`, `kristatech-tx`), `SHA256SUMS`, and an official `Dockerfile`.
+2. **Reproducible Release Artifacts:** Publish signed GitHub Releases (`v1.6.0.0`+) with Linux x86_64 binaries (`kristatechd`, `kristatech-cli`, `kristatech-tx`), `SHA256SUMS`, and GitHub Actions CI verification.
 3. **Redundant Public Infrastructure:**
    - Maintain 4 stable DNS Seed full nodes (`seed1`–`seed4`).
    - Run 24/7 public Explorer (`https://explorer.kristalteknoloji.com` or equivalent) with verified API endpoints (`supply`, `height`, `tx`).

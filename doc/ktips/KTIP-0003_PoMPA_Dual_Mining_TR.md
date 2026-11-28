@@ -21,7 +21,7 @@ PoMPA; pasif token sahipliği yerine ağa olan bağlılığı (kilitlenmeler, ya
 ## Teknik Özellikler
 
 ### 1. PoMPA Dinamik Ağırlık Modeli
-Staking kernel hedef değerlendirmeleri (`src/kernel.cpp` içindeki `CStakeKernel::CheckKernelHash()`), `Consensus::UPGRADE_POMBL` aktifleştiğinde (Mainnet'te `4800`, Testnet'te `400`, Regtest'te `300`) `CalculateMPAWeight()` aracılığıyla hesaplanan bir staking ağırlık çarpanı kullanır. `UPGRADE_FAIRNESS` (Yükseklik `1`) kapsamında `CalculateMPAWeight()`, `nHeight >= 2280` taşma korumasıyla **`1. PoM (1,25x'e kadar, alpha = 0,25) -> 2. PoL (3x, canlı yenilenebilir CLTV) -> 3. PoB (6x) -> 4. PoS (1x)`** önceliğini uygular:
+Staking kernel hedef değerlendirmeleri (`src/kernel.cpp` içindeki `CStakeKernel::CheckKernelHash()`), `Consensus::UPGRADE_POMBL` aktifleştiğinde (Mainnet ve Testnet'te `200`, Regtest'te `300`) `CalculateMPAWeight()` aracılığıyla hesaplanan bir staking ağırlık çarpanı kullanır. `UPGRADE_FAIRNESS` (Yükseklik `1`) kapsamında `CalculateMPAWeight()`, `nHeight >= 2280` taşma korumasıyla **`1. PoM (1,25x'e kadar, alpha = 0,25) -> 2. PoL (3x, canlı yenilenebilir CLTV) -> 3. PoB (6x) -> 4. PoS (1x)`** önceliğini uygular:
 
 $$
 W_{\text{effective}} \in \left\lbrace W_{\text{PoM}}, W_{\text{PoL}}, W_{\text{PoB}}, W_{\text{PoS}} \right\rbrace
@@ -81,7 +81,7 @@ $$W_{\text{PoM}} = C \times \left(1 + \alpha \cdot \min\left(\frac{t_{\text{acti
 ## Geriye Dönük Uyumluluk
 * PoMPA ağırlıkları ve Çift Madencilik, blok yüksekliğine bağlı olarak koşullu şekilde etkinleştirilir:
   - PoS staking Mainnet/Testnet üzerinde `200`, Regtest üzerinde `251` blok yüksekliğinde etkinleşir (`Consensus::UPGRADE_POS`).
-  - Standart Mod Sürüm 12 blok serileştirmesi (`Consensus::UPGRADE_POMBL`) Mainnet üzerinde `4800`, Testnet üzerinde `400`, Regtest üzerinde `300` yüksekliğinde etkinleşir.
+  - Standart Mod Sürüm 12 blok serileştirmesi (`Consensus::UPGRADE_POMBL`) Mainnet ve Testnet üzerinde `200`, Regtest üzerinde `300` yüksekliğinde etkinleşir.
 * `UPGRADE_POS` öncesindeki eski PoW bloklarında PoMPA ağırlıkları değerlendirilmez.
 
 ## Referans Uygulama

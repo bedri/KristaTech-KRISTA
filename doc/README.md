@@ -90,7 +90,7 @@ To ensure consistency across network configurations, the differences between Mai
 | --- | --- | --- |
 | **P2P Port** | 27999 | 27989 |
 | **RPC Port** | 27979 | 27919 |
-| **Protocol Version (`PROTOCOL_VERSION` / `MIN_PEER_PROTO_VERSION`)** | `70983` | `70983` |
+| **Protocol Version (`PROTOCOL_VERSION` / `MIN_PEER_PROTO_VERSION`)** | `70984` | `70984` |
 | **Base58 Address Prefix** | `KT...` (starts with KT) | `kt...` (starts with kt) |
 | **Bech32 Address HRP** | `kt...` | `tk...` |
 | **Target Block Spacing** | 30 seconds | 30 seconds |
@@ -106,23 +106,23 @@ To ensure consistency across network configurations, the differences between Mai
 | **Coinbase Maturity** | 100 blocks | 15 blocks |
 | **Stake Min Age** | 1 hour (3600 seconds) | 0 seconds |
 | **Stake Min Depth** | 100 blocks | 30 blocks |
-| **Stake Min Depth V2 (`UPGRADE_STAKE_MIN_DEPTH_V2`)** | 600 blocks (from block 5,001) | 30 blocks (from block 5,001) |
+| **Stake Min Depth V2 (`UPGRADE_STAKE_MIN_DEPTH_V2`)** | 600 blocks (from block 200; Block 2+ coins stake-eligible at #601+) | 30 blocks (from block 200) |
 | **Developer Fund Address** | `KTeRC2Kj8hXcuzRohxPp2LtYFRJm2BceRoP` | `ktEooARF3HdV8w59LUc5jaHrS7GBL7974Uy` |
-| **Treasury Governance Spend Height (`nTreasuryGovernanceStartHeight`)** | block 5,000 (7% allocation active from block 2) | block 200 (7% allocation active from block 2) |
+| **Treasury Governance Spend Height (`nTreasuryGovernanceStartHeight`)** | block 200 (7% allocation active from block 2) | block 200 (7% allocation active from block 2) |
 | **UPGRADE_HARDENING_V1 Activation** | block 1 | block 1 (and block 1 Regtest) |
 | **UPGRADE_HARDENING_V2 Activation** | block 1 | block 1 (and block 1 Regtest) |
 | **UPGRADE_DIP3 Activation (KTDIP3, Hot/Cold BLS & Payouts)** | block 1 | block 1 |
 | **UPGRADE_FAIRNESS Activation (Equal Work → Equal Pay & Fair PoS/PoL)** | block 1 | block 1 (and block 1 Regtest) |
 | **UPGRADE_HARDENING_V3 Activation (`"Hardening_v3"`)** | block 1 | block 1 (and block 1 Regtest) |
 | **UPGRADE_HARDENING_V4 Activation (`"Hardening_v4"`)** | block 1 | block 1 (and block 1 Regtest) |
-| **Coordinator V4 Capital Weights (`ADAM_FAIR_COORD_V4`, `4200:250:10`, 75% MN Floor Pre-Model D)** | block 1 (until block 4,999) | block 1 (until block 499) |
-| **Coordinator V5 Capital Weights (`ADAM_FAIR_COORD_V5`, `4200:250:10`, 55% MN Floor)** | block 5,000 (`UPGRADE_MODELD`) | block 500 (`UPGRADE_MODELD`) |
-| **Permanent 0-KRISTA Free Entry (`nAdamOpenEntryHeight`: 1 seat Pre-Model D / 2 seats Model D)** | block 2,500 | block 1 |
+| **Coordinator V4 Capital Weights (`ADAM_FAIR_COORD_V4`, `4200:250:10`, 75% MN Floor Pre-Model D)** | block 1 (superseded by V5 at block 200) | block 1 (superseded by V5 at block 200) |
+| **Coordinator V5 Capital Weights (`ADAM_FAIR_COORD_V5`, `4200:250:10`, 55% MN Floor)** | block 200 (`UPGRADE_MODELD`) | block 200 (`UPGRADE_MODELD`) |
+| **Permanent 0-KRISTA Free Entry (`nAdamOpenEntryHeight`: 2 seats Model D)** | block 1 | block 1 |
 | **UPGRADE_POS Activation** | block 200 | block 200 |
 | **UPGRADE_ADAM Activation** | block 200 | block 200 |
-| **UPGRADE_ADAM_V2 Activation**| block 5,000 | block 500 |
-| **UPGRADE_POMBL Activation** | block 4,800 | block 400 |
-| **UPGRADE_MODELD Activation (Balanced Model D: 5/10/60/25, 15 Seats 8+2+5, Threshold 8, PoBLS)** | block 5,000 | block 500 |
+| **UPGRADE_ADAM_V2 Activation**| block 200 | block 200 |
+| **UPGRADE_POMBL Activation** | block 200 | block 200 |
+| **UPGRADE_MODELD Activation (Balanced Model D: 5/10/60/25, 15 Seats 8+2+5, Threshold 8, PoBLS)** | block 200 | block 200 |
 
 
 Development

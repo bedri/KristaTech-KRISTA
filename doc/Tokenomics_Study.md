@@ -45,8 +45,7 @@ The emission program launches cleanly at **17 KRISTA** per block from Block 2 (B
 ### 3.3. Balancing Masternode & Miner-Staker Reward Distribution
 Block reward distribution is optimized to incentivize both PoW miners and PoS stakers under the Model D hybrid split:
 * **Blocks 2 - 199 (Classic PoW Period 0 Start):** 100% Miner (`15.81 KRISTA` net of 7% Treasury) to bootstrap initial coin distribution and network hash power.
-* **Blocks 200 - 4,999 (Pre-Model D Cooperative ADAM under `UPGRADE_FAIRNESS`):** **25% Block Producer (`20%` Staker + `5%` Signing Coordinator in PoS) + 75% Active ADAM Validators** (`~6.818%` / `1.07795454 KRISTA` in Period 0 per solved seat across `11` committee seats [`7 MN + 1 Coin-Lock + 3 Open PoW`] equally, with `ADAM_FAIR_COORD_V4` `75%` Active MN Coordinator floor and unsolved seat shares split 50% Automatic Protocol Burn + 50% Developer Treasury) while LLMQ/PoMBL Version 12 activates at Block `4,800` (`UPGRADE_POMBL`).
-* **Blocks 5,000+ (Balanced Model D Maturation under `UPGRADE_MODELD` + `UPGRADE_FAIRNESS`):** **15% Passive+Signer-Only LLMQ (`5%` Passive MN + `10%` Signer-Only LLMQ) / 85% Active Cooperative Producer+Validators (`25%` Block Producer + `60%` 15-Seat Equal Validators)** split is fully active and enforced under Balanced Model D (`UPGRADE_MODELD = 5,000` on Mainnet, `500` on Testnet, `200` on Regtest): **5%** passive MN (`0.7905 KRISTA` in Period 0), **10%** signer-only LLMQ (`1.5810 KRISTA`, paid 1-block lag to previous-block `vQuorumSig` signers), **60%** equal validator participants (`9.4860 KRISTA`, exact `4.00%` = `0.6324 KRISTA` per solved seat across **`15` seats** [`8 MN + 2 Coin-Lock + 3 Funded PoW-Lock + 2 Permanent Free Entry 0 KRISTA`], zero remainder when `15/15` solve), and **25%** block winner (`3.9525 KRISTA`: `25% + nFees` Coordinator in PoW; **`22%` [`3.4782 KRISTA`] + `nFees` Staker + `3%` [`0.4743 KRISTA`] Signing Coordinator** in PoS). Beyond the 15% passive/quorum share, Active Masternode infrastructure competes for **8 of 15 (`32%`)** active validator seats and holds an exact **`>= 55%` Coordinator VRF floor** (`ADAM_FAIR_COORD_V5`).
+* **Blocks 200+ (Unified Balanced Model D & LLMQ/PoMBL Activation under `UPGRADE_MODELD` + `UPGRADE_FAIRNESS`):** Starting cleanly at Block `200` on Mainnet and Testnet (`200` on Regtest for Model D, with PoMBL/V12 at `200` on Mainnet/Testnet and `300` on Regtest), **15% Passive+Signer-Only LLMQ (`5%` Passive MN + `10%` Signer-Only LLMQ) / 85% Active Cooperative Producer+Validators (`25%` Block Producer + `60%` 15-Seat Equal Validators)** is immediately active and enforced: **5%** passive MN (`0.7905 KRISTA` in Period 0), **10%** signer-only LLMQ (`1.5810 KRISTA`, paid 1-block lag to previous-block `vQuorumSig` signers), **60%** equal validator participants (`9.4860 KRISTA`, exact `4.00%` = `0.6324 KRISTA` per solved seat across **`15` seats** [`8 MN + 2 Coin-Lock + 3 Funded PoW-Lock + 2 Permanent Free Entry 0 KRISTA`], zero remainder when `15/15` solve), and **25%** block winner (`3.9525 KRISTA`: `25% + nFees` Coordinator in PoW; **`22%` [`3.4782 KRISTA`] + `nFees` Staker + `3%` [`0.4743 KRISTA`] Signing Coordinator** in PoS). Beyond the 15% passive/quorum share, Active Masternode infrastructure competes for **8 of 15 (`32%`)** active validator seats and holds an exact **`>= 55%` Coordinator VRF floor** (`ADAM_FAIR_COORD_V5`). (PoS stake maturity is `600` confirmations on Mainnet, making Block 2+ coinbases eligible from Block `601+`, and `30` confirmations on Testnet.)
 
 > [!NOTE]
 > Under `UPGRADE_FAIRNESS` (Block 1), **Equal Work → Equal Pay** guarantees identical per-seat rewards across every committee seat (`60% / 15 = 4.00%` across `15` seats under Balanced Model D; `75% / 11 ≈ 6.818%` across `11` seats Pre-Model D) with no Coin-Lock/Open-PoW/MN seat disparity, scales `PoM` down from `2.0x` ($\alpha = 1.0$) to a reduced `1.25x` ($\alpha = 0.25$) uptime bonus (`PoM 1.25x << PoL 3x < PoB 6x`) while enabling live lock-preserving `PoL (3x)` renewal, and routes 100% of PoS transaction fees (`nFees`) symmetrically to the Staker (no longer burned). The Miner/Staker share never drops to 0%.
@@ -62,8 +61,8 @@ Under the **17 KRISTA + 2.15% Quarterly (~90 days) Decay** model (`period = (nHe
 
 * **Launch & Early Consensus Milestones (Blocks 0 – 5,000):**
   - **Blocks 0 – 1:** **0 KRISTA** (Fair Launch — Zero Premine on Mainnet)
-  - **Blocks 2 – 4,800 (`UPGRADE_POMBL`):** **17 KRISTA** per block (`81,583 KRISTA` gross / `75,872.19 KRISTA` net -> 18.06 MNs max)
-  - **Blocks 4,801 – 5,000 (`UPGRADE_MODELD`):** **17 KRISTA** per block (`84,983 KRISTA` cumulative gross / `79,034.19 KRISTA` net -> 18.82 MNs max)
+  - **Block 200 (Unified Activation: `UPGRADE_ADAM` / `UPGRADE_POMBL` / `UPGRADE_MODELD` / `UPGRADE_POS`):** **17 KRISTA** per block (`3,383 KRISTA` gross / `3,146.19 KRISTA` net by Block 200) activates Dual-Track ADAM, PoS, LLMQ/PoMBL Version 12, and Balanced Model D simultaneously; `600`-block Mainnet PoS stake maturity makes Block 2+ coinbases stake-eligible from Block `601+`.
+  - **Cumulative Liquidity by Block 5,000 (~42 Hours):** **17 KRISTA** per block (`84,983 KRISTA` cumulative gross / `79,034.19 KRISTA` net -> 18.82 MNs theoretical max)
 * **Year 1 (Periods 0–3, Blocks 2 – 1,036,801 [4Q] / ~365d Block 1,051,199):** **17 KRISTA** decaying 2.15% every 259,200 blocks
   - Period Rewards (`0..3`): `17.00` -> `16.6345` -> `16.2769` -> `15.9269 KRISTA` (Avg **16.46 KRISTA**)
   - Annual Production (`4Q`): **17,065,278.04 KRISTA** (`365d`: **17,289,663.35 KRISTA**)
@@ -153,7 +152,7 @@ The finalized implementation in the code is as follows:
     ```cpp
     CAmount CMasternode::GetMasternodePayment(int nHeight)
     {
-        // Model D activates at block 5,000 on Mainnet, 500 on Testnet, and 200 on Regtest.
+        // Model D activates at block 200 on Mainnet, Testnet, and Regtest.
         // When active, it overrides the legacy bootstrap rules below.
         if (IsModelDActive(nHeight)) {
             CAmount nBlockValActual = CMasternode::GetBlockValue(nHeight);
@@ -187,8 +186,8 @@ To secure long-term ecosystem funding, a protocol-enforced block reward split me
 * **Developer Treasury (7%)**:
   - **Deduction**: 7% of the block reward is automatically allocated to the Developer Fund Address (`KTeRC2Kj8hXcuzRohxPp2LtYFRJm2BceRoP`).
   - **Scope**: Applies to all blocks starting from block height 2. Blocks 0 and 1 (zero premine) are exempt.
-* **Unclaimed Cooperative / Model D Shares (50% Protocol Burn / 50% Developer Treasury)**:
-  - Starting at block 200 (`IsAdamValidatorSplitActive` and Model D `block >= 5,000` on Mainnet), any unclaimed validator or LLMQ shares (`nUnclaimedPartSplit`) are split **50% to the Automatic Protocol Burn** (`KTburnCYcDjF1GsXa5k3tc3eZrVVbqefyWr`, permanently deducted from `nMoneySupply` with zero personal PoB weight) and **50% to the Developer Treasury**.
+* **Unclaimed Model D Shares (50% Protocol Burn / 50% Developer Treasury)**:
+  - Starting at block 200 (`IsModelDActive` / `UPGRADE_MODELD = 200` on Mainnet, Testnet, and Regtest), any unclaimed validator or LLMQ shares (`nUnclaimedPartSplit`) are split **50% to the Automatic Protocol Burn** (`KTburnCYcDjF1GsXa5k3tc3eZrVVbqefyWr`, permanently deducted from `nMoneySupply` with zero personal PoB weight) and **50% to the Developer Treasury**.
 
 The 7% Developer Treasury deduction leaves a uniform **93.0%** net reward pool for validators and masternodes across every emission phase (e.g., from **17 KRISTA** to **15.81 KRISTA** during Period 0 [Blocks 2–259,201], and from **16.6345 KRISTA** to **15.470085 KRISTA** during Period 1 [Blocks 259,202–518,401]).
 

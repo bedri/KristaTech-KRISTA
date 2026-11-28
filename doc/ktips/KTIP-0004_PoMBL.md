@@ -74,7 +74,7 @@ graph TD
 ```
 
 ## Backward Compatibility
-* Cooperative PoS dual-signature validation rules activate at `Consensus::UPGRADE_POS` (`200` on Mainnet/Testnet, `251` on Regtest; `Consensus::UPGRADE_ADAM` activates at `200` across all networks, and Version 12 header serialization activates at `Consensus::UPGRADE_POMBL`: `4800` on Mainnet, `400` on Testnet, `300` on Regtest).
+* Cooperative PoS dual-signature validation rules activate at `Consensus::UPGRADE_POS` (`200` on Mainnet/Testnet, `251` on Regtest; `Consensus::UPGRADE_ADAM` activates at `200` across all networks, and Version 12 header serialization activates at `Consensus::UPGRADE_POMBL`: `200` on Mainnet & Testnet, `300` on Regtest).
 * Blocks prior to `UPGRADE_ADAM` (`< 200`) are pure PoW bootstrap blocks and do not enforce PoS kernel verification or coordinator signatures.
 
 ## Reference Implementation

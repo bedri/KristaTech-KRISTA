@@ -45,8 +45,7 @@ Emisyon programı, Blok 2'den itibaren tekdüze **17 KRISTA** ile başlar (Blok 
 ### 3.3. Masternode & Miner-Staker Ödül Paylaşımının Dengelenmesi
 Blok ödülü dağılımı, Model D hibrit dağılım kurallarına göre hem PoW madencilerini hem de PoS stakerlarını teşvik edecek şekilde optimize edilmiştir:
 * **Blok 2 - 199 (Klasik PoW Dönem 0 Başlangıcı):** %100 Madenci (%7 Hazine kesintisi sonrası net `15,81 KRISTA`) ile ilk coin dağılımı ve başlangıç kazım gücü sağlanır.
-* **Blok 200 - 4.999 (`UPGRADE_FAIRNESS` Altında Model D Öncesi Kooperatif ADAM):** **%25 Blok Üreticisi (PoS'ta %20 Staker + %5 İmzacı Koordinatör) + %75 Aktif ADAM Doğrulayıcıları** (`11` komite koltuğunun [`7 MN + 1 Coin-Lock + 3 Açık PoW`] her birine eşit `~%6,818` / Dönem 0'da `1,07795454 KRISTA`; `ADAM_FAIR_COORD_V4` `%75` Aktif MN Koordinatör tabanı ve çözülmeyen koltuk payları %50 Otomatik Protokol Yakımı + %50 Geliştirici Hazinesi); Sürüm 12 ve LLMQ/PoMBL ise Blok `4.800` (`UPGRADE_POMBL`) üzerinde etkinleşir.
-* **Blok 5.000+ (`UPGRADE_MODELD` + `UPGRADE_FAIRNESS` Dengeli Model D Olgunlaşma Dönemi):** Mainnet'te Blok `5.000` (`Testnet`'te `500`, `Regtest`'te `200`) itibarıyla **%15 Pasif+İmzacı-Odaklı LLMQ (`%5` Pasif MN + `%10` İmzacı-Odaklı LLMQ) / %85 Aktif Kooperatif Üretici+Doğrulayıcı (`%25` Blok Üreticisi + `%60` 15 Koltuklu Eşit Doğrulayıcılar)** paylaşımı zorunludur: **%5** pasif MN (Dönem 0'da `0,7905 KRISTA`), **%10** imzacı-odaklı LLMQ (`1,5810 KRISTA`, 1-blok gecikmeyle önceki blok `vQuorumSig` imzacılarına), **%60** eşit katılımcı doğrulayıcılar (`9,4860 KRISTA`: **`15` koltuğun** [`8 MN + 2 Coin-Lock + 3 Fonlu PoW-Lock + 2 Kalıcı Ücretsiz Giriş 0 KRISTA`] her biri için tam `%4,00` = `0,6324 KRISTA`, `15/15` çözüldüğünde sıfır artık satoshi) ve **%25** blok kazananı (`3,9525 KRISTA`: PoW'da `%25 + nFees` Koordinatör; PoS'ta **`%22` [`3,4782 KRISTA`] + `nFees` Staker + `%3` [`0,4743 KRISTA`] İmzacı Koordinatör**). Aktif Masternode altyapısı %15'lik pasif/korum payının yanı sıra 15 aktif doğrulayıcı koltuğunun **8'i (%32)** için yarışır ve **`>= %55` Koordinatör VRF tabanına** (`ADAM_FAIR_COORD_V5`) sahiptir.
+* **Blok 200+ (`UPGRADE_MODELD` + `UPGRADE_FAIRNESS` Birleşik Dengeli Model D ve LLMQ/PoMBL Aktivasyonu):** Mainnet ve Testnet'te doğrudan Blok `200` itibarıyla (`Regtest`'te Model D için `200`, PoMBL/V12 ise Mainnet/Testnet'te `200` ve `Regtest`'te `300`) **%15 Pasif+İmzacı-Odaklı LLMQ (`%5` Pasif MN + `%10` İmzacı-Odaklı LLMQ) / %85 Aktif Kooperatif Üretici+Doğrulayıcı (`%25` Blok Üreticisi + `%60` 15 Koltuklu Eşit Doğrulayıcılar)** paylaşımı zorunludur: **%5** pasif MN (Dönem 0'da `0,7905 KRISTA`), **%10** imzacı-odaklı LLMQ (`1,5810 KRISTA`, 1-blok gecikmeyle önceki blok `vQuorumSig` imzacılarına), **%60** eşit katılımcı doğrulayıcılar (`9,4860 KRISTA`: **`15` koltuğun** [`8 MN + 2 Coin-Lock + 3 Fonlu PoW-Lock + 2 Kalıcı Ücretsiz Giriş 0 KRISTA`] her biri için tam `%4,00` = `0,6324 KRISTA`, `15/15` çözüldüğünde sıfır artık satoshi) ve **%25** blok kazananı (`3,9525 KRISTA`: PoW'da `%25 + nFees` Koordinatör; PoS'ta **`%22` [`3,4782 KRISTA`] + `nFees` Staker + `%3` [`0,4743 KRISTA`] İmzacı Koordinatör**). Aktif Masternode altyapısı %15'lik pasif/korum payının yanı sıra 15 aktif doğrulayıcı koltuğunun **8'i (%32)** için yarışır ve **`>= %55` Koordinatör VRF tabanına** (`ADAM_FAIR_COORD_V5`) sahiptir. (Mainnet üzerinde PoS olgunluğu `600` onaydır; bu nedenle Blok 2+ coinbase çıktıları Blok `601+` itibarıyla stake edebilir; Testnet'te ise `30` onaydır.)
 
 > [!NOTE]
 > `UPGRADE_FAIRNESS` (Blok 1) altında **Eşit Emeğe Eşit Kazanç** ilkesi tüm komite koltuklarına kulvar farkı olmadan eşit ödül verir (Dengeli Model D'de 15 koltuk için `%60 / 15 = %4,00`; Model D öncesinde 11 koltuk için `%75 / 11 ≈ %6,818`), `PoM` bonusunu `2,0x` ($\alpha = 1,0$) seviyesinden azaltılmış `1,25x` ($\alpha = 0,25$) sadakat bonusuna indirerek (`PoM 1,25x << PoL 3x < PoB 6x`) canlı kilit koruyan `PoL (3x)` yenilemesini açar ve PoS işlem ücretlerinin (`nFees`) %100'ünü simetrik biçimde Staker'a öder. Miner/Staker payı hiçbir zaman %0'a düşmez.
@@ -62,8 +61,8 @@ Ağ güvenliği, validator katılımı ve sunucu ROI oranlarını en dengeli sev
 
 * **Başlangıç ve Erken Konsensüs Eşikleri (Blok 0 - 5.000):**
   - **Blok 0 – 1:** **0 KRISTA** (Adil Başlangıç — Mainnet üzerinde Sıfır Premine)
-  - **Blok 2 – 4.800 (`UPGRADE_POMBL`):** Blok başına **17 KRISTA** (`81.583 KRISTA` brüt / `75.872,19 KRISTA` net -> maks. 18,06 MN)
-  - **Blok 4.801 – 5.000 (`UPGRADE_MODELD`):** Blok başına **17 KRISTA** (`84.983 KRISTA` kümülatif brüt / `79.034,19 KRISTA` net -> maks. 18,82 MN)
+  - **Blok 200 (Birleşik Aktivasyon: `UPGRADE_ADAM` / `UPGRADE_POMBL` / `UPGRADE_MODELD` / `UPGRADE_POS`):** Blok başına **17 KRISTA** (`200`. blokta `3.383 KRISTA` brüt / `3.146,19 KRISTA` net) ile Çift Kulvarlı ADAM, PoS, LLMQ/PoMBL Sürüm 12 ve Dengeli Model D eşzamanlı olarak devreye girer; Mainnet'te `600` blokluk PoS olgunluğu Blok 2+ coinbase çıktılarını Blok `601+` itibarıyla stake edilebilir kılar.
+  - **Blok 5.000 İtibarıyla Kümülatif Likidite (~42 Saat):** Blok başına **17 KRISTA** (`84.983 KRISTA` kümülatif brüt / `79.034,19 KRISTA` net -> teorik maks. 18,82 MN)
 * **1. Yıl (0-3. Dönemler, Blok 2 - 1.036.801 [4Ç] / ~365g Blok 1.051.199):** **17 KRISTA** (her 259.200 blokta bir %2,15 azalma)
   - Dönem Ödülleri (`0..3`): `17,00` -> `16,6345` -> `16,2769` -> `15,9269 KRISTA` (Ort. **16,46 KRISTA**)
   - Yıllık Üretim (`4Ç`): **17.065.278,04 KRISTA** (`365g`: **17.289.663,35 KRISTA**)
@@ -153,7 +152,7 @@ Kod üzerinde uygulanan nihai değişiklikler şunlardır:
    ```cpp
     CAmount CMasternode::GetMasternodePayment(int nHeight)
     {
-        // Model D Mainnet'te 5.000, Testnet'te 500 ve Regtest'te 200. blokta aktifleşir.
+        // Model D Mainnet, Testnet ve Regtest üzerinde 200. blokta aktifleşir.
         // Aktif olduğunda aşağıdaki eski bootstrap kurallarını geçersiz kılar.
         if (IsModelDActive(nHeight)) {
             CAmount nBlockValActual = CMasternode::GetBlockValue(nHeight);
@@ -187,8 +186,8 @@ Uzun vadeli ekosistem fonlamasını güvence altına almak amacıyla Mainnet üz
 * **Geliştirici Hazinesi (%7)**:
   - **Kesinti**: Blok ödülünün %7'si otomatik olarak Geliştirici Fonu Adresine (`KTeRC2Kj8hXcuzRohxPp2LtYFRJm2BceRoP`) aktarılır.
   - **Kapsam**: 2. blok yüksekliğinden itibaren tüm bloklarda uygulanır. 0. ve 1. bloklar (sıfır premine) bu kesintiden muaftır.
-* **Sahipsiz Kooperatif / Model D Payları (%50 Otomatik Protokol Yakımı / %50 Geliştirici Hazinesi)**:
-  - 200. bloktan itibaren (`IsAdamValidatorSplitActive` ve Mainnet `blok >= 5.000` Model D kapsamında), sahipsiz kalan tüm doğrulayıcı veya LLMQ payları (`nUnclaimedPartSplit`) **%50 Otomatik Protokol Yakımına** (`KTburnCYcDjF1GsXa5k3tc3eZrVVbqefyWr`, kişisel PoB ağırlığı oluşturmadan `nMoneySupply` arzından kalıcı olarak düşülür) ve **%50 Geliştirici Hazinesine** bölüştürülür.
+* **Sahipsiz Model D Payları (%50 Otomatik Protokol Yakımı / %50 Geliştirici Hazinesi)**:
+  - 200. bloktan itibaren (`IsModelDActive` / `UPGRADE_MODELD = 200`, Mainnet, Testnet ve Regtest üzerinde), sahipsiz kalan tüm doğrulayıcı veya LLMQ payları (`nUnclaimedPartSplit`) **%50 Otomatik Protokol Yakımına** (`KTburnCYcDjF1GsXa5k3tc3eZrVVbqefyWr`, kişisel PoB ağırlığı oluşturmadan `nMoneySupply` arzından kalıcı olarak düşülür) ve **%50 Geliştirici Hazinesine** bölüştürülür.
 
 %7'lik Geliştirici Hazinesi kesintisi doğrudan blok değerinden (block value) düşülerek kalan tüm emisyon fazlarında doğrulayıcı ve masternode ödül havuzunu tekdüze biçimde **%93,0** olarak belirler (örneğin Dönem 0'da [Blok 2–259.201] 17 KRISTA'dan `15,81 KRISTA`'ya, Dönem 1'de [Blok 259.202–518.401] `16,6345 KRISTA`'dan `15,470085 KRISTA`'ya düşer).
 

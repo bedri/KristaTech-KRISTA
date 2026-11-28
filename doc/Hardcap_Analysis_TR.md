@@ -10,7 +10,7 @@ KRISTA blokzinciri için seçilen tokenomics parametreleri, Litecoin (84M) ve Bi
 1. **Seçilen Hard Cap:** **210.000.000 (210 Milyon) KRISTA** (Bitcoin'in tam 10 katı).
 2. **Uzatılmış Ödül Ömrü (%2,15 Decay):** 2. bloktan itibaren **17 KRISTA** ile başlayarak üç aylık (~90 gün / 259.200 blokta bir) azalma oranı **%2,15** olarak uygulanır. Bu sayede ani basamak düşüşleri yaşanmadan **blok ödülleri 45+ yıl boyunca etkin kalır**.
 3. **Masternode Teminatı:** Arz ile orantılı olarak sabit **4.200 KRISTA** şeklindedir.
-4. **Tekdüze 17 KRISTA Başlangıcı ve Model D Hizalaması (Blok 5.000):** `40 -> 30 -> 20 KRISTA` kademeli bootstrap düşüşü yerine Blok 2'den itibaren tekdüze **17 KRISTA** ile `UPGRADE_POMBL` (Blok 4.800) ve `UPGRADE_MODELD` (Blok 5.000) yüksekliğine ulaşılır; Blok 5.000'de dolaşımdaki **84.983 KRISTA** (net `79.034,19 KRISTA`) ile **18,82 masternode** kapasitesi sağlanır.
+4. **Tekdüze 17 KRISTA Başlangıcı ve Birleşik Model D Hizalaması (Blok 200):** `40 -> 30 -> 20 KRISTA` kademeli bootstrap düşüşü yerine Blok 2'den itibaren tekdüze **17 KRISTA** ile Blok 200'de birleşik `UPGRADE_POMBL` / `UPGRADE_MODELD` aktivasyonuna (**3.383 KRISTA**) ulaşılır ve ~42 saat içinde (Yükseklik `5.000`) dolaşımdaki **84.983 KRISTA** (net `79.034,19 KRISTA`) ile **18,82 masternode** kapasitesine erişilir.
 
 ---
 
@@ -22,7 +22,7 @@ Yeni tasarlanan 210M modelinin detayları aşağıda özetlenmiştir:
 | :--- | :---: | :---: |
 | **Maksimum Arz (Hard Cap)** | 100.000.000 KRISTA | **210.000.000 KRISTA** |
 | **Başlangıç Blok Ödülü (Blok 2+)** | 50 KRISTA | **17 KRISTA** (Premine Yok — Blok 0–1 = 0 KRISTA) |
-| **Blok 5.000'e Kadar Toplam Üretim** | 250.000 KRISTA | **84.983 KRISTA** (`79.034,19` net = 18,82 MN) |
+| **İlk 5.000 Blok Kümülatif Üretim (~42 sa)** | 250.000 KRISTA | **84.983 KRISTA** (`79.034,19` net = 18,82 MN) |
 | **Dönemlik Azalma (Decay) Oranı** | %5,00 | **%2,15 (Her ~90 günde / 259.200 blokta bir)** |
 | **Asimptotik Sınır (Fiili Arz)** | 98.995.900 KRISTA | **204.948.837 KRISTA** |
 | **Hard Cap'e Oranı (%)** | %99,00 | **%97,59** |
@@ -42,8 +42,8 @@ Yeni 210M parametrelerine göre ağın 100 yıllık dönemdeki arz ve ödül da�
 
 * **Başlangıç ve Erken Konsensüs Aktivasyonu (Blok 0 – 5.000 / Dönem 0):**
   - Blok Ödülü: **Blok 0–1: 0 KRISTA | Blok 2–259.201 (Dönem 0): 17 KRISTA**
-  - Blok 4.800'de Dolaşımdaki Arz (`UPGRADE_POMBL`): **81.583 KRISTA** (`75.872,19 KRISTA` net, `4.200 KRISTA` teminat altında en fazla **18 aktif masternode** kapasitesi).
-  - Blok 5.000'de Dolaşımdaki Arz (`UPGRADE_MODELD` / `nTreasuryGovernanceStartHeight`): **84.983 KRISTA** (`79.034,19 KRISTA` net — **18,82 masternode** kapasitesi; 8 MN Model D komitesinin ~2,35 katı ve 5 MN LLMQ kvorum eşiğinin 3,8 katı).
+  - Blok 200'de Dolaşımdaki Arz (Birleşik `UPGRADE_POMBL` / `UPGRADE_MODELD` / `nTreasuryGovernanceStartHeight`): **3.383 KRISTA** (%7,0 Geliştirici Hazinesi sonrası net `3.146,19 KRISTA`).
+  - Yükseklik 5.000 (~42 saat) İtibarıyla Kümülatif Arz: **84.983 KRISTA** (`79.034,19 KRISTA` net — `4.200 KRISTA` teminat altında **18,82 masternode** kapasitesi; 8 MN Model D komitesinin ~2,35 katı ve 5 MN LLMQ kvorum eşiğinin 3,8 katı).
 * **1. Yıl Sonu (Blok 1.036.801 [4Ç] / Blok 1.051.199 [365g]):**
   - Blok Ödülü: **15,93 KRISTA** (`Dönem 3`, 4Ç) / **15,58 KRISTA** (`Dönem 4`, 365g)
   - Dolaşımdaki Arz: **17.065.278 KRISTA** (`4Ç`, Hard Cap'in %8,13'ü) / **17.289.663 KRISTA** (`365g`, %8,23'ü)
@@ -73,4 +73,4 @@ Yeni 210M parametrelerine göre ağın 100 yıllık dönemdeki arz ve ödül da�
 
 1. **Aşırı Uzun Vadeli Teşvik (Sustainability):** Dönem 0'dan itibaren yumuşak `%2,15` üç aylık sönümlenme, ani bootstrap ödül düşüşlerini ortadan kaldırırken madenci ve staker katılımını onlarca yıl garanti altına alır.
 2. **Kıtlık ve Saygınlık Korunması:** 210M arz limiti, Bitcoin ve Litecoin gibi saygın projelerin ölçeğindedir ve `5,05M` rezerv boşluğuyla kıtlığı korur.
-3. **Quorum Kararlılığı ve Öngörülebilir Başlangıç:** Sabit `4.200 KRISTA` teminatı ve Blok 2'den itibaren tekdüze **17 KRISTA** blok ödülü, `UPGRADE_POMBL` (Blok `4.800`) noktasında **18 masternode** ve Model D aktivasyonunda (Blok `5.000`) **18,82 masternode** kapasitesi sağlayarak LLMQ/Model D geçişini yapay ödül şokları olmadan istikrara kavuşturur.
+3. **Quorum Kararlılığı ve Öngörülebilir Başlangıç:** Sabit `4.200 KRISTA` teminatı ve Blok 2'den itibaren tekdüze **17 KRISTA** blok ödülü, Blok `200` noktasında birleşik `UPGRADE_POMBL` / `UPGRADE_MODELD` aktivasyonunu başlatır ve ilk ~42 saat içinde (`5.000` yüksekliğinde) **18,82 masternode** kapasitesine ulaşarak yapay ödül şokları olmadan istikrarlı büyüme sağlar.

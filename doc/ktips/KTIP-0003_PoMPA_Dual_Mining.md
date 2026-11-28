@@ -21,7 +21,7 @@ PoMPA introduces a dynamic staking weight model that rewards network commitment 
 ## Specification
 
 ### 1. PoMPA Dynamic Weight Model
-Staking kernel target evaluations (`CStakeKernel::CheckKernelHash()` in `src/kernel.cpp`) utilize a dynamically calculated staking weight multiplier computed via `CalculateMPAWeight()` once `Consensus::UPGRADE_POMBL` is active (`4800` on Mainnet, `400` on Testnet, `300` on Regtest). Under `UPGRADE_FAIRNESS` (Height `1`), `CalculateMPAWeight()` evaluates **`1. PoM (up to 1.25x, alpha = 0.25) -> 2. PoL (up to 3x, live self-renewing CLTV) -> 3. PoB (up to 6x) -> 4. PoS (1x)`**, with 256-bit saturation protection at `nHeight >= 2280`:
+Staking kernel target evaluations (`CStakeKernel::CheckKernelHash()` in `src/kernel.cpp`) utilize a dynamically calculated staking weight multiplier computed via `CalculateMPAWeight()` once `Consensus::UPGRADE_POMBL` is active (`200` on Mainnet & Testnet, `300` on Regtest). Under `UPGRADE_FAIRNESS` (Height `1`), `CalculateMPAWeight()` evaluates **`1. PoM (up to 1.25x, alpha = 0.25) -> 2. PoL (up to 3x, live self-renewing CLTV) -> 3. PoB (up to 6x) -> 4. PoS (1x)`**, with 256-bit saturation protection at `nHeight >= 2280`:
 
 $$
 W_{\text{effective}} \in \left\lbrace W_{\text{PoM}}, W_{\text{PoL}}, W_{\text{PoB}}, W_{\text{PoS}} \right\rbrace
@@ -81,7 +81,7 @@ Dual Mining couples PoS block validation with the ADAM cooperative PoW solver (r
 ## Backward Compatibility
 * PoMPA weights and Dual Mining are activated conditionally upon block height:
   - PoS staking activates at block height `200` on Mainnet/Testnet and `251` on Regtest (`Consensus::UPGRADE_POS`).
-  - Standard Mode Version 12 block serialization (`Consensus::UPGRADE_POMBL`) activates at block height `4800` (Mainnet), `400` (Testnet), or `300` (Regtest).
+  - Standard Mode Version 12 block serialization (`Consensus::UPGRADE_POMBL`) activates at block height `200` (Mainnet & Testnet) or `300` (Regtest).
 * Legacy PoW-only blocks prior to `UPGRADE_POS` do not evaluate PoMPA weights.
 
 ## Reference Implementation
