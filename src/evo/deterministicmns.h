@@ -155,6 +155,9 @@ public:
     std::string ToString() const;
 };
 
+/** Check whether script is a KTDIP3 OP_RETURN special transaction payload (exempt from generic 83B OP_RETURN policy cap). */
+bool IsProTxPayloadScript(const CScript& script);
+
 /** Extract KTDIP3 OP_RETURN payload from a transaction if present. Returns PROTX_NONE if none, or PROTX_NONE with fMalformed=true if invalid encoding. */
 ProTxType ExtractProTxPayload(const CTransaction& tx, std::vector<unsigned char>& vchPayloadOut, bool& fMalformed);
 

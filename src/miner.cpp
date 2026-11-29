@@ -1078,20 +1078,6 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
                 resolvedMnCollateralScript = true;
             }
         }
-        if (!resolvedMnCollateralScript && !deterministicMNManager) {
-            LOCK(cs_main);
-            if (pcoinsTip) {
-                auto itCol = mapMasternodeCollateralOutpoints.find(expectedCoordinator);
-                if (itCol != mapMasternodeCollateralOutpoints.end()) {
-                    Coin coin;
-                    if (pcoinsTip->GetCoin(itCol->second, coin) && !coin.IsSpent() &&
-                        coin.out.nValue == CMasternode::GetMasternodeNodeCollateral(nHeight)) {
-                        effectiveScriptPubKey = coin.out.scriptPubKey;
-                        resolvedMnCollateralScript = true;
-                    }
-                }
-            }
-        }
         if (!resolvedMnCollateralScript) {
             effectiveScriptPubKey = GetScriptForDestination(expectedCoordinator.GetID());
         }

@@ -3141,14 +3141,6 @@ bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend,
 
                 CAmount nFeeNeeded = std::max(nFeePay, GetMinimumFee(nBytes, nTxConfirmTarget, mempool));
 
-                // Enforce 1000x fee multiplier for OP_RETURN transactions in wallet creation
-                for (const CTxOut& txout : txNew.vout) {
-                    if (txout.scriptPubKey.size() > 0 && txout.scriptPubKey[0] == OP_RETURN) {
-                        nFeeNeeded *= 1000;
-                        break;
-                    }
-                }
-
                 if (coinControl && nFeeNeeded > 0 && coinControl->nMinimumTotalFee > nFeeNeeded) {
                     nFeeNeeded = coinControl->nMinimumTotalFee;
                 }
@@ -3278,7 +3270,7 @@ bool CWallet::CreateCoinStake(
             const CAmount nTreasurySplit = (nNextHeight > 1) ? (nBlockValActual * 7 / 100) : 0;
             const CAmount nBlockVal = nBlockValActual - nTreasurySplit;
             const CAmount nCoordPoSShare = nBlockVal * 3 / 100;
-            nMasternodeCredit = nTreasurySplit + (nBlockVal * 5 / 100) + (nBlockVal * 10 / 100) + (nBlockVal * 60 / 100) + nCoordPoSShare;
+            nMasternodeCredit = nTreasurySplit + (nBlockVal * 10 / 100) + (nBlockVal * 10 / 100) + (nBlockVal * 60 / 100) + nCoordPoSShare;
         } else if (IsAdamValidatorSplitActive(nNextHeight)) {
             const CAmount nTreasurySplit = (nNextHeight > 1) ? (nBlockValActual * 7 / 100) : 0;
             const CAmount nBlockVal = nBlockValActual - nTreasurySplit;

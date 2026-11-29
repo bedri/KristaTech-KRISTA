@@ -151,9 +151,7 @@ public:
         consensus.nAdamQuorumEnforcementHeight = 200;
         consensus.nAdamDualTrackHeight = 200;
 
-        // PoM & PoB parameters
-        consensus.nBurnDecayBlocks = 500000;
-        consensus.nMasternodeUptimeLimit = 100000;
+        // KTDIP3 parameters
         consensus.nPoseReviveCooldownBlocks = 120;
         consensus.nProUpRegCooldownBlocks = 100;
 
@@ -275,9 +273,7 @@ public:
         consensus.nAdamQuorumEnforcementHeight = 0;
         consensus.nAdamDualTrackHeight = 200;
 
-        // PoM & PoB parameters
-        consensus.nBurnDecayBlocks = 10000;
-        consensus.nMasternodeUptimeLimit = 10000;
+        // KTDIP3 parameters
         consensus.nPoseReviveCooldownBlocks = 12;
         consensus.nProUpRegCooldownBlocks = 100;
 
@@ -403,9 +399,7 @@ public:
         consensus.nAdamQuorumEnforcementHeight = 0;
         consensus.nAdamDualTrackHeight = 1;
 
-        // PoM & PoB parameters
-        consensus.nBurnDecayBlocks = 10000;
-        consensus.nMasternodeUptimeLimit = 10000;
+        // KTDIP3 parameters
         consensus.nPoseReviveCooldownBlocks = 12;
         consensus.nProUpRegCooldownBlocks = 100;
 

@@ -976,9 +976,7 @@ bool SendWidget::send(QList<SendCoinsRecipient> recipients)
             burnDlg->setText(
                 tr("Permanent Coin Burn Warning"),
                 tr("You are sending %1 to a protocol burn address:\n%2\n\n"
-                   "Coins sent here are PERMANENTLY DESTROYED and can never be recovered.\n"
-                   "Note: Proof-of-Burn (PoB) staking weight (5x boost) is credited strictly to the address of the FIRST input UTXO (vin[0]). "
-                   "Use Coin Control to select your exact staking UTXO if burning for PoB.")
+                   "Coins sent here are PERMANENTLY DESTROYED and can never be recovered.")
                     .arg(BitcoinUnits::formatWithUnit(walletModel->getOptionsModel()->getDisplayUnit(), rec.amount, false, BitcoinUnits::separatorAlways))
                     .arg(rec.address.trimmed()),
                 tr("BURN PERMANENTLY"),

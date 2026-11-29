@@ -8,11 +8,11 @@ Created: 2026-11-09
 ```
 
 ## Abstract
-This proposal specifies three infrastructure and governance hardening mechanisms in KRISTA Core: (1) **Sentry Node Relay Architecture** for isolating Masternodes and Validators behind high-availability DDoS-shielded relay nodes, (2) **Structurally Pre-Verified Bounded Future Blocks Queue (`mapFutureBlocks`, `SEC-04`)** for handling slight clock drift without memory exhaustion, and (3) **LLMQ Dynamic `2/3` BFT Threshold Governance (`SEC-09`, scaling `4-of-5` $\to$ `11-of-15` via $\lfloor 2N / 3 \rfloor + 1$ under `UPGRADE_HARDENING_V4` [Height `1`]; pre-V4 `3-of-5` $\to$ `8-of-15`)** for on-chain Developer Fund (`Params().DeveloperFundAddress()`) expenditures.
+This proposal specifies three infrastructure and governance hardening mechanisms in KRISTA Core: (1) **Sentry Node Relay Architecture** for isolating Masternodes and Validators behind high-availability DDoS-shielded relay nodes, (2) **Structurally Pre-Verified Bounded Future Blocks Queue (`mapFutureBlocks`, `SEC-04`) *(retired in `v2.0.0.1` / `71001`)*** for handling slight clock drift without memory exhaustion, and (3) **LLMQ Dynamic `2/3` BFT Threshold Governance (`SEC-09`, scaling `4-of-5` $\to$ `11-of-15` via $\lfloor 2N / 3 \rfloor + 1$ under `UPGRADE_HARDENING_V4` [Height `1`]; pre-V4 `3-of-5` $\to$ `8-of-15`)** for on-chain Developer Fund (`Params().DeveloperFundAddress()`) expenditures.
 
 ## Motivation
 1. **Validator IP Protection**: Active Masternodes and Validators hold consensus signing keys (`activemasternode.conf`). Exposing their public IP addresses directly to untrusted peers makes them vulnerable to volumetric DDoS attacks.
-2. **Future-Block Queue Stuffing DoS (`SEC-04`)**: Nodes must tolerate minor NTP clock drift by queuing blocks whose timestamp is slightly ahead of local adjusted time (`time-too-new`). Without structural header pre-verification, a `+300s` drift ceiling, and bounded eviction, an attacker could fill `mapFutureBlocks` with fake far-future blocks and prevent legitimate blocks from being queued.
+2. **Future-Block Queue Stuffing DoS (`SEC-04`) *(retired in `v2.0.0.1` / `71001`)***: Historically, nodes tolerated minor NTP clock drift by queuing blocks whose timestamp was slightly ahead of local adjusted time (`time-too-new`). Without structural header pre-verification, a `+300s` drift ceiling, and bounded eviction, an attacker could fill `mapFutureBlocks` with fake far-future blocks and prevent legitimate blocks from being queued. In `v2.0.0.1` (`71001`), speculative future queueing was removed cleanly in favor of standard `MAX_FUTURE_BLOCK_TIME` validation on arrival.
 3. **Trustless Developer Treasury Spending (`SEC-09`)**: The 7.0% Developer Treasury accumulates protocol development funds on-chain. Spending from `Params().DeveloperFundAddress()` must require both Treasury ECDSA authorization and cryptographic dynamic `2/3` BFT threshold authorization ($\lfloor 2N / 3 \rfloor + 1$: `4-of-5` baseline scaling `5->9->11->15` up to `11-of-15` under `UPGRADE_HARDENING_V4`; pre-V4 `3-of-5`..`8-of-15`) from the active LLMQ quorum rather than a single unilateral key, including across multi-input transactions.
 
 ## Specification
@@ -24,7 +24,8 @@ Sentry Nodes are public-facing KRISTA Core relay daemons configured via standard
 
 ---
 
-### 2. Bounded & Cryptographically Pre-Verified Future Blocks Queue (`mapFutureBlocks` — `SEC-04` / `R42-F1`)
+### 2. Bounded Future Blocks Queue (`mapFutureBlocks` — *Removed in `v2.0.0.1` / `PROTOCOL_VERSION = 71001`*)
+> **Status (71001):** Speculative future-block queueing (`mapFutureBlocks`, `IsFutureBlockPreVerified`, `ProcessFutureBlocks`) was removed in `v2.0.0.1` (`71001`). Nodes enforce standard `MaxFutureBlockTime()` bounds and omit `AddInventoryKnown` on `"time-too-new"` headers/blocks so peers re-announce naturally once the clock catches up. *(Historical specification below preserved for reference.)*
 When `ProcessMessage` (`"headers"` or `"block"` in `src/main.cpp`) encounters a header or block failing `CheckBlockHeader` with `"time-too-new"` whose timestamp is within `GetAdjustedTime() + 300` seconds (enforced on both `HEADERS` and `BLOCK`):
 1. **Cryptographic Pre-Verification (`IsFutureBlockPreVerified(header, pindexPrev)`)**: Before inserting into `mapFutureBlocks`, the node requires a known parent `pindexPrev` in `mapBlockIndex` (`header.GetBlockTime() > pindexPrev->MinPastBlockTime()`) and enforces:
    - For `header.nVersion >= 11`: bounded byte sizes (`1..512` bytes) on `vAdamCoordinatorSig` and `vAdamVRFProof`, cryptographic verification via `VerifyAdamOrDip3Signature` (pure operator `blsPubKeyOperator` with empty `ecdsaSig` for deterministic KTDIP3 Masternodes under `UPGRADE_DIP3`, or `VerifySelfContainedBLSSignedData` / secp256k1 ownership via `VerifyAdamVRFProof` + `VerifyAdamCoordinatorSig` for legacy / miner tracks) over `GetAdamSeed(pindexPrev)` and `header.GetHash()` against an eligible validator in `GetAdamMinerPool(nCandidateHeight - 1, ...)`.
@@ -51,5 +52,5 @@ Starting at `consensus.nTreasuryGovernanceStartHeight` (`200` on `CMainParams` /
 
 ## Reference Implementation
 * Sentry Node operational profile: `doc/Sentry_Node_Setup.md`, `src/init.cpp`, and `src/net.cpp`.
-* Future Blocks Queue (`IsFutureBlockPreVerified`, `mapFutureBlocks`, `ProcessFutureBlocks`): `src/main.cpp`.
+* Future Blocks Queue *(Retired in `71001`)*: previously `src/main.cpp` / `src/net_processing.cpp`.
 * Developer Treasury LLMQ validation & multi-input normalization: `CheckInputs` and `ConnectBlock` in `src/main.cpp`, and `CQuorumSignature::Verify` in `src/llmq.cpp`.

@@ -11,6 +11,7 @@
 
 #include "base58.h"
 #include "consensus/tx_verify.h" // for IsFinal()
+#include "evo/deterministicmns.h"
 #include "main.h"
 #include "tinyformat.h"
 #include "util.h"
@@ -56,6 +57,7 @@ bool IsStandard(const CScript& scriptPubKey, txnouttype& whichType)
         if (m < 1 || m > n)
             return false;
     } else if (whichType == TX_NULL_DATA &&
+               !dip3::IsProTxPayloadScript(scriptPubKey) &&
                (!GetBoolArg("-datacarrier", DEFAULT_ACCEPT_DATACARRIER) || scriptPubKey.size() > nMaxDatacarrierBytes))
         return false;
     else if (whichType == TX_CONTRACT_PUBLISH || whichType == TX_CONTRACT_RUN || whichType == TX_CONTRACT_STATUS)

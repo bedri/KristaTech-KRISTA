@@ -8,7 +8,7 @@ Created: 2026-11-09
 ```
 
 ## Abstract
-This proposal specifies the **100% On-Chain Masternode Activity (`SendOnChainPing` / `ExtractOnChainMasternodePing`)**, **Same-Track Standby Validator Seat Handover ($t \ge 60\text{s}$)**, **Time-Relaxed Quorum Threshold ($t \ge 120\text{s}$)**, **Equal Work → Equal Pay (`60% / 15 = 4.00%` Balanced Model D, `75% / 11 ≈ 6.818%` Pre-Model D) and 50% Automatic Protocol Burn / 50% Treasury Unclaimed Split**, **LLMQ Anti-Substitution Veto**, and **Node-Wide Single-Block-Per-Parent Guard (`ActiveProposalGuard`)** mechanisms. Together, these rules guarantee deterministic sync-independent consensus validation, deadlock recovery when `8+` primary validators under Model D (`5+` Pre-Model D) are simultaneously offline, and strict incentive compatibility where neither censoring honest validators nor substituting standby keys yields any financial gain.
+This proposal specifies the **100% On-Chain Masternode Activity (`KTDIP3`)**, **Same-Track Standby Validator Seat Handover ($t \ge 60\text{s}$)**, **Time-Relaxed Quorum Threshold ($t \ge 120\text{s}$)**, **Equal Work → Equal Pay (`60% / 15 = 4.00%` Option A Model D, `75% / 11 ≈ 6.818%` Pre-Model D) and 50% Automatic Protocol Burn / 50% Treasury Unclaimed Split**, **LLMQ Anti-Substitution Veto**, and **Node-Wide Single-Block-Per-Parent Guard (`ActiveProposalGuard`)** mechanisms. Together, these rules guarantee deterministic sync-independent consensus validation, deadlock recovery when `8+` primary validators under Model D (`5+` Pre-Model D) are simultaneously offline, and strict incentive compatibility where neither censoring honest validators nor substituting standby keys yields any financial gain.
 
 ## Motivation
 Prior to `KTIP-0010`, four structural edge cases existed:
@@ -19,12 +19,8 @@ Prior to `KTIP-0010`, four structural edge cases existed:
 
 ## Specification
 
-### 1. 100% On-Chain Masternode Activity & Heartbeat Pings (`SendOnChainPing`)
-A Masternode is eligible for consensus election (`SelectAdamNodes`, `ElectQuorumMembers`, and `FillBlockPayee` / `IsBlockPayeeValid`) at block height $H$ if and only if:
-1. Its `4,200 KRISTA` collateral UTXO (`collateralOutpoint`) is unspent in the block's `CCoinsViewCache` (`pView->HaveCoin(outpoint)`) with confirmation depth (`IsValidMasternodeCollateralAndAuth`).
-2. Its operator public key (`pubKeyMasternode`) has recorded on-chain activity within the preceding **2,880 blocks** (`IsMasternodeActiveAtHeight(pubKey, H - 1, 2880)`):
-   - Participating as a block Coordinator, LLMQ signer, or ADAM validator (renewing activity at zero fee), OR
-   - Broadcasting an authenticated on-chain Heartbeat Ping transaction (`0.01 KRISTA` self-spendable `<33/65-byte pubkey> OP_CHECKSIGVERIFY OP_1` UTXO + `OP_RETURN` proof `collateralOutpoint || vchPingSig` [+ optional `COnChainMasternodeDelegation`], paying a flat `0.0001 KRISTA` fee exempt from the `1000x` `OP_RETURN` multiplier), automatically issued by `SendOnChainPing` (`src/activemasternode.cpp`) whenever an active Hot Masternode has had no on-chain block activity for **$\ge 1,440$ blocks (~12 hours)** within the 2,880-block (~24-hour) window.
+### 1. 100% On-Chain Masternode List (`KTDIP3`, Legacy Pings Removed in `71001`)
+A Masternode is eligible for consensus election (`SelectAdamNodes`, `ElectQuorumMembers`, and `FillBlockPayee` / `IsBlockPayeeValid`) at block height $H$ via its deterministic on-chain registration in `CDeterministicMNManager` / `evodb` (see `KTIP-0014` for `ProRegTx` / `ProUpServTx` / `ProUpRegTx` / `ProUpRevTx`; legacy heartbeat ping transactions and `mnpingstate_v3` were retired in `v2.0.0.1` / `PROTOCOL_VERSION = 71001`).
 
 ---
 
@@ -61,7 +57,7 @@ Where the floor $T_{\min}$ is:
 ---
 
 ### 4. Equal Work → Equal Pay & Automatic Protocol Burn of Unclaimed Shares
-Under `UPGRADE_FAIRNESS` (Height `1`) & Balanced Model D (`FillBlockPayee` and `IsBlockPayeeValid` in `src/masternode-payments.cpp`), the **60%** Participant Validator pool (`nParticipantSplit`; **75%** Pre-Model D via `ComputeModelDValidatorSeatPayments`) and **25%** Coordinator/Producer pool (`nProducerSplit`; **25%** Pre-Model D) are governed by three rules:
+Under `UPGRADE_FAIRNESS` (Height `1`) & Option A Model D (`FillBlockPayee` and `IsBlockPayeeValid` in `src/masternode-payments.cpp`), the **60%** Participant Validator pool (`nParticipantSplit`; **75%** Pre-Model D via `ComputeModelDValidatorSeatPayments`) and **20%** Coordinator/Producer pool (`nProducerSplit`; **25%** Pre-Model D) are governed by three rules:
 1. **Equal Work → Equal Pay per Solved Seat** (with $M = \text{vCommitteeMiners.size()} = 15$ under Model D, $11$ Pre-Model D):
 
    $$
@@ -71,11 +67,11 @@ Under `UPGRADE_FAIRNESS` (Height `1`) & Balanced Model D (`FillBlockPayee` and `
    \end{cases}
    $$
 
-   Every seat $i \in \lbrace 0, \dots, M - 1 \rbrace$ (`0..14` under Model D, `0..10` Pre-Model D) with a non-empty valid solution (`!block.vAdamSolutions[i].empty()`, mandatory 33-byte compressed pubkey, whether primary or legitimate same-track standby at $\Delta t \ge 60\text{s}$) receives `nPartPaymentPerSeat[i]` (`0.6324 KRISTA` in Period 0 under Model D with `0` satoshi remainder when `15/15` solve) regardless of MN, Coin-Lock, or Open-PoW track, while the rescue Coordinator retains its full **25%** share (**22%** Staker + **3%** Coordinator in PoS under Model D; **20%** Staker + **5%** Coordinator Pre-Model D) since primary Coordinator exclusivity expires at $\Delta t = 45\text{s}$ and LLMQ enforces the `qblockprop` anti-substitution and `5s` primary omission vetoes.
+   Every seat $i \in \lbrace 0, \dots, M - 1 \rbrace$ (`0..14` under Model D, `0..10` Pre-Model D) with a non-empty valid solution (`!block.vAdamSolutions[i].empty()`, mandatory 33-byte compressed pubkey, whether primary or legitimate same-track standby at $\Delta t \ge 60\text{s}$) receives `nPartPaymentPerSeat[i]` (`0.6324 KRISTA` in Period 0 under Model D with `0` satoshi remainder when `15/15` solve) regardless of MN, Coin-Lock, or Open-PoW track, while the rescue Coordinator retains its full **20%** share (**17%** Staker + **3%** Coordinator in PoS under Model D; **20%** Staker + **5%** Coordinator Pre-Model D) since primary Coordinator exclusivity expires at $\Delta t = 45\text{s}$ and LLMQ enforces the `qblockprop` anti-substitution and `5s` primary omission vetoes.
 2. **Unsolved Seats & Unclaimed Shares**:
    Every empty placeholder seat (`block.vAdamSolutions[i].empty()`) receives **0%**, and its unclaimed seat share is added to `nUnclaimedPartSplit`.
 3. **50/50 Automatic Protocol Burn & Developer Treasury Split**:
-   Whenever `nUnclaimedPartSplit > 0`, 50% (`nProtocolBurnSplit = nUnclaimedPartSplit / 2`) is automatically burned on-chain to the primary consensus burn address (`KTburnCYcDjF1GsXa5k3tc3eZrVVbqefyWr`, permanently reducing `nMoneySupply` as pure supply deflation without granting personal PoB weight in `mapAddressBurns`, preventing any censorship incentive for block producers), and the remaining 50% (`nUnclaimedPartSplit - nProtocolBurnSplit`) is added to `nExpectedTreasury`:
+   Whenever `nUnclaimedPartSplit > 0`, 50% (`nProtocolBurnSplit = nUnclaimedPartSplit / 2`) is automatically burned on-chain to the primary consensus burn address (`KTburnCYcDjF1GsXa5k3tc3eZrVVbqefyWr`, permanently reducing `nMoneySupply` as pure supply deflation, preventing any censorship incentive for block producers), and the remaining 50% (`nUnclaimedPartSplit - nProtocolBurnSplit`) is added to `nExpectedTreasury`:
 
    $$
    \text{nExpectedBurn} = \lfloor \text{nUnclaimedPartSplit} / 2 \rfloor, \quad \text{nExpectedTreasury} = \text{nTreasurySplit} + (\text{nUnclaimedPartSplit} - \text{nExpectedBurn})

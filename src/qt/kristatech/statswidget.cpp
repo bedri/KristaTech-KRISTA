@@ -582,7 +582,7 @@ QWidget* StatsWidget::buildOverviewPage()
     actCol->addSpacing(4);
 
     AddKeyValueRow(actCol, cardActivity, tr("PoS Staking:"), lblActPosVal, infoRowKeys, infoRowVals, rowDividers, true);
-    AddKeyValueRow(actCol, cardActivity, tr("Masternode (5% Pool):"), lblActMnVal, infoRowKeys, infoRowVals, rowDividers, true);
+    AddKeyValueRow(actCol, cardActivity, tr("Masternode (10% Pool):"), lblActMnVal, infoRowKeys, infoRowVals, rowDividers, true);
     AddKeyValueRow(actCol, cardActivity, tr("LLMQ Quorum (10%):"), lblActLlmqVal, infoRowKeys, infoRowVals, rowDividers, true);
     AddKeyValueRow(actCol, cardActivity, tr("ADAM Validator / Mining:"), lblActAdamVal, infoRowKeys, infoRowVals, rowDividers, true);
     AddKeyValueRow(actCol, cardActivity, tr("PoW Block Producer (Gen):"), lblActGenVal, infoRowKeys, infoRowVals, rowDividers, true);
@@ -640,8 +640,8 @@ QWidget* StatsWidget::buildOverviewPage()
     supCol->addWidget(barModelDSplit);
 
     AddKeyValueRow(supCol, cardSupplyEmission, tr("ADAM Validators (60% net):"), lblSplitAdamVal, infoRowKeys, infoRowVals, rowDividers, true, &lblSplitAdamKey);
-    AddKeyValueRow(supCol, cardSupplyEmission, tr("Passive Masternode (5% net):"), lblSplitMnVal, infoRowKeys, infoRowVals, rowDividers, true, &lblSplitMnKey);
-    AddKeyValueRow(supCol, cardSupplyEmission, tr("Block Producer (25% net):"), lblSplitPosVal, infoRowKeys, infoRowVals, rowDividers, true, &lblSplitPosKey);
+    AddKeyValueRow(supCol, cardSupplyEmission, tr("Passive Masternode (10% net):"), lblSplitMnVal, infoRowKeys, infoRowVals, rowDividers, true, &lblSplitMnKey);
+    AddKeyValueRow(supCol, cardSupplyEmission, tr("Block Producer (20% net):"), lblSplitPosVal, infoRowKeys, infoRowVals, rowDividers, true, &lblSplitPosKey);
     AddKeyValueRow(supCol, cardSupplyEmission, tr("LLMQ Quorum (10% net):"), lblSplitLlmqVal, infoRowKeys, infoRowVals, rowDividers, true, &lblSplitLlmqKey);
     AddKeyValueRow(supCol, cardSupplyEmission, tr("Developer Treasury (7% gross):"), lblSplitDevVal, infoRowKeys, infoRowVals, rowDividers, false, &lblSplitDevKey);
 
@@ -1742,7 +1742,7 @@ void StatsWidget::renderRewardChart(const RewardStatsSnapshot& snap)
         };
 
         addSlice(tr("PoS"), tr("PoS Staking"), posVal, COLOR_POS);
-        addSlice(tr("Masternode"), tr("Masternode (5% Pool)"), mnVal, COLOR_MN);
+        addSlice(tr("Masternode"), tr("Masternode (10% Pool)"), mnVal, COLOR_MN);
         addSlice(tr("LLMQ"), tr("LLMQ Quorum (10%)"), llmqVal, COLOR_LLMQ);
         addSlice(tr("ADAM / PoW"), tr("ADAM Validator & PoW Mining"), adamVal, COLOR_ADAM);
 
@@ -2408,7 +2408,7 @@ void StatsWidget::refreshStats()
     // KPI 2: My Total Earnings
     const QLocale loc;
     lblKpiRewardsVal->setText(QString("+%1").arg(formatAmountPlain(totalRewards, true)));
-    lblKpiRewardsVal->setToolTip(tr("All-Time Valid Rewards: %1\n• PoS Staking: %2 (%3×)\n• Masternode (5%): %4 (%5×)\n• LLMQ Quorum (10%): %6 (%7×)\n• ADAM Mining: %8 (%9×)\n• PoW Producer (Gen): %10 (%11×)\n• Network Fees Paid: -%12")
+    lblKpiRewardsVal->setToolTip(tr("All-Time Valid Rewards: %1\n• PoS Staking: %2 (%3×)\n• Masternode (10%): %4 (%5×)\n• LLMQ Quorum (10%): %6 (%7×)\n• ADAM Mining: %8 (%9×)\n• PoW Producer (Gen): %10 (%11×)\n• Network Fees Paid: -%12")
         .arg(formatAmountPlain(totalRewards, false))
         .arg(formatAmountPlain(snap.totalPos, false), loc.toString(snap.countPos))
         .arg(formatAmountPlain(snap.totalMn, false), loc.toString(snap.countMn))
@@ -2645,7 +2645,7 @@ void StatsWidget::refreshStats()
 
     const int modelDHeight = Params().GetConsensus().vUpgrades[Consensus::UPGRADE_MODELD].nActivationHeight;
     if (IsModelDActive(evalHeight)) {
-        const CAmount mnShare   = (netPool * 5) / 100;
+        const CAmount mnShare   = (netPool * 10) / 100;
         const CAmount llmqShare = (netPool * 10) / 100;
         const CAmount adamShare = (netPool * 60) / 100;
         const CAmount posShare  = netPool - mnShare - llmqShare - adamShare;
@@ -2656,8 +2656,8 @@ void StatsWidget::refreshStats()
 
         lblModelDSplitTitle->setText(tr("Model D Block Split (Net 93% + 7% Dev)"));
         if (lblSplitAdamKey) lblSplitAdamKey->setText(tr("ADAM Validators (60% net):"));
-        if (lblSplitMnKey)   lblSplitMnKey->setText(tr("Passive Masternode (5% net):"));
-        if (lblSplitPosKey)  lblSplitPosKey->setText(tr("Block Producer (25% net):"));
+        if (lblSplitMnKey)   lblSplitMnKey->setText(tr("Passive Masternode (10% net):"));
+        if (lblSplitPosKey)  lblSplitPosKey->setText(tr("Block Producer (20% net):"));
         if (lblSplitLlmqKey) lblSplitLlmqKey->setText(tr("LLMQ Quorum (10% net):"));
         if (lblSplitDevKey)  lblSplitDevKey->setText(tr("Developer Treasury (7% gross):"));
         if (barModelDSplit) {
@@ -2676,9 +2676,9 @@ void StatsWidget::refreshStats()
                  formatAmountPlain(adamLockPool, false),
                  formatAmountPlain(adamPowPool, false)));
         lblSplitMnVal->setText(formatAmountPlain(mnShare, true));
-        lblSplitMnVal->setToolTip(tr("Fixed 5% passive pool paid per block to deterministic Masternode rotation."));
+        lblSplitMnVal->setToolTip(tr("Fixed 10% passive pool paid per block to deterministic Masternode rotation."));
         lblSplitPosVal->setText(formatAmountPlain(posShare, true));
-        lblSplitPosVal->setToolTip(tr("PoW: 25% Coordinator (+ tx fees)\nPoS: 22% Staker (+ 100% tx fees) + 3% Coordinator"));
+        lblSplitPosVal->setToolTip(tr("PoW: 20% Coordinator (+ tx fees)\nPoS: 17% Staker (+ 100% tx fees) + 3% Coordinator"));
         lblSplitLlmqVal->setText(formatAmountPlain(llmqShare, true));
         lblSplitLlmqVal->setToolTip(tr("Shared equally among LLMQ quorum members signing the block."));
         lblSplitDevVal->setText(formatAmountPlain(devShare, true));
@@ -2703,7 +2703,7 @@ void StatsWidget::refreshStats()
         lblSplitAdamVal->setText(formatAmountPlain(validatorPool, true));
         lblSplitAdamVal->setToolTip(tr("Shared across active ADAM validator seats (Masternodes, Coin-Lock, and PoW-Lock) until Model D activates at block #%1.").arg(loc.toString(modelDHeight)));
         lblSplitMnVal->setText(formatAmountPlain(0, true));
-        lblSplitMnVal->setToolTip(tr("Separate 5% Passive Masternode split activates under Model D at block #%1. Currently MN seats earn from the %2% ADAM validator pool.")
+        lblSplitMnVal->setToolTip(tr("Separate 10% Passive Masternode split activates under Model D at block #%1. Currently MN seats earn from the %2% ADAM validator pool.")
             .arg(loc.toString(modelDHeight)).arg(valPct));
         lblSplitPosVal->setText(formatAmountPlain(producerPool, true));
         lblSplitPosVal->setToolTip(tr("Awarded to the block producer / coordinator (%1% net + tx fees) until block #%2.")

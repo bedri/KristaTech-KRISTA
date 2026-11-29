@@ -20,6 +20,8 @@
 #include "script/script_error.h"
 #include "script/sign.h"
 #include "core_io.h"
+#include "evo/deterministicmns.h"
+#include "netbase.h"
 #include "test_kristatech.h"
 
 #include <map>
@@ -444,16 +446,66 @@ BOOST_AUTO_TEST_CASE(test_IsStandard)
     BOOST_CHECK(!IsStandardTx(t, reason));
 
     // MAX_OP_RETURN_RELAY-byte TX_NULL_DATA (standard)
-    std::vector<unsigned char> dataMax(1020, 0x01);
+    std::vector<unsigned char> dataMax(80, 0x01);
     t.vout[0].scriptPubKey = CScript() << OP_RETURN << dataMax;
     BOOST_CHECK_EQUAL(MAX_OP_RETURN_RELAY, t.vout[0].scriptPubKey.size());
     BOOST_CHECK(IsStandardTx(t, reason));
 
     // MAX_OP_RETURN_RELAY+1-byte TX_NULL_DATA (non-standard)
-    std::vector<unsigned char> dataOver(1021, 0x01);
+    std::vector<unsigned char> dataOver(81, 0x01);
     t.vout[0].scriptPubKey = CScript() << OP_RETURN << dataOver;
     BOOST_CHECK_EQUAL(MAX_OP_RETURN_RELAY + 1, t.vout[0].scriptPubKey.size());
     BOOST_CHECK(!IsStandardTx(t, reason));
+
+    // KTDIP3 ProTx OP_RETURN (> 83 bytes, <= 640 bytes) is exempted from MAX_OP_RETURN_RELAY
+    {
+        CKey ownerKey;
+        ownerKey.MakeNewKey(true);
+        CBLSSecretKey opBls;
+        opBls.MakeNewKey();
+        dip3::CProRegTx ptx;
+        ptx.nVersion = 2;
+        ptx.collateralOutpoint = COutPoint(uint256S("0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"), 0);
+        ptx.addr = CService(LookupNumeric("198.51.100.1", 27900));
+        ptx.pubKeyOwner = ownerKey.GetPubKey();
+        ptx.blsPubKeyOperator = CBLSPubKey(opBls);
+        BOOST_REQUIRE(ptx.blsPoP.SignPoP(opBls));
+        ptx.keyIDVoting = ownerKey.GetPubKey().GetID();
+        ptx.scriptPayout = GetScriptForDestination(ownerKey.GetPubKey().GetID());
+        ptx.vchSig.assign(65, 0x22);
+        CScript proTxScript = dip3::BuildProTxScript(dip3::PROTX_REG, ptx);
+        BOOST_CHECK_GT(proTxScript.size(), MAX_OP_RETURN_RELAY);
+        BOOST_CHECK_LE(proTxScript.size(), 640U);
+        BOOST_CHECK(dip3::IsProTxPayloadScript(proTxScript));
+        t.vout[0].scriptPubKey = proTxScript;
+        BOOST_CHECK_MESSAGE(IsStandardTx(t, reason), reason);
+
+        // Wrong magic >83B must still be rejected as non-standard
+        std::vector<unsigned char> badMagicPayload(100, 0xaa);
+        std::memcpy(badMagicPayload.data(), "NOTDIP", 6);
+        badMagicPayload[6] = dip3::PROTX_REG;
+        t.vout[0].scriptPubKey = CScript() << OP_RETURN << badMagicPayload;
+        BOOST_CHECK(!dip3::IsProTxPayloadScript(t.vout[0].scriptPubKey));
+        BOOST_CHECK(!IsStandardTx(t, reason));
+
+        // Invalid ProTxType (0 / 5) >83B must still be rejected
+        std::vector<unsigned char> badTypePayload(100, 0xbb);
+        std::memcpy(badTypePayload.data(), dip3::PROTX_MAGIC, sizeof(dip3::PROTX_MAGIC));
+        badTypePayload[6] = dip3::PROTX_NONE;
+        t.vout[0].scriptPubKey = CScript() << OP_RETURN << badTypePayload;
+        BOOST_CHECK(!dip3::IsProTxPayloadScript(t.vout[0].scriptPubKey));
+        BOOST_CHECK(!IsStandardTx(t, reason));
+
+        badTypePayload[6] = 5;
+        t.vout[0].scriptPubKey = CScript() << OP_RETURN << badTypePayload;
+        BOOST_CHECK(!dip3::IsProTxPayloadScript(t.vout[0].scriptPubKey));
+        BOOST_CHECK(!IsStandardTx(t, reason));
+
+        // Valid prefix with extra trailing push >83B must still be rejected
+        t.vout[0].scriptPubKey = proTxScript << std::vector<unsigned char>{0x01};
+        BOOST_CHECK(!dip3::IsProTxPayloadScript(t.vout[0].scriptPubKey));
+        BOOST_CHECK(!IsStandardTx(t, reason));
+    }
 
     // Data payload can be encoded in any way...
     t.vout[0].scriptPubKey = CScript() << OP_RETURN << ParseHex("");

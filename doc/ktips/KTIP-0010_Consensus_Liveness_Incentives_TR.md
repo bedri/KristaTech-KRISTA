@@ -8,7 +8,7 @@ Oluşturulma Tarihi: 2026-11-09
 ```
 
 ## Özet
-Bu öneri; **%100 Zincir Üstü Masternode Aktifliği (`SendOnChainPing` / `ExtractOnChainMasternodePing`)**, **Aynı Kulvar Yedek Doğrulayıcı Koltuk Devri ($t \ge 60\text{ sn}$)**, **Zamana Bağlı Eşik Gevşetme ($t \ge 120\text{ sn}$)**, **Eşit Emeğe Eşit Kazanç (`%60 / 15 = %4,00` Dengeli Model D, `%75 / 11 ≈ %6,818` Model D öncesi) ve %50 Otomatik Protokol Yakımı / %50 Hazine Bölüşümü**, **LLMQ İkame Vetosu** ve **Düğüm Genelinde Ebeveyn Başına Tek Blok Koruması (`ActiveProposalGuard`)** mekanizmalarını tanımlar. Bu kurallar birlikte senkronizasyondan bağımsız deterministik konsensüs doğrulamasını, Model D altında `8` veya daha fazla birincil doğrulayıcının (Model D öncesinde `5+`) aynı anda çevrimdışı kalması durumunda kilitlenme kurtarmayı ve dürüst doğrulayıcıları sansürlemenin veya yedek anahtar ikamesinin sıfır maddi kazanç sağladığı tam teşvik uyumunu garanti eder.
+Bu öneri; **%100 Zincir Üstü Masternode Aktifliği (`KTDIP3`)**, **Aynı Kulvar Yedek Doğrulayıcı Koltuk Devri ($t \ge 60\text{ sn}$)**, **Zamana Bağlı Eşik Gevşetme ($t \ge 120\text{ sn}$)**, **Eşit Emeğe Eşit Kazanç (`%60 / 15 = %4,00` Seçenek A Model D, `%75 / 11 ≈ %6,818` Model D öncesi) ve %50 Otomatik Protokol Yakımı / %50 Hazine Bölüşümü**, **LLMQ İkame Vetosu** ve **Düğüm Genelinde Ebeveyn Başına Tek Blok Koruması (`ActiveProposalGuard`)** mekanizmalarını tanımlar. Bu kurallar birlikte senkronizasyondan bağımsız deterministik konsensüs doğrulamasını, Model D altında `8` veya daha fazla birincil doğrulayıcının (Model D öncesinde `5+`) aynı anda çevrimdışı kalması durumunda kilitlenme kurtarmayı ve dürüst doğrulayıcıları sansürlemenin veya yedek anahtar ikamesinin sıfır maddi kazanç sağladığı tam teşvik uyumunu garanti eder.
 
 ## Motivasyon
 `KTIP-0010` öncesinde dört yapısal uç durum bulunmaktaydı:
@@ -19,12 +19,8 @@ Bu öneri; **%100 Zincir Üstü Masternode Aktifliği (`SendOnChainPing` / `Extr
 
 ## Teknik Özellikler
 
-### 1. %100 Zincir Üstü Masternode Aktifliği ve Heartbeat Pingleri (`SendOnChainPing`)
-Bir Masternode'un $H$ blok yüksekliğinde konsensüs seçimlerine (`SelectAdamNodes`, `ElectQuorumMembers` ve `FillBlockPayee` / `IsBlockPayeeValid`) katılabilmesi için şu iki koşulun birlikte sağlanması zorunludur:
-1. `4.200 KRISTA` teminat UTXO'sunun (`collateralOutpoint`) bloğun `CCoinsViewCache` görünümünde harcanmamış olması (`pView->HaveCoin(outpoint)`) ve onay derinliğini karşılaması (`IsValidMasternodeCollateralAndAuth`).
-2. Operatör açık anahtarının (`pubKeyMasternode`) son **2.880 blok** içinde zincir üstü aktiflik kaydına sahip olması (`IsMasternodeActiveAtHeight(pubKey, H - 1, 2880)`):
-   - Blok Koordinatörü, LLMQ imzacısı veya ADAM doğrulayıcısı olarak blokta yer alması (sıfır işlem ücretiyle aktifliği yeniler) VEYA
-   - Aktif Sıcak Masternode'lar tarafından son zincir üstü blok aktifliğinden itibaren **$\ge 1.440$ blok (~12 saat)** geçtiğinde 2.880 blokluk (~24 saat) pencere dolmadan `SendOnChainPing` (`src/activemasternode.cpp`) aracılığıyla otomatik yayınlanan kimliği doğrulanmış zincir üstü Heartbeat Ping işlemini (`0,01 KRISTA` kendi kendine harcanabilir `<33/65-bayt pubkey> OP_CHECKSIGVERIFY OP_1` UTXO'su + `OP_RETURN` kanıtı `collateralOutpoint || vchPingSig` [+ isteğe bağlı `COnChainMasternodeDelegation`], `1000x` `OP_RETURN` çarpanından muaf sabit `0,0001 KRISTA` komisyon ile) göndermiş olması.
+### 1. %100 Zincir Üstü Masternode Listesi (`KTDIP3`, Eski Ping'ler `71001`'de Kaldırıldı)
+Bir Masternode'un $H$ blok yüksekliğinde konsensüs seçimlerine (`SelectAdamNodes`, `ElectQuorumMembers` ve `FillBlockPayee` / `IsBlockPayeeValid`) katılabilmesi `CDeterministicMNManager` / `evodb` üzerindeki deterministik zincir üstü kayıtla belirlenir (`ProRegTx` / `ProUpServTx` / `ProUpRegTx` / `ProUpRevTx` kuralları için `KTIP-0014` dokümanına bakınız; eski heartbeat ping işlemleri ve `mnpingstate_v3`, `v2.0.0.1` / `PROTOCOL_VERSION = 71001` ile kaldırılmıştır).
 
 ---
 
@@ -61,7 +57,7 @@ Burada alt sınır $T_{\min}$:
 ---
 
 ### 4. Eşit Emeğe Eşit Kazanç ve %50 Otomatik Protokol Yakımı / %50 Hazine Bölüşümü
-`UPGRADE_FAIRNESS` (Yükseklik `1`) ve Dengeli Model D (`src/masternode-payments.cpp` içindeki `FillBlockPayee` ve `IsBlockPayeeValid`) kapsamında **%60**'lık Katılımcı Doğrulayıcı havuzu (`nParticipantSplit`, Model D öncesinde **%75**) ile **%25**'lik Koordinatör/Üretici havuzu (`nProducerSplit`, Model D öncesinde de **%25**) üç kuralla yönetilir:
+`UPGRADE_FAIRNESS` (Yükseklik `1`) ve Seçenek A Model D (`src/masternode-payments.cpp` içindeki `FillBlockPayee` ve `IsBlockPayeeValid`) kapsamında **%60**'lık Katılımcı Doğrulayıcı havuzu (`nParticipantSplit`, Model D öncesinde **%75**) ile **%20**'lik Koordinatör/Üretici havuzu (`nProducerSplit`, Model D öncesinde **%25**) üç kuralla yönetilir:
 1. **Çözülen Koltuk Başına Eşit Kazanç** (Model D altında $M = \text{vCommitteeMiners.size()} = 15$, Model D öncesinde $11$):
 
    $$
@@ -71,11 +67,11 @@ Burada alt sınır $T_{\min}$:
    \end{cases}
    $$
 
-   Zorunlu 33 baytlık sıkıştırılmış pubkey ile geçerli ve boş olmayan çözüm sunan (`!block.vAdamSolutions[i].empty()`, birincil veya $\Delta t \ge 60\text{ sn}$ aynı kulvar yedek doğrulayıcısı) her $i \in \lbrace 0, \dots, M - 1 \rbrace$ koltuğu (Model D'de `0..14`, öncesinde `0..10`) kulvar ayrımı olmadan eşit `nPartPaymentPerSeat[i]` ödülü alır (Dönem 0'da Model D altında `15/15` çözümlemede `0` satoshi artıkla `0,6324 KRISTA`/koltuk); kurtarma Koordinatörü ise birincil Koordinatör münhasırlığı $\Delta t = 45\text{ sn}$'de dolduğu ve LLMQ `qblockprop` üzerinde ikame ve `5 sn` birincil dışlama vetolarını uyguladığı için tam **%25** (`PoS'ta Model D'de %22 Staker + %3 Koordinatör`, Model D öncesinde `%20 Staker + %5 Koordinatör`) ödülünü korur.
+   Zorunlu 33 baytlık sıkıştırılmış pubkey ile geçerli ve boş olmayan çözüm sunan (`!block.vAdamSolutions[i].empty()`, birincil veya $\Delta t \ge 60\text{ sn}$ aynı kulvar yedek doğrulayıcısı) her $i \in \lbrace 0, \dots, M - 1 \rbrace$ koltuğu (Model D'de `0..14`, öncesinde `0..10`) kulvar ayrımı olmadan eşit `nPartPaymentPerSeat[i]` ödülü alır (Dönem 0'da Model D altında `15/15` çözümlemede `0` satoshi artıkla `0,6324 KRISTA`/koltuk); kurtarma Koordinatörü ise birincil Koordinatör münhasırlığı $\Delta t = 45\text{ sn}$'de dolduğu ve LLMQ `qblockprop` üzerinde ikame ve `5 sn` birincil dışlama vetolarını uyguladığı için tam **%20** (`PoS'ta Model D'de %17 Staker + %3 Koordinatör`, Model D öncesinde `%20 Staker + %5 Koordinatör`) ödülünü korur.
 2. **Çözülmeyen Koltuklar ve Sahipsiz Paylar**:
    Boş bırakılan her yer tutucu koltuk (`block.vAdamSolutions[i].empty()`) **%0** alır ve sahipsiz kalan koltuk payı `nUnclaimedPartSplit` tutarına eklenir.
 3. **%50 Otomatik Protokol Yakımı ve %50 Geliştirici Hazinesi Bölüşümü**:
-   `nUnclaimedPartSplit > 0` olduğunda, bu tutarın **%50'si (`nProtocolBurnSplit = nUnclaimedPartSplit / 2`)** otomatik olarak zincir üstünde birincil konsensüs yakım adresine (`KTburnCYcDjF1GsXa5k3tc3eZrVVbqefyWr`) yakılır (dolaşımdaki `nMoneySupply` arzından saf deflasyon olarak kalıcı biçimde düşülür; blok üreticilerinin komite çözümlerini sansürleme teşvikini önlemek amacıyla `mapAddressBurns` önbelleğinde kişisel PoB ağırlığı oluşturmaz); kalan **%50'si (`nUnclaimedPartSplit - nProtocolBurnSplit`)** ise `nExpectedTreasury` tutarına eklenir:
+   `nUnclaimedPartSplit > 0` olduğunda, bu tutarın **%50'si (`nProtocolBurnSplit = nUnclaimedPartSplit / 2`)** otomatik olarak zincir üstünde birincil konsensüs yakım adresine (`KTburnCYcDjF1GsXa5k3tc3eZrVVbqefyWr`) yakılır (dolaşımdaki `nMoneySupply` arzından saf deflasyon olarak kalıcı biçimde düşülür, blok üreticilerinin komite çözümlerini sansürleme teşvikini önler); kalan **%50'si (`nUnclaimedPartSplit - nProtocolBurnSplit`)** ise `nExpectedTreasury` tutarına eklenir:
 
    $$
    \text{nExpectedBurn} = \lfloor \text{nUnclaimedPartSplit} / 2 \rfloor, \quad \text{nExpectedTreasury} = \text{nTreasurySplit} + (\text{nUnclaimedPartSplit} - \text{nExpectedBurn})

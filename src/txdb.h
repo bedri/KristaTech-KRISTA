@@ -131,35 +131,16 @@ public:
     bool ReadInt(const std::string& name, int& nValue);
     bool LoadBlockIndexGuts(boost::function<CBlockIndex*(const uint256&)> insertBlockIndex);
 
-    template <typename BurnMapType, typename OutpointBurnMapType>
-    bool WriteBurnCacheV3(const uint256& hashBestBlock, const BurnMapType& mapSerializedBurns, const OutpointBurnMapType& mapOutpointBurns)
+    template <typename AdamPinStateType>
+    bool WriteAdamBlsPinState(const AdamPinStateType& pinState)
     {
-        return Write(std::make_pair('U', std::string("burncache_v3")),
-                     std::make_pair(hashBestBlock, std::make_pair(mapSerializedBurns, mapOutpointBurns)));
+        return Write(std::make_pair('U', std::string("adampinstate_v4")), pinState);
     }
 
-    template <typename BurnMapType, typename OutpointBurnMapType>
-    bool ReadBurnCacheV3(uint256& hashBestBlock, BurnMapType& mapSerializedBurns, OutpointBurnMapType& mapOutpointBurns)
+    template <typename AdamPinStateType>
+    bool ReadAdamBlsPinState(AdamPinStateType& pinState)
     {
-        std::pair<uint256, std::pair<BurnMapType, OutpointBurnMapType>> data;
-        if (!Read(std::make_pair('U', std::string("burncache_v3")), data))
-            return false;
-        hashBestBlock = data.first;
-        mapSerializedBurns = std::move(data.second.first);
-        mapOutpointBurns = std::move(data.second.second);
-        return true;
-    }
-
-    template <typename MNStateType>
-    bool WriteMasternodePingState(const MNStateType& mnState)
-    {
-        return Write(std::make_pair('U', std::string("mnpingstate_v3")), mnState);
-    }
-
-    template <typename MNStateType>
-    bool ReadMasternodePingState(MNStateType& mnState)
-    {
-        return Read(std::make_pair('U', std::string("mnpingstate_v3")), mnState);
+        return Read(std::make_pair('U', std::string("adampinstate_v4")), pinState);
     }
 
     template <typename AdamRegCacheType>

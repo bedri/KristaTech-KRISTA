@@ -1,4 +1,10 @@
-# Gelecek Blok Kuyruğu (Future Blocks Queue)
+# Gelecek Blok Kuyruğu (Future Blocks Queue) *(Arşivlendi / `v2.0.0.1` / `PROTOCOL_VERSION = 71001` ile Kaldırıldı)*
+
+> **Durum: ARŞİVLENDİ / KALDIRILDI.** Spekülatif `mapFutureBlocks` kuyruğu (`CFutureBlock`, `IsFutureBlockPreVerified`, `ProcessFutureBlocks`) `PROTOCOL_VERSION = 71001` ile kaldırılmıştır. Düğümler standart `MaxFutureBlockTime()` saat sapması sınırını korur; geçici olarak `time-too-new` alan başlıklar `AddInventoryKnown` kaydını atlayarak yerel saat ilerlediğinde eşler tarafından doğal biçimde yeniden duyurulur.
+
+---
+
+# Gelecek Blok Kuyruğu (Tarihsel Referans)
 
 Bu doküman, KRISTA blockchain ağında saat sapmalarından (clock drift) kaynaklanan blok ilerleme kilitlenmelerini (deadlock) önlemek amacıyla geliştirilen **Gelecek Blok Kuyruğu (Future Blocks Queue)** mekanizmasını açıklamaktadır.
 

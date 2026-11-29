@@ -157,7 +157,6 @@ static std::map<NodeId, PeerRateLimitEntry> mapPeerQuorumSigShareRate GUARDED_BY
 static std::map<NodeId, PeerTokenBucketEntry> mapPeerGetBlocksRate GUARDED_BY(cs_p2p_rate);
 static std::map<NodeId, PeerRateLimitEntry> mapPeerCmpctBlockRate GUARDED_BY(cs_p2p_rate);
 static std::map<NodeId, PeerRateLimitEntry> mapPeerGetBlockTxnRate GUARDED_BY(cs_p2p_rate);
-static std::map<NodeId, PeerRateLimitEntry> mapPeerFutureBlockRate GUARDED_BY(cs_p2p_rate);
 
 // Must be invoked with NO locks held. Automatically assembles vQuorumSig and submits a cached
 // PROPOSEBLOCK via ProcessNewBlock once >= threshold quorum shares arrive (preserving a short
@@ -581,7 +580,6 @@ void FinalizeNode(NodeId nodeid, bool& fUpdateConnectionTime)
         mapPeerGetBlocksRate.erase(nodeid);
         mapPeerCmpctBlockRate.erase(nodeid);
         mapPeerGetBlockTxnRate.erase(nodeid);
-        mapPeerFutureBlockRate.erase(nodeid);
     }
     for (auto itSrc = mapBlockSource.begin(); itSrc != mapBlockSource.end(); ) {
         if (itSrc->second == nodeid) {
@@ -909,14 +907,8 @@ bool static AlreadyHave(const CInv& inv) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
                pcoinsTip->HaveCoinInCache(COutPoint(inv.hash, 1));
     }
 
-    case MSG_BLOCK: {
-        if (mapBlockIndex.count(inv.hash)) {
-            return true;
-        }
-        LOCK(cs_future_blocks);
-        auto itFuture = mapFutureBlocks.find(inv.hash);
-        return itFuture != mapFutureBlocks.end() && !itFuture->second.block.vtx.empty();
-    }
+    case MSG_BLOCK:
+        return mapBlockIndex.count(inv.hash);
     }
     // Don't know what it is, just say we already got one
     return true;
@@ -1099,70 +1091,16 @@ static void HandleProcessedBlockResult(const char* strCommand, const CBlock& blo
     const CInv inv(MSG_BLOCK, hashBlock);
     int nDoS = 0;
     if (state.IsInvalid(nDoS)) {
-        if (state.GetRejectReason() == "time-too-new") {
-            if (block.GetBlockTime() <= GetAdjustedTime() + 300) {
-                bool fSkipFutureCheck = false;
-                {
-                    LOCK(cs_future_blocks);
-                    auto itExisting = mapFutureBlocks.find(hashBlock);
-                    if (itExisting != mapFutureBlocks.end() && !itExisting->second.block.vtx.empty()) {
-                        fSkipFutureCheck = true;
-                    }
-                }
-                if (!fSkipFutureCheck) {
-                    bool fRateAllowed = true;
-                    if (!pfrom->fWhitelisted) {
-                        LOCK(cs_p2p_rate);
-                        fRateAllowed = CheckSlidingRateLimitLocked(mapPeerFutureBlockRate, pfrom->GetId(), GetTime(), 60, 8);
-                    }
-                    if (fRateAllowed) {
-                        CBlockIndex* pindexPrev = nullptr;
-                        {
-                            LOCK(cs_main);
-                            auto miPrev = mapBlockIndex.find(block.hashPrevBlock);
-                            if (miPrev != mapBlockIndex.end() && miPrev->second) {
-                                pindexPrev = miPrev->second;
-                            }
-                        }
-                        if (pindexPrev && IsFutureBlockPreVerified(block, pindexPrev) && block.GetBlockTime() <= GetAdjustedTime() + 300) {
-                            LOCK(cs_future_blocks);
-                            auto itExisting = mapFutureBlocks.find(hashBlock);
-                            if (itExisting != mapFutureBlocks.end()) {
-                                if (itExisting->second.block.vtx.empty()) {
-                                    itExisting->second = {block, pfrom->GetAddrName()};
-                                    LogPrintf("Upgraded deferred future header %s to full block from peer %s\n", hashBlock.ToString(), pfrom->GetAddrName());
-                                }
-                            } else {
-                                if (mapFutureBlocks.size() >= 64) {
-                                    auto itMax = mapFutureBlocks.begin();
-                                    for (auto it = mapFutureBlocks.begin(); it != mapFutureBlocks.end(); ++it) {
-                                        if (it->second.block.GetBlockTime() > itMax->second.block.GetBlockTime()) {
-                                            itMax = it;
-                                        }
-                                    }
-                                    if (block.GetBlockTime() < itMax->second.block.GetBlockTime()) {
-                                        mapFutureBlocks.erase(itMax);
-                                    }
-                                }
-                                if (mapFutureBlocks.size() < 64) {
-                                    mapFutureBlocks[hashBlock] = {block, pfrom->GetAddrName()};
-                                    LogPrintf("Deferred future block %s from peer %s until valid\n", hashBlock.ToString(), pfrom->GetAddrName());
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        } else {
+        if (state.GetRejectReason() != "time-too-new") {
             pfrom->AddInventoryKnown(inv);
-            if (state.GetRejectCode() < REJECT_INTERNAL) {
-                connman.PushMessage(pfrom, msgMaker.Make(NetMsgType::REJECT, std::string(strCommand), (unsigned char)state.GetRejectCode(),
-                                               state.GetRejectReason().substr(0, MAX_REJECT_MESSAGE_LENGTH), inv.hash));
-            }
-            if (nDoS > 0) {
-                LOCK(cs_main);
-                Misbehaving(pfrom->GetId(), nDoS);
-            }
+        }
+        if (state.GetRejectCode() < REJECT_INTERNAL) {
+            connman.PushMessage(pfrom, msgMaker.Make(NetMsgType::REJECT, std::string(strCommand), (unsigned char)state.GetRejectCode(),
+                                           state.GetRejectReason().substr(0, MAX_REJECT_MESSAGE_LENGTH), inv.hash));
+        }
+        if (nDoS > 0) {
+            LOCK(cs_main);
+            Misbehaving(pfrom->GetId(), nDoS);
         }
     } else {
         pfrom->AddInventoryKnown(inv);
@@ -1197,7 +1135,6 @@ bool ProcessHeadersMessage(CNode* pfrom, CDataStream& vRecv, CConnman& connman)
         return true;
     }
 
-    std::vector<std::pair<CBlockHeader, const CBlockIndex*>> vFutureHeaderCandidates;
     {
         LOCK(cs_main);
 
@@ -1291,32 +1228,6 @@ bool ProcessHeadersMessage(CNode* pfrom, CDataStream& vRecv, CConnman& connman)
             if (!AcceptBlockHeader((CBlock)header, state, &pindexLast)) {
                 int nDoS;
                 if (state.IsInvalid(nDoS)) {
-                    if (state.GetRejectReason() == "time-too-new") {
-                        if (header.GetBlockTime() <= GetAdjustedTime() + 300 && vFutureHeaderCandidates.size() < 16) {
-                            const uint256 hashHeader = header.GetHash();
-                            bool fSkipFuture = false;
-                            {
-                                LOCK(cs_future_blocks);
-                                auto itExisting = mapFutureBlocks.find(hashHeader);
-                                if (itExisting != mapFutureBlocks.end() && !itExisting->second.block.vtx.empty()) {
-                                    fSkipFuture = true;
-                                }
-                            }
-                            if (!fSkipFuture && !pfrom->fWhitelisted) {
-                                LOCK(cs_p2p_rate);
-                                if (!CheckSlidingRateLimitLocked(mapPeerFutureBlockRate, pfrom->GetId(), GetTime(), 60, 8)) {
-                                    fSkipFuture = true;
-                                }
-                            }
-                            if (!fSkipFuture) {
-                                auto miPrev = mapBlockIndex.find(header.hashPrevBlock);
-                                if (miPrev != mapBlockIndex.end() && miPrev->second) {
-                                    vFutureHeaderCandidates.emplace_back(header, miPrev->second);
-                                }
-                            }
-                        }
-                        continue;
-                    }
                     if (nDoS > 0)
                         Misbehaving(pfrom->GetId(), nDoS);
                     std::string strError = "invalid header received " + header.GetHash().ToString();
@@ -1339,33 +1250,6 @@ bool ProcessHeadersMessage(CNode* pfrom, CDataStream& vRecv, CConnman& connman)
         CheckBlockIndex();
     }
 
-    for (const auto& cand : vFutureHeaderCandidates) {
-        const CBlockHeader& header = cand.first;
-        const CBlockIndex* pindexPrev = cand.second;
-        if (IsFutureBlockPreVerified(header, pindexPrev) && header.GetBlockTime() <= GetAdjustedTime() + 300) {
-            const uint256 hashHeader = header.GetHash();
-            LOCK(cs_future_blocks);
-            auto itExisting = mapFutureBlocks.find(hashHeader);
-            if (itExisting != mapFutureBlocks.end() && !itExisting->second.block.vtx.empty()) {
-                continue;
-            }
-            if (itExisting == mapFutureBlocks.end() && mapFutureBlocks.size() >= 64) {
-                auto itMax = mapFutureBlocks.begin();
-                for (auto it = mapFutureBlocks.begin(); it != mapFutureBlocks.end(); ++it) {
-                    if (it->second.block.GetBlockTime() > itMax->second.block.GetBlockTime()) {
-                        itMax = it;
-                    }
-                }
-                if (header.GetBlockTime() < itMax->second.block.GetBlockTime()) {
-                    mapFutureBlocks.erase(itMax);
-                }
-            }
-            if (itExisting != mapFutureBlocks.end() || mapFutureBlocks.size() < 64) {
-                mapFutureBlocks[hashHeader] = {(CBlock)header, pfrom->GetAddrName()};
-                LogPrintf("Deferred future header %s from peer %s until valid\n", hashHeader.ToString(), pfrom->GetAddrName());
-            }
-        }
-    }
     return true;
 }
 
@@ -1422,17 +1306,6 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             vRecv >> LIMITED_STRING(strSubVer, MAX_SUBVERSION_LENGTH);
             cleanSubVer = SanitizeString(strSubVer);
         }
-        uint64_t peerGUID = 0;
-        size_t guid_pos = cleanSubVer.find("(guid:");
-        if (guid_pos != std::string::npos && guid_pos + 22 <= cleanSubVer.size()) {
-            try {
-                std::string guid_str = cleanSubVer.substr(guid_pos + 6, 16);
-                peerGUID = std::stoull(guid_str, nullptr, 16);
-            } catch (...) {
-                peerGUID = 0;
-            }
-        }
-        pfrom->nPeerGUID = peerGUID;
 
         if (!vRecv.empty())
             vRecv >> nStartingHeight;
@@ -1444,42 +1317,6 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             LogPrintf("connected to self at %s, disconnecting\n", pfrom->addr.ToString());
             pfrom->fDisconnect = true;
             return true;
-        }
-
-        if (peerGUID != 0) {
-            bool fDuplicate = false;
-            connman.ForEachNode([&fDuplicate, pfrom, peerGUID](CNode* pnode) {
-                if (pnode != pfrom && pnode->nPeerGUID == peerGUID && (const CNetAddr&)pnode->addr == (const CNetAddr&)pfrom->addr && !pnode->fDisconnect) {
-                    fDuplicate = true;
-                }
-            });
-            if (fDuplicate) {
-                uint64_t myGUID = connman.GetLocalNodeGUID();
-                if (myGUID > peerGUID && pfrom->fInbound) {
-                    LogPrintf("Duplicate connection detected by GUID %016llx (my=%016llx), disconnecting inbound connection to %s\n",
-                        peerGUID, myGUID, pfrom->addr.ToString());
-                    pfrom->fDisconnect = true;
-                    return true;
-                } else if (myGUID < peerGUID && !pfrom->fInbound) {
-                    LogPrintf("Duplicate connection detected by GUID %016llx (my=%016llx), disconnecting outbound connection to %s\n",
-                        peerGUID, myGUID, pfrom->addr.ToString());
-                    pfrom->fDisconnect = true;
-                    return true;
-                } else if (myGUID != peerGUID) {
-                    const bool fTargetInbound = (myGUID > peerGUID);
-                    bool fDisconnected = false;
-                    connman.ForEachNode([pfrom, peerGUID, myGUID, fTargetInbound, &fDisconnected](CNode* pnode) {
-                        if (!fDisconnected && pnode != pfrom && pnode->nPeerGUID == peerGUID &&
-                            (const CNetAddr&)pnode->addr == (const CNetAddr&)pfrom->addr &&
-                            pnode->fInbound == fTargetInbound && !pnode->fDisconnect) {
-                            LogPrintf("Duplicate connection detected by GUID %016llx (my=%016llx), disconnecting %s connection to %s\n",
-                                peerGUID, myGUID, pnode->fInbound ? "inbound" : "outbound", pnode->addr.ToString());
-                            pnode->fDisconnect = true;
-                            fDisconnected = true;
-                        }
-                    });
-                }
-            }
         }
 
         if (pfrom->fInbound && addrMe.IsRoutable()) {
@@ -3664,94 +3501,8 @@ int ActiveProtocol()
     return MIN_PEER_PROTO_VERSION;
 }
 
-void ProcessFutureBlocks(CConnman& connman) {
-    static std::atomic<int64_t> nLastFutureProcess{0};
-    int64_t nNow = GetTime();
-    if (nNow == nLastFutureProcess.exchange(nNow)) {
-        return;
-    }
-
-    std::vector<CFutureBlock> toProcess;
-    {
-        LOCK(cs_main);
-        LOCK(cs_future_blocks);
-        if (mapFutureBlocks.empty()) {
-            return;
-        }
-        for (auto it = mapFutureBlocks.begin(); it != mapFutureBlocks.end(); ) {
-            BlockMap::iterator mi = mapBlockIndex.find(it->second.block.hashPrevBlock);
-            if (mi == mapBlockIndex.end() || !(*mi).second) {
-                if (GetAdjustedTime() - it->second.block.nTime > 3600) {
-                    it = mapFutureBlocks.erase(it);
-                } else {
-                    ++it;
-                }
-                continue;
-            }
-            CBlockIndex* pindexPrev = (*mi).second;
-            if (it->second.block.nTime <= pindexPrev->MaxFutureBlockTime()) {
-                toProcess.push_back(it->second);
-                it = mapFutureBlocks.erase(it);
-            } else {
-                ++it;
-            }
-        }
-    }
-    
-    for (const auto& fb : toProcess) {
-        CValidationState state;
-        if (fb.block.vtx.empty()) {
-            LOCK(cs_main);
-            CBlockIndex* pindexLast = nullptr;
-            if (AcceptBlockHeader(fb.block, state, &pindexLast)) {
-                LogPrintf("ProcessFutureBlocks: Successfully accepted deferred future header %s\n", fb.block.GetHash().ToString());
-                if (pindexLast) {
-                    connman.ForEachNode([&fb, &pindexLast, &connman](CNode* pnode) {
-                        if (pnode->GetAddrName() == fb.peerAddr) {
-                            UpdateBlockAvailability(pnode->GetId(), pindexLast->GetBlockHash());
-                            CNetMsgMaker msgMaker(pnode->GetSendVersion());
-                            std::vector<CInv> vInv = {CInv(MSG_BLOCK, pindexLast->GetBlockHash())};
-                            connman.PushMessage(pnode, msgMaker.Make(NetMsgType::GETDATA, vInv));
-                        }
-                    });
-                }
-            }
-        } else {
-            bool fAlreadyHave = false;
-            {
-                LOCK(cs_main);
-                fAlreadyHave = (mapBlockIndex.count(fb.block.GetHash()) > 0);
-            }
-            if (!fAlreadyHave) {
-                CNode* pfrom = nullptr;
-                connman.ForEachNode([&fb, &pfrom](CNode* pnode) {
-                    if (!pfrom && pnode->GetAddrName() == fb.peerAddr) {
-                        pnode->AddRef();
-                        pfrom = pnode;
-                    }
-                });
-                ProcessNewBlock(state, pfrom, &fb.block, nullptr, &connman);
-                if (pfrom) {
-                    pfrom->Release();
-                }
-                if (state.GetRejectReason() != "time-too-new") {
-                    const CInv invProcessed(MSG_BLOCK, fb.block.GetHash());
-                    connman.ForEachNode([&fb, &invProcessed](CNode* pnode) {
-                        if (pnode->GetAddrName() == fb.peerAddr) {
-                            pnode->AddInventoryKnown(invProcessed);
-                        }
-                    });
-                }
-                LogPrintf("ProcessFutureBlocks: Processed deferred future block %s (result: %d)\n", fb.block.GetHash().ToString(), state.IsValid());
-            }
-        }
-    }
-}
-
 bool ProcessMessages(CNode* pfrom, CConnman& connman, std::atomic<bool>& interruptMsgProc)
 {
-    ProcessFutureBlocks(connman);
-
     // Message format
     //  (4) message start
     //  (12) command

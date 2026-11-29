@@ -1097,14 +1097,9 @@ void MinerHubWidget::refreshMinerHubStatus()
         std::string mnAlias;
         COutPoint colOut;
         bool hasColOut = false;
-        auto itCol = mapMasternodeCollateralOutpoints.find(pk);
-        if (itCol != mapMasternodeCollateralOutpoints.end()) {
-            colOut = itCol->second;
-            hasColOut = true;
-        }
         const dip3::CDeterministicMN* dmn = dip3List.GetMNByOwner(pk);
         if (dmn && !dmn->state.IsRevoked()) {
-            if (!hasColOut && !dmn->collateralOutpoint.IsNull()) {
+            if (!dmn->collateralOutpoint.IsNull()) {
                 colOut = dmn->collateralOutpoint;
                 hasColOut = true;
             }
@@ -2248,7 +2243,7 @@ void MinerHubWidget::refreshMinerHubStatus()
             } else if (!IsModelDActive(nTipHeight)) {
                 if (IsAdamValidatorSplitActive(nTipHeight)) {
                     hitsTooltip += "<br/><br/>" + tr("<b>Note:</b> During Blocks #%1–#%2, 75% of the net block reward is paid equally to active committee validators "
-                                                     "and 25% goes to the Block Producer (20% Staker + 5% Signing Coordinator in PoS). Full Balanced Model D (5% Passive MN + 10% LLMQ + 60% Validators across 15 seats [4% each] + 25% Producer [22% Staker + 3% Coordinator in PoS]) activates at Block #%3.")
+                                                     "and 25% goes to the Block Producer (20% Staker + 5% Signing Coordinator in PoS). Full Balanced Model D (10% Passive MN + 10% LLMQ + 60% Validators across 15 seats [4% each] + 20% Producer [17% Staker + 3% Coordinator in PoS]) activates at Block #%3.")
                         .arg(nAdamStartHeight)
                         .arg(nModelDStartHeight - 1)
                         .arg(nModelDStartHeight);

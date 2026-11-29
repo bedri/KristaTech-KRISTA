@@ -12,7 +12,6 @@
 #include "hash.h"
 #include "crypto/bls.h"
 #include "masternode.h"
-#include "messagesigner.h"
 #include "util.h"
 #include "sync.h"
 #include "main.h"
@@ -21,7 +20,6 @@
 #include <map>
 #include <set>
 #include "script/standard.h"
-#include "script/mescal.h"
 #include "keystore.h"
 #include "masternode-sync.h"
 #include "masternode-payments.h"
@@ -56,79 +54,11 @@ void RecordAdamSolutionTimestampLocked(const uint256& hashPrevBlock, const CPubK
     mapAdamSolutionFirstSeen[hashPrevBlock].emplace(minerKey, nNow);
 }
 
-std::map<CPubKey, int> mapMasternodeLastActiveHeight;
-std::map<CPubKey, std::set<int>> mapMasternodeActiveHeights;
-std::map<CPubKey, COutPoint> mapMasternodeCollateralOutpoints;
-std::map<COutPoint, COnChainMasternodeDelegation> mapOnChainCollateralDelegations;
-static std::map<COutPoint, int> mapCollateralDelegationFirstHeight;
-static std::map<COutPoint, std::vector<std::pair<int, COnChainMasternodeDelegation>>> mapCollateralDelegationHistory;
-bool g_fMasternodePingStateInitialized = false;
+bool g_fAdamStateInitialized = false;
+std::atomic<uint64_t> g_nAdamStateGen{1};
 
-static void RecordCollateralDelegationWithHistory(const COutPoint& collateralOutpoint, const COnChainMasternodeDelegation& newDel, int nHeight) {
-    auto itOld = mapOnChainCollateralDelegations.find(collateralOutpoint);
-    if (itOld != mapOnChainCollateralDelegations.end()) {
-        if (itOld->second.pubKeyMasternode != newDel.pubKeyMasternode) {
-            int prevFirstHeight = 1;
-            auto itFirst = mapCollateralDelegationFirstHeight.find(collateralOutpoint);
-            if (itFirst != mapCollateralDelegationFirstHeight.end()) {
-                prevFirstHeight = itFirst->second;
-            }
-            auto& vecHist = mapCollateralDelegationHistory[collateralOutpoint];
-            vecHist.push_back(std::make_pair(prevFirstHeight, itOld->second));
-            if (vecHist.size() > 16) {
-                vecHist.erase(vecHist.begin());
-            }
-            mapCollateralDelegationFirstHeight[collateralOutpoint] = nHeight;
-        } else {
-            auto itFirst = mapCollateralDelegationFirstHeight.find(collateralOutpoint);
-            if (itFirst != mapCollateralDelegationFirstHeight.end()) {
-                itFirst->second = std::min(itFirst->second, nHeight);
-            } else {
-                mapCollateralDelegationFirstHeight[collateralOutpoint] = nHeight;
-            }
-        }
-    } else {
-        mapCollateralDelegationFirstHeight[collateralOutpoint] = nHeight;
-    }
-    mapOnChainCollateralDelegations[collateralOutpoint] = newDel;
-}
-
-void RevertOnChainCollateralDelegation(const COutPoint& collateralOutpoint, const CPubKey& disconnectedPubKey, int nDisconnectedHeight, CPubKey* pRestoredOldKeyOut) {
-    LOCK(cs_main);
-    if (pRestoredOldKeyOut) {
-        *pRestoredOldKeyOut = CPubKey();
-    }
-    auto itDel = mapOnChainCollateralDelegations.find(collateralOutpoint);
-    if (itDel != mapOnChainCollateralDelegations.end() && itDel->second.pubKeyMasternode == disconnectedPubKey) {
-        int firstHeight = nDisconnectedHeight;
-        auto itFirst = mapCollateralDelegationFirstHeight.find(collateralOutpoint);
-        if (itFirst != mapCollateralDelegationFirstHeight.end()) {
-            firstHeight = itFirst->second;
-        }
-        if (firstHeight >= nDisconnectedHeight) {
-            auto itHist = mapCollateralDelegationHistory.find(collateralOutpoint);
-            if (itHist != mapCollateralDelegationHistory.end() && !itHist->second.empty()) {
-                int restoredFirstHeight = itHist->second.back().first;
-                itDel->second = itHist->second.back().second;
-                if (pRestoredOldKeyOut) {
-                    *pRestoredOldKeyOut = itDel->second.pubKeyMasternode;
-                }
-                itHist->second.pop_back();
-                if (itHist->second.empty()) {
-                    mapCollateralDelegationHistory.erase(itHist);
-                }
-                mapCollateralDelegationFirstHeight[collateralOutpoint] = restoredFirstHeight;
-            } else {
-                mapOnChainCollateralDelegations.erase(itDel);
-                mapCollateralDelegationFirstHeight.erase(collateralOutpoint);
-            }
-        }
-    }
-}
-std::atomic<uint64_t> g_nMasternodePingStateGen{1};
-
-void BumpMasternodePingStateGen() {
-    ++g_nMasternodePingStateGen;
+void BumpAdamStateGen() {
+    ++g_nAdamStateGen;
     llmq::ClearQuorumCache();
     ClearPrevLlmqCache();
 }
@@ -234,332 +164,13 @@ bool CheckRegistrationBlsBinding(
     return true;
 }
 
-static bool VerifyOnChainDelegationSignature(const COnChainMasternodeDelegation& del, const COutPoint& collateralOutpoint) {
-    if (!del.pubKeyCollateralAddress.IsValid() || !del.pubKeyMasternode.IsValid() || del.vchCollateralSig.empty()) {
-        return false;
-    }
-    const std::string vchPubKey(del.pubKeyCollateralAddress.begin(), del.pubKeyCollateralAddress.end());
-    const std::string vchPubKey2(del.pubKeyMasternode.begin(), del.pubKeyMasternode.end());
-    const std::string oldStrMessage = del.addr.ToString() + std::to_string(del.sigTime) + vchPubKey + vchPubKey2 + std::to_string(del.protocolVersion);
-    const std::string strMessage = del.addr.ToString() + std::to_string(del.sigTime) +
-                                   del.pubKeyCollateralAddress.GetID().ToString() +
-                                   del.pubKeyMasternode.GetID().ToString() +
-                                   std::to_string(del.protocolVersion);
-
-    std::string strError;
-    if (del.nMessVersion == MessageVersion::MESS_VER_HASH) {
-        CHashWriter ss(SER_GETHASH, PROTOCOL_VERSION);
-        ss << del.nMessVersion;
-        ss << del.addr;
-        ss << del.sigTime;
-        ss << del.pubKeyCollateralAddress;
-        ss << del.pubKeyMasternode;
-        ss << del.protocolVersion;
-        const std::string hashHex = ss.GetHash().GetHex();
-        if (CMessageSigner::VerifyMessage(del.pubKeyCollateralAddress, del.vchCollateralSig, hashHex, strError)) {
-            return true;
-        }
-    }
-    return CMessageSigner::VerifyMessage(del.pubKeyCollateralAddress, del.vchCollateralSig, oldStrMessage, strError) ||
-           CMessageSigner::VerifyMessage(del.pubKeyCollateralAddress, del.vchCollateralSig, strMessage, strError);
-}
-
-bool ExtractOnChainMasternodePing(const CTransaction& tx, CPubKey& pubKeyMasternodeOut, COutPoint& collateralOutpointOut, bool fRecordDelegation, COnChainMasternodeDelegation* pDelegationOut, const CCoinsViewCache* pView, int nHeight, bool fStrictRelayFormat) {
-    if (tx.IsCoinBase() || tx.vin.empty()) return false;
-
-    if (fStrictRelayFormat) {
-        if (tx.vin.size() > 2 || tx.vout.size() < 2 || tx.vout.size() > 3) {
-            return false;
-        }
-        int nOpReturnCount = 0;
-        for (const CTxOut& out : tx.vout) {
-            if (!out.scriptPubKey.empty() && out.scriptPubKey[0] == OP_RETURN) {
-                if (out.nValue != 0 || out.scriptPubKey.size() > 400) {
-                    return false;
-                }
-                ++nOpReturnCount;
-            }
-        }
-        if (nOpReturnCount != 1) {
-            return false;
-        }
-    }
-
-    const CCoinsViewCache* coinsView = pView ? pView : pcoinsTip;
-    CPubKey foundPubKey;
-    bool fSignedInput = false;
-
-    // 1. Check inputs for Taproot script-path witness leaf (<33/65-byte pubkey> OP_CHECKSIGVERIFY OP_1)
-    for (const CTxIn& txin : tx.vin) {
-        if (!txin.scriptSig.IsPushOnly()) {
-            continue;
-        }
-        std::vector<std::vector<unsigned char>> stack;
-        CScript::const_iterator pc = txin.scriptSig.begin();
-        opcodetype opcode;
-        std::vector<unsigned char> vch;
-        bool fParsedCleanly = true;
-        while (pc < txin.scriptSig.end()) {
-            if (txin.scriptSig.GetOp(pc, opcode, vch)) {
-                if (opcode >= 0 && opcode <= OP_PUSHDATA4) {
-                    stack.push_back(vch);
-                }
-            } else {
-                fParsedCleanly = false;
-                break;
-            }
-        }
-        if (fParsedCleanly && stack.size() == 3) {
-            const std::vector<unsigned char>& control_block = stack[2];
-            if (control_block.size() < 33 || (control_block.size() - 33) % 32 != 0 || (control_block[0] & 0xfe) != 0xc0) {
-                continue;
-            }
-            if (fStrictRelayFormat && coinsView && coinsView->HaveCoinInCache(txin.prevout)) {
-                const Coin& spentCoin = coinsView->AccessCoin(txin.prevout);
-                const CScript& prevSpk = spentCoin.out.scriptPubKey;
-                if (spentCoin.IsSpent() || prevSpk.size() != 34 || prevSpk[0] != OP_1 || prevSpk[1] != 32) {
-                    continue;
-                }
-            }
-            const std::vector<unsigned char>& leaf_script_bytes = stack[1];
-            CScript leaf_script(leaf_script_bytes.begin(), leaf_script_bytes.end());
-            if ((leaf_script.size() == 36 && leaf_script[0] == 33 && leaf_script[34] == OP_CHECKSIGVERIFY && leaf_script[35] == OP_1) ||
-                (leaf_script.size() == 68 && leaf_script[0] == 65 && leaf_script[66] == OP_CHECKSIGVERIFY && leaf_script[67] == OP_1)) {
-                CPubKey pubKey(leaf_script.begin() + 1, leaf_script.begin() + 1 + leaf_script[0]);
-                if (pubKey.IsValid()) {
-                    foundPubKey = pubKey;
-                    fSignedInput = true;
-                    break;
-                }
-            }
-        }
-    }
-
-    // 2. Check outputs for direct MESCAL MasternodePing script (<33/65-byte pubkey> OP_CHECKSIGVERIFY OP_1).
-    // IMPORTANT: Output-only matches (and all pings under UPGRADE_HARDENING_V1 / relay checks) MUST be accompanied
-    // by a valid ECDSA signature (vchPingSig) from foundPubKey inside the OP_RETURN payload over
-    // Hash(collateralOutpoint || tx.vin[0].prevout) to prevent keep-alive spoofing.
-    if (!foundPubKey.IsValid()) {
-        for (const CTxOut& out : tx.vout) {
-            const CScript& script = out.scriptPubKey;
-            if ((script.size() == 36 && script[0] == 33 && script[34] == OP_CHECKSIGVERIFY && script[35] == OP_1) ||
-                (script.size() == 68 && script[0] == 65 && script[66] == OP_CHECKSIGVERIFY && script[67] == OP_1)) {
-                CPubKey pubKey(script.begin() + 1, script.begin() + 1 + script[0]);
-                if (pubKey.IsValid()) {
-                    foundPubKey = pubKey;
-                    fSignedInput = false;
-                    break;
-                }
-            }
-        }
-    }
-
-    if (!foundPubKey.IsValid()) return false;
-
-    // 3. Extract collateralOutpoint + cryptographic authorization from OP_RETURN output
-    for (const CTxOut& out : tx.vout) {
-        if (out.scriptPubKey.IsUnspendable() && out.scriptPubKey.size() >= 38 && out.scriptPubKey[0] == OP_RETURN) {
-            CScript::const_iterator o_pc = out.scriptPubKey.begin() + 1;
-            opcodetype o_opcode;
-            std::vector<unsigned char> o_vch;
-            if (out.scriptPubKey.GetOp(o_pc, o_opcode, o_vch) && o_vch.size() >= 36) {
-                if (fStrictRelayFormat && o_pc != out.scriptPubKey.end()) {
-                    return false;
-                }
-                try {
-                    CDataStream o_ss(o_vch, SER_NETWORK, PROTOCOL_VERSION);
-                    COutPoint collateralOutpoint;
-                    o_ss >> collateralOutpoint;
-
-                    if (o_ss.empty()) {
-                        return false;
-                    }
-                    std::vector<unsigned char> vchPingSig;
-                    o_ss >> vchPingSig;
-                    CHashWriter ssPingHash(SER_GETHASH, 0);
-                    ssPingHash << collateralOutpoint << tx.vin[0].prevout;
-                    if (vchPingSig.empty() || !foundPubKey.Verify(ssPingHash.GetHash(), vchPingSig)) {
-                        return false;
-                    }
-
-                    // Extract and verify optional on-chain Hot/Cold collateral delegation proof
-                    if (!o_ss.empty()) {
-                        bool hasDelegation = false;
-                        o_ss >> hasDelegation;
-                        if (hasDelegation) {
-                            if (o_ss.empty()) {
-                                return false;
-                            }
-                            COnChainMasternodeDelegation del;
-                            o_ss >> del;
-                            const bool fDelValid = (del.pubKeyMasternode == foundPubKey &&
-                                                    VerifyOnChainDelegationSignature(del, collateralOutpoint));
-                            if (fStrictRelayFormat && !fDelValid) {
-                                return false;
-                            }
-                            if (fDelValid) {
-                                if (pDelegationOut) {
-                                    *pDelegationOut = del;
-                                }
-                                if (fRecordDelegation && coinsView) {
-                                    Coin coin;
-                                    int checkHeight = (nHeight >= 0) ? nHeight : (chainActive.Tip() ? chainActive.Tip()->nHeight : 0);
-                                    if (coinsView->GetCoin(collateralOutpoint, coin) && !coin.IsSpent() &&
-                                        coin.out.nValue == CMasternode::GetMasternodeNodeCollateral(checkHeight) &&
-                                        coin.out.scriptPubKey == GetScriptForDestination(del.pubKeyCollateralAddress.GetID())) {
-                                        RecordCollateralDelegationWithHistory(collateralOutpoint, del, checkHeight);
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if (fStrictRelayFormat && !o_ss.empty()) {
-                        return false;
-                    }
-
-                    pubKeyMasternodeOut = foundPubKey;
-                    collateralOutpointOut = collateralOutpoint;
-                    return true;
-                } catch (...) {}
-            }
-        }
-    }
-
-    return false;
-}
-
-bool IsValidMasternodeCollateralAndAuth(const CPubKey& pubKeyMasternode, const COutPoint& collateralOutpoint, int nHeight, const COnChainMasternodeDelegation* pInlineDelegation, const CCoinsViewCache* pView) {
-    if (!pubKeyMasternode.IsValid() || collateralOutpoint.IsNull()) {
-        return false;
-    }
-    LOCK(cs_main);
-    const CCoinsViewCache* coinsView = pView ? pView : pcoinsTip;
-    if (!coinsView) {
-        return false;
-    }
-    Coin coin;
-    if (!coinsView->GetCoin(collateralOutpoint, coin) || coin.IsSpent()) {
-        return false;
-    }
-    int checkHeight = (nHeight >= 0) ? nHeight : (chainActive.Tip() ? chainActive.Tip()->nHeight : 0);
-    if (coin.out.nValue != CMasternode::GetMasternodeNodeCollateral(checkHeight)) {
-        return false;
-    }
-
-    // 1. Direct on-chain ownership: 4,200 KRISTA collateral UTXO pays directly to pubKeyMasternode's P2PKH address
-    CScript expectedP2PKH = GetScriptForDestination(pubKeyMasternode.GetID());
-    if (coin.out.scriptPubKey == expectedP2PKH) {
-        return true;
-    }
-
-    // 2. Inline delegation proof (for read-only mempool / GetMinRelayFee verification without mutating global state)
-    if (pInlineDelegation && pInlineDelegation->pubKeyMasternode == pubKeyMasternode && pInlineDelegation->pubKeyCollateralAddress.IsValid()) {
-        CScript collateralScript = GetScriptForDestination(pInlineDelegation->pubKeyCollateralAddress.GetID());
-        if (coin.out.scriptPubKey == collateralScript && VerifyOnChainDelegationSignature(*pInlineDelegation, collateralOutpoint)) {
-            return true;
-        }
-    }
-
-    // 3. On-chain Hot/Cold delegation proof carried inside OP_RETURN (works during IBD even when P2P mnodeman is empty)
-    auto itDel = mapOnChainCollateralDelegations.find(collateralOutpoint);
-    if (itDel != mapOnChainCollateralDelegations.end()) {
-        const COnChainMasternodeDelegation& del = itDel->second;
-        if (del.pubKeyMasternode == pubKeyMasternode && del.pubKeyCollateralAddress.IsValid()) {
-            CScript collateralScript = GetScriptForDestination(del.pubKeyCollateralAddress.GetID());
-            if (coin.out.scriptPubKey == collateralScript && VerifyOnChainDelegationSignature(del, collateralOutpoint)) {
-                return true;
-            }
-        }
-    }
-
-    return false;
-}
-
-bool IsMasternodeActiveAtHeight(const CPubKey& pubKeyMasternode, int nQueryHeight, int nWindow) {
-    if (!pubKeyMasternode.IsValid()) return false;
-    LOCK(cs_main);
-
-    auto itSet = mapMasternodeActiveHeights.find(pubKeyMasternode);
-    if (itSet != mapMasternodeActiveHeights.end() && !itSet->second.empty()) {
-        auto itUpper = itSet->second.upper_bound(nQueryHeight);
-        if (itUpper != itSet->second.begin()) {
-            --itUpper;
-            int pingHeight = *itUpper;
-            if (pingHeight <= nQueryHeight && (nQueryHeight - pingHeight) <= nWindow) {
-                return true;
-            }
-        }
-    }
-
-    auto itLast = mapMasternodeLastActiveHeight.find(pubKeyMasternode);
-    if (itLast != mapMasternodeLastActiveHeight.end()) {
-        int pingHeight = itLast->second;
-        if (pingHeight <= nQueryHeight && (nQueryHeight - pingHeight) <= nWindow) {
-            return true;
-        }
-    }
-
-    return false;
-}
-
-bool RegisterOnChainMasternodePing(const CPubKey& pubKeyMasternode, const COutPoint& collateralOutpoint, int nHeight, const COnChainMasternodeDelegation* pInlineDelegation, const CCoinsViewCache* pView) {
-    LOCK(cs_main);
-    if (!IsValidMasternodeCollateralAndAuth(pubKeyMasternode, collateralOutpoint, nHeight, pInlineDelegation, pView)) {
-        return false;
-    }
-    const CCoinsViewCache* coinsView = pView ? pView : pcoinsTip;
-    if (pInlineDelegation && pInlineDelegation->pubKeyMasternode == pubKeyMasternode && pInlineDelegation->pubKeyCollateralAddress.IsValid() && coinsView) {
-        Coin coin;
-        if (coinsView->GetCoin(collateralOutpoint, coin) && !coin.IsSpent() &&
-            coin.out.scriptPubKey == GetScriptForDestination(pInlineDelegation->pubKeyCollateralAddress.GetID()) &&
-            VerifyOnChainDelegationSignature(*pInlineDelegation, collateralOutpoint)) {
-            RecordCollateralDelegationWithHistory(collateralOutpoint, *pInlineDelegation, nHeight);
-        }
-    }
-    // Enforce strict 1-to-1 bijection between collateralOutpoint and pubKeyMasternode
-    for (auto it = mapMasternodeCollateralOutpoints.begin(); it != mapMasternodeCollateralOutpoints.end(); ) {
-        if (it->second == collateralOutpoint && it->first != pubKeyMasternode) {
-            mapMasternodeLastActiveHeight.erase(it->first);
-            mapMasternodeActiveHeights.erase(it->first);
-            it = mapMasternodeCollateralOutpoints.erase(it);
-        } else {
-            ++it;
-        }
-    }
-    auto& setHeights = mapMasternodeActiveHeights[pubKeyMasternode];
-    setHeights.insert(nHeight);
-    if (setHeights.size() > 64) {
-        int nCutoffHeight = nHeight - 5760;
-        for (auto itH = setHeights.begin(); itH != setHeights.end() && setHeights.size() > 1; ) {
-            if (*itH < nCutoffHeight) {
-                itH = setHeights.erase(itH);
-            } else {
-                break;
-            }
-        }
-    }
-    mapMasternodeLastActiveHeight[pubKeyMasternode] = *setHeights.rbegin();
-    mapMasternodeCollateralOutpoints[pubKeyMasternode] = collateralOutpoint;
-    ++g_nMasternodePingStateGen;
-    return true;
-}
-
 static void CacheConnectedBlockMinerRegs(const CBlock& block, int nHeight);
 
-void RegisterBlockMasternodeActivity(const CBlock& block, int nHeight, const CCoinsViewCache* pView, bool fTrustedReplay) {
+void RegisterBlockAdamActivity(const CBlock& block, int nHeight, const CCoinsViewCache* pView, bool fTrustedReplay) {
     LOCK(cs_main);
     CacheConnectedBlockMinerRegs(block, nHeight);
-    for (const CTransaction& tx : block.vtx) {
-        CPubKey pubKeyMasternode;
-        COutPoint collateralOutpoint;
-        COnChainMasternodeDelegation inlineDel;
-        if (ExtractOnChainMasternodePing(tx, pubKeyMasternode, collateralOutpoint, false, &inlineDel, pView, nHeight, false)) {
-            RegisterOnChainMasternodePing(pubKeyMasternode, collateralOutpoint, nHeight, &inlineDel, pView);
-        }
-    }
 
-    // Zero-fee automatic on-chain heartbeat & BLS key pinning from verified ADAM/LLMQ block participation
+    // Deterministic non-DIP3 / bootstrap BLS key pinning from verified ADAM/LLMQ block participation
     if (block.nVersion >= 11) {
         CBlockIndex* pindexPrev = nullptr;
         uint256 prevSeed;
@@ -598,11 +209,6 @@ void RegisterBlockMasternodeActivity(const CBlock& block, int nHeight, const CCo
                         PinBLSPubKey(mnKey, blsPubKey, nHeight, hashBlock, regPinPred);
                     }
                 } catch (...) {}
-
-                auto itOut = mapMasternodeCollateralOutpoints.find(mnKey);
-                if (itOut != mapMasternodeCollateralOutpoints.end()) {
-                    RegisterOnChainMasternodePing(mnKey, itOut->second, nHeight, nullptr, pView);
-                }
             }
         }
         if (!block.vAdamCoordinatorSig.empty()) {
@@ -620,13 +226,10 @@ void RegisterBlockMasternodeActivity(const CBlock& block, int nHeight, const CCo
                     } else {
                         uint256 hashPubKey = Hash(signedData.blsPubKey.begin(), signedData.blsPubKey.end());
 
-                        // 1. O(1) Fast-path: check block.vAdamMiners.back() first (version 11 / fallback coordinator)
                         if (!block.vAdamMiners.empty() && block.vAdamMiners.back().IsValid() &&
                             block.vAdamMiners.back().Verify(hashPubKey, signedData.ecdsaSig)) {
                             matchedCoordKey = block.vAdamMiners.back();
                         }
-
-                        // 2. O(1) Fast-path: check primary coordinator from SelectAdamNodes
                         if (!matchedCoordKey.IsValid() && !prevSeed.IsNull()) {
                             std::vector<CPubKey> vExpectedMiners;
                             CPubKey primaryCoord;
@@ -635,8 +238,6 @@ void RegisterBlockMasternodeActivity(const CBlock& block, int nHeight, const CCo
                                 matchedCoordKey = primaryCoord;
                             }
                         }
-
-                        // 3. Fast-path: check remaining miners in block.vAdamMiners (for PoBLS fallback-rotated coordinators)
                         if (!matchedCoordKey.IsValid()) {
                             for (auto it = block.vAdamMiners.rbegin(); it != block.vAdamMiners.rend(); ++it) {
                                 if (it->IsValid() && it->Verify(hashPubKey, signedData.ecdsaSig)) {
@@ -645,8 +246,6 @@ void RegisterBlockMasternodeActivity(const CBlock& block, int nHeight, const CCo
                                 }
                             }
                         }
-
-                        // 4. Fallback: scan candidate pool if not matched above
                         if (!matchedCoordKey.IsValid()) {
                             std::vector<CPubKey> vPool = GetAdamMinerPool(nHeight - 1, pView);
                             for (const auto& candKey : vPool) {
@@ -656,8 +255,6 @@ void RegisterBlockMasternodeActivity(const CBlock& block, int nHeight, const CCo
                                 }
                             }
                         }
-
-                        // 5. KTDIP3 v2 fallback operator lookup
                         if (!matchedCoordKey.IsValid()) {
                             ResolveDip3OwnerByOperatorBls(coordBlsPubKey, nHeight, matchedCoordKey, pindexPrev);
                         }
@@ -677,266 +274,37 @@ void RegisterBlockMasternodeActivity(const CBlock& block, int nHeight, const CCo
                                 PinBLSPubKey(matchedCoordKey, vrfBlsPubKey, nHeight, hashBlock, regPinPred);
                             }
                         }
-                        auto itOut = mapMasternodeCollateralOutpoints.find(matchedCoordKey);
-                        if (itOut != mapMasternodeCollateralOutpoints.end()) {
-                            RegisterOnChainMasternodePing(matchedCoordKey, itOut->second, nHeight, nullptr, pView);
-                        }
                     }
                 } catch (...) {}
             }
         }
-        if (!Params().GetConsensus().IsLlmqWitnessIsolated(nHeight) && !block.vQuorumSig.empty()) {
-            try {
-                CDataStream ss(block.vQuorumSig, SER_NETWORK, PROTOCOL_VERSION);
-                llmq::CQuorumSignature qsig;
-                ss >> qsig;
-                if (qsig.blockHash == hashBlock) {
-                    if (fTrustedReplay) {
-                        const bool fUseDip3 = (deterministicMNManager != nullptr);
-                        dip3::CDeterministicMNList mnList;
-                        if (fUseDip3) {
-                            mnList = pindexPrev
-                                ? deterministicMNManager->GetListForBlock(pindexPrev)
-                                : deterministicMNManager->GetListAtChainTip();
-                        }
-                        for (const auto& sigPair : qsig.signatures) {
-                            const COutPoint& outpoint = sigPair.first;
-                            CPubKey quorumMnKey;
-                            if (fUseDip3) {
-                                const dip3::CDeterministicMN* pmn = mnList.GetMNByCollateral(outpoint);
-                                if (pmn && pmn->state.pubKeyOwner.IsValid()) {
-                                    quorumMnKey = pmn->state.pubKeyOwner;
-                                }
-                            }
-                            if (!quorumMnKey.IsValid()) {
-                                auto itDel = mapOnChainCollateralDelegations.find(outpoint);
-                                if (itDel != mapOnChainCollateralDelegations.end() && itDel->second.pubKeyMasternode.IsValid()) {
-                                    quorumMnKey = itDel->second.pubKeyMasternode;
-                                } else {
-                                    for (const auto& kv : mapMasternodeCollateralOutpoints) {
-                                        if (kv.second == outpoint && kv.first.IsValid()) {
-                                            quorumMnKey = kv.first;
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
-                            if (quorumMnKey.IsValid()) {
-                                RegisterOnChainMasternodePing(quorumMnKey, outpoint, nHeight, nullptr, pView);
-                                CBLSPubKey quorumBlsPubKey, dip3CheckPk;
-                                if (ExtractBLSPubKeyFromSignedData(sigPair.second, quorumBlsPubKey) &&
-                                    !ResolveDip3OperatorBlsPubKey(quorumMnKey, nHeight, dip3CheckPk, pindexPrev)) {
-                                    PinBLSPubKey(quorumMnKey, quorumBlsPubKey, nHeight, hashBlock, regPinPred);
-                                }
-                            }
-                        }
-                    } else {
-                        llmq::CQuorum quorum = llmq::GetActiveQuorum(nHeight, pindexPrev, pView);
-                        for (const auto& sigPair : qsig.signatures) {
-                            const COutPoint& outpoint = sigPair.first;
-                            CPubKey quorumMnKey;
-                            if (!quorum.members.empty()) {
-                                for (const auto& member : quorum.members) {
-                                    if (member.collateralOutpoint == outpoint && member.pubKeyMasternode.IsValid()) {
-                                        quorumMnKey = member.pubKeyMasternode;
-                                        break;
-                                    }
-                                }
-                                if (!quorumMnKey.IsValid()) continue;
-                            } else {
-                                auto itDel = mapOnChainCollateralDelegations.find(outpoint);
-                                if (itDel != mapOnChainCollateralDelegations.end() && itDel->second.pubKeyMasternode.IsValid()) {
-                                    quorumMnKey = itDel->second.pubKeyMasternode;
-                                } else {
-                                    for (const auto& kv : mapMasternodeCollateralOutpoints) {
-                                        if (kv.second == outpoint && kv.first.IsValid()) {
-                                            quorumMnKey = kv.first;
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
-                            if (quorumMnKey.IsValid() && VerifyAdamOrDip3Signature(hashBlock, quorumMnKey, sigPair.second, nHeight, pindexPrev, nullptr, nullptr, BLSDomain::LLMQ_BLOCK)) {
-                                RegisterOnChainMasternodePing(quorumMnKey, outpoint, nHeight, nullptr, pView);
-                                CBLSPubKey quorumBlsPubKey, dip3CheckPk;
-                                if (ExtractBLSPubKeyFromSignedData(sigPair.second, quorumBlsPubKey) &&
-                                    !ResolveDip3OperatorBlsPubKey(quorumMnKey, nHeight, dip3CheckPk, pindexPrev)) {
-                                    PinBLSPubKey(quorumMnKey, quorumBlsPubKey, nHeight, hashBlock, regPinPred);
-                                }
-                            }
-                        }
-                    }
-                }
-            } catch (...) {}
-        }
     }
 }
 
-bool RestoreMasternodeActivityFromBlock(const CBlock& block, int nHeight, const CPubKey& targetPubKey, const COutPoint& targetCollateral, const CCoinsViewCache* pView, CPubKey* pRestoredPubKeyOut) {
-    LOCK(cs_main);
-    for (const CTransaction& prevTx : block.vtx) {
-        CPubKey p_pubkey;
-        COutPoint p_collateral;
-        COnChainMasternodeDelegation p_del;
-        if (ExtractOnChainMasternodePing(prevTx, p_pubkey, p_collateral, false, &p_del, pView, nHeight, false) &&
-            (p_pubkey == targetPubKey || (!targetCollateral.IsNull() && p_collateral == targetCollateral))) {
-            if (RegisterOnChainMasternodePing(p_pubkey, p_collateral, nHeight, &p_del, pView)) {
-                if (pRestoredPubKeyOut) *pRestoredPubKeyOut = p_pubkey;
-                return true;
-            }
-        }
-    }
-
-    if (block.nVersion < 11 || targetCollateral.IsNull()) {
-        return false;
-    }
-
-    CBlockIndex* pindexPrev = nullptr;
-    uint256 prevSeed;
-    auto itPrev = mapBlockIndex.find(block.hashPrevBlock);
-    if (itPrev != mapBlockIndex.end() && itPrev->second) {
-        pindexPrev = itPrev->second;
-        prevSeed = GetAdamSeed(pindexPrev);
-    }
-    const bool fFallbackMode = (block.nVersion == 11);
-    const uint256 hashBlock = block.GetHash();
-    const size_t minersToVerify = fFallbackMode
-        ? (block.vAdamMiners.size() > 0 ? block.vAdamMiners.size() - 1 : 0)
-        : block.vAdamMiners.size();
-
-    auto matchesTarget = [&](const CPubKey& candidateKey) -> bool {
-        if (!candidateKey.IsValid()) return false;
-        if (candidateKey == targetPubKey) return true;
-        auto itDel = mapOnChainCollateralDelegations.find(targetCollateral);
-        if (itDel != mapOnChainCollateralDelegations.end() && itDel->second.pubKeyMasternode == candidateKey) {
-            return true;
-        }
-        return false;
-    };
-
-    for (size_t i = 0; i < minersToVerify; ++i) {
-        if (i < block.vAdamSolutions.size() && !block.vAdamSolutions[i].empty()) {
-            const CPubKey& mnKey = block.vAdamMiners[i];
-            if (!matchesTarget(mnKey) || prevSeed.IsNull()) continue;
-            if (VerifyAdamSolution(block.hashPrevBlock, prevSeed, mnKey, block.vAdamSolutions[i], block.nBits, block.nVersion, nHeight, fFallbackMode ? -1 : (int)i, pView)) {
-                if (RegisterOnChainMasternodePing(mnKey, targetCollateral, nHeight, nullptr, pView)) {
-                    if (pRestoredPubKeyOut) *pRestoredPubKeyOut = mnKey;
-                    return true;
-                }
-            }
-        }
-    }
-
-    if (!block.vAdamCoordinatorSig.empty()) {
-        CBLSPubKey coordBlsPubKey;
-        if (ExtractBLSPubKeyFromSignedData(block.vAdamCoordinatorSig, coordBlsPubKey)) {
-            try {
-                CDataStream ssCoord(block.vAdamCoordinatorSig, SER_NETWORK, PROTOCOL_VERSION);
-                CBLSSignedData signedData;
-                ssCoord >> signedData;
-                uint256 hashPubKey = Hash(signedData.blsPubKey.begin(), signedData.blsPubKey.end());
-                CPubKey candidateKey = targetPubKey;
-                if (!candidateKey.IsValid() || !candidateKey.Verify(hashPubKey, signedData.ecdsaSig)) {
-                    auto itDel = mapOnChainCollateralDelegations.find(targetCollateral);
-                    if (itDel != mapOnChainCollateralDelegations.end() && itDel->second.pubKeyMasternode.IsValid() &&
-                        itDel->second.pubKeyMasternode.Verify(hashPubKey, signedData.ecdsaSig)) {
-                        candidateKey = itDel->second.pubKeyMasternode;
-                    } else {
-                        candidateKey = CPubKey();
-                    }
-                }
-                if (!candidateKey.IsValid()) {
-                    ResolveDip3OwnerByOperatorBls(signedData.blsPubKey, nHeight, candidateKey, pindexPrev);
-                    if (candidateKey.IsValid() && targetPubKey.IsValid() && candidateKey != targetPubKey) {
-                        candidateKey = CPubKey();
-                    }
-                }
-                if (candidateKey.IsValid() && VerifyAdamOrDip3Signature(hashBlock, candidateKey, block.vAdamCoordinatorSig, nHeight, pindexPrev, nullptr, nullptr, BLSDomain::ADAM_COORD)) {
-                    if (RegisterOnChainMasternodePing(candidateKey, targetCollateral, nHeight, nullptr, pView)) {
-                        if (pRestoredPubKeyOut) *pRestoredPubKeyOut = candidateKey;
-                        return true;
-                    }
-                }
-            } catch (...) {}
-        }
-    }
-
-    if (!Params().GetConsensus().IsLlmqWitnessIsolated(nHeight) && !block.vQuorumSig.empty()) {
-        try {
-            CDataStream ss(block.vQuorumSig, SER_NETWORK, PROTOCOL_VERSION);
-            llmq::CQuorumSignature qsig;
-            ss >> qsig;
-            if (qsig.blockHash == hashBlock) {
-                llmq::CQuorum quorum = llmq::GetActiveQuorum(nHeight, pindexPrev, pView);
-                for (const auto& sigPair : qsig.signatures) {
-                    if (sigPair.first != targetCollateral) continue;
-                    CPubKey quorumMnKey;
-                    for (const auto& member : quorum.members) {
-                        if (member.collateralOutpoint == targetCollateral && member.pubKeyMasternode.IsValid()) {
-                            quorumMnKey = member.pubKeyMasternode;
-                            break;
-                        }
-                    }
-                    if (!quorumMnKey.IsValid()) {
-                        if (targetPubKey.IsValid() && VerifyAdamOrDip3Signature(hashBlock, targetPubKey, sigPair.second, nHeight, pindexPrev, nullptr, nullptr, BLSDomain::LLMQ_BLOCK)) {
-                            quorumMnKey = targetPubKey;
-                        } else {
-                            auto itDel = mapOnChainCollateralDelegations.find(targetCollateral);
-                            if (itDel != mapOnChainCollateralDelegations.end() && itDel->second.pubKeyMasternode.IsValid()) {
-                                quorumMnKey = itDel->second.pubKeyMasternode;
-                            }
-                        }
-                    }
-                    if (quorumMnKey.IsValid() && VerifyAdamOrDip3Signature(hashBlock, quorumMnKey, sigPair.second, nHeight, pindexPrev, nullptr, nullptr, BLSDomain::LLMQ_BLOCK)) {
-                        if (RegisterOnChainMasternodePing(quorumMnKey, targetCollateral, nHeight, nullptr, pView)) {
-                            if (pRestoredPubKeyOut) *pRestoredPubKeyOut = quorumMnKey;
-                            return true;
-                        }
-                    }
-                }
-            }
-        } catch (...) {}
-    }
-
-    return false;
-}
-
-bool FlushMasternodePingStateToDisk(const uint256& hashBestBlock) {
+bool FlushAdamStateToDisk(const uint256& hashBestBlock) {
     if (!pblocktree || hashBestBlock.IsNull()) {
         return false;
     }
-    COnChainMasternodeStateCache state;
+    CAdamBlsPinCache state;
     {
         LOCK(cs_main);
         state.hashBestBlock = hashBestBlock;
-        state.mapLastActiveHeight = mapMasternodeLastActiveHeight;
-        state.mapActiveHeights = mapMasternodeActiveHeights;
-        state.mapCollateralOutpoints = mapMasternodeCollateralOutpoints;
-        state.mapCollateralDelegations = mapOnChainCollateralDelegations;
-        state.mapCollateralDelegationFirstHeight = mapCollateralDelegationFirstHeight;
-        state.mapCollateralDelegationHistory = mapCollateralDelegationHistory;
         ExportPinnedBLSPubKeys(state.mapPinnedBLS);
     }
-    bool fPingWritten = pblocktree->WriteMasternodePingState(state);
+    bool fPinWritten = pblocktree->WriteAdamBlsPinState(state);
     FlushAdamMinerRegCacheToDisk(hashBestBlock);
-    return fPingWritten;
+    return fPinWritten;
 }
 
-void InitializeOnChainMasternodePings(bool fForceRescan) {
+void InitializeAdamState(bool fForceRescan) {
     LOCK(cs_main);
     const int64_t nStartMs = GetTimeMillis();
-    ++g_nMasternodePingStateGen;
-    mapMasternodeLastActiveHeight.clear();
-    mapMasternodeActiveHeights.clear();
-    mapMasternodeCollateralOutpoints.clear();
-    mapOnChainCollateralDelegations.clear();
-    mapCollateralDelegationFirstHeight.clear();
-    mapCollateralDelegationHistory.clear();
+    ++g_nAdamStateGen;
     ClearPinnedBLSPubKeys();
     const CBlockIndex* pindexTip = chainActive.Tip();
     if (!pindexTip || pindexTip->nHeight <= 0) {
         InitializeAdamMinerRegCache(fForceRescan);
-        g_fMasternodePingStateInitialized = true;
+        g_fAdamStateInitialized = true;
         return;
     }
 
@@ -944,20 +312,11 @@ void InitializeOnChainMasternodePings(bool fForceRescan) {
     int nStartHeight = std::max(1, Params().GetConsensus().vUpgrades[Consensus::UPGRADE_ADAM].nActivationHeight);
     bool fLoadedFromDB = false;
 
-    COnChainMasternodeStateCache cachedState;
-    if (!fForceRescan && pblocktree && pblocktree->ReadMasternodePingState(cachedState)) {
+    CAdamBlsPinCache cachedState;
+    if (!fForceRescan && pblocktree && pblocktree->ReadAdamBlsPinState(cachedState)) {
         auto mi = mapBlockIndex.find(cachedState.hashBestBlock);
         if (mi != mapBlockIndex.end() && chainActive.Contains(mi->second)) {
             int nCachedHeight = mi->second->nHeight;
-            mapMasternodeCollateralOutpoints = std::move(cachedState.mapCollateralOutpoints);
-            mapOnChainCollateralDelegations = std::move(cachedState.mapCollateralDelegations);
-            mapCollateralDelegationFirstHeight = std::move(cachedState.mapCollateralDelegationFirstHeight);
-            mapCollateralDelegationHistory = std::move(cachedState.mapCollateralDelegationHistory);
-            for (const auto& delPair : mapOnChainCollateralDelegations) {
-                if (!mapCollateralDelegationFirstHeight.count(delPair.first)) {
-                    mapCollateralDelegationFirstHeight[delPair.first] = 1;
-                }
-            }
             std::map<CPubKey, uint256> mapPinHashes;
             for (const auto& pinPair : cachedState.mapPinnedBLS) {
                 const int pinH = pinPair.second.second;
@@ -966,47 +325,12 @@ void InitializeOnChainMasternodePings(bool fForceRescan) {
                 }
             }
             ImportPinnedBLSPubKeysWithHashes(cachedState.mapPinnedBLS, mapPinHashes, nCachedHeight);
-
-            for (const auto& pair : cachedState.mapActiveHeights) {
-                if (!pair.first.IsValid()) continue;
-                std::set<int> validHeights;
-                for (int h : pair.second) {
-                    if (h <= nCachedHeight) {
-                        validHeights.insert(h);
-                    }
-                }
-                if (!validHeights.empty()) {
-                    mapMasternodeLastActiveHeight[pair.first] = *validHeights.rbegin();
-                    mapMasternodeActiveHeights[pair.first] = std::move(validHeights);
-                }
-            }
-            for (const auto& pair : cachedState.mapLastActiveHeight) {
-                if (pair.first.IsValid() && pair.second <= nCachedHeight && !mapMasternodeLastActiveHeight.count(pair.first)) {
-                    mapMasternodeLastActiveHeight[pair.first] = pair.second;
-                    mapMasternodeActiveHeights[pair.first].insert(pair.second);
-                }
-            }
-
-            if (mapMasternodeLastActiveHeight.empty() && nCachedHeight > 0) {
-                mapMasternodeLastActiveHeight.clear();
-                mapMasternodeActiveHeights.clear();
-                mapMasternodeCollateralOutpoints.clear();
-                mapOnChainCollateralDelegations.clear();
-                mapCollateralDelegationFirstHeight.clear();
-                mapCollateralDelegationHistory.clear();
-                ClearPinnedBLSPubKeys();
-                LogPrintf("InitializeOnChainMasternodePings: Cached state at height %d has 0 active masternodes; forcing rescan from height %d...\n",
-                    nCachedHeight, nStartHeight);
-            } else {
-                nStartHeight = nCachedHeight + 1;
-                fLoadedFromDB = true;
-                LogPrintf("InitializeOnChainMasternodePings: Loaded LevelDB masternode/BLS state at height %d (%u masternodes, %u delegations, %u pinned BLS keys), scanning %d delta blocks...\n",
-                    nCachedHeight,
-                    (unsigned int)mapMasternodeLastActiveHeight.size(),
-                    (unsigned int)mapOnChainCollateralDelegations.size(),
-                    (unsigned int)cachedState.mapPinnedBLS.size(),
-                    std::max(0, nTipHeight - nCachedHeight));
-            }
+            nStartHeight = nCachedHeight + 1;
+            fLoadedFromDB = true;
+            LogPrintf("InitializeAdamState: Loaded LevelDB BLS pin state at height %d (%u pinned BLS keys), scanning %d delta blocks...\n",
+                nCachedHeight,
+                (unsigned int)cachedState.mapPinnedBLS.size(),
+                std::max(0, nTipHeight - nCachedHeight));
         }
     }
 
@@ -1015,50 +339,18 @@ void InitializeOnChainMasternodePings(bool fForceRescan) {
         if (!pindex) continue;
         CBlock block;
         if (!ReadBlockFromDisk(block, pindex)) continue;
-        RegisterBlockMasternodeActivity(block, pindex->nHeight, nullptr, /*fTrustedReplay=*/true);
+        RegisterBlockAdamActivity(block, pindex->nHeight, nullptr, /*fTrustedReplay=*/true);
     }
 
-    ++g_nMasternodePingStateGen;
+    ++g_nAdamStateGen;
     InitializeAdamMinerRegCache(fForceRescan);
-    g_fMasternodePingStateInitialized = true;
+    g_fAdamStateInitialized = true;
     if (!fLoadedFromDB || nStartHeight <= nTipHeight) {
-        FlushMasternodePingStateToDisk(pindexTip->GetBlockHash());
+        FlushAdamStateToDisk(pindexTip->GetBlockHash());
     }
-    LogPrintf("InitializeOnChainMasternodePings: Ready with %u active masternodes and %u delegations at height %d in %lld ms.\n",
-        (unsigned int)mapMasternodeLastActiveHeight.size(),
-        (unsigned int)mapOnChainCollateralDelegations.size(),
+    LogPrintf("InitializeAdamState: Ready at height %d in %lld ms.\n",
         nTipHeight,
         (long long)(GetTimeMillis() - nStartMs));
-}
-
-CScript GetMasternodePingScript(const CPubKey& pubKeyMasternode) {
-    static RecursiveMutex cs_ping_script_cache;
-    static std::map<CPubKey, CScript> mapPingScriptCache;
-    {
-        LOCK(cs_ping_script_cache);
-        auto it = mapPingScriptCache.find(pubKeyMasternode);
-        if (it != mapPingScriptCache.end()) {
-            return it->second;
-        }
-    }
-
-    std::string jsonStr = "{\"basic\":{\"SigVerify\":{\"role\":\"check-signature-verification\",\"inputs\":[{\"name\":\"Pubkey\",\"type\":\"pubkey\",\"value\":\"" + HexStr(pubKeyMasternode) + "\"}]},\n\"TrueVal\":{\"role\":\"number\",\"inputs\":[{\"name\":\"Number\",\"type\":\"number\",\"value\":1}]}},\n\"contract\":{\"MasternodePing\":{\"actions\":[{\"type\":\"basic\",\"name\":\"SigVerify\"},{\"type\":\"basic\",\"name\":\"TrueVal\"}]}},\n\"active_contract\":\"MasternodePing\"}";
-    std::string errorStr;
-    CScript script = CMescal::Compile(jsonStr, errorStr);
-    if (!errorStr.empty()) {
-        LogPrintf("GetMasternodePingScript: MESCAL compilation failed for key %s: %s\n", pubKeyMasternode.GetID().ToString(), errorStr);
-        script.clear();
-        script << ToByteVector(pubKeyMasternode) << OP_CHECKSIGVERIFY << OP_1;
-    }
-
-    {
-        LOCK(cs_ping_script_cache);
-        if (mapPingScriptCache.size() > 2000) {
-            mapPingScriptCache.clear();
-        }
-        mapPingScriptCache[pubKeyMasternode] = script;
-    }
-    return script;
 }
 
 bool IsModelDActive(int nHeight) {
@@ -1449,10 +741,10 @@ std::vector<CPubKey> GetAdamMinerPool(int nHeight, const CCoinsViewCache* pView,
     LOCK(cs_main);
     LOCK(cs_miner_pool_cache);
     const CCoinsViewCache* coinsView = pView ? pView : pcoinsTip;
-    const uint64_t curPingGen = g_nMasternodePingStateGen.load();
-    if (cachedPoolStateGen != curPingGen) {
+    const uint64_t curStateGen = g_nAdamStateGen.load();
+    if (cachedPoolStateGen != curStateGen) {
         ClearMinerPoolMemoryCaches();
-        cachedPoolStateGen = curPingGen;
+        cachedPoolStateGen = curStateGen;
     }
     if (mapMinerPoolCache.size() > 500) {
         ClearMinerPoolMemoryCaches();
@@ -1557,24 +849,6 @@ std::vector<CPubKey> GetAdamMinerPool(int nHeight, const CCoinsViewCache* pView,
             const int nMnKeyHeight = (dmn.state.nOperatorKeyHeight >= 0) ? dmn.state.nOperatorKeyHeight : dmn.state.nRegisteredHeight;
             if (nMnKeyHeight >= 0 && (currentRefHeight + 1 - nMnKeyHeight) >= ADAM_VRF_KEY_MATURITY) {
                 maturedKeys.insert(dmn.state.pubKeyOwner);
-            }
-        }
-    } else {
-        std::set<COutPoint> seenCollateralOutpoints;
-        for (const auto& kv : mapMasternodeCollateralOutpoints) {
-            if (kv.first.IsValid() && IsMasternodeActiveAtHeight(kv.first, currentRefHeight, 2880)) {
-                if (!seenCollateralOutpoints.count(kv.second) &&
-                    IsValidMasternodeCollateralAndAuth(kv.first, kv.second, currentRefHeight, nullptr, pView)) {
-                    seenCollateralOutpoints.insert(kv.second);
-                    uniqueKeys.insert(kv.first);
-                    masternodeKeys.insert(kv.first);
-                    fundedValidatorKeys.insert(kv.first);
-                    auto itAct = mapMasternodeActiveHeights.find(kv.first);
-                    if (itAct != mapMasternodeActiveHeights.end() && !itAct->second.empty() &&
-                        (currentRefHeight + 1 - *(itAct->second.begin())) >= ADAM_VRF_KEY_MATURITY) {
-                        maturedKeys.insert(kv.first);
-                    }
-                }
             }
         }
     }
@@ -2322,29 +1596,9 @@ bool SelectAdamNodes(
     params.GetAdamTrackQuotas(effH, nQuotaMn, nQuotaCoinLock, nQuotaOpenPoW, nQuotaZeroCoin);
     const bool fDualTrack = IsAdamDualTrackActive(effectiveBlockHeight);
     const bool fOpenEntry = params.IsAdamOpenEntryActive(effectiveBlockHeight);
-    const bool fUseDip3 = (deterministicMNManager != nullptr);
     int threshold = params.GetAdamThreshold(nHeight >= 0 ? nHeight : (pindexTip ? pindexTip->nHeight : 0));
     if (pool.size() < (size_t)threshold) {
         return false;
-    }
-    
-    // Get active masternodes list to evaluate Rule 1 vs Rule 2
-    std::vector<CPubKey> vMns;
-    if (!Params().IsRegTestNet() && !fUseDip3) {
-        LOCK(cs_main);
-        int currentHeight = (nHeight >= 0 ? nHeight : (chainActive.Tip() ? chainActive.Tip()->nHeight : 0));
-        std::set<COutPoint> seenCollateralOutpoints;
-        for (const auto& kv : mapMasternodeCollateralOutpoints) {
-            if (kv.first.IsValid() && IsMasternodeActiveAtHeight(kv.first, currentHeight, 2880)) {
-                if (!seenCollateralOutpoints.count(kv.second) &&
-                    IsValidMasternodeCollateralAndAuth(kv.first, kv.second, currentHeight, nullptr, pView)) {
-                    vMns.push_back(kv.first);
-                    seenCollateralOutpoints.insert(kv.second);
-                }
-            }
-        }
-        std::sort(vMns.begin(), vMns.end());
-        vMns.erase(std::unique(vMns.begin(), vMns.end()), vMns.end());
     }
 
     static RecursiveMutex cs_select_cache;
@@ -2360,7 +1614,6 @@ bool SelectAdamNodes(
     static std::set<CPubKey> cachedFundedPoW;
     static std::set<CPubKey> cachedBootstrap;
     static std::set<CPubKey> cachedVrfMatured;
-    static std::vector<CPubKey> cachedMns;
     static std::vector<CPubKey> cachedSelectedMiners;
     static std::vector<CPubKey> cachedStandbyMiners;
     static CPubKey cachedCoordinator;
@@ -2378,8 +1631,7 @@ bool SelectAdamNodes(
             cachedCoinLocks == coinLockKeys &&
             cachedFundedPoW == fundedPoWKeys &&
             cachedBootstrap == bootstrapKeys &&
-            cachedVrfMatured == vrfMaturedKeys &&
-            cachedMns == vMns) {
+            cachedVrfMatured == vrfMaturedKeys) {
             vSelectedMinersOut = cachedSelectedMiners;
             coordinatorOut = cachedCoordinator;
             if (pvStandbyMinersOut) {
@@ -2405,8 +1657,7 @@ bool SelectAdamNodes(
 
     std::vector<CPubKey> vStandbyMiners;
 
-    std::set<CPubKey> activeMnSet(collateralizedKeys.begin(), collateralizedKeys.end());
-    activeMnSet.insert(vMns.begin(), vMns.end());
+    const std::set<CPubKey>& activeMnSet = collateralizedKeys;
     const bool hasTieredValidators = fDualTrack &&
         (!activeMnSet.empty() || !coinLockKeys.empty() || !fundedPoWKeys.empty() || !bootstrapKeys.empty());
 
@@ -2500,11 +1751,11 @@ bool SelectAdamNodes(
         const CPubKey excludedCoord = (pool.size() > (size_t)minCount) ? coordinatorOut : CPubKey();
         ElectDualTrackValidators(hashAdamSeed, pool, activeMnSet, excludedCoord, minCount, vSelectedMinersOut, coinLockKeys, &vStandbyMiners,
                                  &fundedPoWKeys, &bootstrapKeys, fOpenEntry, nQuotaMn, nQuotaCoinLock, nQuotaZeroCoin);
-    } else if ((int)vMns.size() > threshold) {
-        // Legacy Rule 1: Active Masternodes count > Threshold.
+    } else if ((int)activeMnSet.size() > threshold) {
+        // Pre-DualTrack fallback when Active Masternodes count > Threshold.
         std::vector<MinerRank> rankedMns;
-        rankedMns.reserve(vMns.size());
-        for (const auto& key : vMns) {
+        rankedMns.reserve(activeMnSet.size());
+        for (const auto& key : activeMnSet) {
             CHashWriter ss(SER_GETHASH, 0);
             ss << hashAdamSeed;
             ss << key;
@@ -2587,7 +1838,6 @@ bool SelectAdamNodes(
         cachedFundedPoW = std::move(fundedPoWKeys);
         cachedBootstrap = std::move(bootstrapKeys);
         cachedVrfMatured = std::move(vrfMaturedKeys);
-        cachedMns = std::move(vMns);
         cachedSelectedMiners = vSelectedMinersOut;
         cachedStandbyMiners = std::move(vStandbyMiners);
         cachedCoordinator = coordinatorOut;

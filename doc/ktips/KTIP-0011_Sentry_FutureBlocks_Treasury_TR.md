@@ -8,11 +8,11 @@ Oluşturulma Tarihi: 2026-11-09
 ```
 
 ## Özet
-Bu öneri, KRISTA Core içerisindeki üç altyapı ve yönetişim sıkılaştırma mekanizmasını tanımlar: (1) Masternode ve Doğrulayıcı düğümlerini yüksek erişilebilirlikli DDoS korumalı aktarım düğümleri arkasında izole eden **Sentry Aktarım Düğümü Mimarisi**, (2) küçük saat kaymalarını bellek tükenmesine yol açmadan yöneten **Yapısal Ön-Doğrulamalı ve Sınırlı Gelecek Blok Kuyruğu (`mapFutureBlocks`, `SEC-04`)** ve (3) zincir üstü Geliştirici Fonu (`Params().DeveloperFundAddress()`) harcamaları için **LLMQ Dinamik `2/3` BFT Eşik Yönetişimi (`SEC-09`, `UPGRADE_HARDENING_V4` [Yükseklik `1`] altında $\lfloor 2N / 3 \rfloor + 1$ ile `5'te 4` $\to$ `15'te 11`; V4 öncesi `5'te 3` $\to$ `15'te 8`)**.
+Bu öneri, KRISTA Core içerisindeki üç altyapı ve yönetişim sıkılaştırma mekanizmasını tanımlar: (1) Masternode ve Doğrulayıcı düğümlerini yüksek erişilebilirlikli DDoS korumalı aktarım düğümleri arkasında izole eden **Sentry Aktarım Düğümü Mimarisi**, (2) küçük saat kaymalarını bellek tükenmesine yol açmadan yöneten **Yapısal Ön-Doğrulamalı ve Sınırlı Gelecek Blok Kuyruğu (`mapFutureBlocks`, `SEC-04`) *(`v2.0.0.1` / `71001` ile kaldırıldı)*** ve (3) zincir üstü Geliştirici Fonu (`Params().DeveloperFundAddress()`) harcamaları için **LLMQ Dinamik `2/3` BFT Eşik Yönetişimi (`SEC-09`, `UPGRADE_HARDENING_V4` [Yükseklik `1`] altında $\lfloor 2N / 3 \rfloor + 1$ ile `5'te 4` $\to$ `15'te 11`; V4 öncesi `5'te 3` $\to$ `15'te 8`)**.
 
 ## Motivasyon
 1. **Doğrulayıcı IP Koruması**: Aktif Masternode ve Doğrulayıcı düğümleri konsensüs imzalama anahtarlarını (`activemasternode.conf`) taşır. Bu düğümlerin genel IP adreslerinin doğrudan güvenilmeyen eşlere açık olması, onları hacimsel DDoS saldırılarına karşı hedef haline getirir.
-2. **Gelecek Blok Kuyruğu Doldurma (Queue Stuffing) DoS Saldırısı (`SEC-04`)**: Düğümlerin küçük NTP saat farklarını tolere edebilmesi için yerel ayarlanmış saatten biraz ileride olan (`time-too-new`) blokları geçici kuyruğa alması gerekir. Yapısal başlık ön-doğrulaması, `+300 sn` üst sınırı ve boyut sınırı olmadığında bir saldırgan `mapFutureBlocks` kuyruğunu sahte uzak-gelecek bloklarıyla doldurarak meşru blokların kuyruğa alınmasını engelleyebilir.
+2. **Gelecek Blok Kuyruğu Doldurma (Queue Stuffing) DoS Saldırısı (`SEC-04`) *(`v2.0.0.1` / `71001` ile kaldırıldı)***: Tarihsel olarak düğümler, yerel ayarlanmış saatten biraz ileride olan (`time-too-new`) blokları geçici kuyruğa alıyordu. `v2.0.0.1` (`71001`) sürümünde spekülatif gelecek kuyruğu kaldırılarak varışta doğrudan standart `MAX_FUTURE_BLOCK_TIME` doğrulamasına geçilmiştir.
 3. **Güven Gerektirmeyen (Trustless) Geliştirici Hazinesi Harcaması (`SEC-09`)**: %7,0 Geliştirici Hazinesi protokol geliştirme fonlarını zincir üstünde biriktirir. `Params().DeveloperFundAddress()` adresinden yapılan harcamalar (çok girdili işlemler dahil) tek taraflı bir anahtar yerine hem Hazine (Treasury) ECDSA yetkisini hem de aktif LLMQ kurulunun dinamik `2/3` BFT eşik ($\lfloor 2N / 3 \rfloor + 1$: `UPGRADE_HARDENING_V4` altında `5 -> 9 -> 11 -> 15` ölçekli, `5'te 4` tabanlı ve `15'te 11`'e kadar; V4 öncesi `5'te 3`..`15'te 8`) kriptografik onayını gerektirmelidir.
 
 ## Teknik Özellikler
@@ -24,7 +24,8 @@ Sentry Düğümleri, standart KRISTA Core P2P ve izolasyon parametreleriyle (`li
 
 ---
 
-### 2. Sınırlı ve Kriptografik Ön-Doğrulamalı Gelecek Blok Kuyruğu (`mapFutureBlocks` — `SEC-04` / `R42-F1`)
+### 2. Sınırlı Gelecek Blok Kuyruğu (`mapFutureBlocks` — *`v2.0.0.1` / `PROTOCOL_VERSION = 71001` ile Kaldırıldı*)
+> **Durum (71001):** Spekülatif gelecek blok kuyruğu (`mapFutureBlocks`, `IsFutureBlockPreVerified`, `ProcessFutureBlocks`) `v2.0.0.1` (`71001`) ile kaldırılmıştır. Düğümler standart `MaxFutureBlockTime()` saat sınırını uygular ve `"time-too-new"` alan başlıklarda/bloklarda `AddInventoryKnown` kaydını atlayarak yerel saat yakaladığında doğal yeniden duyuru bekler. *(Aşağıdaki tarihsel şartname arşiv amacıyla korunmuştur.)*
 `ProcessMessage` (`src/main.cpp` içindeki `"headers"` veya `"block"`), zaman damgası `GetAdjustedTime() + 300` saniye içinde olan (hem `HEADERS` hem de `BLOCK` mesajlarında uygulanır) ve `"time-too-new"` hatası veren bir başlık/blokla karşılaştığında:
 1. **Kriptografik Ön-Doğrulama (`IsFutureBlockPreVerified(header, pindexPrev)`)**: Blok `mapFutureBlocks` kuyruğuna eklenmeden önce `mapBlockIndex` üzerinde bilinen bir ebeveyn `pindexPrev` (`header.GetBlockTime() > pindexPrev->MinPastBlockTime()`) zorunlu tutulur ve şu kriptografik denetimler yürütülür:
    - `header.nVersion >= 11` için: `vAdamCoordinatorSig` ve `vAdamVRFProof` alanlarının `1..512` bayt aralığında olması ve `GetAdamMinerPool(nCandidateHeight - 1, ...)` içindeki yetkili bir doğrulayıcıya karşı `GetAdamSeed(pindexPrev)` ve `header.GetHash()` üzerinde `VerifyAdamOrDip3Signature` doğrulaması (`UPGRADE_DIP3` aktifken KTDIP3 deterministik Masternode'lar için boş `ecdsaSig` ile saf operatör `blsPubKeyOperator`; eski / madenci kulvarları için `VerifySelfContainedBLSSignedData` + `VerifyAdamVRFProof` + `VerifyAdamCoordinatorSig`).
@@ -51,5 +52,5 @@ Sentry Düğümleri, standart KRISTA Core P2P ve izolasyon parametreleriyle (`li
 
 ## Referans Uygulama
 * Sentry Düğüm kurulum profili: `doc/Sentry_Node_Setup_TR.md`, `src/init.cpp` ve `src/net.cpp`.
-* Gelecek Blok Kuyruğu (`IsFutureBlockPreVerified`, `mapFutureBlocks`, `ProcessFutureBlocks`): `src/main.cpp`.
+* Gelecek Blok Kuyruğu *(71001'de kaldırıldı)*: daha önce `src/main.cpp` / `src/net_processing.cpp`.
 * Geliştirici Hazinesi LLMQ doğrulaması ve çok girdili normalizasyon: `src/main.cpp` içindeki `CheckInputs` ve `ConnectBlock` ile `src/llmq.cpp` içindeki `CQuorumSignature::Verify`.

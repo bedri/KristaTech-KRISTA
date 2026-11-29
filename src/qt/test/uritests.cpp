@@ -148,12 +148,12 @@ void URITests::transactionRecordTests()
     QCOMPARE(regRecords[0].credit, MINER_REGISTRATION_LOCK_AMOUNT);
     QCOMPARE(QString::fromStdString(regRecords[0].address), QString::fromStdString(EncodeDestination(pubkey.GetID())));
 
-    // 2. Test Balanced Model D reward classification (AdamReward 4%, MNReward 5%, LlmqReward 10%/N, StakeMint 22%/25%) in CoinStake
+    // 2. Test Balanced Model D reward classification (AdamReward 4%, MNReward 10%, LlmqReward 10%/N, StakeMint 17%/20%) in CoinStake
     const int nTestHeight = 50000;
     CAmount nBlockValActual = CMasternode::GetBlockValue(nTestHeight);
     CAmount nTreasurySplit = nBlockValActual * 7 / 100;
     CAmount nBlockVal = nBlockValActual - nTreasurySplit;
-    CAmount nMNSplit = nBlockVal * 5 / 100;
+    CAmount nMNSplit = nBlockVal * 10 / 100;
     CAmount nLLMQSplitTotal = nBlockVal * 10 / 100;
     CAmount llmqBase = nLLMQSplitTotal / 5;
     CAmount nParticipantSplit = nBlockVal * 60 / 100;
@@ -206,7 +206,7 @@ void URITests::transactionRecordTests()
     QCOMPARE((int)stakeRecords[4].type, (int)TransactionRecord::LlmqReward);
 
     // 4a. Staker CoinStake with co-owned MN + LLMQ + ADAM payouts must NOT double-count into StakeMint
-    CAmount producerShare = nBlockVal * 25 / 100;
+    CAmount producerShare = nBlockVal * 17 / 100; // 17% PoS Staker share under Option A Model D
     CMutableTransaction mtxFund;
     mtxFund.vin.push_back(CTxIn(COutPoint(uint256S("aaaa"), 0)));
     mtxFund.vout.push_back(CTxOut(100 * COIN, p2pkhScript));

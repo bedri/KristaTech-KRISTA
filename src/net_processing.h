@@ -18,11 +18,6 @@ class CBlockHeader;
 class CBlockIndex;
 class CValidationState;
 
-struct CFutureBlock {
-    CBlock block;
-    std::string peerAddr;
-};
-
 struct COrphanTx {
     CTransaction tx;
     NodeId fromPeer;
@@ -34,8 +29,6 @@ enum FlushStateMode {
     FLUSH_STATE_ALWAYS
 };
 
-extern RecursiveMutex cs_future_blocks;
-extern std::map<uint256, CFutureBlock> mapFutureBlocks;
 extern std::map<uint256, COrphanTx> mapOrphanTransactions GUARDED_BY(cs_main);
 extern std::map<uint256, std::set<uint256> > mapOrphanTransactionsByPrev GUARDED_BY(cs_main);
 extern int nSyncStarted;

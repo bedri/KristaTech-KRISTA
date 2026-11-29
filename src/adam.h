@@ -24,59 +24,22 @@ class CBlockIndex;
 class CCoinsViewCache;
 class CKeyStore;
 
-struct COnChainMasternodeDelegation {
-    CPubKey pubKeyCollateralAddress;
-    CPubKey pubKeyMasternode;
-    CService addr;
-    int64_t sigTime = 0;
-    int protocolVersion = 0;
-    int nMessVersion = 0;
-    std::vector<unsigned char> vchCollateralSig;
-
-    ADD_SERIALIZE_METHODS;
-
-    template <typename Stream, typename Operation>
-    inline void SerializationOp(Stream& s, Operation ser_action) {
-        READWRITE(pubKeyCollateralAddress);
-        READWRITE(pubKeyMasternode);
-        READWRITE(addr);
-        READWRITE(sigTime);
-        READWRITE(protocolVersion);
-        READWRITE(nMessVersion);
-        READWRITE(vchCollateralSig);
-    }
-};
-
 extern RecursiveMutex cs_adam_seeds;
 extern std::map<uint256, uint256> mapAdamSeeds;
 
 extern RecursiveMutex cs_recent_vrf_proofs;
 extern std::map<uint256, std::vector<unsigned char>> mapRecentVRFProofs;
 
-struct COnChainMasternodeStateCache {
+struct CAdamBlsPinCache {
     uint256 hashBestBlock;
-    std::map<CPubKey, int> mapLastActiveHeight;
-    std::map<CPubKey, std::set<int>> mapActiveHeights;
-    std::map<CPubKey, COutPoint> mapCollateralOutpoints;
-    std::map<COutPoint, COnChainMasternodeDelegation> mapCollateralDelegations;
     std::map<CPubKey, std::pair<CBLSPubKey, int>> mapPinnedBLS;
-    std::map<COutPoint, int> mapCollateralDelegationFirstHeight;
-    std::map<COutPoint, std::vector<std::pair<int, COnChainMasternodeDelegation>>> mapCollateralDelegationHistory;
 
     ADD_SERIALIZE_METHODS;
 
     template <typename Stream, typename Operation>
     inline void SerializationOp(Stream& s, Operation ser_action) {
         READWRITE(hashBestBlock);
-        READWRITE(mapLastActiveHeight);
-        READWRITE(mapActiveHeights);
-        READWRITE(mapCollateralOutpoints);
-        READWRITE(mapCollateralDelegations);
         READWRITE(mapPinnedBLS);
-        try {
-            READWRITE(mapCollateralDelegationFirstHeight);
-            READWRITE(mapCollateralDelegationHistory);
-        } catch (...) {}
     }
 };
 
@@ -128,28 +91,17 @@ struct CAdamValidatorPoolInfo {
     int64_t nUnlockHeight{0};
 };
 
-extern std::map<CPubKey, int> mapMasternodeLastActiveHeight;
-extern std::map<CPubKey, std::set<int>> mapMasternodeActiveHeights;
-extern std::map<CPubKey, COutPoint> mapMasternodeCollateralOutpoints;
-extern std::map<COutPoint, COnChainMasternodeDelegation> mapOnChainCollateralDelegations;
-extern bool g_fMasternodePingStateInitialized;
-extern std::atomic<uint64_t> g_nMasternodePingStateGen;
-void InitializeOnChainMasternodePings(bool fForceRescan = false);
-bool FlushMasternodePingStateToDisk(const uint256& hashBestBlock);
+extern bool g_fAdamStateInitialized;
+extern std::atomic<uint64_t> g_nAdamStateGen;
+void InitializeAdamState(bool fForceRescan = false);
+bool FlushAdamStateToDisk(const uint256& hashBestBlock);
 void InitializeAdamMinerRegCache(bool fForceRescan = false);
 bool FlushAdamMinerRegCacheToDisk(const uint256& hashBestBlock);
-CScript GetMasternodePingScript(const CPubKey& pubKeyMasternode);
-bool ExtractOnChainMasternodePing(const CTransaction& tx, CPubKey& pubKeyMasternodeOut, COutPoint& collateralOutpointOut, bool fRecordDelegation = false, COnChainMasternodeDelegation* pDelegationOut = nullptr, const CCoinsViewCache* pView = nullptr, int nHeight = -1, bool fStrictRelayFormat = false);
-bool IsValidMasternodeCollateralAndAuth(const CPubKey& pubKeyMasternode, const COutPoint& collateralOutpoint, int nHeight = -1, const COnChainMasternodeDelegation* pInlineDelegation = nullptr, const CCoinsViewCache* pView = nullptr);
-bool IsMasternodeActiveAtHeight(const CPubKey& pubKeyMasternode, int nQueryHeight, int nWindow = 2880);
-bool RegisterOnChainMasternodePing(const CPubKey& pubKeyMasternode, const COutPoint& collateralOutpoint, int nHeight, const COnChainMasternodeDelegation* pInlineDelegation = nullptr, const CCoinsViewCache* pView = nullptr);
-void BumpMasternodePingStateGen();
+void BumpAdamStateGen();
 PinActivePredicate MakeActiveChainPinPredicate(const CBlockIndex* pindexRef = nullptr);
 PinActivePredicate MakeActiveChainPinPredicate(const uint256& prevBlockHash);
 bool CheckRegistrationBlsBinding(const CPubKey& minerPubKey, const CBLSPubKey& blsPk, const CBLSSignature& blsPoP, int nHeight, const CBlockIndex* pindexPrev, const CCoinsViewCache* pView, bool fCheckUniqueness, std::string& strRejectReasonOut);
-void RegisterBlockMasternodeActivity(const CBlock& block, int nHeight, const CCoinsViewCache* pView = nullptr, bool fTrustedReplay = false);
-void RevertOnChainCollateralDelegation(const COutPoint& collateralOutpoint, const CPubKey& disconnectedPubKey, int nDisconnectedHeight, CPubKey* pRestoredOldKeyOut = nullptr);
-bool RestoreMasternodeActivityFromBlock(const CBlock& block, int nHeight, const CPubKey& targetPubKey, const COutPoint& targetCollateral, const CCoinsViewCache* pView = nullptr, CPubKey* pRestoredPubKeyOut = nullptr);
+void RegisterBlockAdamActivity(const CBlock& block, int nHeight, const CCoinsViewCache* pView = nullptr, bool fTrustedReplay = false);
 uint256 ComputeNextAdamSeed(const uint256& prevSeed, const std::vector<unsigned char>& vAdamVRFProof);
 
 // Helper functions for ADAM (A Decentralized Approach Model) cooperative consensus
@@ -201,7 +153,6 @@ static const size_t MAX_ZEROCOIN_BOOTSTRAP_MINERS_FAIRNESS = 240;
 static const int ADAM_ZEROCOIN_POW_REG_PERIOD_V2 = 240;
 static const int ADAM_ZEROCOIN_CHALLENGE_WINDOW_V2 = 10;
 static const int ADAM_VRF_KEY_MATURITY = 100;
-static const int MASTERNODE_PING_RELAY_COOLDOWN_BLOCKS = 360;
 
 /**
  * Check if ADAM consensus is active at the given height.

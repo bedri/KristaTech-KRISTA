@@ -1,4 +1,10 @@
-# Future Blocks Queue
+# Future Blocks Queue *(Retired / Removed in `v2.0.0.1` / `PROTOCOL_VERSION = 71001`)*
+
+> **Status: RETIRED / REMOVED.** The speculative `mapFutureBlocks` queue (`CFutureBlock`, `IsFutureBlockPreVerified`, `ProcessFutureBlocks`) was removed in `PROTOCOL_VERSION = 71001`. Nodes retain standard `MaxFutureBlockTime()` clock-drift bounds; headers arriving transiently with `time-too-new` simply skip `AddInventoryKnown` so peers naturally re-announce once the local clock advances.
+
+---
+
+# Future Blocks Queue (Historical Reference)
 
 This document describes the **Future Blocks Queue** mechanism developed for the KRISTA blockchain network to prevent block progression deadlocks caused by clock drift between nodes.
 

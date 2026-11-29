@@ -106,9 +106,6 @@ RecursiveMutex cs_main;
 
 BlockMap mapBlockIndex;
 
-RecursiveMutex cs_future_blocks;
-std::map<uint256, CFutureBlock> mapFutureBlocks;
-
 CChain chainActive;
 CBlockIndex* pindexBestHeader = NULL;
 int64_t nTimeBestReceived = 0;
@@ -411,64 +408,15 @@ CAmount GetMinRelayFee(const CTransaction& tx, const CTxMemPool& pool, unsigned 
     if (dPriorityDelta > 0 || nFeeDelta > 0)
         return 0;
 
-    bool hasOpReturn = false;
-    for (const CTxOut& txout : tx.vout) {
-        if (txout.scriptPubKey.size() > 0 && txout.scriptPubKey[0] == OP_RETURN) {
-            hasOpReturn = true;
-            break;
-        }
-    }
-
     CAmount nMinFee = ::minRelayTxFee.GetFee(nBytes);
 
-    if (fAllowFree && !hasOpReturn) {
+    if (fAllowFree) {
         // There is a free transaction area in blocks created by most miners,
         // * If we are relaying we allow transactions up to DEFAULT_BLOCK_PRIORITY_SIZE - 1000
         //   to be considered to fall into this category. We don't want to encourage sending
         //   multiple transactions instead of one big transaction to avoid fees.
         if (nBytes < (DEFAULT_BLOCK_PRIORITY_SIZE - 1000))
             nMinFee = 0;
-    }
-
-    if (hasOpReturn) {
-        // Authenticated on-chain masternode keep-alive pings from real collateralized masternodes carry a small
-        // OP_RETURN authorization payload by design; exempt them from the anti-spam OP_RETURN fee multiplier
-        // strictly when shape, trailing-byte, 360-block per-MN cooldown, and mempool-uniqueness guards pass.
-        CPubKey pingPubKey;
-        COutPoint pingCollateral;
-        COnChainMasternodeDelegation inlineDel;
-        bool fValidMasternodePing = false;
-        if (nBytes <= 850 &&
-            ExtractOnChainMasternodePing(tx, pingPubKey, pingCollateral, false, &inlineDel, nullptr, -1, true)) {
-            LOCK2(cs_main, pool.cs);
-            const int nCurHeight = chainActive.Height();
-            if (!IsMasternodeActiveAtHeight(pingPubKey, nCurHeight, MASTERNODE_PING_RELAY_COOLDOWN_BLOCKS)) {
-                bool fConflictingMempoolPing = false;
-                for (const auto& memEntry : pool.mapTx) {
-                    const CTransaction& memTx = memEntry.GetTx();
-                    if (memTx.GetHash() == hash) continue;
-                    if (memTx.vout.size() < 2 || memTx.vout.size() > 3) continue;
-                    CPubKey memPingKey;
-                    COutPoint memPingCol;
-                    if (ExtractOnChainMasternodePing(memTx, memPingKey, memPingCol, false, nullptr, nullptr, -1, false)) {
-                        if (memPingKey == pingPubKey || memPingCol == pingCollateral) {
-                            fConflictingMempoolPing = true;
-                            break;
-                        }
-                    }
-                }
-                if (!fConflictingMempoolPing) {
-                    const bool fHadCollateralCached = pcoinsTip && pcoinsTip->HaveCoinInCache(pingCollateral);
-                    fValidMasternodePing = IsValidMasternodeCollateralAndAuth(pingPubKey, pingCollateral, nCurHeight, &inlineDel);
-                    if (!fHadCollateralCached && !fValidMasternodePing && pcoinsTip) {
-                        pcoinsTip->Uncache(pingCollateral);
-                    }
-                }
-            }
-        }
-        if (!fValidMasternodePing) {
-            nMinFee *= 1000;
-        }
     }
 
     if (!Params().GetConsensus().MoneyRange(nMinFee))
@@ -871,14 +819,6 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, const C
                 }
             }
         }
-
-            CPubKey pingPubKey;
-            COutPoint pingCollateral;
-            if (ExtractOnChainMasternodePing(tx, pingPubKey, pingCollateral, false, nullptr, nullptr, nNextHeight, true)) {
-                if (pcoinsTip && !pcoinsTip->HaveCoinInCache(pingCollateral)) {
-                    coins_to_uncache.push_back(pingCollateral);
-                }
-            }
         }
 
         // we have all inputs cached now, so switch back to dummy, so we don't need to keep lock on mempool
@@ -2169,8 +2109,6 @@ DisconnectResult DisconnectBlock(CBlock& block, CBlockIndex* pindex, CCoinsViewC
     }
 
     // undo transactions in reverse order
-    bool fNeedBurnFlush = false;
-    const uint256 hashBlockDisconnect = pindex->GetBlockHash();
     __int128 nSpendableValueOut128 = 0;
     for (int i = block.vtx.size() - 1; i >= 0; i--) {
         const CTransaction& tx = block.vtx[i];
@@ -2232,52 +2170,11 @@ DisconnectResult DisconnectBlock(CBlock& block, CBlockIndex* pindex, CCoinsViewC
         }
         // At this point, all of txundo.vprevout should have been moved out.
 
-        // Remove burn from cache after inputs are restored into view (works without -txindex)
+        // Track protocol/burn-address outputs removed from circulating supply
         {
             CAmount nBurnAmount = 0;
-            const bool hasBurn = GetTransactionBurnAmount(tx, pindex->nHeight, nBurnAmount);
-            if (hasBurn) {
+            if (GetTransactionBurnAmount(tx, pindex->nHeight, nBurnAmount)) {
                 nBurnedInBlock128 += nBurnAmount;
-            }
-            if (hasBurn && !tx.IsCoinStake() && !tx.vin.empty()) {
-                const CTxIn& txin = tx.vin[0];
-                CScript prevScript;
-                const Coin& restoredCoin = view.AccessCoin(txin.prevout);
-                if (!restoredCoin.IsSpent()) {
-                    prevScript = restoredCoin.out.scriptPubKey;
-                } else {
-                    CTransaction txPrev;
-                    uint256 hashBlock;
-                    if (GetTransaction(txin.prevout.hash, txPrev, hashBlock, true) && txin.prevout.n < txPrev.vout.size()) {
-                        prevScript = txPrev.vout[txin.prevout.n].scriptPubKey;
-                    }
-                }
-                if (!prevScript.empty()) {
-                    COutPoint targetOut;
-                    if (ResolveVoluntaryBurnTargetOutpoint(tx, pindex->nHeight, prevScript, &view, targetOut)) {
-                        RemoveOutpointBurnFromCache(targetOut, nBurnAmount, pindex->nHeight);
-                        fNeedBurnFlush = true;
-                    }
-                }
-            }
-            if (block.IsProofOfStake() && i == 1 && !tx.vin.empty()) {
-                CScript prevStakeScript;
-                CAmount nPrevStakeAmount = 0;
-                const Coin& restoredStakeCoin = view.AccessCoin(tx.vin[0].prevout);
-                if (!restoredStakeCoin.IsSpent()) {
-                    prevStakeScript = restoredStakeCoin.out.scriptPubKey;
-                    nPrevStakeAmount = restoredStakeCoin.out.nValue;
-                } else {
-                    CTransaction txPrev;
-                    uint256 hashBlk;
-                    if (GetTransaction(tx.vin[0].prevout.hash, txPrev, hashBlk, true) && tx.vin[0].prevout.n < txPrev.vout.size()) {
-                        prevStakeScript = txPrev.vout[tx.vin[0].prevout.n].scriptPubKey;
-                        nPrevStakeAmount = txPrev.vout[tx.vin[0].prevout.n].nValue;
-                    }
-                }
-                if (UndoOutpointBurnTransferForBlock(block, pindex->nHeight, hashBlockDisconnect, prevStakeScript, nPrevStakeAmount)) {
-                    fNeedBurnFlush = true;
-                }
             }
         }
 
@@ -2286,10 +2183,6 @@ DisconnectResult DisconnectBlock(CBlock& block, CBlockIndex* pindex, CCoinsViewC
     }
 
     if (fClean) {
-        if (fNeedBurnFlush && g_fMasternodePingStateInitialized && !fVerifyingBlocks) {
-            FlushBurnCacheToDisk(pindex->pprev ? pindex->pprev->GetBlockHash() : UINT256_ZERO);
-        }
-
         // track money
         const __int128 nSupplyDelta128 = nSpendableValueOut128 - nValueIn128 - nBurnedInBlock128;
         nMoneySupply = (CAmount)((__int128)nMoneySupply - nSupplyDelta128);
@@ -2306,95 +2199,12 @@ DisconnectResult DisconnectBlock(CBlock& block, CBlockIndex* pindex, CCoinsViewC
             }
         }
 
-        // Revert masternode active pings (both explicit tx and implicit block participation) on disconnect
-        std::set<CPubKey> setEmptiedMasternodes;
-        std::map<CPubKey, COutPoint> mapEmptiedCollaterals;
-        for (auto itSet = mapMasternodeActiveHeights.begin(); itSet != mapMasternodeActiveHeights.end(); ) {
-            if (itSet->second.erase(pindex->nHeight) > 0) {
-                if (!itSet->second.empty()) {
-                    mapMasternodeLastActiveHeight[itSet->first] = *itSet->second.rbegin();
-                    ++itSet;
-                } else {
-                    CPubKey pubKeyMasternode = itSet->first;
-                    itSet = mapMasternodeActiveHeights.erase(itSet);
-                    mapMasternodeLastActiveHeight.erase(pubKeyMasternode);
-                    auto itColl = mapMasternodeCollateralOutpoints.find(pubKeyMasternode);
-                    if (itColl != mapMasternodeCollateralOutpoints.end()) {
-                        mapEmptiedCollaterals[pubKeyMasternode] = itColl->second;
-                    }
-                    setEmptiedMasternodes.insert(pubKeyMasternode);
-                }
-            } else {
-                ++itSet;
-            }
-        }
-
-        for (const CTransaction& tx : block.vtx) {
-            CPubKey pubKeyMasternode;
-            COutPoint collateralOutpoint;
-            COnChainMasternodeDelegation inlineDel;
-            if (ExtractOnChainMasternodePing(tx, pubKeyMasternode, collateralOutpoint, false, &inlineDel, &view)) {
-                if (!collateralOutpoint.IsNull() && inlineDel.pubKeyCollateralAddress.IsValid()) {
-                    CPubKey restoredOldKey;
-                    RevertOnChainCollateralDelegation(collateralOutpoint, pubKeyMasternode, pindex->nHeight, &restoredOldKey);
-                    if (restoredOldKey.IsValid() && mapMasternodeActiveHeights.find(restoredOldKey) == mapMasternodeActiveHeights.end()) {
-                        mapEmptiedCollaterals[restoredOldKey] = collateralOutpoint;
-                        setEmptiedMasternodes.insert(restoredOldKey);
-                    }
-                }
-                if (mapMasternodeActiveHeights.find(pubKeyMasternode) == mapMasternodeActiveHeights.end()) {
-                    if (!collateralOutpoint.IsNull()) {
-                        mapEmptiedCollaterals[pubKeyMasternode] = collateralOutpoint;
-                    }
-                    setEmptiedMasternodes.insert(pubKeyMasternode);
-                }
-            }
-        }
-
-        for (const CPubKey& pubKeyMasternode : setEmptiedMasternodes) {
-            COutPoint prevCollateral;
-            auto itSavedColl = mapEmptiedCollaterals.find(pubKeyMasternode);
-            if (itSavedColl != mapEmptiedCollaterals.end()) {
-                prevCollateral = itSavedColl->second;
-            } else {
-                auto itColl = mapMasternodeCollateralOutpoints.find(pubKeyMasternode);
-                if (itColl != mapMasternodeCollateralOutpoints.end()) {
-                    prevCollateral = itColl->second;
-                }
-            }
-            mapMasternodeLastActiveHeight.erase(pubKeyMasternode);
-            mapMasternodeCollateralOutpoints.erase(pubKeyMasternode);
-            // Scan back up to 2880 blocks (full consensus activity window) to find previous valid ping or ADAM/LLMQ block participation heartbeat
-            const CBlockIndex* pindexScan = pindex->pprev;
-            while (pindexScan && pindexScan->nHeight > 0 && pindex->nHeight - pindexScan->nHeight <= 2880) {
-                CBlock prevBlock;
-                if (ReadBlockFromDisk(prevBlock, pindexScan)) {
-                    CPubKey restoredKey;
-                    if (RestoreMasternodeActivityFromBlock(prevBlock, pindexScan->nHeight, pubKeyMasternode, prevCollateral, &view, &restoredKey)) {
-                        if (restoredKey.IsValid() && restoredKey != pubKeyMasternode) {
-                            const CBlockIndex* pindexRescan = pindex->pprev;
-                            while (pindexRescan && pindexRescan->nHeight > pindexScan->nHeight) {
-                                CBlock rescanBlock;
-                                if (ReadBlockFromDisk(rescanBlock, pindexRescan) &&
-                                    RestoreMasternodeActivityFromBlock(rescanBlock, pindexRescan->nHeight, restoredKey, prevCollateral, &view)) {
-                                    break;
-                                }
-                                pindexRescan = pindexRescan->pprev;
-                            }
-                        }
-                        break;
-                    }
-                }
-                pindexScan = pindexScan->pprev;
-            }
-        }
-
-        BumpMasternodePingStateGen();
+        BumpAdamStateGen();
         llmq::ClearQuorumCache();
         ClearPrevLlmqCache();
 
-        if (fClean && g_fMasternodePingStateInitialized) {
-            FlushMasternodePingStateToDisk(pindex->pprev ? pindex->pprev->GetBlockHash() : UINT256_ZERO);
+        if (fClean && g_fAdamStateInitialized) {
+            FlushAdamStateToDisk(pindex->pprev ? pindex->pprev->GetBlockHash() : UINT256_ZERO);
         }
     }
 
@@ -2521,9 +2331,6 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
     __int128 nSpendableValueOut128 = 0;
     __int128 nValueIn128 = 0;
     __int128 nBurnedInBlock128 = 0;
-    std::vector<std::pair<COutPoint, CAmount>> vPendingOutpointBurns;
-    std::pair<COutPoint, COutPoint> pendingCoinstakeTransfer;
-    bool fHasPendingCoinstakeTransfer = false;
     unsigned int nMaxBlockSigOps = MAX_BLOCK_SIGOPS_CURRENT;
     std::vector<uint256> vSpendsInBlock;
     uint256 hashBlock = block.GetHash();
@@ -2769,36 +2576,11 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
             }
         }
 
-        // Extract burn information & coinstake PoB lineage before UpdateCoins is called
+        // Track protocol/burn-address outputs excluded from circulating supply
         if (!fJustCheck && !fZeroCoinPoW) {
-            if (block.IsProofOfStake() && i == 1 && !tx.vin.empty() && tx.vout.size() >= 2) {
-                const COutPoint& fromOut = tx.vin[0].prevout;
-                const Coin& stakeCoin = view.AccessCoin(fromOut);
-                if (!stakeCoin.IsSpent() &&
-                    tx.vout[1].scriptPubKey == stakeCoin.out.scriptPubKey &&
-                    tx.vout[1].nValue >= stakeCoin.out.nValue &&
-                    HasActiveOutpointBurn(fromOut, pindex->nHeight)) {
-                    pendingCoinstakeTransfer = std::make_pair(fromOut, COutPoint(tx.GetHash(), 1));
-                    fHasPendingCoinstakeTransfer = true;
-                }
-            }
-
             CAmount nBurnAmount = 0;
-            const bool hasBurn = GetTransactionBurnAmount(tx, pindex->nHeight, nBurnAmount);
-            if (hasBurn) {
+            if (GetTransactionBurnAmount(tx, pindex->nHeight, nBurnAmount)) {
                 nBurnedInBlock128 += nBurnAmount;
-            }
-            // Only voluntary user Proof-of-Burn transactions (!IsCoinBase && !IsCoinStake) grant PoB staking weight.
-            // Protocol unclaimed burns in CoinBase/CoinStake reduce nMoneySupply without granting free PoB weight to block producers.
-            if (!fJustCheck && hasBurn && !tx.IsCoinBase() && !tx.IsCoinStake() && !tx.vin.empty()) {
-                const CTxIn& txin = tx.vin[0];
-                const Coin& coin = view.AccessCoin(txin.prevout);
-                if (!coin.IsSpent()) {
-                    COutPoint targetOut;
-                    if (ResolveVoluntaryBurnTargetOutpoint(tx, pindex->nHeight, coin.out.scriptPubKey, &view, targetOut)) {
-                        vPendingOutpointBurns.emplace_back(targetOut, nBurnAmount);
-                    }
-                }
             }
         }
 
@@ -2904,21 +2686,8 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
         }
     }
 
-    if (!fJustCheck &&
-        (fHasPendingCoinstakeTransfer || !vPendingOutpointBurns.empty())) {
-        if (fHasPendingCoinstakeTransfer) {
-            TransferOutpointBurnOnCoinstake(pendingCoinstakeTransfer.first, pendingCoinstakeTransfer.second, pindex->nHeight, hashBlock);
-        }
-        for (const auto& oburn : vPendingOutpointBurns) {
-            AddOutpointBurnToCache(oburn.first, oburn.second, pindex->nHeight);
-        }
-        if (g_fMasternodePingStateInitialized && !fVerifyingBlocks) {
-            FlushBurnCacheToDisk(pindex->GetBlockHash());
-        }
-    }
-
     if (!fJustCheck && !fVerifyingBlocks) {
-        RegisterBlockMasternodeActivity(block, pindex->nHeight, &view);
+        RegisterBlockAdamActivity(block, pindex->nHeight, &view);
     }
 
     return true;
@@ -3023,9 +2792,8 @@ bool FlushStateToDisk(CValidationState& state, FlushStateMode mode)
                     }
                 }
             }
-            if (chainActive.Tip() && g_fMasternodePingStateInitialized && !fVerifyingBlocks) {
-                FlushBurnCacheToDisk(chainActive.Tip()->GetBlockHash());
-                FlushMasternodePingStateToDisk(chainActive.Tip()->GetBlockHash());
+            if (chainActive.Tip() && g_fAdamStateInitialized && !fVerifyingBlocks) {
+                FlushAdamStateToDisk(chainActive.Tip()->GetBlockHash());
             }
             nLastFlush = nNow;
         }
@@ -3959,7 +3727,7 @@ bool CheckBlock(const CBlock& block, CValidationState& state, bool fCheckPOW, bo
     if (block.fChecked)
         return true;
 
-    bool fOfflineSync = (IsInitialBlockDownload() || fReindex || (fVerifyingBlocks && !pView) || (!g_fMasternodePingStateInitialized && !Params().IsRegTestNet()));
+    bool fOfflineSync = (IsInitialBlockDownload() || fReindex || (fVerifyingBlocks && !pView) || (!g_fAdamStateInitialized && !Params().IsRegTestNet()));
 
     // These are checks that are independent of context.
     const bool IsPoS = block.IsProofOfStake();
@@ -4012,14 +3780,14 @@ bool CheckBlock(const CBlock& block, CValidationState& state, bool fCheckPOW, bo
         if (chainActive.Tip() != NULL && chainActive.Tip()->GetBlockHash() == block.hashPrevBlock) {
             pindexPrev = chainActive.Tip();
             nHeight = pindexPrev->nHeight + 1;
-            fParentIsActiveTip = (g_fMasternodePingStateInitialized || Params().IsRegTestNet());
+            fParentIsActiveTip = (g_fAdamStateInitialized || Params().IsRegTestNet());
         } else { //out of order
             BlockMap::iterator mi = mapBlockIndex.find(block.hashPrevBlock);
             if (mi != mapBlockIndex.end() && (*mi).second) {
                 pindexPrev = (*mi).second;
                 nHeight = pindexPrev->nHeight + 1;
                 if (pView && pView->GetBestBlock() == block.hashPrevBlock && chainActive.Contains(pindexPrev)) {
-                    fParentIsActiveTip = (g_fMasternodePingStateInitialized || Params().IsRegTestNet());
+                    fParentIsActiveTip = (g_fAdamStateInitialized || Params().IsRegTestNet());
                 }
             }
         }
@@ -4030,7 +3798,7 @@ bool CheckBlock(const CBlock& block, CValidationState& state, bool fCheckPOW, bo
             if (fHasDip3List && !fVerifyingBlocks && !fReindex) {
                 fBlockOfflineSync = false;
             }
-            if (pView != nullptr && !fVerifyingBlocks && (g_fMasternodePingStateInitialized || Params().IsRegTestNet())) {
+            if (pView != nullptr && !fVerifyingBlocks && (g_fAdamStateInitialized || Params().IsRegTestNet())) {
                 fBlockOfflineSync = false;
             }
             if (pView == nullptr && !Params().IsRegTestNet()) {
@@ -4992,7 +4760,7 @@ bool AcceptBlock(const CBlock& block, CValidationState& state, CBlockIndex** ppi
         if (!CheckBlockSignature(block, enableP2PKHAccept, nHeightAccept)) {
             return state.DoS(100, error("%s: bad proof-of-stake block signature at height %d", __func__, nHeightAccept), REJECT_INVALID, "bad-blk-sig");
         }
-        // Only run PoB/PoM stake-kernel weight validation here when pcoinsTip/evodb/burnCache match pindexPrev;
+        // Only run PoL/stake-kernel weight validation here when pcoinsTip/evodb match pindexPrev;
         // competing side-branch forks defer full weight verification to ConnectBlock after tip rewind.
         if (pindexPrev == chainActive.Tip() && pcoinsTip && pcoinsTip->GetBestBlock() == pindexPrev->GetBlockHash()) {
             std::string strError;
@@ -5304,141 +5072,6 @@ bool ProcessNewBlock(CValidationState& state, CNode* pfrom, const CBlock* pblock
 }
 
 
-bool IsFutureBlockPreVerified(const CBlockHeader& header, const CBlockIndex* pindexPrev)
-{
-    if (!pindexPrev) {
-        return false;
-    }
-    if (!Params().IsRegTestNet() && header.GetBlockTime() <= pindexPrev->MinPastBlockTime()) {
-        return false;
-    }
-
-    const int nCandidateHeight = pindexPrev->nHeight + 1;
-    const uint256 hashBlock = header.GetHash();
-    const Consensus::Params& consensus = Params().GetConsensus();
-    if ((header.nVersion < 3 && nCandidateHeight >= 1) ||
-        (header.nVersion < 5 && consensus.NetworkUpgradeActive(nCandidateHeight, Consensus::UPGRADE_BIP65)) ||
-        (header.nVersion < 7 && consensus.NetworkUpgradeActive(nCandidateHeight, Consensus::UPGRADE_TIME_PROTOCOL_V2)) ||
-        (header.nVersion < 11 && IsAdamActive(nCandidateHeight, consensus)) ||
-        (header.nVersion != 12 && consensus.NetworkUpgradeActive(nCandidateHeight, Consensus::UPGRADE_POMBL))) {
-        return false;
-    }
-
-    if (header.nVersion >= 11) {
-        if (header.vAdamCoordinatorSig.empty() || header.vAdamCoordinatorSig.size() > 512 ||
-            header.vAdamVRFProof.empty() || header.vAdamVRFProof.size() > 512 ||
-            !HasExactBLSSignedDataEncoding(header.vAdamCoordinatorSig) ||
-            !HasExactBLSSignedDataEncoding(header.vAdamVRFProof)) {
-            return false;
-        }
-
-        CBLSSignedData coordSignedData;
-        try {
-            CDataStream ssCoord(header.vAdamCoordinatorSig, SER_NETWORK, PROTOCOL_VERSION);
-            ssCoord >> coordSignedData;
-            if (!ssCoord.empty()) {
-                return false;
-            }
-        } catch (...) {
-            return false;
-        }
-
-        uint256 adamSeed;
-        std::vector<CPubKey> vPool;
-        {
-            LOCK(cs_main);
-            adamSeed = GetAdamSeed(pindexPrev);
-            if (adamSeed.IsNull()) {
-                return false;
-            }
-            const bool fAtChainTip = (chainActive.Tip() == pindexPrev && pcoinsTip != nullptr);
-            vPool = GetAdamMinerPool(nCandidateHeight - 1, fAtChainTip ? pcoinsTip : nullptr);
-        }
-
-        CBLSPubKey vrfBlsPk, coordBlsPk;
-        if (!VerifySelfContainedBLSSignedData(adamSeed, header.vAdamVRFProof, vrfBlsPk, GetBLSDomainTag(BLSDomain::ADAM_VRF), false) ||
-            !VerifySelfContainedBLSSignedData(hashBlock, header.vAdamCoordinatorSig, coordBlsPk, GetBLSDomainTag(BLSDomain::ADAM_COORD), false) ||
-            vrfBlsPk != coordBlsPk) {
-            return false;
-        }
-
-        const uint256 hashCoordBlsPk = Hash(coordSignedData.blsPubKey.begin(), coordSignedData.blsPubKey.end());
-        CPubKey matchedCandKey;
-        if (coordSignedData.ecdsaSig.empty()) {
-            CPubKey dip3OwnerKey;
-            if (ResolveDip3OwnerByOperatorBls(coordSignedData.blsPubKey, nCandidateHeight, dip3OwnerKey, pindexPrev) &&
-                dip3OwnerKey.IsValid() &&
-                std::find(vPool.begin(), vPool.end(), dip3OwnerKey) != vPool.end()) {
-                matchedCandKey = dip3OwnerKey;
-            }
-        } else {
-            for (const auto& candKey : vPool) {
-                if (!candKey.IsValid()) {
-                    continue;
-                }
-                CBLSPubKey dip3CheckPk;
-                if (ResolveDip3OperatorBlsPubKey(candKey, nCandidateHeight, dip3CheckPk, pindexPrev)) {
-                    continue;
-                }
-                if (candKey.VerifyStrictDER(hashCoordBlsPk, coordSignedData.ecdsaSig)) {
-                    matchedCandKey = candKey;
-                    break;
-                }
-            }
-        }
-        if (!matchedCandKey.IsValid() ||
-            !VerifyAdamVRFProof(adamSeed, header.vAdamVRFProof, matchedCandKey, nCandidateHeight, pindexPrev) ||
-            !VerifyAdamCoordinatorSig(header, matchedCandKey, &hashBlock, nCandidateHeight, pindexPrev)) {
-            return false;
-        }
-    }
-
-    if (header.nVersion >= 12) {
-        const bool fRequireModelDQuorum = (nCandidateHeight > 0) && IsModelDActive(nCandidateHeight);
-        if (fRequireModelDQuorum) {
-            if (header.vQuorumSig.empty() || header.vQuorumSig.size() > 4096) {
-                return false;
-            }
-            llmq::CQuorumSignature qsig;
-            try {
-                CDataStream ssQ(header.vQuorumSig, SER_NETWORK, PROTOCOL_VERSION);
-                ssQ >> qsig;
-                if (!ssQ.empty()) {
-                    return false;
-                }
-            } catch (...) {
-                return false;
-            }
-            if (qsig.blockHash != hashBlock || qsig.signatures.empty() || qsig.signatures.size() > 32) {
-                return false;
-            }
-            for (const auto& sigPair : qsig.signatures) {
-                if (sigPair.second.empty() || sigPair.second.size() > 512 || !HasExactBLSSignedDataEncoding(sigPair.second)) {
-                    return false;
-                }
-            }
-            llmq::CQuorum quorum;
-            {
-                LOCK(cs_main);
-                if (!Params().IsRegTestNet() && deterministicMNManager &&
-                    pindexPrev->nHeight > 0 &&
-                    !deterministicMNManager->HasListForBlock(pindexPrev->GetBlockHash())) {
-                    return false;
-                }
-                const bool fAtChainTip = (chainActive.Tip() == pindexPrev && pcoinsTip != nullptr);
-                quorum = llmq::GetActiveQuorum(nCandidateHeight, pindexPrev, fAtChainTip ? pcoinsTip : nullptr);
-            }
-            if (quorum.members.empty() || !qsig.Verify(quorum, pindexPrev, BLSDomain::LLMQ_BLOCK, nCandidateHeight)) {
-                return false;
-            }
-        } else if (header.vQuorumSig.size() > 4096) {
-            return false;
-        }
-    }
-    return true;
-}
-
-
 bool TestBlockValidity(CValidationState& state, const CBlock& block, CBlockIndex* const pindexPrev, bool fCheckPOW, bool fCheckMerkleRoot, bool fCheckQuorumSig)
 {
     AssertLockHeld(cs_main);
@@ -5670,7 +5303,6 @@ bool CVerifyDB::VerifyDB(CCoinsView* coinsview, int nCheckLevel, int nCheckDepth
 
     struct SecVerifyingBlocks {
         CAmount nSavedMoneySupply;
-        CBurnCacheScopedBackup burnBackup;
         SecVerifyingBlocks() : nSavedMoneySupply(nMoneySupply) { fVerifyingBlocks = true; }
         ~SecVerifyingBlocks() {
             fVerifyingBlocks = false;

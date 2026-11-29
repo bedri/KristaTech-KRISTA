@@ -1,3 +1,15 @@
+# Release Notes - `v2.0.0.1` (`PROTOCOL_VERSION = 71001`) Prune & Model D Option A Rebalance
+
+- **Protocol Version Bump (`71000` -> `71001`):** `PROTOCOL_VERSION` and `MIN_PEER_PROTO_VERSION` updated to `71001` in [src/version.h](../src/version.h) for the clean pre-launch genesis reset.
+- **Consensus / Policy Pruning (`#16`, `#17`, `#20`, `#23`, `#25`):**
+  - Removed Voluntary Proof-of-Burn (`PoB 6x`, `burncache_v3`, `KTPOB`) and Proof-of-Masternode (`PoM 1.25x`), leaving `PoL (3x)` and baseline `PoS (1x)` while preserving protocol-level supply burn deductions (`nMoneySupply`) on unclaimed Model D splits.
+  - Removed the speculative Future Blocks Queue (`mapFutureBlocks`, `IsFutureBlockPreVerified`, `ProcessFutureBlocks`), retaining standard `MaxFutureBlockTime()` bounds and natural re-announcement.
+  - Restored standard `MAX_OP_RETURN_RELAY = 83` and removed the `1000x` generic `OP_RETURN` fee multiplier while exempting KTDIP3 `OP_RETURN` payloads (`dip3::IsProTxPayloadScript`, `<= 640B`, `"KTDIP3"`).
+  - Removed legacy on-chain Masternode heartbeat ping / delegation tracking (`mnpingstate_v3`) in favor of `CDeterministicMNManager` (KTDIP3) + `CAdamBlsPinCache` (`"adampinstate_v4"` / `"adamregcache_v3"`), and removed `nLocalNodeGUID` / `nPeerGUID` handshake strings.
+- **Model D Option A Rebalance:** Rebalanced Passive Masternode share from `5%` to **`10%`** net (`1.5810 KRISTA` in Period 0) paired with **`10%` LLMQ (`1.5810`) / `60%` 15-Seat Equal Validators (`9.4860`, `0.6324`/seat) / `20%` Block Producer (`3.1620`; PoS: `17%` Staker [`2.6877` + `100%` tx fees] + `3%` Coordinator [`0.4743`])**.
+
+---
+
 # Release Notes - June 2026 Technical Updates & Tokenomics Revision
 
 This release introduces a fully revised, sustainable tokenomics model with a 210M KRISTA supply cap, flat masternode collateral, quarterly (~90 days) block reward decay, and specific treasury allocations. Additionally, it integrates standard BLS12-381 signatures using the `supranational/blst` library, optimizes CPU mining performance by removing debug log spam, implements the dual-path non-masternode miner registration system, details network upgrade heights, and introduces official technical whitepapers.
@@ -24,10 +36,10 @@ Coinbase and coinstake transaction processing deducts funding allocations direct
 ### Block Reward Allocations & Model D
 The remaining portion of each block reward is divided between masternodes and stakers/miners as follows:
 - **Heights 2 to 199 (Classic PoW Bootstrap):** **100% Miner / 0% Masternode** to support initial distribution during node setup.
-- **Heights 200+ (Unified Balanced Model D & `UPGRADE_FAIRNESS`):** Balanced Model D activates directly at Block `200` on Mainnet & Testnet (and Regtest `200`, unifying `UPGRADE_POS`, `UPGRADE_ADAM`, `UPGRADE_ADAM_V2`, `UPGRADE_POMBL`, `UPGRADE_MODELD`, and `UPGRADE_STAKE_MIN_DEPTH_V2` at Block `200`, with `UPGRADE_FAIRNESS` active at Block `1`):
-  - **5% Passive Masternode Queue** (`0.7905 KRISTA` in Period 0)
+- **Heights 200+ (Unified Option A Model D & `UPGRADE_FAIRNESS`):** Option A Model D activates directly at Block `200` on Mainnet & Testnet (and Regtest `200`, unifying `UPGRADE_POS`, `UPGRADE_ADAM`, `UPGRADE_ADAM_V2`, `UPGRADE_POMBL`, `UPGRADE_MODELD`, and `UPGRADE_STAKE_MIN_DEPTH_V2` at Block `200`, with `UPGRADE_FAIRNESS` active at Block `1`):
+  - **10% Passive Masternode Queue** (`1.5810 KRISTA` in Period 0)
   - **10% Signer-Only LLMQ Quorum Validators** (`1.5810 KRISTA` in Period 0; paid 1-block lag strictly to members who co-signed the previous block's `vQuorumSig`, with `-5` signing PoSe recovery — under `UPGRADE_HARDENING_V4` `M-4`, LLMQ non-signing no longer accrues `+5` PoSe penalty [pre-V4 `+5`], while silent primary ADAM committee members displaced by standby substitution accrue `+5` PoSe alongside missed primary coordinator `+5`)
-  - **25% Block Proposer / Coordinator Symmetry** (`25% + tx fees`, i.e., `3.9525 KRISTA + fees` to Coordinator in PoW; **`22% + tx fees` (`3.4782 KRISTA + fees`) to Staker + `3%` (`0.4743 KRISTA`) to Signing Coordinator** in PoS under `UPGRADE_FAIRNESS`)
+  - **20% Block Proposer / Coordinator Symmetry** (`20% + tx fees`, i.e., `3.1620 KRISTA + fees` to Coordinator in PoW; **`17% + tx fees` (`2.6877 KRISTA + fees`) to Staker + `3%` (`0.4743 KRISTA`) to Signing Coordinator** in PoS under `UPGRADE_FAIRNESS`)
   - **60% Equal-Work Validator Participants** (`9.4860 KRISTA` in Period 0; exact **`4.00%` (`0.6324 KRISTA`)** per solved seat across all **15 committee seats** [`8 MN + 2 Coin-Lock + 3 PoW-Lock + 2 Free Entry 0 KRISTA`] regardless of track, with zero division remainder when 15/15 solve and `50/50` Burn/Treasury for unsolved seats)
 - *(Pre-Model D legacy/Regtest branch `< UPGRADE_MODELD` uses `25%` Producer / `75%` 11-seat equal validators, while historical non-ADAM fallback references `80/20` and `60/40`.)*
 

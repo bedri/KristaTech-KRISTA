@@ -197,9 +197,7 @@ struct Params {
         return (relaxed < minThreshold) ? minThreshold : relaxed;
     }
 
-    // PoM & PoB parameters
-    int nBurnDecayBlocks;
-    int nMasternodeUptimeLimit;
+    // KTDIP3 parameters
     int nPoseReviveCooldownBlocks;
     int nProUpRegCooldownBlocks;
 

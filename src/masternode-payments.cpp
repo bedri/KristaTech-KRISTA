@@ -73,23 +73,12 @@ static bool GetModelDPassiveMasternodePayee(int nBlockHeight, const CBlockIndex*
     const bool fUseDip3 = (deterministicMNManager != nullptr);
     {
         LOCK(cs_main);
-        int refHeight = pindexPrev->nHeight;
         std::set<COutPoint> seenOutpoints;
         if (fUseDip3) {
             mnList = deterministicMNManager->GetListForBlock(pindexPrev);
             for (const auto& dmn : mnList.GetValidMNs()) {
                 if (dmn.state.pubKeyOwner.IsValid() && seenOutpoints.insert(dmn.collateralOutpoint).second) {
                     vActiveMns.push_back(std::make_pair(dmn.collateralOutpoint, dmn.state.pubKeyOwner));
-                }
-            }
-        } else {
-            for (const auto& kv : mapMasternodeCollateralOutpoints) {
-                if (kv.first.IsValid() && IsMasternodeActiveAtHeight(kv.first, refHeight, 2880)) {
-                    if (!seenOutpoints.count(kv.second) &&
-                        IsValidMasternodeCollateralAndAuth(kv.first, kv.second, refHeight, nullptr, coinsView)) {
-                        vActiveMns.push_back(std::make_pair(kv.second, kv.first));
-                        seenOutpoints.insert(kv.second);
-                    }
                 }
             }
         }
@@ -130,17 +119,6 @@ static bool GetModelDPassiveMasternodePayee(int nBlockHeight, const CBlockIndex*
             payeeOut = dmn->state.scriptPayout;
             return true;
         }
-    } else {
-        LOCK(cs_main);
-        auto itOut = mapMasternodeCollateralOutpoints.find(winKey);
-        if (itOut != mapMasternodeCollateralOutpoints.end() && coinsView) {
-            Coin coin;
-            if (coinsView->GetCoin(itOut->second, coin) && !coin.IsSpent() &&
-                coin.out.nValue == CMasternode::GetMasternodeNodeCollateral(nBlockHeight)) {
-                payeeOut = coin.out.scriptPubKey;
-                return true;
-            }
-        }
     }
     if (winKey.IsValid()) {
         payeeOut = GetScriptForDestination(winKey.GetID());
@@ -175,17 +153,6 @@ static void ComputeModelDValidatorSeatPayments(
             const dip3::CDeterministicMN* dmn = pDip3List->GetMNByOwner(minerKey);
             if (dmn && !dmn->state.scriptPayout.empty()) {
                 return dmn->state.scriptPayout;
-            }
-        }
-        if (!deterministicMNManager) {
-            LOCK(cs_main);
-            auto itOut = mapMasternodeCollateralOutpoints.find(minerKey);
-            if (itOut != mapMasternodeCollateralOutpoints.end() && coinsView) {
-                Coin coin;
-                if (coinsView->GetCoin(itOut->second, coin) && !coin.IsSpent() &&
-                    coin.out.nValue == CMasternode::GetMasternodeNodeCollateral(nBlockHeight)) {
-                    return coin.out.scriptPubKey;
-                }
             }
         }
         if (minerKey.IsValid()) {
@@ -236,14 +203,6 @@ static CScript ResolveCollateralOrPubKeyScript(
             coinsView->GetCoin(*pPreferOutpoint, coin) && !coin.IsSpent() &&
             coin.out.nValue == nColAmt) {
             return coin.out.scriptPubKey;
-        }
-        if (!deterministicMNManager) {
-            auto itOut = mapMasternodeCollateralOutpoints.find(pubKey);
-            if (itOut != mapMasternodeCollateralOutpoints.end() &&
-                coinsView->GetCoin(itOut->second, coin) && !coin.IsSpent() &&
-                coin.out.nValue == nColAmt) {
-                return coin.out.scriptPubKey;
-            }
         }
     }
     if (pubKey.IsValid()) {
@@ -421,7 +380,7 @@ bool IsBlockPayeeValid(const CBlock& block, int nBlockHeight, const CCoinsViewCa
     const CTransaction* pTxNew = (block.vtx.size() >= (fPoS ? 2 : 1)) ? &(fPoS ? block.vtx[1] : block.vtx[0]) : nullptr;
 
     CBlockIndex* pindexPrev = nullptr;
-    if (IsAdamValidatorSplitActive(nBlockHeight) && (g_fMasternodePingStateInitialized || Params().IsRegTestNet())) {
+    if (IsAdamValidatorSplitActive(nBlockHeight) && (g_fAdamStateInitialized || Params().IsRegTestNet())) {
         LOCK(cs_main);
         auto it = mapBlockIndex.find(block.hashPrevBlock);
         if (it != mapBlockIndex.end()) {
@@ -432,7 +391,7 @@ bool IsBlockPayeeValid(const CBlock& block, int nBlockHeight, const CCoinsViewCa
     CAmount nBlockValActual = CMasternode::GetBlockValue(nBlockHeight);
     CAmount nTreasurySplit = (nBlockHeight > 1) ? (nBlockValActual * 7 / 100) : 0;
     CAmount nBlockVal = nBlockValActual - nTreasurySplit;
-    CAmount nMNSplit = nBlockVal * 5 / 100;
+    CAmount nMNSplit = nBlockVal * 10 / 100;
     CAmount nLLMQSplitTotal = nBlockVal * 10 / 100;
     CAmount nPartSplitTotal = nBlockVal * 60 / 100;
 
@@ -444,13 +403,13 @@ bool IsBlockPayeeValid(const CBlock& block, int nBlockHeight, const CCoinsViewCa
     CScript expectedMnPayee;
     CPubKey passiveWinnerOwner;
     const bool hasModelDPayment = IsModelDActive(nBlockHeight) &&
-        (g_fMasternodePingStateInitialized || Params().IsRegTestNet()) &&
+        (g_fAdamStateInitialized || Params().IsRegTestNet()) &&
         pindexPrev &&
         GetModelDPassiveMasternodePayee(nBlockHeight, pindexPrev, expectedMnPayee, coinsView, &passiveWinnerOwner);
     const bool hasPreModelDValidatorPayment = !hasModelDPayment &&
         IsAdamValidatorSplitActive(nBlockHeight) &&
         (!IsModelDActive(nBlockHeight) || !Params().IsRegTestNet()) &&
-        (g_fMasternodePingStateInitialized || Params().IsRegTestNet()) &&
+        (g_fAdamStateInitialized || Params().IsRegTestNet()) &&
         pindexPrev != nullptr;
     if (!hasModelDPayment && hasPreModelDValidatorPayment) {
         nPartSplitTotal = nBlockVal * 75 / 100;
@@ -650,7 +609,7 @@ bool IsBlockPayeeValid(const CBlock& block, int nBlockHeight, const CCoinsViewCa
     const CTransaction& txNew = *pTxNew;
 
     // ADAM validator & Model D active/participant payments validation (deterministic on-chain consensus state)
-    if (IsAdamValidatorSplitActive(nBlockHeight) && (g_fMasternodePingStateInitialized || Params().IsRegTestNet())) {
+    if (IsAdamValidatorSplitActive(nBlockHeight) && (g_fAdamStateInitialized || Params().IsRegTestNet())) {
         if (!pindexPrev) {
             LogPrintf("%s : Failed to find parent block index for block %s\n", __func__, block.GetHash().ToString().c_str());
             return false;
@@ -671,7 +630,7 @@ bool IsBlockPayeeValid(const CBlock& block, int nBlockHeight, const CCoinsViewCa
             }
 
             if (hasModelDPayment) {
-                // 0. Validate Passive Masternode Split (exact 5% of net block value, split if operator reward configured)
+                // 0. Validate Passive Masternode Split (exact 10% of net block value, split if operator reward configured)
                 if (!MatchExpectedPayees(txNew, vOutUsed, vPassiveMnPayments, "passive masternode", true)) {
                     return false;
                 }
@@ -738,7 +697,7 @@ void FillBlockPayee(CMutableTransaction& txNew, const CBlockIndex* pindexPrev, b
 
         if (IsModelDActive(nHeight)) {
             CAmount nBlockVal = nBlockValActual - nTreasurySplit;
-            CAmount nMNSplit = nBlockVal * 5 / 100; // Masternode passive winner gets 5%
+            CAmount nMNSplit = nBlockVal * 10 / 100; // Masternode passive winner gets 10%
             CAmount nLLMQSplitTotal = nBlockVal * 10 / 100; // LLMQ members share 10%
             CAmount nPartSplitTotal = nBlockVal * 60 / 100; // Validator participants share 60% (4.00% equal share across 15 seats: 8 MN + 2 Coin-Lock + 5 Open PoW)
             CAmount totalMasternodePayments = nMNSplit;
@@ -752,7 +711,7 @@ void FillBlockPayee(CMutableTransaction& txNew, const CBlockIndex* pindexPrev, b
 
             std::vector<std::pair<CScript, CAmount>> vAllModelDPayments;
 
-            // 0. Passive Masternode Split (5%, split if operator reward configured)
+            // 0. Passive Masternode Split (10%, split if operator reward configured)
             AppendDip3OrDirectPayment(pDip3List, passiveWinnerOwner, payee, nMNSplit, vAllModelDPayments);
 
             // 1. LLMQ Quorum Split (10% total; signer-only from prev block)
@@ -776,7 +735,7 @@ void FillBlockPayee(CMutableTransaction& txNew, const CBlockIndex* pindexPrev, b
                 pcoinsTip, pindexPrev, vPartPayments, nPaidPartTotal);
             vAllModelDPayments.insert(vAllModelDPayments.end(), vPartPayments.begin(), vPartPayments.end());
 
-            // 3. PoS Signing Coordinator Share (3% of net pool; 22% remains with staker in Model D)
+            // 3. PoS Signing Coordinator Share (3% of net pool; 17% remains with staker in Model D)
             CAmount nCoordPoSShare = 0;
             if (fProofOfStake) {
                 const CPubKey& effectiveCoord = (pCoordinatorKey && pCoordinatorKey->IsValid()) ? *pCoordinatorKey : coordinator;
@@ -816,7 +775,7 @@ void FillBlockPayee(CMutableTransaction& txNew, const CBlockIndex* pindexPrev, b
                     txNew.vout[1 + idx].scriptPubKey = vAllModelDPayments[idx].first;
                     txNew.vout[1 + idx].nValue = vAllModelDPayments[idx].second;
                 }
-                txNew.vout[0].nValue = nBlockVal - totalModelDSplits; // Exactly 25% (nCoordSplit)
+                txNew.vout[0].nValue = nBlockVal - totalModelDSplits; // Exactly 20% (nCoordSplit)
             }
 
             CTxDestination address1;

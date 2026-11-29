@@ -4,11 +4,9 @@
 
 **Multi-Proof-Algorithm (MPA)**, ADAM işbirlikçi konsensüs çerçevesinin üzerine uygulanan hibrit bir konsensüs mekanizmasıdır. Düğüm (node) operatörlerini teşvik etmek, likiditeyi kilitlemek ve güvenli blok üretimini sağlamak için Proof-of-Stake (PoS) ile özel kriptografik kanıt mekanizmalarını birleştirir.
 
-MPA, bir arada var olan dört staking kanıt türü sunar:
-1. **Proof of Stake (PoS - Baseline)**: Standart coin yaşı tabanlı blok üretimi.
-2. **Proof of Lock (PoL)**: CLTV veya CSV zaman kilitleri (timelocks) içeren çıktı betikleri (output scripts) kullanılarak yapılan staking olup, daha uzun kilit süreleri için ekstra madencilik ağırlığı (mining weight) kazandırır.
-3. **Proof of Burn (PoB)**: Coin'lerin belirlenmiş harcanamaz bir adrese yakılması (burning) olup, zamanla doğrusal olarak azalan bir madencilik ağırlığı çarpanı sağlar.
-4. **Proof of Masternode (PoM)**: Aktif Masternode teminatı ve bunun sürekli çalışma süresine (uptime) bağlı olarak madencilik ağırlığı tahsis edilmesi.
+MPA, bir arada var olan iki staking kanıt türü sunar *(gönüllü `PoB` ve `PoM`, `v2.0.0.1` / `PROTOCOL_VERSION = 71001` ile sadeleştirilerek kaldırılmıştır)*:
+1. **Proof of Stake (PoS - Temel)**: Standart coin yaşı tabanlı blok üretimi (`1,0x`).
+2. **Proof of Lock (PoL)**: CLTV veya CSV zaman kilitleri (timelocks) içeren çıktı betikleri kullanılarak yapılan staking olup, daha uzun kilit süreleri için `3,0x`'e kadar ekstra madencilik ağırlığı kazandırır.
 
 Bu ağırlık metrikleri, blok doğrulama sırasında zorluk hedeflerini (difficulty targets) doğrudan ölçeklendirerek, kaynak taahhüdünün doğrudan konsensüs gücüne dönüştüğü çok katmanlı bir konsensüs topolojisi oluşturur.
 
@@ -38,7 +36,7 @@ Hibrit MPA sistemi altında bir sonraki bloğu kazma olasılığı, çekirdek de
 
 $$\text{KernelHash} < \text{Target} \times \lfloor \text{Weight}_{\text{Total}} / 100 \rfloor$$
 
-Verilen bir işlem çıktısı (UTXO) veya Masternode teminatı için madencilik $\text{Weight}_{\text{Total}}$ değeri, `src/kernel.cpp` içerisindeki `CalculateMPAWeight()` fonksiyonunda **1. PoM $\rightarrow$ 2. PoL $\rightarrow$ 3. PoB $\rightarrow$ 4. PoS** öncelik sırasıyla hesaplanır ve `UPGRADE_HARDENING_V3` (`Yükseklik 1`) kapsamında dal-izoleli çatal işleme ile `SetNewStakeModifier(prevoutId)` üzerinden deterministik olarak hesaplanan 256-bitlik bir `v2StakeModifier` (`CBlockIndex::GetStakeModifierV2`) ile tohumlanır:
+Verilen bir işlem çıktısı (UTXO) için madencilik $\text{Weight}_{\text{Total}}$ değeri, `src/kernel.cpp` içerisindeki `CalculateMPAWeight()` fonksiyonunda **1. PoL $\rightarrow$ 2. PoS** öncelik sırasıyla hesaplanır *(gönüllü `PoB` ve `PoM` çarpanları `71001` ile kaldırılmıştır)* ve `UPGRADE_HARDENING_V3` (`Yükseklik 1`) kapsamında dal-izoleli çatal işleme ile `SetNewStakeModifier(prevoutId)` üzerinden deterministik olarak hesaplanan 256-bitlik bir `v2StakeModifier` (`CBlockIndex::GetStakeModifierV2`) ile tohumlanır:
 
 ### 3.1. Proof of Stake (PoS - Baseline)
 
@@ -53,28 +51,9 @@ $$W_{\text{PoL}} = \text{Amount} \times \left(1 + \gamma \cdot \min\left(\frac{L
 * $L_{\text{MAX}}$ değerlendirilen maksimum kilit süresidir (varsayılan: `50.000` blok).
 * **Kilit Koruyan Canlı Yenileme (`UPGRADE_FAIRNESS`, Blok 1)**: Standart blok yüksekliği CLTV `TX_CLTV_TIMELOCK` çıktıları (`<lockTime> OP_CHECKLOCKTIMEVERIFY OP_DROP OP_DUP OP_HASH160 <20B pubkeyHash> OP_EQUALVERIFY OP_CHECKSIG`, `0 < lockTime < 500.000.000`) `CWallet::AvailableCoins(STAKEABLE_COINS)` tarafından seçilebilir ve kilit süresinin dolmasını beklemeden canlı staking yapabilir (`IsValidPoLSelfRenewal`): coinstake işlemi tam `1` girdi (`vin.size() == 1`) harcar, `vout[1].scriptPubKey == prevout.scriptPubKey` koşulunu (kilit yüksekliğini ve sahip anahtar hash'ini, bölünme olmadan) korur ve `vout[1].nValue >= prevout.nValue` tutarını (ana para + yeni staking ödülü kilit bitimine dek kilitli kalır) garanti eder. Süresi dolmamış `TX_CLTV_TIMELOCK` UTXO'ları standart transferlerde harcanamaz kalır.
 
-### 3.3. Proof of Burn (PoB) — `COutPoint` Başına Soy Hattı (`UPGRADE_HARDENING_V3` & `UPGRADE_HARDENING_V4`)
-Standart (coinbase / coinstake olmayan: `!tx.IsCoinBase() && !tx.IsCoinStake()`) işlemlerle kayıtlı harcanamaz bir yakma adresine (Mainnet üzerinde `KTburnCYcDjF1GsXa5k3tc3eZrVVbqefyWr` / `KTburnUHdmKMVx4z8BcnZYZCWYKxRgfZp95`, Testnet üzerinde `ktBurn42LtQP2pJ2fS5X2kpRx4Sd86kNgx4` / `ktBurnKmNRzVXVVVDXxFhhKytkH5x2yqsCG`) gönüllü olarak gönderilen coin'ler, yakma bloğundan bu yana geçen süre olan $T$ (blok cinsinden) boyunca doğrusal olarak sıfıra düşen kişisel bir PoB staking ağırlık çarpanı alır. `CoinBase` veya `CoinStake` çıktılarındaki otomatik protokol yakımları (sahipsiz Model D koltuk payları) ise yalnızca `nMoneySupply` arzından kalıcı olarak düşülür ve kişisel PoB ağırlığı **oluşturmaz**.
-
-**`UPGRADE_HARDENING_V3` (tüm ağlarda `Yükseklik 1`)** ve **`UPGRADE_HARDENING_V4` (`Yükseklik 1`)** kapsamında:
-* **`COutPoint` Başına Bağlama (`mapOutpointBurns`, LevelDB `"burncache_v3"` içinde kalıcı):** Adres üzerindeki tüm UTXO'ları kredilendirmek (`mapAddressBurns`) yerine, gönüllü PoB yalnızca yakma işleminde belirlenen harcanabilir UTXO `COutPoint` hedefine (`OP_RETURN` içinde `"KTPOB"` hedef etiketi veya varsayılan olarak işlemin ilk harcanabilir çıktısı) bağlanır. `UPGRADE_HARDENING_V4` altında `InitializeBurnCache()`, aktif V3 zincirlerinde eski V2 adres-yakım önbellek kayıtlarına güvenmek yerine temiz bir V3 yeniden taraması (`burncache_v3`) gerçekleştirir.
-* **Coinstake `vout[1]` Soy Aktarımı ve Yükseklik Sıralı Tahliye:** PoB bağlı bir UTXO başarıyla bir blok stake ettiğinde, `TransferOutpointBurnOnCoinstake` kalan azalmış yakım soy hattını atomik olarak Coinstake `vout[1]` çıktısına aktarır ve harcanan girdi outpoint'ini kaldırır (`mapBurnTransferUndo` girişleri `nHeight` bilgisini izler ve `UPGRADE_HARDENING_V4` altında `2.048` kayıt sınırında en eski girişleri kesin yükseklik sırasıyla tahliye eder); `DisconnectBlock` aktarımı `UndoOutpointBurnTransferForBlock` ile atomik olarak geri alır ve `CPivStake::CreateTxOuts` yakım ağırlığının çoğaltılmasını veya parçalanmasını önlemek için PoB bağlı outpoint'lerde stake bölmeyi devre dışı bırakır.
-
-$$W_{\text{PoB}} = \text{Amount} + \min\left(\text{BurnWeight}_{\text{aktif}}, \text{Amount} \times \beta\right)$$
-
-burada $\text{BurnWeight}_{\text{aktif}} = \text{BurnAmount} \times \beta \times \left(1 - \frac{T}{T_{\text{MAX}}}\right)$.
-
-* $\beta$ yakma teşvik çarpanıdır (varsayılan: `5.0`).
-* $T_{\text{MAX}}$ (`nBurnDecayBlocks`) azalma (decay) eşiğidir (Mainnet'te `500.000` blok, Testnet/Regtest'te `10.000` blok). $T \ge T_{\text{MAX}}$ olduğunda yakma bonusu 0'a düşer (geriye temel staking UTXO miktarı kalır).
-
-### 3.4. Proof of Masternode (PoM) — `UPGRADE_FAIRNESS` Altında Azaltılmış Katsayı (`1,25x`, $\alpha = 0,25$)
-Teminatı $C$ (`4.200 KRISTA`) ve sürekli aktif kalma süresi $t_{\text{active}}$ (`UPGRADE_HARDENING_V4` altında zincir üstü `evodb` KTDIP3 üzerinden kesin olarak **`std::max(nRegisteredHeight, nPoSeRevivedHeight)`** başlangıcıyla — kayıt öncesi `nCoinHeight` artışı olmaksızın ve PoSe yasaklı bir MN `ProUpServTx` ile canlandırıldığında çalışma süresini sıfırlayarak — veya eski `IsMasternodeActiveAtHeight(..., 2880)` ile deterministik hesaplanan; V4 öncesi `std::min(nRegisteredHeight, nCoinHeight)` alıyordu) olan aktif Masternode'lar:
-
-$$W_{\text{PoM}} = C \times \left(1 + \alpha \cdot \min\left(\frac{t_{\text{active}}}{T_{\text{MAX}}}, 1.0\right)\right)$$
-
-* **`UPGRADE_FAIRNESS` (Mainnet, Testnet ve Regtest üzerinde Blok 1) kapsamında**: $\alpha = 0,25$ (**en fazla `1,25x`**, yani `C + floor(C * capped / (4 * T_MAX))`). Dengeli Model D altında Masternode'lar halihazırda `%5` Pasif MN, `%10` İmzacı Odaklı LLMQ ve `15` koltuktan en fazla `8` Eşit Doğrulayıcı (`%60/15 = %4,00`/koltuk, en fazla `%32`; Model D öncesi `11` koltuktan en fazla `7` koltuk, `%75/11 ≈ %6,818`) payı aldığı için $\alpha$ katsayısının `1,0`'dan `0,25`'e indirilmesi, normal staker'ların önüne geçmeden (`PoS 1,0x < PoM 1,25x << PoL 3,0x < PoB 6,0x`) ölçülü bir uzun süreli kesintisiz çalışma (uptime) sadakat bonusu korur.
-* $T_{\text{MAX}}$ (`nMasternodeUptimeLimit`) Mainnet'te **`100.000` blok**, Testnet ve Regtest'te **`10.000` bloktur**.
-* *(Tarihsel Fairness öncesi parametre yalnızca `UPGRADE_FAIRNESS` öncesi yükseklikler için geçerlidir: $\alpha = 1,0$, en fazla `2,0x`.)*
+### 3.3. Protokol Yakım Muhasebesi *(Gönüllü PoB ve PoM `71001`'de Kaldırıldı)*
+* `CoinBase` veya `CoinStake` çıktılarındaki otomatik protokol yakımları (kayıtlı harcanamaz `KTburn...` / `ktBurn...` yakma adreslerine giden sahipsiz Model D paylarının %50'si) saf arz deflasyonu olarak `nMoneySupply` toplamından kalıcı şekilde düşülmeye devam eder.
+* Gönüllü `PoB (6x)` (`burncache_v3`, `KTPOB`) ve `PoM (1,25x)` çekirdek ağırlık çarpanları `v2.0.0.1` (`PROTOCOL_VERSION = 71001`) ile kaldırılmıştır. Aktif Masternode'lar doğrudan Seçenek A Model D kapsamında **%10 Pasif MN Kuyruğu**, **%10 İmzacı-Odaklı LLMQ**, **8/15 Doğrulayıcı Koltuğu** ve **Koordinatör VRF ağırlığı (`4.200`)** üzerinden ödüllendirilir.
 
 ---
 
@@ -121,9 +100,8 @@ MPA konsensüs değişiklikleri çift taraflı bir test paketi ile tamamen kapsa
 
 ### 6.1. Birim Testleri (`test_kristatech`)
 `src/test/mpa_tests.cpp` dosyasındaki C++ birim testleri (unit tests) şunları doğrular:
-* Standart PoS için ağırlık hesaplamaları.
-* Proof of Burn (PoB) için doğru azalma (decay) parametreleri ve azalma hesaplamaları.
-* Proof of Lock (PoL) işlem girdileri için yükseklik ve süre hesaplamaları.
+* Standart PoS (`1,0x`) ve Proof of Lock (`PoL`, up to `3,0x`) ağırlık hesaplamaları.
+* Kaldırılan gönüllü PoB/PoM bayraklarının (`0` etki) ardından Model D Seçenek A (`%10/%10/%60/%20`) ödeme doğrulaması ve `adampinstate_v4` kalıcılığı.
 
 ### 6.2. Fonksiyonel Testler (`consensus_pombl.py`)
 Python fonksiyonel test paketi `test/functional/consensus_pombl.py`, kuralları yerel bir Regtest ağı üzerinde doğrular:

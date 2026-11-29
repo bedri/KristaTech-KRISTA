@@ -86,6 +86,26 @@ std::string CProUpRevTx::ToString() const {
                      nVersion, proTxHash.ToString(), nReason);
 }
 
+bool IsProTxPayloadScript(const CScript& script) {
+    if (script.size() < 10 || script.size() > 640 || script[0] != OP_RETURN) {
+        return false;
+    }
+    CScript::const_iterator pc = script.begin() + 1;
+    opcodetype opcode;
+    std::vector<unsigned char> vchData;
+    if (!script.GetOp(pc, opcode, vchData) || pc != script.end()) {
+        return false;
+    }
+    if (opcode > OP_PUSHDATA4 || vchData.size() < sizeof(PROTX_MAGIC) + 1) {
+        return false;
+    }
+    if (std::memcmp(vchData.data(), PROTX_MAGIC, sizeof(PROTX_MAGIC)) != 0) {
+        return false;
+    }
+    uint8_t rawType = vchData[sizeof(PROTX_MAGIC)];
+    return rawType >= PROTX_REG && rawType <= PROTX_UPREV;
+}
+
 ProTxType ExtractProTxPayload(const CTransaction& tx, std::vector<unsigned char>& vchPayloadOut, bool& fMalformed) {
     fMalformed = false;
     vchPayloadOut.clear();

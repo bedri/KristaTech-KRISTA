@@ -541,158 +541,6 @@ BOOST_AUTO_TEST_CASE(adam_verify_solution_v11_and_v12_test)
     BOOST_CHECK(!VerifyAdamSolution(hashPrevBlock, hashAdamSeed, electedMinerPubKey, std::vector<unsigned char>(), 0x207fffff, 12, 500));
 }
 
-BOOST_AUTO_TEST_CASE(adam_future_block_preverification_k1_test)
-{
-    ScopedChainParams regtestParams(CBaseChainParams::REGTEST);
-
-    const uint256 hashPreModelDParent = uint256S("6666666666666666666666666666666666666666666666666666666666666661");
-    const uint256 hashModelDParent    = uint256S("6666666666666666666666666666666666666666666666666666666666666662");
-    const uint256 seedModelDParent    = uint256S("6666666666666666666666666666666666666666666666666666666666666663");
-
-    CBlockIndex* pindexPreModelD = new CBlockIndex();
-    pindexPreModelD->nHeight = 50; // Candidate height 51 (< Regtest UPGRADE_MODELD = 200)
-    pindexPreModelD->nTime = 1780000000;
-    pindexPreModelD->nBits = 0x207fffff;
-
-    CBlockIndex* pindexModelD = new CBlockIndex();
-    pindexModelD->nHeight = 350; // Candidate height 351 (>= Regtest UPGRADE_MODELD & UPGRADE_POMBL)
-    pindexModelD->nTime = 1780010000;
-    pindexModelD->nBits = 0x207fffff;
-
-    {
-        LOCK(cs_main);
-        auto res1 = mapBlockIndex.insert(std::make_pair(hashPreModelDParent, pindexPreModelD));
-        pindexPreModelD->phashBlock = &(res1.first->first);
-        auto res2 = mapBlockIndex.insert(std::make_pair(hashModelDParent, pindexModelD));
-        pindexModelD->phashBlock = &(res2.first->first);
-        LOCK(cs_adam_seeds);
-        mapAdamSeeds[hashModelDParent] = seedModelDParent;
-    }
-    struct CleanupFutureTestState {
-        uint256 h1, h2;
-        CBlockIndex* p1;
-        CBlockIndex* p2;
-        ~CleanupFutureTestState() {
-            LOCK(cs_main);
-            {
-                LOCK(cs_adam_seeds);
-                mapAdamSeeds.erase(h2);
-            }
-            mapBlockIndex.erase(h1);
-            mapBlockIndex.erase(h2);
-            delete p1;
-            delete p2;
-        }
-    } cleanup{hashPreModelDParent, hashModelDParent, pindexPreModelD, pindexModelD};
-
-    auto findPoolKey = [](const CPubKey& pk) -> CKey {
-        for (int i = 0; i < 30; ++i) {
-            CKey k = GetAdamDeterministicKey(i);
-            if (k.GetPubKey() == pk) return k;
-        }
-        return CKey();
-    };
-
-    const std::vector<CPubKey> vPool = GetAdamMinerPool(50);
-    BOOST_REQUIRE(!vPool.empty());
-    CKey poolCoordKey = findPoolKey(vPool[0]);
-    BOOST_REQUIRE(poolCoordKey.IsValid());
-    CBLSSecretKey poolCoordBls = DeriveBLSFromCKey(poolCoordKey);
-
-    CKey outsiderKey;
-    outsiderKey.MakeNewKey(true);
-    CBLSSecretKey outsiderBls = DeriveBLSFromCKey(outsiderKey);
-
-    // 1. Orphan future headers (nullptr parent) and dummy byte blobs must be rejected
-    CBlockHeader hdr;
-    hdr.nVersion = 11;
-    hdr.hashPrevBlock = hashPreModelDParent;
-    hdr.nTime = pindexPreModelD->nTime + 30;
-    hdr.nBits = 0x207fffff;
-    BOOST_CHECK(!IsFutureBlockPreVerified(hdr, nullptr));
-    BOOST_CHECK(!IsFutureBlockPreVerified(hdr, pindexPreModelD));
-
-    hdr.vAdamVRFProof.assign(96, 0x11);
-    hdr.vAdamCoordinatorSig.assign(96, 0x22);
-    BOOST_CHECK(!IsFutureBlockPreVerified(hdr, pindexPreModelD));
-
-    // 2. Cryptographically valid BLS+ECDSA signatures from a non-pool outsider key must be rejected
-    const uint256 seedPreModelD = GetAdamSeed(pindexPreModelD);
-    BOOST_REQUIRE(!seedPreModelD.IsNull());
-    BOOST_REQUIRE(SignBLSWithECDSAFallback(seedPreModelD, outsiderKey, outsiderBls, hdr.vAdamVRFProof, GetBLSDomainTag(BLSDomain::ADAM_VRF)));
-    BOOST_REQUIRE(SignBLSWithECDSAFallback(hdr.GetHash(), outsiderKey, outsiderBls, hdr.vAdamCoordinatorSig, GetBLSDomainTag(BLSDomain::ADAM_COORD)));
-    BOOST_CHECK(!IsFutureBlockPreVerified(hdr, pindexPreModelD));
-
-    // 3. Valid registered pool key passes on V11 and pre-Model-D V12; tampering or oversize fails
-    BOOST_REQUIRE(SignBLSWithECDSAFallback(seedPreModelD, poolCoordKey, poolCoordBls, hdr.vAdamVRFProof, GetBLSDomainTag(BLSDomain::ADAM_VRF)));
-    BOOST_REQUIRE(SignBLSWithECDSAFallback(hdr.GetHash(), poolCoordKey, poolCoordBls, hdr.vAdamCoordinatorSig, GetBLSDomainTag(BLSDomain::ADAM_COORD)));
-    BOOST_CHECK(!IsFutureBlockPreVerified(hdr, nullptr));
-    BOOST_CHECK(IsFutureBlockPreVerified(hdr, pindexPreModelD));
-
-    hdr.nNonce += 1;
-    BOOST_CHECK(!IsFutureBlockPreVerified(hdr, pindexPreModelD));
-    hdr.nNonce -= 1;
-    BOOST_CHECK(IsFutureBlockPreVerified(hdr, pindexPreModelD));
-
-    hdr.nVersion = 12;
-    hdr.vQuorumSig.clear();
-    BOOST_CHECK(!IsModelDActive(pindexPreModelD->nHeight + 1));
-    BOOST_REQUIRE(SignBLSWithECDSAFallback(hdr.GetHash(), poolCoordKey, poolCoordBls, hdr.vAdamCoordinatorSig, GetBLSDomainTag(BLSDomain::ADAM_COORD)));
-    BOOST_CHECK(IsFutureBlockPreVerified(hdr, pindexPreModelD));
-
-    hdr.vQuorumSig.assign(4097, 0x33);
-    BOOST_CHECK(!IsFutureBlockPreVerified(hdr, pindexPreModelD));
-    hdr.vQuorumSig.clear();
-
-    // 4. Model D active height requires a cryptographically valid 3-of-5 LLMQ CQuorumSignature
-    CBlockHeader hdrModelD;
-    hdrModelD.nVersion = 12;
-    hdrModelD.hashPrevBlock = hashModelDParent;
-    hdrModelD.nTime = pindexModelD->nTime + 30;
-    hdrModelD.nBits = 0x207fffff;
-    const int nModelDCandidateHeight = pindexModelD->nHeight + 1;
-    BOOST_REQUIRE(IsModelDActive(nModelDCandidateHeight));
-
-    BOOST_REQUIRE(SignBLSWithECDSAFallback(seedModelDParent, poolCoordKey, poolCoordBls, hdrModelD.vAdamVRFProof, GetBLSDomainTag(BLSDomain::ADAM_VRF)));
-    BOOST_REQUIRE(SignBLSWithECDSAFallback(hdrModelD.GetHash(), poolCoordKey, poolCoordBls, hdrModelD.vAdamCoordinatorSig, GetBLSDomainTag(BLSDomain::ADAM_COORD)));
-
-    // Empty or dummy vQuorumSig must fail when Model D is active
-    BOOST_CHECK(!IsFutureBlockPreVerified(hdrModelD, pindexModelD));
-    hdrModelD.vQuorumSig.assign(256, 0x44);
-    BOOST_CHECK(!IsFutureBlockPreVerified(hdrModelD, pindexModelD));
-
-    const llmq::CQuorum quorum = llmq::GetActiveQuorum(nModelDCandidateHeight, pindexModelD);
-    const size_t nQuorumThreshold = llmq::GetQuorumThreshold(quorum.members.size());
-    BOOST_REQUIRE_GE(quorum.members.size(), nQuorumThreshold);
-
-    llmq::CQuorumSignature qsig;
-    qsig.blockHash = hdrModelD.GetHash();
-    for (size_t i = 0; i < nQuorumThreshold; ++i) {
-        CKey memberKey = findPoolKey(quorum.members[i].pubKeyMasternode);
-        BOOST_REQUIRE(memberKey.IsValid());
-        CBLSSecretKey memberBls = DeriveBLSFromCKey(memberKey);
-        std::vector<unsigned char> memberSig;
-        BOOST_REQUIRE(SignBLSWithECDSAFallback(qsig.blockHash, memberKey, memberBls, memberSig, GetBLSDomainTag(BLSDomain::LLMQ_BLOCK)));
-        qsig.signatures.emplace_back(quorum.members[i].collateralOutpoint, std::move(memberSig));
-    }
-    BOOST_REQUIRE(qsig.Verify(quorum));
-    {
-        CDataStream ssQ(SER_NETWORK, PROTOCOL_VERSION);
-        ssQ << qsig;
-        hdrModelD.vQuorumSig.assign(ssQ.begin(), ssQ.end());
-    }
-    BOOST_CHECK(IsFutureBlockPreVerified(hdrModelD, pindexModelD));
-
-    // Quorum signature bound to a different blockHash must fail
-    qsig.blockHash = uint256S("ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
-    {
-        CDataStream ssQ(SER_NETWORK, PROTOCOL_VERSION);
-        ssQ << qsig;
-        hdrModelD.vQuorumSig.assign(ssQ.begin(), ssQ.end());
-    }
-    BOOST_CHECK(!IsFutureBlockPreVerified(hdrModelD, pindexModelD));
-}
-
 BOOST_AUTO_TEST_CASE(adam_v12_pre_modeld_early_rotation_rejected_k2_test)
 {
     ScopedChainParams regtestParams(CBaseChainParams::REGTEST);
@@ -1176,7 +1024,7 @@ BOOST_AUTO_TEST_CASE(rev44_hardening_llmq_regcache_zerocoin_and_ping_test)
             vAddedIndices[i] = pIdx;
             chainActive.SetTip(pIdx);
 
-            RegisterBlockMasternodeActivity(blk, h, &testCoins);
+            RegisterBlockAdamActivity(blk, h, &testCoins);
             pPrev = pIdx;
         }
 
@@ -1229,7 +1077,7 @@ BOOST_AUTO_TEST_CASE(rev44_hardening_llmq_regcache_zerocoin_and_ping_test)
             vAddedIndices[18 + i] = pIdxCl;
             chainActive.SetTip(pIdxCl);
 
-            RegisterBlockMasternodeActivity(fundedBlk, hCl, &testCoins);
+            RegisterBlockAdamActivity(fundedBlk, hCl, &testCoins);
             pPrev = pIdxCl;
         }
 
@@ -1256,77 +1104,6 @@ BOOST_AUTO_TEST_CASE(rev44_hardening_llmq_regcache_zerocoin_and_ping_test)
         }
         (void)nOrigHeight;
         InitializeAdamMinerRegCache(true);
-    }
-
-    // 4. Masternode Ping 0.0001 KRISTA Relay Fee Exemption Hardening (Section 7: P2SH Spoofing, Trailing Spam & 360-Block Cooldown)
-    {
-        ScopedChainParams mainParams(CBaseChainParams::MAIN);
-        LOCK(cs_main);
-
-        CKey mnKey;
-        mnKey.MakeNewKey(true);
-        const CPubKey mnPubKey = mnKey.GetPubKey();
-        const COutPoint colOut(uint256S("7777777777777777777777777777777777777777777777777777777777777777"), 0);
-        pcoinsTip->AddCoin(colOut, Coin(CTxOut(4200 * COIN, GetScriptForDestination(mnPubKey.GetID())), 1, false, false), true);
-
-        // (a) Zero-collateral P2SH input spoofing (redeemScript mimics leaf_script without Taproot control_block or vchPingSig) MUST fail!
-        CScript fakeLeaf = GetMasternodePingScript(mnPubKey);
-        CMutableTransaction spoofTx;
-        COutPoint p2shPrev(uint256S("8888888888888888888888888888888888888888888888888888888888888888"), 0);
-        pcoinsTip->AddCoin(p2shPrev, Coin(CTxOut(COIN, GetScriptForDestination(CScriptID(fakeLeaf))), 1, false, false), true);
-        spoofTx.vin.push_back(CTxIn(p2shPrev, CScript() << std::vector<unsigned char>(64, 0x11) << ToByteVector(fakeLeaf) << std::vector<unsigned char>(33, 0xc0)));
-        spoofTx.vout.push_back(CTxOut(COIN - 10000, GetScriptForDestination(mnPubKey.GetID())));
-        CDataStream ssNoSig(SER_NETWORK, PROTOCOL_VERSION);
-        ssNoSig << colOut;
-        spoofTx.vout.push_back(CTxOut(0, CScript() << OP_RETURN << ToByteVector(ssNoSig)));
-
-        CPubKey extPk;
-        COutPoint extOut;
-        BOOST_CHECK(!ExtractOnChainMasternodePing(CTransaction(spoofTx), extPk, extOut, false, nullptr, pcoinsTip, 10, true));
-        BOOST_CHECK(!ExtractOnChainMasternodePing(CTransaction(spoofTx), extPk, extOut, false, nullptr, pcoinsTip, 10, false));
-
-        // (b) Genuine signed ping gets < 0.0001 KRISTA relay fee initially, trailing spam bytes fail, and 360-block cooldown revokes exemption!
-        CMutableTransaction validPing;
-        validPing.vin.push_back(CTxIn(COutPoint(uint256S("9999999999999999999999999999999999999999999999999999999999999999"), 0)));
-        validPing.vout.push_back(CTxOut(0.01 * COIN, fakeLeaf));
-        CHashWriter ssPingHash(SER_GETHASH, 0);
-        ssPingHash << colOut << validPing.vin[0].prevout;
-        std::vector<unsigned char> vchPingSig;
-        BOOST_REQUIRE(mnKey.Sign(ssPingHash.GetHash(), vchPingSig));
-
-        CDataStream ssValidPayload(SER_NETWORK, PROTOCOL_VERSION);
-        ssValidPayload << colOut << vchPingSig << false;
-        validPing.vout.push_back(CTxOut(0, CScript() << OP_RETURN << ToByteVector(ssValidPayload)));
-
-        CTransaction validPingConst(validPing);
-        const unsigned int validSize = ::GetSerializeSize(validPingConst, SER_NETWORK, PROTOCOL_VERSION);
-        BOOST_CHECK_LT(GetMinRelayFee(validPingConst, mempool, validSize, false), 10000);
-
-        // Appending 1 trailing spam byte after hasDelegation MUST revoke fee exemption (charges 1000x OP_RETURN multiplier >= 0.02 KRISTA vs 0.0001 KRISTA)!
-        CMutableTransaction trailingSpamPing = validPing;
-        std::vector<unsigned char> spamPayload(ssValidPayload.begin(), ssValidPayload.end());
-        spamPayload.push_back(0x42);
-        trailingSpamPing.vout[1] = CTxOut(0, CScript() << OP_RETURN << spamPayload);
-        CTransaction trailingSpamConst(trailingSpamPing);
-        const unsigned int spamSize = ::GetSerializeSize(trailingSpamConst, SER_NETWORK, PROTOCOL_VERSION);
-        BOOST_CHECK_GE(GetMinRelayFee(trailingSpamConst, mempool, spamSize, false), 1000000);
-
-        // Recording an on-chain ping at current height triggers the 360-block cooldown, revoking the fee exemption!
-        const int curH = std::max(1, chainActive.Height());
-        BOOST_CHECK(RegisterOnChainMasternodePing(mnPubKey, colOut, curH, nullptr, pcoinsTip));
-        // Even at curH == 1 vs chainActive.Height() == 0 in unit test, test IsMasternodeActiveAtHeight at curH:
-        if (chainActive.Height() >= curH) {
-            BOOST_CHECK_GE(GetMinRelayFee(validPingConst, mempool, validSize, false), 10000000);
-        }
-        BOOST_CHECK(IsMasternodeActiveAtHeight(mnPubKey, curH + MASTERNODE_PING_RELAY_COOLDOWN_BLOCKS, MASTERNODE_PING_RELAY_COOLDOWN_BLOCKS));
-        BOOST_CHECK(!IsMasternodeActiveAtHeight(mnPubKey, curH + MASTERNODE_PING_RELAY_COOLDOWN_BLOCKS + 1, MASTERNODE_PING_RELAY_COOLDOWN_BLOCKS));
-
-        // Cleanup
-        mapMasternodeLastActiveHeight.erase(mnPubKey);
-        mapMasternodeActiveHeights.erase(mnPubKey);
-        mapMasternodeCollateralOutpoints.erase(mnPubKey);
-        pcoinsTip->SpendCoin(colOut);
-        pcoinsTip->SpendCoin(p2shPrev);
     }
 }
 
@@ -1473,7 +1250,7 @@ BOOST_AUTO_TEST_CASE(rev45_hardening_v2_zerocoin_sybil_defense_test)
             pIdx->BuildSkip();
             vIndices.push_back(pIdx);
             chainActive.SetTip(pIdx);
-            RegisterBlockMasternodeActivity(blk, h, &testCoins);
+            RegisterBlockAdamActivity(blk, h, &testCoins);
             pPrev = pIdx;
             return pIdx;
         };
@@ -1486,7 +1263,7 @@ BOOST_AUTO_TEST_CASE(rev45_hardening_v2_zerocoin_sybil_defense_test)
         const CPubKey bootPk2 = bootKey2.GetPubKey();
         appendTestBlock({}, &bootPk1);
         appendTestBlock({}, &bootPk2);
-        // Directly populate cachedBootstrapKeys via RegisterBlockMasternodeActivity already run above!
+        // Directly populate cachedBootstrapKeys via RegisterBlockAdamActivity already run above!
         for (int i = 0; i < 10; ++i) {
             appendTestBlock({});
         }
@@ -1842,6 +1619,8 @@ BOOST_AUTO_TEST_CASE(adam_fairness_overflow_and_weighted_coordinator_test)
     {
         ScopedChainParams testParams(CBaseChainParams::TESTNET);
         LOCK(cs_main);
+        std::unique_ptr<dip3::CDeterministicMNManager> origMgr = std::move(deterministicMNManager);
+        deterministicMNManager.reset(new dip3::CDeterministicMNManager(1 << 20, true, true));
         CCoinsView dummyView;
         CCoinsViewCache testCoins(&dummyView);
 
@@ -1864,7 +1643,6 @@ BOOST_AUTO_TEST_CASE(adam_fairness_overflow_and_weighted_coordinator_test)
         std::vector<uint256> vHashes;
         std::vector<CBlockIndex*> vIndices;
         std::vector<COutPoint> vAddedCoins;
-        std::vector<CPubKey> vRegisteredMNs;
 
         auto makeCoinLockScript = [](const CKey& k, int64_t lockHeight) -> CScript {
             return BuildTestCoinLockScript(k, lockHeight);
@@ -1895,31 +1673,60 @@ BOOST_AUTO_TEST_CASE(adam_fairness_overflow_and_weighted_coordinator_test)
             pIdx->BuildSkip();
             vIndices.push_back(pIdx);
             chainActive.SetTip(pIdx);
-            RegisterBlockMasternodeActivity(blk, h, &testCoins);
+            CValidationState stDip3;
+            BOOST_REQUIRE(deterministicMNManager->ProcessBlock(blk, pIdx, stDip3, testCoins, false));
+            RegisterBlockAdamActivity(blk, h, &testCoins);
             pPrev = pIdx;
             return pIdx;
         };
 
-        while (pPrev->nHeight < 205) {
+        while (pPrev->nHeight < 204) {
             appendTestBlock({});
         }
 
-        // Register 7 Active Masternodes (4200 weight each), 16 Coin-Locks (250 weight each), and 20 Funded PoW-Locks (10 weight each)
+        // Register 7 Active DIP3 Masternodes at height 205 (collateral height 185 -> >= 15 confs, age < 100 matching Coin-Lock/PoW-Lock setup)
         std::set<CPubKey> mnKeysSet, clKeysSet, fpKeysSet;
         std::vector<CPubKey> vMnPubKeys;
+        std::vector<COutPoint> vMnColOuts;
+        std::vector<CTransaction> vProRegTxs;
         for (int i = 0; i < 7; ++i) {
             CKey k;
             k.MakeNewKey(true);
             const CPubKey pk = k.GetPubKey();
+            const CScript spk = GetScriptForDestination(pk.GetID());
             mnKeysSet.insert(pk);
             vMnPubKeys.push_back(pk);
-            vRegisteredMNs.push_back(pk);
+
             COutPoint colOut(uint256S("7100000000000000000000000000000000000000000000000000000000000000"), (uint32_t)i);
-            testCoins.AddCoin(colOut, Coin(CTxOut(4200 * COIN, GetScriptForDestination(pk.GetID())), pPrev->nHeight, false, false), true);
-            pcoinsTip->AddCoin(colOut, Coin(CTxOut(4200 * COIN, GetScriptForDestination(pk.GetID())), pPrev->nHeight, false, false), true);
+            COutPoint feeOut(uint256S("7150000000000000000000000000000000000000000000000000000000000000"), (uint32_t)i);
+            testCoins.AddCoin(colOut, Coin(CTxOut(4200 * COIN, spk), 185, false, false), true);
+            testCoins.AddCoin(feeOut, Coin(CTxOut(1 * COIN, spk), 185, false, false), true);
+            pcoinsTip->AddCoin(colOut, Coin(CTxOut(4200 * COIN, spk), 185, false, false), true);
+            pcoinsTip->AddCoin(feeOut, Coin(CTxOut(1 * COIN, spk), 185, false, false), true);
             vAddedCoins.push_back(colOut);
-            BOOST_REQUIRE(RegisterOnChainMasternodePing(pk, colOut, pPrev->nHeight, nullptr, &testCoins));
+            vAddedCoins.push_back(feeOut);
+            vMnColOuts.push_back(colOut);
+
+            CBLSSecretKey opSk;
+            opSk.MakeNewKey();
+            CMutableTransaction mtx;
+            mtx.vin.push_back(CTxIn(feeOut));
+            dip3::CProRegTx ptx;
+            ptx.nVersion = 2;
+            ptx.collateralOutpoint = colOut;
+            ptx.addr = LookupNumeric("198.51.100.50", 27900 + i);
+            ptx.pubKeyOwner = pk;
+            ptx.blsPubKeyOperator = CBLSPubKey(opSk);
+            BOOST_REQUIRE(ptx.blsPoP.SignPoP(opSk));
+            ptx.keyIDVoting = pk.GetID();
+            ptx.nOperatorReward = 0;
+            ptx.scriptPayout = spk;
+            ptx.inputsHash = dip3::CalcProTxInputsHash(CTransaction(mtx));
+            BOOST_REQUIRE(k.Sign(ptx.GetSignHash(), ptx.vchSig));
+            mtx.vout.push_back(CTxOut(0, dip3::BuildProTxScript(dip3::PROTX_REG, ptx)));
+            vProRegTxs.push_back(CTransaction(mtx));
         }
+        appendTestBlock(vProRegTxs);
 
         for (int i = 0; i < 16; ++i) {
             const int hCl = pPrev->nHeight + 1;
@@ -2022,13 +1829,18 @@ BOOST_AUTO_TEST_CASE(adam_fairness_overflow_and_weighted_coordinator_test)
 
         // (2b) Single-MN Anti-Domination Floor under UPGRADE_FAIRNESS (ADAM_FAIR_COORD_V4, Pre-Model D at 75.0% MN floor):
         //      1 Active MN (4,200 weight) vs 16 Coin-Locks (4,000 weight) + 6 Funded PoW-Locks (60 weight) = 4,060 non-MN weight.
-        //      Using preModelDParams (UPGRADE_MODELD=500 at h=229) verifies 3 * 4,060 = 12,180 > 4,200 -> exact 75.0% MN floor (~1500 / 2000).
-        for (int i = 1; i < 7; ++i) {
-            mapMasternodeLastActiveHeight.erase(vMnPubKeys[i]);
-            mapMasternodeActiveHeights.erase(vMnPubKeys[i]);
-            mapMasternodeCollateralOutpoints.erase(vMnPubKeys[i]);
+        //      Using preModelDParams (UPGRADE_MODELD=500 at h=230) verifies 3 * 4,060 = 12,180 > 4,200 -> exact 75.0% MN floor (~1500 / 2000).
+        {
+            CMutableTransaction spendMns;
+            for (int i = 1; i < 7; ++i) {
+                spendMns.vin.push_back(CTxIn(vMnColOuts[i]));
+                if (testCoins.HaveCoin(vMnColOuts[i])) testCoins.SpendCoin(vMnColOuts[i]);
+                if (pcoinsTip->HaveCoin(vMnColOuts[i])) pcoinsTip->SpendCoin(vMnColOuts[i]);
+            }
+            spendMns.vout.push_back(CTxOut(COIN, GetScriptForDestination(vMnPubKeys[1].GetID())));
+            appendTestBlock({CTransaction(spendMns)});
         }
-        BumpMasternodePingStateGen();
+        BumpAdamStateGen();
 
         Consensus::Params preModelDParams = Params().GetConsensus();
         preModelDParams.vUpgrades[Consensus::UPGRADE_MODELD].nActivationHeight = 500;
@@ -2084,13 +1896,18 @@ BOOST_AUTO_TEST_CASE(adam_fairness_overflow_and_weighted_coordinator_test)
             BOOST_CHECK_LT(nSingleMnCoordModelD, 1190);
         }
 
-        // (2c) Pre-Masternode (0 Active MNs) Proportional Capital Balance: Deactivate the last MN so 0 MNs exist,
+        // (2c) Pre-Masternode (0 Active MNs) Proportional Capital Balance: Spend the last MN's collateral so 0 MNs exist,
         //      leaving 16 Coin-Locks (16 * 250 = 4,000 weight) vs 6 Funded PoW-Locks (6 * 10 = 60 weight) = 4,060 total weight!
         //      Coin-Lock wins ~98.52% (~985 / 1000) and Funded PoW-Lock wins ~1.48% (~15 / 1000).
-        mapMasternodeLastActiveHeight.erase(vMnPubKeys[0]);
-        mapMasternodeActiveHeights.erase(vMnPubKeys[0]);
-        mapMasternodeCollateralOutpoints.erase(vMnPubKeys[0]);
-        BumpMasternodePingStateGen();
+        {
+            CMutableTransaction spendLastMn;
+            spendLastMn.vin.push_back(CTxIn(vMnColOuts[0]));
+            if (testCoins.HaveCoin(vMnColOuts[0])) testCoins.SpendCoin(vMnColOuts[0]);
+            if (pcoinsTip->HaveCoin(vMnColOuts[0])) pcoinsTip->SpendCoin(vMnColOuts[0]);
+            spendLastMn.vout.push_back(CTxOut(COIN, GetScriptForDestination(vMnPubKeys[0].GetID())));
+            appendTestBlock({CTransaction(spendLastMn)});
+        }
+        BumpAdamStateGen();
 
         int nPreMnClCoord = 0, nPreMnFpCoord = 0, nPreMnOther = 0;
         for (int round = 0; round < 1000; ++round) {
@@ -2110,14 +1927,9 @@ BOOST_AUTO_TEST_CASE(adam_fairness_overflow_and_weighted_coordinator_test)
         BOOST_CHECK_LT(nPreMnFpCoord, 50);
 
         // Cleanup all temporary state
-        for (const CPubKey& pk : vRegisteredMNs) {
-            mapMasternodeLastActiveHeight.erase(pk);
-            mapMasternodeActiveHeights.erase(pk);
-            mapMasternodeCollateralOutpoints.erase(pk);
-        }
-        BumpMasternodePingStateGen();
+        BumpAdamStateGen();
         for (const COutPoint& outp : vAddedCoins) {
-            pcoinsTip->SpendCoin(outp);
+            if (pcoinsTip->HaveCoin(outp)) pcoinsTip->SpendCoin(outp);
         }
         chainActive.SetTip(pOrigTip);
         for (size_t i = 0; i < vHashes.size(); ++i) {
@@ -2127,6 +1939,7 @@ BOOST_AUTO_TEST_CASE(adam_fairness_overflow_and_weighted_coordinator_test)
         if (tempGenesis) {
             mapBlockIndex.erase(tempGenesisHash);
         }
+        deterministicMNManager = std::move(origMgr);
         InitializeAdamMinerRegCache(true);
     }
 }
@@ -2608,12 +2421,11 @@ BOOST_AUTO_TEST_CASE(adam_phase2_coord_llmq_cache_regression_test)
 {
     const CBaseChainParams::Network prevNet = Params().NetworkID();
     CBlockIndex* const pOrigTip = chainActive.Tip();
-    const bool origPingInit = g_fMasternodePingStateInitialized;
+    const bool origPingInit = g_fAdamStateInitialized;
     std::unique_ptr<dip3::CDeterministicMNManager> origMgr = std::move(deterministicMNManager);
     std::vector<uint256> vHashes;
     std::vector<CBlockIndex*> vIndices;
     std::vector<COutPoint> vCoins;
-    std::vector<CPubKey> vLegacyMns;
     struct Cleanup {
         CBaseChainParams::Network net;
         CBlockIndex* tip;
@@ -2622,14 +2434,8 @@ BOOST_AUTO_TEST_CASE(adam_phase2_coord_llmq_cache_regression_test)
         std::vector<uint256>& hashes;
         std::vector<CBlockIndex*>& idxs;
         std::vector<COutPoint>& coins;
-        std::vector<CPubKey>& legacyMns;
         ~Cleanup() {
-            for (const CPubKey& pk : legacyMns) {
-                mapMasternodeLastActiveHeight.erase(pk);
-                mapMasternodeActiveHeights.erase(pk);
-                mapMasternodeCollateralOutpoints.erase(pk);
-            }
-            BumpMasternodePingStateGen();
+            BumpAdamStateGen();
             for (const COutPoint& o : coins) {
                 pcoinsTip->SpendCoin(o);
             }
@@ -2639,12 +2445,12 @@ BOOST_AUTO_TEST_CASE(adam_phase2_coord_llmq_cache_regression_test)
                 delete idxs[i];
             }
             llmq::ClearQuorumCache();
-            g_fMasternodePingStateInitialized = pingInit;
+            g_fAdamStateInitialized = pingInit;
             deterministicMNManager = std::move(origM);
             InitializeAdamMinerRegCache(true);
             SelectParams(net);
         }
-    } cleanup{prevNet, pOrigTip, origPingInit, origMgr, vHashes, vIndices, vCoins, vLegacyMns};
+    } cleanup{prevNet, pOrigTip, origPingInit, origMgr, vHashes, vIndices, vCoins};
 
     // 1. H-3: GetAdamFallbackCoordinatorForSlot ignores local mapSolutions under V3, whereas pre-V3 depends on mapSolutions
     {
@@ -2686,9 +2492,9 @@ BOOST_AUTO_TEST_CASE(adam_phase2_coord_llmq_cache_regression_test)
         BOOST_CHECK(fb1 == topRanked);
     }
 
-    // 2. C-2 & M-2: Testnet DIP3 + V3 pre-seed snapshot (seedHeight - 1), proTxHash sort, legacy ping cutoff, and SelectAdamNodes fOpenEntry cache isolation
+    // 2. C-2 & M-2: Testnet DIP3 + V3 pre-seed snapshot (seedHeight - 1), proTxHash sort, and SelectAdamNodes fOpenEntry cache isolation
     SelectParams(CBaseChainParams::TESTNET);
-    g_fMasternodePingStateInitialized = true;
+    g_fAdamStateInitialized = true;
     deterministicMNManager.reset(new dip3::CDeterministicMNManager(1 << 20, true, true));
 
     BOOST_REQUIRE(pOrigTip != nullptr);
@@ -2777,14 +2583,6 @@ BOOST_AUTO_TEST_CASE(adam_phase2_coord_llmq_cache_regression_test)
     CKey lateOwner;
     COutPoint lateCol;
     pushBlock({makeProReg(5, lateOwner, lateCol)}); // height 1009
-
-    // Also inject a legacy ping-only MN (not in DIP3) -> C-2 must ignore it post-DIP3+V3
-    CKey legacyOnlyKey = GetAdamDeterministicKey(6);
-    COutPoint legacyCol(uint256S("b300000000000000000000000000000000000000000000000000000000000000"), 6);
-    pcoinsTip->AddCoin(legacyCol, Coin(CTxOut(4200 * COIN, GetScriptForDestination(legacyOnlyKey.GetPubKey().GetID())), 10, false, false), true);
-    vCoins.push_back(legacyCol);
-    vLegacyMns.push_back(legacyOnlyKey.GetPubKey());
-    BOOST_REQUIRE(RegisterOnChainMasternodePing(legacyOnlyKey.GetPubKey(), legacyCol, 1009, nullptr, pcoinsTip));
     InitializeAdamMinerRegCache(true);
 
     while (pPrev->nHeight < 1014) {
@@ -2792,20 +2590,17 @@ BOOST_AUTO_TEST_CASE(adam_phase2_coord_llmq_cache_regression_test)
     }
 
     // Epoch 1010..1019 (Testnet fRotationActive=true -> dkgInterval=10, seedHeight=1009, snapHeight=1008):
-    // Late MN registered at 1009 MUST NOT enter quorum at 1015; legacy ping MN must NOT appear in DIP3 pool or quorum
+    // Late MN registered at 1009 MUST NOT enter quorum at 1015
     llmq::CQuorum q1015 = llmq::GetActiveQuorum(1015, pPrev, pcoinsTip);
     BOOST_REQUIRE_EQUAL(q1015.members.size(), 5U);
     for (const auto& m : q1015.members) {
         BOOST_CHECK(setPreSnapPks.count(m.pubKeyMasternode) > 0);
         BOOST_CHECK(m.pubKeyMasternode != lateOwner.GetPubKey());
-        BOOST_CHECK(m.pubKeyMasternode != legacyOnlyKey.GetPubKey());
     }
 
     std::set<CPubKey> mnPoolPks;
     std::vector<CPubKey> fullPool = GetAdamMinerPool(1014, pcoinsTip, &mnPoolPks);
     BOOST_CHECK(mnPoolPks.count(lateOwner.GetPubKey()) > 0);
-    BOOST_CHECK_EQUAL(mnPoolPks.count(legacyOnlyKey.GetPubKey()), 0U);
-    BOOST_CHECK_EQUAL(std::count(fullPool.begin(), fullPool.end(), legacyOnlyKey.GetPubKey()), 0);
 
     // M-2: Mainnet enables nAdamOpenEntryHeight = 1 from genesis; also verify SelectAdamNodes cache key isolates across an explicit fOpenEntry boundary
     {
@@ -2946,7 +2741,7 @@ BOOST_AUTO_TEST_CASE(hardening_v4_bls_reg_fork_maturity_and_cltv_test)
         vIndices.push_back(pIdx);
         chainActive.SetTip(pIdx);
         testCoins.SetBestBlock(bh);
-        RegisterBlockMasternodeActivity(blk, h, &testCoins);
+        RegisterBlockAdamActivity(blk, h, &testCoins);
         pPrev = pIdx;
         return pIdx;
     };
@@ -3052,7 +2847,7 @@ BOOST_AUTO_TEST_CASE(hardening_v4_bls_reg_fork_maturity_and_cltv_test)
             mapBlockIndex.erase(tempGenesisHash);
             tempGenesis.reset();
         }
-        BumpMasternodePingStateGen();
+        BumpAdamStateGen();
 
         ScopedChainParams mainVrfParams(CBaseChainParams::MAIN);
         CCoinsView dummyViewMain;
@@ -3097,7 +2892,7 @@ BOOST_AUTO_TEST_CASE(hardening_v4_bls_reg_fork_maturity_and_cltv_test)
             vIndices.push_back(pIdx);
             chainActive.SetTip(pIdx);
             testCoinsMain.SetBestBlock(bh);
-            RegisterBlockMasternodeActivity(blk, h, &testCoinsMain);
+            RegisterBlockAdamActivity(blk, h, &testCoinsMain);
             pPrev = pIdx;
             return pIdx;
         };
@@ -3182,7 +2977,7 @@ BOOST_AUTO_TEST_CASE(hardening_v4_bls_reg_fork_maturity_and_cltv_test)
         if (mainIns.second) {
             mapBlockIndex.erase(mainGenHash);
         }
-        BumpMasternodePingStateGen();
+        BumpAdamStateGen();
         InitializeAdamMinerRegCache(true);
     }
 
@@ -3199,7 +2994,7 @@ BOOST_AUTO_TEST_CASE(hardening_v4_bls_reg_fork_maturity_and_cltv_test)
     if (tempGenesis) {
         mapBlockIndex.erase(tempGenesisHash);
     }
-    BumpMasternodePingStateGen();
+    BumpAdamStateGen();
     InitializeAdamMinerRegCache(true);
 }
 
@@ -3244,7 +3039,7 @@ BOOST_AUTO_TEST_CASE(proposeblock_r35_1_omission_veto_5s_test)
     const uint256 origBestCoins = pcoinsTip->GetBestBlock();
     const bool hadBlsArg = mapArgs.count("-masternodeblsprivkey") > 0;
     const std::string prevBlsArg = hadBlsArg ? mapArgs["-masternodeblsprivkey"] : "";
-    const bool origPingInit = g_fMasternodePingStateInitialized;
+    const bool origPingInit = g_fAdamStateInitialized;
     std::unique_ptr<dip3::CDeterministicMNManager> origMgr = std::move(deterministicMNManager);
 
     std::vector<uint256> vHashes;
@@ -3302,8 +3097,8 @@ BOOST_AUTO_TEST_CASE(proposeblock_r35_1_omission_veto_5s_test)
                 delete idxs[i];
             }
             llmq::ClearQuorumCache();
-            BumpMasternodePingStateGen();
-            g_fMasternodePingStateInitialized = pingInit;
+            BumpAdamStateGen();
+            g_fAdamStateInitialized = pingInit;
             deterministicMNManager = std::move(origM);
             InitializeAdamMinerRegCache(true);
             SelectParams(net);
@@ -3311,7 +3106,7 @@ BOOST_AUTO_TEST_CASE(proposeblock_r35_1_omission_veto_5s_test)
     } cleanup{prevNet, pOrigTip, origBestCoins, hadBlsArg, prevBlsArg, origPingInit, origMgr, vHashes, vIndices, vCoins, vPropBlocks, testPrevHash};
 
     SelectParams(CBaseChainParams::REGTEST);
-    g_fMasternodePingStateInitialized = true;
+    g_fAdamStateInitialized = true;
     deterministicMNManager.reset(new dip3::CDeterministicMNManager(1 << 20, true, true));
 
     CBlockIndex* pPrev = pOrigTip;
@@ -3607,7 +3402,7 @@ BOOST_AUTO_TEST_CASE(mainnet_unified_200_boundary_transition_test)
     BOOST_REQUIRE(pOrigTip->GetBlockHash() == Params().GenesisBlock().GetHash());
 
     std::unique_ptr<dip3::CDeterministicMNManager> origMgr = std::move(deterministicMNManager);
-    const bool fOrigPingInit = g_fMasternodePingStateInitialized;
+    const bool fOrigPingInit = g_fAdamStateInitialized;
     std::vector<uint256> vCreatedHashes;
     std::vector<CBlockIndex*> vCreatedIndices;
 
@@ -3618,7 +3413,7 @@ BOOST_AUTO_TEST_CASE(mainnet_unified_200_boundary_transition_test)
         std::vector<uint256>& hashes;
         std::vector<CBlockIndex*>& indices;
         ~Cleanup() {
-            g_fMasternodePingStateInitialized = origPingInit;
+            g_fAdamStateInitialized = origPingInit;
             for (const uint256& h : hashes) {
                 mapBlockIndex.erase(h);
                 LOCK(cs_recent_vrf_proofs);
@@ -3639,7 +3434,7 @@ BOOST_AUTO_TEST_CASE(mainnet_unified_200_boundary_transition_test)
     InitializeAdamMinerRegCache(true);
     ClearPrevLlmqCache();
     llmq::ClearQuorumCache();
-    g_fMasternodePingStateInitialized = true;
+    g_fAdamStateInitialized = true;
 
     std::vector<CKey> vBootKeys(8);
     std::map<CPubKey, CKey> mapBootKeys;
@@ -3684,7 +3479,7 @@ BOOST_AUTO_TEST_CASE(mainnet_unified_200_boundary_transition_test)
         chainActive.SetTip(pIdx);
         CValidationState stDip3;
         BOOST_REQUIRE(deterministicMNManager->ProcessBlock(blk, pIdx, stDip3, *pcoinsTip, false));
-        RegisterBlockMasternodeActivity(blk, h, pcoinsTip, false);
+        RegisterBlockAdamActivity(blk, h, pcoinsTip, false);
         pPrev = pIdx;
         return pIdx;
     };
@@ -3877,13 +3672,11 @@ BOOST_AUTO_TEST_CASE(mainnet_unified_200_boundary_transition_test)
                 CValidationState stTime;
                 BOOST_CHECK(!ContextualCheckBlockHeader(hdrBadTime, stTime, pPrev, true));
             }
-            BOOST_CHECK(!IsFutureBlockPreVerified(blk, pPrev));
         } else if (h == 201) {
             // Strict ContextualCheckBlockHeader missing-quorum-sig starts at > nAdamQuorumEnforcementHeight (201+)
             CValidationState stNoQ;
             BOOST_CHECK(!ContextualCheckBlockHeader(blk, stNoQ, pPrev, true));
             BOOST_CHECK_EQUAL(stNoQ.GetRejectReason(), "missing-quorum-sig");
-            BOOST_CHECK(!IsFutureBlockPreVerified(blk, pPrev));
         }
 
         llmq::CQuorumSignature qsig;
@@ -3911,7 +3704,6 @@ BOOST_AUTO_TEST_CASE(mainnet_unified_200_boundary_transition_test)
 
         CValidationState stOk;
         BOOST_CHECK_MESSAGE(ContextualCheckBlockHeader(blk, stOk, pPrev, true), stOk.GetRejectReason());
-        BOOST_CHECK(IsFutureBlockPreVerified(blk, pPrev));
         BOOST_CHECK(VerifyAdamVRFProof(adamSeed, blk.vAdamVRFProof, expectedCoordinator, h, pPrev));
         BOOST_CHECK(VerifyAdamCoordinatorSig(blk, expectedCoordinator, nullptr, h, pPrev));
         BOOST_CHECK(IsBlockPayeeValid(blk, h, pcoinsTip));

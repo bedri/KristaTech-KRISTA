@@ -1379,7 +1379,6 @@ bool AppInit2()
 
     // format user agent, check total size
     strSubVersion = FormatSubVersion(CLIENT_NAME, CLIENT_VERSION, uacomments);
-    strSubVersion += strprintf("(guid:%016llx)", connman.GetLocalNodeGUID());
     if (strSubVersion.size() > MAX_SUBVERSION_LENGTH) {
         return UIError(strprintf(_("Total length of network version string (%i) exceeds maximum length (%i). Reduce the number or size of uacomments."),
             strSubVersion.size(), MAX_SUBVERSION_LENGTH));
@@ -1675,8 +1674,7 @@ bool AppInit2()
                     }
 
                     if (!fReindex) {
-                        InitializeOnChainMasternodePings();
-                        InitializeBurnCache();
+                        InitializeAdamState();
                     }
 
                     if (!CVerifyDB().VerifyDB(pcoinsdbview, 4, GetArg("-checkblocks", DEFAULT_CHECKBLOCKS))) {
@@ -1770,11 +1768,8 @@ bool AppInit2()
         }
     }
 
-    if (!g_fBurnCacheInitialized) {
-        InitializeBurnCache();
-    }
-    if (!g_fMasternodePingStateInitialized) {
-        InitializeOnChainMasternodePings(fReindex);
+    if (!g_fAdamStateInitialized) {
+        InitializeAdamState(fReindex);
     }
 
     std::vector<fs::path> vImportFiles;

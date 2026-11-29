@@ -349,8 +349,6 @@ void SettingsFaqWidget::buildFaqContent()
     const int stakeAgeMins = cp.nStakeMinAge / 60;
     const int modelDHeight = cp.vUpgrades[Consensus::UPGRADE_MODELD].nActivationHeight;
     const int openEntryHeight = cp.nAdamOpenEntryHeight;
-    const int burnDecay = cp.nBurnDecayBlocks;
-    const int mnUptimeLimit = cp.nMasternodeUptimeLimit;
     const QString devAddr = QString::fromStdString(Params().DeveloperFundAddress());
 
     struct GroupSpec {
@@ -642,7 +640,7 @@ void SettingsFaqWidget::buildFaqContent()
         tr("Holding & Staking Rewards"),
         tr("How do Staking rewards work when I hold KRISTA?"),
         tr("Simply keep mature coins in an open, synced wallet unlocked for staking — your wallet stakes quietly in the background and earns block rewards plus transaction fees."),
-        QStringLiteral("pos staking pol pom pob multiplier weight 600 confirmations unlock for staking proof of lock masternode burn hold earn"),
+        QStringLiteral("pos staking pol multiplier weight 600 confirmations unlock for staking proof of lock hold earn"),
         [=](bool isLight) -> QString {
             const FaqHtmlTheme t = makeHtmlTheme(isLight);
             const QString body = tr(
@@ -652,24 +650,20 @@ void SettingsFaqWidget::buildFaqContent()
                 "<li>If your wallet is encrypted, click the <b>Lock icon</b> in the TopBar and choose <b>Unlock for Staking</b> — your funds stay protected against spending.</li>"
                 "<li>Check the TopBar status icon: once your coins mature and the chain is synced, staking activates automatically.</li>"
                 "</ol>"
-                "<p align=\"justify\">Optional time-locks (Proof of Lock), active Masternodes, and community Proof of Burn can further increase your staking odds.</p>"
+                "<p align=\"justify\">Optional time-locks (Proof of Lock) can further increase your staking odds.</p>"
             ).arg(loc.toString(stakeConfs), netName);
             return wrapFaqHtml(t, body);
         },
         [=](bool isLight) -> QString {
             const FaqHtmlTheme t = makeHtmlTheme(isLight);
             const QString reqs = tr(
-                "<p><b>Model D Staking Payout &amp; Multipliers:</b> Requires &ge; <b>%1 confirmations</b> and <b>%2 minutes</b> coin age. Winning stakes co-sign with the active Coordinator and earn <b>22% Staker Share + 100% of block transaction fees</b> under Model D (20% Pre-Model D).</p>"
+                "<p><b>Model D Staking Payout &amp; Multipliers:</b> Requires &ge; <b>%1 confirmations</b> and <b>%2 minutes</b> coin age. Winning stakes co-sign with the active Coordinator and earn <b>17% Staker Share + 100% of block transaction fees</b> under Model D (20% Pre-Model D).</p>"
             ).arg(loc.toString(stakeConfs)).arg(stakeAgeMins);
             const QString tbl = buildStyledTable(t,
                 {tr("Multiplier"), tr("Max Boost"), tr("How It Works")},
                 {
                     {tr("<b>PoL</b> (Proof of Lock)"), QStringLiteral("<b>Up to 3.0x</b>"),
-                     tr("Time-lock staking UTXOs via CLTV to boost kernel weight. Winning stakes automatically preserve and renew both principal and CLTV script until lock expiry.")},
-                    {tr("<b>PoM</b> (Proof of Masternode)"), QStringLiteral("<b>Up to 1.25x</b>"),
-                     tr("Active KTDIP3 Masternode owners receive a smooth uptime loyalty bonus (<code>&alpha; = 0.25</code> over <code>%1</code> blocks).").arg(loc.toString(mnUptimeLimit))},
-                    {tr("<b>PoB</b> (Proof of Burn)"), QStringLiteral("<b>Up to 6.0x</b>"),
-                     tr("Voluntary burns sent to the burn address grant staking kernel weight that decays linearly over <code>%1</code> blocks.").arg(loc.toString(burnDecay))}
+                     tr("Time-lock staking UTXOs via CLTV to boost kernel weight. Winning stakes automatically preserve and renew both principal and CLTV script until lock expiry.")}
                 });
             return wrapFaqHtml(t, reqs + tbl);
         },
@@ -682,14 +676,14 @@ void SettingsFaqWidget::buildFaqContent()
         tr("How Block Rewards Are Shared"),
         tr("How are block rewards created and shared?"),
         tr("New blocks start at 17 KRISTA (slowly tapering over time). 7% funds ecosystem development, and the other 93% is shared fairly among miners, stakers, and masternodes."),
-        QStringLiteral("reward emission subsidy model d 17 krista 7% 93% 5% 60% 25% 22% 10% burn dev treasury pos fee shared"),
+        QStringLiteral("reward emission subsidy model d 17 krista 7% 93% 10% 60% 20% 17% dev treasury pos fee shared"),
         [=](bool isLight) -> QString {
             const FaqHtmlTheme t = makeHtmlTheme(isLight);
             const QString body = tr(
                 "<p align=\"justify\">Every ~%1 seconds, newly minted KRISTA rewards are divided automatically by the network so no single group takes everything:</p>"
                 "<ul>"
                 "<li><b>7% Ecosystem Development:</b> Supports ongoing core development and infrastructure.</li>"
-                "<li><b>93% Community Consensus Rewards:</b> Split between active Miner Hub / Masternode puzzle solvers (<b>60%</b> equal per seat), the block Producer / Staker (<b>25%</b>), Masternode finality signers (<b>10%</b>), and passive Masternodes (<b>5%</b>).</li>"
+                "<li><b>93% Community Consensus Rewards:</b> Split between active Miner Hub / Masternode puzzle solvers (<b>60%</b> equal per seat), the block Producer / Staker (<b>20%</b>), Masternode finality signers (<b>10%</b>), and passive Masternodes (<b>10%</b>).</li>"
                 "<li><b>Unclaimed Slots Never Inflate Rewards:</b> If a seat goes unfilled, half is permanently burned out of supply and half goes to Ecosystem Development.</li>"
                 "</ul>"
             ).arg(targetSec);
@@ -703,12 +697,12 @@ void SettingsFaqWidget::buildFaqContent()
             const QString tbl = buildStyledTable(t,
                 {tr("Pool Share"), tr("% of Net Pool"), tr("Base KRISTA (Period 0)"), tr("Who Receives It")},
                 {
-                    {tr("<b>Passive Masternodes</b>"), QStringLiteral("<b>5%</b>"), QStringLiteral("0.7905 KRISTA"),
+                    {tr("<b>Passive Masternodes</b>"), QStringLiteral("<b>10%</b>"), QStringLiteral("1.5810 KRISTA"),
                      tr("Deterministic queue across active KTDIP3 Masternodes.")},
                     {tr("<b>Active MPA Validators</b> (15 seats)"), QStringLiteral("<b>60%</b> (4.00% / seat)"), QStringLiteral("0.6324 / seat"),
                      tr("Equal pay per solved seat: 8 MN + 2 Coin-Lock + 3 PoW-Lock + 2 Zero-Coin (9.4860 total).")},
-                    {tr("<b>Producer / Staker</b>"), QStringLiteral("<b>25%</b>"), QStringLiteral("3.9525 KRISTA"),
-                     tr("MPA Block Coordinator (PoW), or <b>22% Staker (3.4782) + 3% Coord (0.4743) + 100% tx fees</b> on PoS.")},
+                    {tr("<b>Producer / Staker</b>"), QStringLiteral("<b>20%</b>"), QStringLiteral("3.1620 KRISTA"),
+                     tr("MPA Block Coordinator (PoW), or <b>17% Staker (2.6877) + 3% Coord (0.4743) + 100% tx fees</b> on PoS.")},
                     {tr("<b>BLS LLMQ Finality Quorum</b>"), QStringLiteral("<b>10%</b>"), QStringLiteral("1.5810 KRISTA"),
                      tr("Signer-only split (<code>10% / N</code>) paid to previous-block LLMQ signers (1-block lag).")}
                 });
@@ -731,7 +725,7 @@ void SettingsFaqWidget::buildFaqContent()
                 "<ul>"
                 "<li><b>Coins Stay in Your Desktop Wallet:</b> Your VPS server never holds spending access to your 4,200 KRISTA — you can unlock and spend them anytime you retire the node.</li>"
                 "<li><b>Prevents Rollbacks:</b> Masternode groups sign each block together so confirmed transfers lock in permanently.</li>"
-                "<li><b>Four Income Streams:</b> Active Masternodes earn from the passive rotation queue, 8 of 15 puzzle validator slots, finality quorum signing bonuses, and stronger Coordinator/Staking odds.</li>"
+                "<li><b>Four Income Streams:</b> Active Masternodes earn from the passive rotation queue, 8 of 15 puzzle validator slots, finality quorum signing bonuses, and stronger Coordinator VRF odds.</li>"
                 "</ul>"
             );
             return wrapFaqHtml(t, body);
@@ -743,7 +737,7 @@ void SettingsFaqWidget::buildFaqContent()
                 "<ul>"
                 "<li><b>Deterministic On-Chain Registration:</b> <code>ProRegTx</code> metadata is stored in <code>evodb</code> with strict Hot/Cold BLS key separation (<code>blsPubKeyOperator</code> on VPS vs owner/payout keys in Cold Wallet).</li>"
                 "<li><b>Dynamic BFT Quorums:</b> Quorums scale from <b>4-of-5</b> up to <b>11-of-15</b> signers with 1-block lag (10% signer-only LLMQ payout and <code>-5 / +5</code> deterministic PoSe health scoring).</li>"
-                "<li><b>VRF Weight:</b> Holds <code>4,200</code> Coordinator VRF weight (55% active MN floor under Model D) plus PoM staking bonus (up to 1.25x).</li>"
+                "<li><b>VRF Weight:</b> Holds <code>4,200</code> Coordinator VRF weight (55% active MN floor under Model D).</li>"
                 "</ul>"
             );
             return wrapFaqHtml(t, tech);

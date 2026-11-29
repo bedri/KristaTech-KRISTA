@@ -963,7 +963,7 @@ KristaTech Wallet</string>
                    <item alignment="Qt::AlignHCenter">
                     <widget class="QLabel" name="labelMessage2">
                      <property name="text">
-                      <string>KRISTA combines cooperative 11-seat ADAM Dual-Track mining (PoW, PoS, PoM, PoL &amp; PoB), 30-second block targets, and Proportional Coordinator VRF (4200:250:10) into a fair, self-custodial public blockchain.</string>
+                      <string>KRISTA combines cooperative 15-seat ADAM Dual-Track mining (PoW, PoS &amp; PoL), 30-second block targets, and Proportional Coordinator VRF (4200:250:10) into a fair, self-custodial public blockchain.</string>
                      </property>
                      <property name="alignment">
                       <set>Qt::AlignHCenter|Qt::AlignTop</set>
@@ -1139,7 +1139,7 @@ KristaTech Wallet</string>
                 <item>
                  <widget class="QLabel" name="labelMessage4">
                   <property name="text">
-                   <string>4,200 KRISTA Masternodes secure rotating BLS LLMQ quorums, earn 5% passive + up to 8/15 validator seats (4% each) + 10% LLMQ rewards, and support single-IP multi-node operation via activemasternode.conf.</string>
+                   <string>4,200 KRISTA Masternodes secure rotating BLS LLMQ quorums, earn 10% passive + up to 8/15 validator seats (4% each) + 10% LLMQ rewards, and support single-IP multi-node operation via activemasternode.conf.</string>
                   </property>
                   <property name="alignment">
                    <set>Qt::AlignCenter</set>

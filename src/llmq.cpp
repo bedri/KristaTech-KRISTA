@@ -279,16 +279,6 @@ std::vector<CQuorumMember> ElectQuorumMembers(int nHeight, int nQuorumSize, cons
                     enabledMns.push_back(QuorumCandidate{dmn.collateralOutpoint, dmn.state.pubKeyOwner, dmn.proTxHash});
                 }
             }
-        } else {
-            for (const auto& kv : mapMasternodeCollateralOutpoints) {
-                if (kv.first.IsValid() && IsMasternodeActiveAtHeight(kv.first, refHeight, 2880)) {
-                    if (!seenOutpoints.count(kv.second) &&
-                        IsValidMasternodeCollateralAndAuth(kv.first, kv.second, refHeight, nullptr, pView)) {
-                        enabledMns.push_back(QuorumCandidate{kv.second, kv.first, UINT256_ZERO});
-                        seenOutpoints.insert(kv.second);
-                    }
-                }
-            }
         }
     }
 
@@ -500,10 +490,10 @@ CQuorum GetActiveQuorum(int nHeight, const CBlockIndex* pindexPrev, const CCoins
         const auto cacheKey = std::make_pair(nTargetHeight, prevBlockHash);
         {
             LOCK(cs_quorum_cache);
-            const uint64_t pingGen = g_nMasternodePingStateGen.load();
-            if (cachedQuorumPingGen != pingGen) {
+            const uint64_t stateGen = g_nAdamStateGen.load();
+            if (cachedQuorumPingGen != stateGen) {
                 mapQuorumCache.clear();
-                cachedQuorumPingGen = pingGen;
+                cachedQuorumPingGen = stateGen;
             }
             auto it = mapQuorumCache.find(cacheKey);
             if (it != mapQuorumCache.end()) {
@@ -513,10 +503,10 @@ CQuorum GetActiveQuorum(int nHeight, const CBlockIndex* pindexPrev, const CCoins
         CQuorum q = RunDKG(nTargetHeight, pindexPrev, pView);
         if (fCanPopulateCache && !q.members.empty()) {
             LOCK(cs_quorum_cache);
-            const uint64_t pingGen = g_nMasternodePingStateGen.load();
-            if (cachedQuorumPingGen != pingGen) {
+            const uint64_t stateGen = g_nAdamStateGen.load();
+            if (cachedQuorumPingGen != stateGen) {
                 mapQuorumCache.clear();
-                cachedQuorumPingGen = pingGen;
+                cachedQuorumPingGen = stateGen;
             }
             if (mapQuorumCache.size() >= 64) {
                 mapQuorumCache.erase(mapQuorumCache.begin());
