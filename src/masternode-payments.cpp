@@ -329,7 +329,9 @@ static void ComputeModelDLlmqPayments(
 
     llmq::CQuorum prevQuorum;
     std::set<COutPoint> prevSignedOutpoints;
-    if (GetPrevBlockLlmqSigners(pindexPrev, prevQuorum, prevSignedOutpoints) && !prevQuorum.members.empty()) {
+    if (!Params().GetConsensus().IsLlmqWitnessIsolated(nBlockHeight) &&
+        GetPrevBlockLlmqSigners(pindexPrev, prevQuorum, prevSignedOutpoints) &&
+        !prevQuorum.members.empty()) {
         const size_t nTotalMembers = prevQuorum.members.size();
         const CAmount nPerMember = nLLMQSplitTotal / (CAmount)nTotalMembers;
         const CAmount nRem = nLLMQSplitTotal % (CAmount)nTotalMembers;

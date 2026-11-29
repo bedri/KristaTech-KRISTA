@@ -151,9 +151,14 @@ struct Params {
     int nAdamQuorumEnforcementHeight;
     int nAdamDualTrackHeight;
     int nAdamOpenEntryHeight;
+    int nLlmqWitnessIsolationHeight;
 
     bool IsAdamOpenEntryActive(int nHeight) const {
         return nAdamOpenEntryHeight > 0 && nHeight >= nAdamOpenEntryHeight;
+    }
+
+    bool IsLlmqWitnessIsolated(int nHeight) const {
+        return nLlmqWitnessIsolationHeight > 0 && nHeight >= nLlmqWitnessIsolationHeight;
     }
 
     int GetAdamThreshold(int nHeight, int nActiveMasternodes = -1) const {

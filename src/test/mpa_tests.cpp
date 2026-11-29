@@ -2589,7 +2589,8 @@ BOOST_AUTO_TEST_CASE(llmq_signer_only_payout_and_pose_test)
         }
     }
 
-    // At height 510: LLMQ rewards ONLY the 3 signers of block 509; missed members receive 0 and forfeited 2/5 goes 50% burn + 50% treasury
+    // At height 510: under LLMQ Witness Isolation (IsLlmqWitnessIsolated(510)), all 5/5 active
+    // quorum members receive equal LLMQ payout regardless of blk509's 3/5 witness subset (0 forfeited).
     uint256 seed510 = GetAdamSeed(pIdx509);
     std::vector<CPubKey> vElected510;
     CPubKey coord510;
@@ -2614,56 +2615,65 @@ BOOST_AUTO_TEST_CASE(llmq_signer_only_payout_and_pose_test)
     const CAmount nVal510 = CMasternode::GetBlockValue(510);
     const CAmount nNet510 = nVal510 - (nVal510 * 7 / 100);
     const CAmount nLlmqPool = nNet510 * 10 / 100;
+    llmq::CQuorum q510 = llmq::GetActiveQuorum(510, pIdx509, pcoinsTip);
+    BOOST_REQUIRE_EQUAL(q510.members.size(), 5U);
     const CAmount nPerLlmqMember = nLlmqPool / 5;
-    auto countLlmqOutput = [&](const CPubKey& pk) -> CAmount {
+    const CAmount nLlmqRem = nLlmqPool % 5;
+    auto countLlmqOutput = [&](const CTransaction& cbTx, const CPubKey& pk, CAmount expectedAmt) -> CAmount {
         const CScript scr = GetScriptForDestination(pk.GetID());
         CAmount sum = 0;
-        for (size_t oi = 1; oi < blk510.vtx[0].vout.size(); ++oi) {
-            if (blk510.vtx[0].vout[oi].scriptPubKey == scr && blk510.vtx[0].vout[oi].nValue == nPerLlmqMember) {
-                sum += blk510.vtx[0].vout[oi].nValue;
+        for (size_t oi = 1; oi < cbTx.vout.size(); ++oi) {
+            if (cbTx.vout[oi].scriptPubKey == scr && cbTx.vout[oi].nValue == expectedAmt) {
+                sum += cbTx.vout[oi].nValue;
             }
         }
         return sum;
     };
-    for (size_t idx = 0; idx < 3; ++idx) {
-        BOOST_CHECK_EQUAL(countLlmqOutput(q509.members[idx].pubKeyMasternode), nPerLlmqMember);
-    }
-    for (size_t idx = 3; idx < 5; ++idx) {
-        BOOST_CHECK_EQUAL(countLlmqOutput(q509.members[idx].pubKeyMasternode), 0);
+    for (size_t idx = 0; idx < q510.members.size(); ++idx) {
+        const CAmount expAmt = nPerLlmqMember + (idx + 1 == q510.members.size() ? nLlmqRem : 0);
+        BOOST_CHECK_EQUAL(countLlmqOutput(blk510.vtx[0], q510.members[idx].pubKeyMasternode, expAmt), expAmt);
     }
 
-    // Tamper blk510 to pay missed member 3 out of treasury -> IsBlockPayeeValid MUST reject
+    // Tamper blk510 by diverting member 0's LLMQ payout to treasury -> IsBlockPayeeValid MUST reject
     {
         CBlock bad510 = blk510;
         CMutableTransaction badCb(bad510.vtx[0]);
         CScript treasuryScr = GetScriptForDestination(DecodeDestination(Params().DeveloperFundAddress()));
-        CScript missedScr = GetScriptForDestination(q509.members[3].pubKeyMasternode.GetID());
+        CScript member0Scr = GetScriptForDestination(q510.members[0].pubKeyMasternode.GetID());
         bool deducted = false;
         for (auto& o : badCb.vout) {
-            if (o.scriptPubKey == treasuryScr && o.nValue >= nPerLlmqMember) {
-                o.nValue -= nPerLlmqMember;
+            if (o.scriptPubKey == member0Scr && o.nValue == nPerLlmqMember) {
+                o.scriptPubKey = treasuryScr;
                 deducted = true;
                 break;
             }
         }
         BOOST_REQUIRE(deducted);
-        badCb.vout.push_back(CTxOut(nPerLlmqMember, missedScr));
         bad510.vtx[0] = badCb;
         BOOST_CHECK(!IsBlockPayeeValid(bad510, 510, pcoinsTip));
     }
 
-    // LLMQ PoSe recovery check at block 510: member 3 signs (5 -> 0), member 4 misses again (5 -> 10)
-    llmq::CQuorum q510 = llmq::GetActiveQuorum(510, pIdx509, pcoinsTip);
-    BOOST_REQUIRE_EQUAL(q510.members.size(), 5U);
-    size_t m3Idx = 999, m4Idx = 999;
-    std::vector<size_t> sigs510;
-    for (size_t i = 0; i < q510.members.size(); ++i) {
-        if (q510.members[i].collateralOutpoint == q509.members[3].collateralOutpoint) m3Idx = i;
-        if (q510.members[i].collateralOutpoint == q509.members[4].collateralOutpoint) m4Idx = i;
-        else sigs510.push_back(i); // everyone except member 4 of q509 signs block 510
+    // Malleability immunity regression test: replace blk509 on disk with an alternate 5/5 vQuorumSig
+    // having the exact same GetHash(). Coinbase payouts, IsBlockPayeeValid, PoSe, and activity MUST be identical.
+    CBlock blk509Full = blk509;
+    blk509Full.vQuorumSig = makeQsigBytes(blk509.GetHash(), q509, {0, 1, 2, 3, 4});
+    BOOST_REQUIRE(blk509Full.GetHash() == blk509.GetHash());
+    BOOST_CHECK(!RestoreMasternodeActivityFromBlock(blk509Full, 509, q509.members[4].pubKeyMasternode, q509.members[4].collateralOutpoint, pcoinsTip));
+    {
+        CDiskBlockPos pos509Full(1, 0);
+        BOOST_REQUIRE(WriteBlockToDisk(blk509Full, pos509Full));
+        pIdx509->nFile = pos509Full.nFile;
+        pIdx509->nDataPos = pos509Full.nPos;
+        CMutableTransaction cb510Full;
+        cb510Full.vin.push_back(CTxIn(COutPoint(), CScript() << 510 << OP_0));
+        cb510Full.vout.push_back(CTxOut(0, GetScriptForDestination(coord510.GetID())));
+        FillBlockPayee(cb510Full, pIdx509, false, &vNoSolved, &coord510);
+        BOOST_CHECK(cb510Full.vout == blk510.vtx[0].vout);
+        BOOST_CHECK(IsBlockPayeeValid(blk510, 510, pcoinsTip));
     }
-    BOOST_REQUIRE_LT(m3Idx, q510.members.size());
-    BOOST_REQUIRE_LT(m4Idx, q510.members.size());
+
+    // Block 510 PoSe parity check under witness isolation (no vQuorumSig-driven PoSe differences)
+    std::vector<size_t> sigs510 = {0, 1, 2, 3};
     blk510.vAdamMiners.clear();
     blk510.vAdamSolutions.clear();
     blk510.vQuorumSig = makeQsigBytes(blk510.GetHash(), q510, sigs510);
@@ -2680,8 +2690,9 @@ BOOST_AUTO_TEST_CASE(llmq_signer_only_payout_and_pose_test)
         CValidationState st;
         BOOST_REQUIRE(deterministicMNManager->ProcessBlock(blk510, pIdx510, st, *pcoinsTip, false));
         const dip3::CDeterministicMNList list510 = deterministicMNManager->GetListForBlock(pIdx510);
-        BOOST_CHECK_EQUAL(list510.GetMN(mapColToProTx.at(q509.members[3].collateralOutpoint))->state.nPoSePenalty, 0);
-        BOOST_CHECK_EQUAL(list510.GetMN(mapColToProTx.at(q509.members[4].collateralOutpoint))->state.nPoSePenalty, 0);
+        for (size_t i = 0; i < q510.members.size(); ++i) {
+            BOOST_CHECK_EQUAL(list510.GetMN(mapColToProTx.at(q510.members[i].collateralOutpoint))->state.nPoSePenalty, 0);
+        }
     }
 
     // Cleanup

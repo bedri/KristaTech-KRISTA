@@ -249,7 +249,7 @@ static void TryFinalizeProposedBlockIfReady(const uint256& blockHash, CConnman& 
     }
 
     // Preserve the proposer's grace window to include remaining signers before stepping in
-    if (qsig.signatures.size() < quorum.members.size() && (GetTime() - nFirstSeen) < 3) {
+    if (qsig.signatures.size() < quorum.members.size() && (GetTime() - nFirstSeen) < 5) {
         return;
     }
 

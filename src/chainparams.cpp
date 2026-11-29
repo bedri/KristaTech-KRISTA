@@ -161,6 +161,7 @@ public:
         consensus.nTreasuryGovernanceStartHeight = 200;
         consensus.nAdamCoordWeightV2Height = 1;
         consensus.nAdamOpenEntryHeight = 1;
+        consensus.nLlmqWitnessIsolationHeight = 2439;
         strDeveloperFundAddress = "KTeRC2Kj8hXcuzRohxPp2LtYFRJm2BceRoP";
 
         // Network upgrades
@@ -284,6 +285,7 @@ public:
         consensus.nTreasuryGovernanceStartHeight = 200;
         consensus.nAdamCoordWeightV2Height = 1;
         consensus.nAdamOpenEntryHeight = 1;
+        consensus.nLlmqWitnessIsolationHeight = 1;
         strDeveloperFundAddress = "ktEooARF3HdV8w59LUc5jaHrS7GBL7974Uy";
 
         // Network upgrades
@@ -415,6 +417,7 @@ public:
         consensus.nTreasuryGovernanceStartHeight = 100;
         consensus.nAdamCoordWeightV2Height = 1;
         consensus.nAdamOpenEntryHeight = 1;
+        consensus.nLlmqWitnessIsolationHeight = 1;
         strDeveloperFundAddress = "kt5KNitasi4bEHbQQCrpy6445nJD7uSVNux";
 
         // Network upgrades

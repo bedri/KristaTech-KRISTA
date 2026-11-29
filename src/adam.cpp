@@ -685,7 +685,7 @@ void RegisterBlockMasternodeActivity(const CBlock& block, int nHeight, const CCo
                 } catch (...) {}
             }
         }
-        if (!block.vQuorumSig.empty()) {
+        if (!Params().GetConsensus().IsLlmqWitnessIsolated(nHeight) && !block.vQuorumSig.empty()) {
             try {
                 CDataStream ss(block.vQuorumSig, SER_NETWORK, PROTOCOL_VERSION);
                 llmq::CQuorumSignature qsig;
@@ -861,7 +861,7 @@ bool RestoreMasternodeActivityFromBlock(const CBlock& block, int nHeight, const 
         }
     }
 
-    if (!block.vQuorumSig.empty()) {
+    if (!Params().GetConsensus().IsLlmqWitnessIsolated(nHeight) && !block.vQuorumSig.empty()) {
         try {
             CDataStream ss(block.vQuorumSig, SER_NETWORK, PROTOCOL_VERSION);
             llmq::CQuorumSignature qsig;

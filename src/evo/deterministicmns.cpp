@@ -792,6 +792,7 @@ bool CDeterministicMNManager::ProcessBlock(const CBlock& block,
     llmq::CQuorum preLockQuorum;
     if (pindex->nHeight > 0 &&
         IsModelDActive(pindex->nHeight) &&
+        !Params().GetConsensus().IsLlmqWitnessIsolated(pindex->nHeight) &&
         block.nVersion >= 12 &&
         !block.vQuorumSig.empty()) {
         preLockQuorum = llmq::GetActiveQuorum(pindex->nHeight, pindex->pprev, &view);
@@ -950,6 +951,7 @@ bool CDeterministicMNManager::ProcessBlock(const CBlock& block,
     // 4. Deterministic on-chain PoSe scoring against LLMQ quorum participation
     if (pindex->nHeight > 0 &&
         IsModelDActive(pindex->nHeight) &&
+        !Params().GetConsensus().IsLlmqWitnessIsolated(pindex->nHeight) &&
         block.nVersion >= 12 &&
         !block.vQuorumSig.empty()) {
         try {
