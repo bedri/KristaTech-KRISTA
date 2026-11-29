@@ -95,7 +95,7 @@ To formally document and track consensus changes, upgrade rules, and cryptograph
 > **Developer Treasury Split (Active since block 2)**:
 > - **Developer Treasury (7.0%)**: 7.0% of the gross block reward is sent to the LLMQ-governed Developer Fund Address (`KTeRC2Kj8hXcuzRohxPp2LtYFRJm2BceRoP` on Mainnet, `ktEooARF3HdV8w59LUc5jaHrS7GBL7974Uy` on Testnet; spending requires the active BFT LLMQ 2/3 supermajority signature — scaling from `4-of-5` up to `11-of-15` (`floor(2N/3)+1`) under `UPGRADE_HARDENING_V4` (pre-V4 `3-of-5` up to `8-of-15`) by active Masternodes — from height `200` on Mainnet / Testnet).
 > - **Blocks 0 & 1 (Zero Premine)**: Blocks 0 and 1 mint 0 KRISTA on Mainnet and are completely exempt from this split.
-> 
+
 > [!NOTE]
 > **Balanced Model D & `UPGRADE_FAIRNESS` Net Pool Splits (Unified activation at block `200` on Mainnet / Testnet / Regtest; `UPGRADE_FAIRNESS` active from block `1`)**:
 > - **MN Passive Payee (5%)**: Paid to an Active Masternode deterministically selected via VRF seed modulo (`GetModelDPassiveMasternodePayee`).
@@ -115,7 +115,9 @@ To support robust network operation and accurate UI/UX display under hybrid cons
 * **Masternode Reward UI Display**: Refined transaction decomposition (`decomposeCoinBase()`) to properly identify masternode rewards/splits at output indices >= 1 in coinbase transactions, ensuring zero-value rewards (such as at classic PoW block heights `< 200`) display as "Masternode Reward" rather than "No information".
 * **Safe Datadir Initialization**: Fixed a null-pointer dereference in `GetDataDir()` where base params were requested before configuration parsing completed. A fallback non-cached path is now returned until parameters are configured, preventing pointer-named folder pollution in the repository root.
 
-### Consensus, P2P & Performance Hardening (v1.4.5.9 – v1.6.0.0 Updates)
+### Consensus, P2P & Performance Hardening (v1.4.5.9 – v2.0.0.0 Updates)
+
+* **`v2.0.0.0` (`PROTOCOL_VERSION = 71000`, `MIN_PEER_PROTO_VERSION = 71000`) — Mainnet Genesis, Witness Isolation & Qt UX Polish**: Launched official Public Mainnet Genesis (`0x00000d7b4d97465272fa0873f3dd993ff58078430b1a2e944474c5c18565b86a`) with network magic `0x12511317` (`18-81-19-23`), isolated `vQuorumSig` post-hash witness from consensus payouts/PoSe/activity from **Block `1`** (`nLlmqWitnessIsolationHeight = 1`), added `TryFinalizeProposedBlockIfReady` partial-quorum auto-finalization and 90s unmined `IsAnyProposalLocked` expiry, capped `DEFAULT_BLOCK_MAX_SIZE` to `500 KB`, separated Qt `Masternode` vs `LLMQ Quorum` reward displays, and auto-synced Multi-Signature `n` in Visual Smart Contract Designer.
 
 * **`v1.6.0.0` (`PROTOCOL_VERSION = 70984`, `MIN_PEER_PROTO_VERSION = 70984`) — Spork Removal, Unified `#200` Activation & Quorum Slot-Handover Fix**: Completely removed the legacy centralized Spork subsystem (`spork.*`, `sporkdb.*`, `rpc/spork.cpp`, P2P spork messages, `nSporkKey`) in favor of deterministic `Consensus::UPGRADE_*` height gates and fixed `consensus.strTreasuryPubKey`; unified Mainnet & Testnet consensus activation (`UPGRADE_POS`, `UPGRADE_ADAM`, `UPGRADE_ADAM_V2`, `UPGRADE_POMBL`, `UPGRADE_MODELD`, `UPGRADE_STAKE_MIN_DEPTH_V2`, `nAdamDualTrackHeight`, `nTreasuryGovernanceStartHeight`) at **Block `200`** (with `UPGRADE_DIP3`, `UPGRADE_FAIRNESS`, `UPGRADE_HARDENING_V1..V4`, `nAdamOpenEntryHeight`, and `nAdamCoordWeightV2Height` at **Block `1`**); and resolved fallback quorum livelock (`#542`) via `QUORUM_EQUIVOCATION_GUARD_SECS = 25`, `QUORUM_MIN_SLOT_SETTLE_SECS = 15`, `ComputeQuorumProposalSlot`, slot-aligned `AllowQuorumSignature` lock checking, `ActiveProposalGuard::MarkBroadcastAttempted()`, and authoritative fallback coordinator handover across `CreateNewBlock`, `ThreadBitcoinMiner`, and `TryAssembleCoordinatorBlockAsync`.
 

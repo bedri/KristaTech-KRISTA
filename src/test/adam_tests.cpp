@@ -3653,7 +3653,11 @@ BOOST_AUTO_TEST_CASE(mainnet_unified_200_boundary_transition_test)
     };
 
     const int64_t baseTime = ((GetTime() / 15) * 15) - 210 * 30;
-    BOOST_REQUIRE_GT(baseTime, (int64_t)pOrigTip->nTime);
+    // Within ~105 min of a freshly mined Genesis, baseTime precedes Genesis.nTime;
+    // blocks 1..197 are synthetic history (DGW reads height >= 1) and
+    // ContextualCheckBlockHeader is only invoked at heights 198..202.
+    BOOST_REQUIRE_GT(baseTime, 0);
+    BOOST_REQUIRE_LE(baseTime + 202 * 30, GetTime());
     CBlockIndex* pPrev = pOrigTip;
     unsigned int nextDiskPos = 0;
 

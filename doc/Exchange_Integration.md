@@ -46,7 +46,7 @@
 
 | Network | P2P Port | JSON-RPC Port | Network Magic (`pchMessageStart`) | Data Subdir |
 |---|---|---|---|---|
-| **Mainnet** | `27999` | `27979` | `0xc8 0x7b 0x86 0x77` | default (`~/.kristatech`) |
+| **Mainnet** | `27999` | `27979` | `0x12 0x51 0x13 0x17` (`18-81-19-23`) | default (`~/.kristatech`) |
 | **Testnet** (`-testnet`) | `27989` | `27919` | `0x45 0x76 0x65 0xba` | `testnet1` |
 | **Regtest** (`-regtest`) | `27989` | `27929` | inherited from Testnet | `regtest` |
 

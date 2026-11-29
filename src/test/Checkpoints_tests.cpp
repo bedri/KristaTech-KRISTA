@@ -21,7 +21,7 @@ BOOST_FIXTURE_TEST_SUITE(Checkpoints_tests, BasicTestingSetup)
 
 BOOST_AUTO_TEST_CASE(sanity)
 {
-    uint256 p0 = uint256S("0x0000050d4a94e97a9491c2ddde1251ff040772fee943e653fe583d5737e4d5e3");
+    uint256 p0 = uint256S("0x00000d7b4d97465272fa0873f3dd993ff58078430b1a2e944474c5c18565b86a");
     BOOST_CHECK(Checkpoints::CheckBlock(0, p0));
 
     // Wrong hashes at checkpoints should fail:

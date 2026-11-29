@@ -52,6 +52,14 @@ static CBlock CreateGenesisBlock(const char* pszTimestamp, const CScript& genesi
  */
 static CBlock CreateGenesisBlock(uint32_t nTime, uint32_t nNonce, uint32_t nBits, int32_t nVersion, const CAmount& genesisReward)
 {
+    const char* pszTimestamp = "FT 29/Nov/2026 EU weighs rollover of pandemic-era debt to secure budget deal - Kristal is the purest form of Technology";
+    const CScript genesisOutputScript = CScript() << ParseHex("041a7324dee807dbd60b9b799c5fed7f25e49acc5cdedaced7ac87078f95d5366d92fba674e86a3586d29e6aab68ac4c0a543126b7dd1e3bcd7715a0ac5130054d") << OP_CHECKSIG;
+    return CreateGenesisBlock(pszTimestamp, genesisOutputScript, nTime, nNonce, nBits, nVersion, genesisReward);
+}
+
+// Legacy Testnet / Regtest Genesis helper (preserves historical testnet/regtest genesis hash)
+static CBlock CreateTestGenesisBlock(uint32_t nTime, uint32_t nNonce, uint32_t nBits, int32_t nVersion, const CAmount& genesisReward)
+{
     const char* pszTimestamp = "2026/06/04 Kristal is the purest form of Technology - Iran Hopes Hammer Oil, Stocks Brace for PCE - youtu.be/4FlXp09qxzk";
     const CScript genesisOutputScript = CScript() << ParseHex("041a7324dee807dbd60b9b799c5fed7f25e49acc5cdedaced7ac87078f95d5366d92fba674e86a3586d29e6aab68ac4c0a543126b7dd1e3bcd7715a0ac5130054d") << OP_CHECKSIG;
     return CreateGenesisBlock(pszTimestamp, genesisOutputScript, nTime, nNonce, nBits, nVersion, genesisReward);
@@ -69,12 +77,12 @@ static CBlock CreateGenesisBlock(uint32_t nTime, uint32_t nNonce, uint32_t nBits
  */
 static Checkpoints::MapCheckpoints mapCheckpoints =
     boost::assign::map_list_of
-    (0, uint256("0x0000050d4a94e97a9491c2ddde1251ff040772fee943e653fe583d5737e4d5e3"))
+    (0, uint256("0x00000d7b4d97465272fa0873f3dd993ff58078430b1a2e944474c5c18565b86a"))
 ;
 
 static const Checkpoints::CCheckpointData data = {
     &mapCheckpoints,
-    1780589293, // * UNIX timestamp of genesis block (#0)
+    1795950515, // * UNIX timestamp of genesis block (#0)
     0,          // * total number of transactions between genesis and last checkpoint
                 //   (the tx=... number in the UpdateTip debug.log lines)
     2000        // * estimated number of transactions per day after checkpoint
@@ -107,10 +115,10 @@ public:
         networkID = CBaseChainParams::MAIN;
         strNetworkID = "main";
 
-        genesis = CreateGenesisBlock(1780589293, 752570, 0x1e0ffff0, 1, 0 * COIN);
+        genesis = CreateGenesisBlock(1795950515, 388983, 0x1e0ffff0, 1, 0 * COIN);
         consensus.hashGenesisBlock = genesis.GetHash();
-        assert(consensus.hashGenesisBlock == uint256S("0x0000050d4a94e97a9491c2ddde1251ff040772fee943e653fe583d5737e4d5e3"));
-        assert(genesis.hashMerkleRoot == uint256S("0x5c30c7b517b927fa601cdde9106de52a3335a5fe28001cb43f540356b6b37a44"));
+        assert(consensus.hashGenesisBlock == uint256S("0x00000d7b4d97465272fa0873f3dd993ff58078430b1a2e944474c5c18565b86a"));
+        assert(genesis.hashMerkleRoot == uint256S("0x353f48a54a3bc01a9a9136366a1c83c06daaef2ab5382bd4861417fac6e08d0e"));
 
         consensus.powLimit   = ~UINT256_ZERO >> 20;   
         consensus.posLimit   = ~UINT256_ZERO >> 20;
@@ -150,7 +158,7 @@ public:
         consensus.nProUpRegCooldownBlocks = 100;
 
         // developer treasury key
-        consensus.strTreasuryPubKey = "024897ee03b6f8133aa5fc926c8f9fd83b1454a817fda9fc907de18866eba0030a";
+        consensus.strTreasuryPubKey = "022fde6139ab4727f5a3d60a716ad63c57a417e169ceec2c98cba5498df5e8340f";
 
         // burn addresses
         consensus.mBurnAddresses = {
@@ -161,7 +169,7 @@ public:
         consensus.nTreasuryGovernanceStartHeight = 200;
         consensus.nAdamCoordWeightV2Height = 1;
         consensus.nAdamOpenEntryHeight = 1;
-        consensus.nLlmqWitnessIsolationHeight = 2439;
+        consensus.nLlmqWitnessIsolationHeight = 1;
         strDeveloperFundAddress = "KTeRC2Kj8hXcuzRohxPp2LtYFRJm2BceRoP";
 
         // Network upgrades
@@ -188,10 +196,10 @@ public:
          * The characters are rarely used upper ASCII, not valid as UTF-8, and produce
          * a large 4-byte int at any alignment.
          */
-        pchMessageStart[0] = 0xc8;
-        pchMessageStart[1] = 0x7b;
-        pchMessageStart[2] = 0x86;
-        pchMessageStart[3] = 0x77;
+        pchMessageStart[0] = 0x12; // 18
+        pchMessageStart[1] = 0x51; // 81
+        pchMessageStart[2] = 0x13; // 19
+        pchMessageStart[3] = 0x17; // 23
         nDefaultPort = __PORT_MAINNET__;
 
         vSeeds.push_back(CDNSSeedData("seeder", "seeder.kristalteknoloji.com"));
@@ -231,7 +239,7 @@ public:
         networkID = CBaseChainParams::TESTNET;
         strNetworkID = "test";
 
-        genesis = CreateGenesisBlock(1780589293, 1703305, 0x1e0ffff0, 1, 250 * COIN);
+        genesis = CreateTestGenesisBlock(1780589293, 1703305, 0x1e0ffff0, 1, 250 * COIN);
         consensus.hashGenesisBlock = genesis.GetHash();
         assert(consensus.hashGenesisBlock == uint256S("0x00000e861e53873b7022fd0b9acabb804bd9eb14b8efe9ab20fe94ff3d24ca90"));
         assert(genesis.hashMerkleRoot == uint256S("0x1f5ca3714711aa29fad7bcec1ec1419bcf55bbed53b306d5ed08e9efab8c8d23"));
@@ -359,7 +367,7 @@ public:
         networkID = CBaseChainParams::REGTEST;
         strNetworkID = "regtest";
 
-        genesis = CreateGenesisBlock(1780589293, 1703305, 0x1e0ffff0, 1, 250 * COIN);
+        genesis = CreateTestGenesisBlock(1780589293, 1703305, 0x1e0ffff0, 1, 250 * COIN);
         consensus.hashGenesisBlock = genesis.GetHash();
         assert(consensus.hashGenesisBlock == uint256S("0x00000e861e53873b7022fd0b9acabb804bd9eb14b8efe9ab20fe94ff3d24ca90"));
         assert(genesis.hashMerkleRoot == uint256S("0x1f5ca3714711aa29fad7bcec1ec1419bcf55bbed53b306d5ed08e9efab8c8d23"));
