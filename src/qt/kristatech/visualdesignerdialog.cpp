@@ -29,6 +29,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QPushButton>
 #include <QRegExp>
 #include <QScrollArea>
@@ -685,6 +686,14 @@ void BuildBasicBlockInputsForm(QWidget* host,
         layout->addWidget(lbl);
     };
 
+    struct MultiSigSyncCtx {
+        QPointer<QSpinBox> spinM;
+        QPointer<QSpinBox> spinN;
+        int mIdx = -1;
+        int nIdx = -1;
+    };
+    auto syncCtx = std::make_shared<MultiSigSyncCtx>();
+
     for (unsigned int j = 0; j < inputs.size(); ++j) {
         if (!inputs[j].isObject() || !inputs[j].exists("name")) continue;
         const QString nameStr = QString::fromStdString(inputs[j]["name"].get_str());
@@ -750,23 +759,43 @@ void BuildBasicBlockInputsForm(QWidget* host,
                 txtKeys->setPlainText(cur.isEmpty() ? hexKey : (cur + QStringLiteral("\n") + hexKey));
             });
 
-            QObject::connect(txtKeys, &QPlainTextEdit::textChanged, host, [state, j, txtKeys, onChanged]() {
+            QObject::connect(txtKeys, &QPlainTextEdit::textChanged, host, [state, j, txtKeys, syncCtx, onChanged]() {
+                UniValue arr(UniValue::VARR);
+                const QString raw = txtKeys->toPlainText();
+                const QStringList parts = raw.split(QRegExp(QStringLiteral("[\\s,;]+")), QString::SkipEmptyParts);
+                for (const QString& p : parts) {
+                    arr.push_back(p.trimmed().toStdString());
+                }
+
+                const bool hasN = (syncCtx->nIdx >= 0);
+                const int newN = std::max(1, std::min(20, static_cast<int>(parts.size())));
+                int clampedM = -1;
+
+                if (hasN && syncCtx->spinN) {
+                    QSignalBlocker blkN(syncCtx->spinN);
+                    syncCtx->spinN->setValue(newN);
+                }
+                if (hasN && syncCtx->spinM) {
+                    QSignalBlocker blkM(syncCtx->spinM);
+                    syncCtx->spinM->setRange(1, newN);
+                    if (syncCtx->spinM->value() > newN) {
+                        syncCtx->spinM->setValue(newN);
+                    }
+                    clampedM = syncCtx->spinM->value();
+                }
+
                 UniValue newInputs(UniValue::VARR);
                 const UniValue& curInputs = (*state)["inputs"];
                 for (unsigned int idx = 0; idx < curInputs.size(); ++idx) {
+                    UniValue item = curInputs[idx];
                     if (idx == j) {
-                        UniValue item = curInputs[idx];
-                        UniValue arr(UniValue::VARR);
-                        const QString raw = txtKeys->toPlainText();
-                        const QStringList parts = raw.split(QRegExp(QStringLiteral("[\\s,;]+")), QString::SkipEmptyParts);
-                        for (const QString& p : parts) {
-                            arr.push_back(p.trimmed().toStdString());
-                        }
                         item.pushKV("value", arr);
-                        newInputs.push_back(item);
-                    } else {
-                        newInputs.push_back(curInputs[idx]);
+                    } else if (hasN && static_cast<int>(idx) == syncCtx->nIdx) {
+                        item.pushKV("value", newN);
+                    } else if (hasN && clampedM >= 1 && static_cast<int>(idx) == syncCtx->mIdx) {
+                        item.pushKV("value", clampedM);
                     }
+                    newInputs.push_back(item);
                 }
                 state->pushKV("inputs", newInputs);
                 onChanged(*state);
@@ -790,17 +819,45 @@ void BuildBasicBlockInputsForm(QWidget* host,
             spin->setValue(curVal);
             layout->addWidget(spin);
 
-            QObject::connect(spin, QOverload<int>::of(&QSpinBox::valueChanged), host, [state, j, onChanged](int v) {
+            if (nameStr == "m") {
+                syncCtx->spinM = spin;
+                syncCtx->mIdx = static_cast<int>(j);
+            } else if (nameStr == "n") {
+                syncCtx->spinN = spin;
+                syncCtx->nIdx = static_cast<int>(j);
+            }
+            if (syncCtx->spinM && syncCtx->spinN) {
+                const int maxM = std::max(1, std::min(20, syncCtx->spinN->value()));
+                QSignalBlocker blkM(syncCtx->spinM);
+                syncCtx->spinM->setRange(1, maxM);
+                if (syncCtx->spinM->value() > maxM) {
+                    syncCtx->spinM->setValue(maxM);
+                }
+            }
+
+            const bool isNField = (nameStr == "n");
+            QObject::connect(spin, QOverload<int>::of(&QSpinBox::valueChanged), host, [state, j, isNField, syncCtx, onChanged](int v) {
+                int clampedM = -1;
+                if (isNField && syncCtx->spinM) {
+                    const int maxM = std::max(1, std::min(20, v));
+                    QSignalBlocker blkM(syncCtx->spinM);
+                    syncCtx->spinM->setRange(1, maxM);
+                    if (syncCtx->spinM->value() > maxM) {
+                        syncCtx->spinM->setValue(maxM);
+                    }
+                    clampedM = syncCtx->spinM->value();
+                }
+
                 UniValue newInputs(UniValue::VARR);
                 const UniValue& curInputs = (*state)["inputs"];
                 for (unsigned int idx = 0; idx < curInputs.size(); ++idx) {
+                    UniValue item = curInputs[idx];
                     if (idx == j) {
-                        UniValue item = curInputs[idx];
                         item.pushKV("value", v);
-                        newInputs.push_back(item);
-                    } else {
-                        newInputs.push_back(curInputs[idx]);
+                    } else if (isNField && clampedM >= 1 && static_cast<int>(idx) == syncCtx->mIdx) {
+                        item.pushKV("value", clampedM);
                     }
+                    newInputs.push_back(item);
                 }
                 state->pushKV("inputs", newInputs);
                 onChanged(*state);

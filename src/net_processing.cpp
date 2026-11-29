@@ -158,6 +158,125 @@ static std::map<NodeId, PeerTokenBucketEntry> mapPeerGetBlocksRate GUARDED_BY(cs
 static std::map<NodeId, PeerRateLimitEntry> mapPeerCmpctBlockRate GUARDED_BY(cs_p2p_rate);
 static std::map<NodeId, PeerRateLimitEntry> mapPeerGetBlockTxnRate GUARDED_BY(cs_p2p_rate);
 static std::map<NodeId, PeerRateLimitEntry> mapPeerFutureBlockRate GUARDED_BY(cs_p2p_rate);
+
+// Must be invoked with NO locks held. Automatically assembles vQuorumSig and submits a cached
+// PROPOSEBLOCK via ProcessNewBlock once >= threshold quorum shares arrive (preserving a short
+// grace window so the originator can collect all shares first).
+static void TryFinalizeProposedBlockIfReady(const uint256& blockHash, CConnman& connman)
+{
+    std::shared_ptr<CBlock> pProposed;
+    int64_t nFirstSeen = 0;
+    {
+        LOCK(cs_seen_prop);
+        auto itProp = mapProposedBlocks.find(blockHash);
+        if (itProp == mapProposedBlocks.end()) {
+            return;
+        }
+        pProposed = itProp->second.first;
+        nFirstSeen = itProp->second.second;
+    }
+    if (!pProposed || pProposed->nVersion < 12) {
+        return;
+    }
+
+    const CBlockIndex* pindexPrev = nullptr;
+    int nHeight = 0;
+    llmq::CQuorum quorum;
+    {
+        LOCK(cs_main);
+        pindexPrev = chainActive.Tip();
+        if (!pindexPrev || pindexPrev->GetBlockHash() != pProposed->hashPrevBlock) {
+            return;
+        }
+        if (mapBlockIndex.count(blockHash) > 0) {
+            return;
+        }
+        nHeight = pindexPrev->nHeight + 1;
+        quorum = llmq::GetActiveQuorum(nHeight, pindexPrev, pcoinsTip);
+    }
+    if (quorum.members.empty()) {
+        return;
+    }
+
+    std::vector<std::pair<COutPoint, std::vector<unsigned char>>> vShares;
+    {
+        LOCK(cs_quorum_sigs);
+        auto itSigs = mapQuorumBlockSigs.find(blockHash);
+        if (itSigs == mapQuorumBlockSigs.end()) {
+            return;
+        }
+        vShares.assign(itSigs->second.begin(), itSigs->second.end());
+    }
+
+    const size_t nThreshold = llmq::GetQuorumThreshold(quorum.members.size());
+    if (vShares.size() < nThreshold) {
+        return;
+    }
+
+    llmq::CQuorumSignature qsig;
+    qsig.blockHash = blockHash;
+    std::set<CBLSPubKey> seenBlsKeys;
+    for (const auto& pair : vShares) {
+        if (qsig.signatures.size() >= quorum.members.size() ||
+            pair.second.empty() || pair.second.size() > 512 ||
+            !HasExactBLSSignedDataEncoding(pair.second)) {
+            continue;
+        }
+        CPubKey memberPubKey;
+        bool isActiveMember = false;
+        for (const auto& member : quorum.members) {
+            if (member.collateralOutpoint == pair.first) {
+                memberPubKey = member.pubKeyMasternode;
+                isActiveMember = true;
+                break;
+            }
+        }
+        if (!isActiveMember) {
+            continue;
+        }
+        CBLSPubKey blsPk;
+        CBLSSignature blsSig;
+        if (!VerifyAdamOrDip3Signature(qsig.blockHash, memberPubKey, pair.second, nHeight, pindexPrev, &blsPk, &blsSig, BLSDomain::LLMQ_BLOCK) ||
+            !blsPk.IsValid() || !blsSig.IsValid() ||
+            !seenBlsKeys.insert(blsPk).second) {
+            continue;
+        }
+        qsig.signatures.push_back(pair);
+    }
+
+    if (qsig.signatures.size() < nThreshold) {
+        return;
+    }
+
+    // Preserve the proposer's grace window to include remaining signers before stepping in
+    if (qsig.signatures.size() < quorum.members.size() && (GetTime() - nFirstSeen) < 3) {
+        return;
+    }
+
+    if (!qsig.Verify(quorum, pindexPrev, BLSDomain::LLMQ_BLOCK, nHeight)) {
+        return;
+    }
+
+    {
+        LOCK(cs_seen_prop);
+        if (mapProposedBlocks.erase(blockHash) == 0) {
+            return;
+        }
+    }
+
+    CBlock finalizedBlock(*pProposed);
+    CDataStream ss(SER_NETWORK, PROTOCOL_VERSION);
+    ss << qsig;
+    finalizedBlock.vQuorumSig = std::vector<unsigned char>(ss.begin(), ss.end());
+
+    LogPrintf("TryFinalizeProposedBlockIfReady: Auto-finalizing block %s at height %d with %u/%u quorum signatures\n",
+        blockHash.ToString(), nHeight,
+        static_cast<unsigned int>(qsig.signatures.size()),
+        static_cast<unsigned int>(quorum.members.size()));
+
+    CValidationState state;
+    ProcessNewBlock(state, nullptr, &finalizedBlock, nullptr, &connman);
+}
 static std::map<COutPoint, std::set<uint256>> mapSeenStakeCoordReqs GUARDED_BY(cs_pos_coord_sigs);
 static uint256 hashSeenStakeCoordParent GUARDED_BY(cs_pos_coord_sigs);
 
@@ -2611,6 +2730,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             for (const auto& sigShare : vCachedShares) {
                 connman.PushMessage(pfrom, CNetMsgMaker(pfrom->GetSendVersion()).Make(NetMsgType::QUORUMSIGSHARE, sigShare));
             }
+            TryFinalizeProposedBlockIfReady(blockHash, connman);
             return true;
         }
 
@@ -2813,6 +2933,18 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
                     setSeenProposedBlocks.erase(itEvict);
                 }
             }
+            mapProposedBlocks[blockHash] = std::make_pair(std::make_shared<CBlock>(msg.block), GetTime());
+            while (mapProposedBlocks.size() > 32) {
+                auto itOldest = mapProposedBlocks.end();
+                for (auto it = mapProposedBlocks.begin(); it != mapProposedBlocks.end(); ++it) {
+                    if (it->first == blockHash) continue;
+                    if (itOldest == mapProposedBlocks.end() || it->second.second < itOldest->second.second) {
+                        itOldest = it;
+                    }
+                }
+                if (itOldest == mapProposedBlocks.end()) break;
+                mapProposedBlocks.erase(itOldest);
+            }
         }
 
         // Relay the verified PROPOSEBLOCK message to all other peers
@@ -2856,6 +2988,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
 
         if (vSigners.empty()) {
             LogPrint(BCLog::MASTERNODE, "ProcessMessage: qblockprop: Not an active quorum member for height %d\n", nHeight);
+            TryFinalizeProposedBlockIfReady(blockHash, connman);
             return true;
         }
 
@@ -2958,6 +3091,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
                 connman.PushMessage(pnode, CNetMsgMaker(pnode->GetSendVersion()).Make(NetMsgType::QUORUMSIGSHARE, sigShare));
             });
         }
+        TryFinalizeProposedBlockIfReady(blockHash, connman);
     }
 
     else if (strCommand == NetMsgType::QUORUMSIGSHARE) {
@@ -3096,6 +3230,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
                     connman.PushMessage(pnode, CNetMsgMaker(pnode->GetSendVersion()).Make(NetMsgType::QUORUMSIGSHARE, msg));
                 }
             });
+            TryFinalizeProposedBlockIfReady(msg.blockHash, connman);
         }
     }
 

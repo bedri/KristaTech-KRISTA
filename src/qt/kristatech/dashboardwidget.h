@@ -167,6 +167,9 @@ private:
     QLabel* lblSplitMnDot = nullptr;
     QLabel* lblSplitMnKey = nullptr;
     QLabel* lblSplitMnVal = nullptr;
+    QLabel* lblSplitLlmqDot = nullptr;
+    QLabel* lblSplitLlmqKey = nullptr;
+    QLabel* lblSplitLlmqVal = nullptr;
     QLabel* lblSplitAdamDot = nullptr;
     QLabel* lblSplitAdamKey = nullptr;
     QLabel* lblSplitAdamVal = nullptr;

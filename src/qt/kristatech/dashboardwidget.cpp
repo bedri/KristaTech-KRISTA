@@ -525,9 +525,11 @@ DashboardWidget::DashboardWidget(KRISTATECHGUI* parent) :
 
     initSplitRow(0, tr("Staking Rewards"), lblSplitPosDot, lblSplitPosKey, lblSplitPosVal);
     initSplitRow(1, tr("Masternode Rewards"), lblSplitMnDot, lblSplitMnKey, lblSplitMnVal);
-    initSplitRow(2, tr("Mining Rewards"), lblSplitAdamDot, lblSplitAdamKey, lblSplitAdamVal);
+    initSplitRow(2, tr("LLMQ Quorum Rewards"), lblSplitLlmqDot, lblSplitLlmqKey, lblSplitLlmqVal);
+    initSplitRow(3, tr("Mining Rewards"), lblSplitAdamDot, lblSplitAdamKey, lblSplitAdamVal);
     lblSplitPosKey->setToolTip(tr("Proof-of-Stake (PoS) coinstake block rewards"));
-    lblSplitMnKey->setToolTip(tr("Masternode Passive Pool (5%), Validator & LLMQ Quorum (10%) rewards"));
+    lblSplitMnKey->setToolTip(tr("Masternode Passive Pool (5%) & Validator rewards"));
+    lblSplitLlmqKey->setToolTip(tr("LLMQ Finality Quorum (10% signer-only) rewards"));
     lblSplitAdamKey->setToolTip(tr("Cooperative ADAM puzzle & Proof-of-Work mining rewards"));
     splitGrid->setColumnStretch(1, 1);
     earnLayout->addLayout(splitGrid);
@@ -871,12 +873,12 @@ void DashboardWidget::applyTheme(bool isLight)
 
     const QString kStyle = QString("QLabel { color: %1; font-size: 12px; font-weight: 500; background: transparent; }").arg(keyCol);
     const QString vStyle = QString("QLabel { color: %1; font-size: 12px; font-weight: 600; background: transparent; }").arg(titleCol);
-    for (QLabel* k : {lblEarn24hTitle, lblEarn7dTitle, lblSplitPosKey, lblSplitMnKey, lblSplitAdamKey,
+    for (QLabel* k : {lblEarn24hTitle, lblEarn7dTitle, lblSplitPosKey, lblSplitMnKey, lblSplitLlmqKey, lblSplitAdamKey,
                       lblNodeHeightKey, lblNodePeersKey, lblNodeMnsKey, lblNodePoolKey, lblNodeStakingKey,
                       lblMnCountKey, lblMnPoseKey, lblMnColKey, lblMnNextColKey, lblMnNextBlocksKey}) {
         if (k) k->setStyleSheet(kStyle);
     }
-    for (QLabel* v : {lblSplitPosVal, lblSplitMnVal, lblSplitAdamVal,
+    for (QLabel* v : {lblSplitPosVal, lblSplitMnVal, lblSplitLlmqVal, lblSplitAdamVal,
                       lblNodeHeightVal, lblNodePeersVal, lblNodeMnsVal, lblNodePoolVal, lblNodeStakingVal,
                       lblMnCountVal, lblMnPoseVal, lblMnColVal, lblMnNextColVal, lblMnNextBlocksVal}) {
         if (v) v->setStyleSheet(vStyle);
@@ -886,6 +888,7 @@ void DashboardWidget::applyTheme(bool isLight)
 
     if (lblSplitPosDot)  lblSplitPosDot->setStyleSheet("QLabel { background-color: #F5897C; border-radius: 5px; }");
     if (lblSplitMnDot)   lblSplitMnDot->setStyleSheet("QLabel { background-color: #7695CD; border-radius: 5px; }");
+    if (lblSplitLlmqDot) lblSplitLlmqDot->setStyleSheet("QLabel { background-color: #B486B8; border-radius: 5px; }");
     if (lblSplitAdamDot) lblSplitAdamDot->setStyleSheet("QLabel { background-color: #8B7FD6; border-radius: 5px; }");
 
     applyOverviewThemeColors(isLight);
@@ -1037,12 +1040,12 @@ void DashboardWidget::refreshOverviewStats()
             : QString::fromUtf8("\xE2\x97\x8B ") + tr("PoS Staking Inactive"));
     }
 
-    // 2. Earnings Snapshot (full wallet history via cached aggregator: 24h, 7d, 3-series split)
+    // 2. Earnings Snapshot (full wallet history via cached aggregator: 24h, 7d, 4-series split)
     WalletModel::WalletActivitySummary activity;
     if (walletModel && walletModel->getWalletActivitySummary(activity, true)) {
         qint64 earn24h = 0, earn7d = 0;
-        qint64 pos7d = 0, mn7d = 0, adamPow7d = 0;
-        qint64 posAll = 0, mnAll = 0, adamPowAll = 0;
+        qint64 pos7d = 0, mn7d = 0, llmq7d = 0, adamPow7d = 0;
+        qint64 posAll = 0, mnAll = 0, llmqAll = 0, adamPowAll = 0;
 
         const qint64 nowSec = QDateTime::currentSecsSinceEpoch();
         const qint64 cutoff24h = nowSec - 86400;
@@ -1050,20 +1053,23 @@ void DashboardWidget::refreshOverviewStats()
 
         for (const WalletModel::WalletActivityEntry& e : activity.rewards) {
             const bool isPos     = (e.type == TransactionRecord::StakeMint);
-            const bool isMnLlmq  = (e.type == TransactionRecord::MNReward || e.type == TransactionRecord::LlmqReward);
+            const bool isMn      = (e.type == TransactionRecord::MNReward);
+            const bool isLlmq    = (e.type == TransactionRecord::LlmqReward);
             const bool isAdamPow = (e.type == TransactionRecord::AdamReward || e.type == TransactionRecord::Generated);
-            if (!isPos && !isMnLlmq && !isAdamPow) continue;
+            if (!isPos && !isMn && !isLlmq && !isAdamPow) continue;
 
             const qint64 absAmt = e.amount;
             if (isPos) posAll += absAmt;
-            else if (isMnLlmq) mnAll += absAmt;
+            else if (isMn) mnAll += absAmt;
+            else if (isLlmq) llmqAll += absAmt;
             else adamPowAll += absAmt;
 
             if (e.time >= cutoff24h) earn24h += absAmt;
             if (e.time >= cutoff7d) {
                 earn7d += absAmt;
                 if (isPos) pos7d += absAmt;
-                else if (isMnLlmq) mn7d += absAmt;
+                else if (isMn) mn7d += absAmt;
+                else if (isLlmq) llmq7d += absAmt;
                 else adamPow7d += absAmt;
             }
         }
@@ -1071,8 +1077,9 @@ void DashboardWidget::refreshOverviewStats()
         const bool use7d = (earn7d > 0);
         const qint64 showPos     = use7d ? pos7d     : posAll;
         const qint64 showMn      = use7d ? mn7d      : mnAll;
+        const qint64 showLlmq    = use7d ? llmq7d    : llmqAll;
         const qint64 showAdamPow = use7d ? adamPow7d : adamPowAll;
-        const qint64 showTotal   = showPos + showMn + showAdamPow;
+        const qint64 showTotal   = showPos + showMn + showLlmq + showAdamPow;
 
         auto fmtCompact = [&](qint64 satoshis, bool withPlus) -> QString {
             const double val = static_cast<double>(satoshis) / static_cast<double>(BitcoinUnits::factor(unit));
@@ -1101,6 +1108,7 @@ void DashboardWidget::refreshOverviewStats()
             earningsSplitBar->setSegments({
                 {static_cast<double>(showPos),     QColor("#F5897C")},
                 {static_cast<double>(showMn),      QColor("#7695CD")},
+                {static_cast<double>(showLlmq),    QColor("#B486B8")},
                 {static_cast<double>(showAdamPow), QColor("#8B7FD6")}
             }, trackBg);
         }
@@ -1114,6 +1122,7 @@ void DashboardWidget::refreshOverviewStats()
         };
         setSplitLabel(lblSplitPosVal, showPos);
         setSplitLabel(lblSplitMnVal, showMn);
+        setSplitLabel(lblSplitLlmqVal, showLlmq);
         setSplitLabel(lblSplitAdamVal, showAdamPow);
     } else if (walletModel) {
         scheduleOverviewRefresh();

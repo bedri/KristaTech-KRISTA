@@ -611,7 +611,7 @@ struct SignedProposal {
 RecursiveMutex cs_signed_proposals;
 std::map<uint256, SignedProposal> mapSignedProposalByPrev;
 
-bool IsAnyProposalLocked(const uint256& prevHash, const std::vector<uint256>& vCandidates)
+bool IsAnyProposalLocked(const uint256& prevHash, const std::vector<uint256>& vCandidates, bool fAllowShareOnlyLock)
 {
     if (vCandidates.empty()) {
         return false;
@@ -628,6 +628,10 @@ bool IsAnyProposalLocked(const uint256& prevHash, const std::vector<uint256>& vC
         if (miPrev != mapBlockIndex.end()) {
             pPrevIdx = miPrev->second;
         }
+    }
+
+    if (!fAllowShareOnlyLock) {
+        return false;
     }
 
     size_t nMaxShares = 0;
@@ -714,6 +718,7 @@ bool AllowQuorumSignature(const uint256& prevHash, const CPubKey& coordinator, c
     const int64_t now = (nNowOverride >= 0) ? nNowOverride : GetTime();
     uint256 prevHashCandidate;
     uint256 coordPriorHashCandidate;
+    int64_t minCandAge = 0;
 
     {
         LOCK(cs_signed_proposals);
@@ -766,6 +771,10 @@ bool AllowQuorumSignature(const uint256& prevHash, const CPubKey& coordinator, c
         }
         prevHashCandidate = prev.blockHash;
         coordPriorHashCandidate = priorRec.blockHash;
+        minCandAge = std::max<int64_t>(0, now - prev.nTime);
+        if (!priorRec.blockHash.IsNull() && priorRec.blockHash != prev.blockHash) {
+            minCandAge = std::min(minCandAge, std::max<int64_t>(0, now - priorRec.nTime));
+        }
     }
 
     // Outside cs_signed_proposals: check whether the prior proposal(s) already reached quorum lock or entered mapBlockIndex.
@@ -773,7 +782,8 @@ bool AllowQuorumSignature(const uint256& prevHash, const CPubKey& coordinator, c
     if (!coordPriorHashCandidate.IsNull() && coordPriorHashCandidate != prevHashCandidate) {
         vCandidates.push_back(coordPriorHashCandidate);
     }
-    const bool fPrevLocked = IsAnyProposalLocked(prevHash, vCandidates);
+    const bool fAllowShareOnlyLock = (minCandAge < QUORUM_UNMINED_LOCK_EXPIRY_SECS);
+    const bool fPrevLocked = IsAnyProposalLocked(prevHash, vCandidates, fAllowShareOnlyLock);
 
     LOCK(cs_signed_proposals);
     auto it = mapSignedProposalByPrev.find(prevHash);

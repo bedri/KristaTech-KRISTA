@@ -65,12 +65,14 @@ protected:
 private:
     struct RewardStatsSnapshot {
         CAmount totalPos = 0;
-        CAmount totalMnLlmq = 0;
+        CAmount totalMn = 0;
+        CAmount totalLlmq = 0;
         CAmount totalAdam = 0;
         CAmount totalGenerated = 0;
 
         CAmount periodPos = 0;
-        CAmount periodMnLlmq = 0;
+        CAmount periodMn = 0;
+        CAmount periodLlmq = 0;
         CAmount periodAdamPow = 0;
 
         CAmount last24h = 0;
@@ -83,17 +85,20 @@ private:
         int countTotalTx = 0;
         int countExcludedOrphan = 0;
         int countPos = 0;
-        int countMnLlmq = 0;
+        int countMn = 0;
+        int countLlmq = 0;
         int countAdam = 0;
         int countGenerated = 0;
 
         QStringList labels;
         QStringList tooltipLabels;
         QVector<double> posSeries;
-        QVector<double> mnLlmqSeries;
+        QVector<double> mnSeries;
+        QVector<double> llmqSeries;
         QVector<double> adamPowSeries;
         QVector<CAmount> posSats;
-        QVector<CAmount> mnLlmqSats;
+        QVector<CAmount> mnSats;
+        QVector<CAmount> llmqSats;
         QVector<CAmount> adamPowSats;
     };
 
@@ -230,6 +235,7 @@ private:
 
     QLabel* lblLegPos = nullptr;
     QLabel* lblLegMn = nullptr;
+    QLabel* lblLegLlmq = nullptr;
     QLabel* lblLegAdam = nullptr;
     QLabel* lblChartPeriodTotal = nullptr;
 
@@ -270,6 +276,7 @@ private:
     QLabel* lblActSectionTitle = nullptr;
     QLabel* lblActPosVal = nullptr;
     QLabel* lblActMnVal = nullptr;
+    QLabel* lblActLlmqVal = nullptr;
     QLabel* lblActAdamVal = nullptr;
     QLabel* lblActGenVal = nullptr;
     QLabel* lblActSentRecvVal = nullptr;

@@ -676,7 +676,7 @@ QString TransactionTableModel::formatTxType(const TransactionRecord* wtx) const
         }
         return tr("Masternode Reward");
     case TransactionRecord::LlmqReward:
-        return tr("Masternode LLMQ Reward");
+        return tr("LLMQ Quorum Reward");
     case TransactionRecord::AdamReward:
         return tr("ADAM Miner Reward");
     case TransactionRecord::RecvFromOther:

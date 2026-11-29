@@ -461,12 +461,13 @@ QWidget* StatsWidget::buildOverviewPage()
     connect(btnViewTrend, &QPushButton::clicked, this, [setView]() { setView(1); });
     connect(btnViewSplit, &QPushButton::clicked, this, [setView]() { setView(2); });
 
-    // Inline 3-series Legend Row
+    // Inline 4-series Legend Row
     QHBoxLayout* legendRow = new QHBoxLayout();
     legendRow->setContentsMargins(0, 0, 0, 2);
     legendRow->setSpacing(14);
     lblLegPos  = new QLabel(tr("● PoS Staking"), cardChart);
-    lblLegMn   = new QLabel(tr("● MN & LLMQ"), cardChart);
+    lblLegMn   = new QLabel(tr("● Masternode"), cardChart);
+    lblLegLlmq = new QLabel(tr("● LLMQ Quorum"), cardChart);
     lblLegAdam = new QLabel(tr("● ADAM / PoW"), cardChart);
     lblChartPeriodTotal = new QLabel(QStringLiteral("--"), cardChart);
     lblChartPeriodTotal->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
@@ -474,6 +475,7 @@ QWidget* StatsWidget::buildOverviewPage()
 
     legendRow->addWidget(lblLegPos);
     legendRow->addWidget(lblLegMn);
+    legendRow->addWidget(lblLegLlmq);
     legendRow->addWidget(lblLegAdam);
     legendRow->addStretch(1);
     legendRow->addWidget(lblChartPeriodTotal);
@@ -580,7 +582,8 @@ QWidget* StatsWidget::buildOverviewPage()
     actCol->addSpacing(4);
 
     AddKeyValueRow(actCol, cardActivity, tr("PoS Staking:"), lblActPosVal, infoRowKeys, infoRowVals, rowDividers, true);
-    AddKeyValueRow(actCol, cardActivity, tr("Masternode & LLMQ:"), lblActMnVal, infoRowKeys, infoRowVals, rowDividers, true);
+    AddKeyValueRow(actCol, cardActivity, tr("Masternode (5% Pool):"), lblActMnVal, infoRowKeys, infoRowVals, rowDividers, true);
+    AddKeyValueRow(actCol, cardActivity, tr("LLMQ Quorum (10%):"), lblActLlmqVal, infoRowKeys, infoRowVals, rowDividers, true);
     AddKeyValueRow(actCol, cardActivity, tr("ADAM Validator / Mining:"), lblActAdamVal, infoRowKeys, infoRowVals, rowDividers, true);
     AddKeyValueRow(actCol, cardActivity, tr("PoW Block Producer (Gen):"), lblActGenVal, infoRowKeys, infoRowVals, rowDividers, true);
     AddKeyValueRow(actCol, cardActivity, tr("External Sent / Received:"), lblActSentRecvVal, infoRowKeys, infoRowVals, rowDividers, true);
@@ -1028,6 +1031,7 @@ void StatsWidget::updateThemeStyles()
 
     if (lblLegPos)  lblLegPos->setStyleSheet(QString("QLabel { color: %1; font-size: 12px; font-weight: bold; }").arg(light ? QStringLiteral("#D95F52") : QStringLiteral("#FF9B8E")));
     if (lblLegMn)   lblLegMn->setStyleSheet(QString("QLabel { color: %1; font-size: 12px; font-weight: bold; }").arg(light ? QStringLiteral("#4B6EB1") : QStringLiteral("#93B4F0")));
+    if (lblLegLlmq) lblLegLlmq->setStyleSheet(QString("QLabel { color: %1; font-size: 12px; font-weight: bold; }").arg(light ? QStringLiteral("#8F5B94") : QStringLiteral("#CCA3D0")));
     if (lblLegAdam) lblLegAdam->setStyleSheet(QString("QLabel { color: %1; font-size: 12px; font-weight: bold; }").arg(light ? QStringLiteral("#6356B5") : QStringLiteral("#ACA3EA")));
 
     const QString winBoxCss = QString(
@@ -1205,11 +1209,13 @@ StatsWidget::RewardStatsSnapshot StatsWidget::collectRewardSnapshot() const
     const qint64 rollingStart = (periodMode == 0) ? cutoff24h : ((periodMode == 1) ? cutoff7d : cutoff30d);
     const qint64 rollingStepSec = (periodMode == 0) ? 3600LL : 86400LL;
     QVector<qint64> rollPos(rollingBins, 0);
-    QVector<qint64> rollMnLlmq(rollingBins, 0);
+    QVector<qint64> rollMn(rollingBins, 0);
+    QVector<qint64> rollLlmq(rollingBins, 0);
     QVector<qint64> rollAdamPow(rollingBins, 0);
 
     QMap<QString, qint64> bucketPos;
-    QMap<QString, qint64> bucketMnLlmq;
+    QMap<QString, qint64> bucketMn;
+    QMap<QString, qint64> bucketLlmq;
     QMap<QString, qint64> bucketAdamPow;
     QStringList orderedKeys;
 
@@ -1252,16 +1258,20 @@ StatsWidget::RewardStatsSnapshot StatsWidget::collectRewardSnapshot() const
     for (const WalletModel::WalletActivityEntry& entry : activity.rewards) {
         const qint64 absAmt = entry.amount;
 
-        const bool isPos    = (entry.type == TransactionRecord::StakeMint);
-        const bool isMnLlmq = (entry.type == TransactionRecord::MNReward || entry.type == TransactionRecord::LlmqReward);
-        const bool isAdam   = (entry.type == TransactionRecord::AdamReward);
+        const bool isPos  = (entry.type == TransactionRecord::StakeMint);
+        const bool isMn   = (entry.type == TransactionRecord::MNReward);
+        const bool isLlmq = (entry.type == TransactionRecord::LlmqReward);
+        const bool isAdam = (entry.type == TransactionRecord::AdamReward);
 
         if (isPos) {
             snap.totalPos += absAmt;
             ++snap.countPos;
-        } else if (isMnLlmq) {
-            snap.totalMnLlmq += absAmt;
-            ++snap.countMnLlmq;
+        } else if (isMn) {
+            snap.totalMn += absAmt;
+            ++snap.countMn;
+        } else if (isLlmq) {
+            snap.totalLlmq += absAmt;
+            ++snap.countLlmq;
         } else if (isAdam) {
             snap.totalAdam += absAmt;
             ++snap.countAdam;
@@ -1279,7 +1289,8 @@ StatsWidget::RewardStatsSnapshot StatsWidget::collectRewardSnapshot() const
                 const int bin = std::min(rollingBins - 1,
                     std::max(0, static_cast<int>((entry.time - rollingStart) / rollingStepSec)));
                 if (isPos) rollPos[bin] += absAmt;
-                else if (isMnLlmq) rollMnLlmq[bin] += absAmt;
+                else if (isMn) rollMn[bin] += absAmt;
+                else if (isLlmq) rollLlmq[bin] += absAmt;
                 else rollAdamPow[bin] += absAmt;
             }
         } else {
@@ -1297,7 +1308,8 @@ StatsWidget::RewardStatsSnapshot StatsWidget::collectRewardSnapshot() const
             }
             if (!k.isEmpty()) {
                 if (isPos) bucketPos[k] += absAmt;
-                else if (isMnLlmq) bucketMnLlmq[k] += absAmt;
+                else if (isMn) bucketMn[k] += absAmt;
+                else if (isLlmq) bucketLlmq[k] += absAmt;
                 else bucketAdamPow[k] += absAmt;
             }
         }
@@ -1306,16 +1318,20 @@ StatsWidget::RewardStatsSnapshot StatsWidget::collectRewardSnapshot() const
     if (isRollingMode) {
         for (int b = 0; b < rollingBins; ++b) {
             const qint64 p = rollPos[b];
-            const qint64 m = rollMnLlmq[b];
+            const qint64 m = rollMn[b];
+            const qint64 l = rollLlmq[b];
             const qint64 a = rollAdamPow[b];
             snap.periodPos += p;
-            snap.periodMnLlmq += m;
+            snap.periodMn += m;
+            snap.periodLlmq += l;
             snap.periodAdamPow += a;
             snap.posSats.append(static_cast<CAmount>(p));
-            snap.mnLlmqSats.append(static_cast<CAmount>(m));
+            snap.mnSats.append(static_cast<CAmount>(m));
+            snap.llmqSats.append(static_cast<CAmount>(l));
             snap.adamPowSats.append(static_cast<CAmount>(a));
             snap.posSeries.append(static_cast<double>(p) / static_cast<double>(COIN));
-            snap.mnLlmqSeries.append(static_cast<double>(m) / static_cast<double>(COIN));
+            snap.mnSeries.append(static_cast<double>(m) / static_cast<double>(COIN));
+            snap.llmqSeries.append(static_cast<double>(l) / static_cast<double>(COIN));
             snap.adamPowSeries.append(static_cast<double>(a) / static_cast<double>(COIN));
         }
     } else {
@@ -1330,16 +1346,20 @@ StatsWidget::RewardStatsSnapshot StatsWidget::collectRewardSnapshot() const
 
         for (const QString& k : orderedKeys) {
             const qint64 p = bucketPos.value(k, 0);
-            const qint64 m = bucketMnLlmq.value(k, 0);
+            const qint64 m = bucketMn.value(k, 0);
+            const qint64 l = bucketLlmq.value(k, 0);
             const qint64 a = bucketAdamPow.value(k, 0);
             snap.periodPos += p;
-            snap.periodMnLlmq += m;
+            snap.periodMn += m;
+            snap.periodLlmq += l;
             snap.periodAdamPow += a;
             snap.posSats.append(static_cast<CAmount>(p));
-            snap.mnLlmqSats.append(static_cast<CAmount>(m));
+            snap.mnSats.append(static_cast<CAmount>(m));
+            snap.llmqSats.append(static_cast<CAmount>(l));
             snap.adamPowSats.append(static_cast<CAmount>(a));
             snap.posSeries.append(static_cast<double>(p) / static_cast<double>(COIN));
-            snap.mnLlmqSeries.append(static_cast<double>(m) / static_cast<double>(COIN));
+            snap.mnSeries.append(static_cast<double>(m) / static_cast<double>(COIN));
+            snap.llmqSeries.append(static_cast<double>(l) / static_cast<double>(COIN));
             snap.adamPowSeries.append(static_cast<double>(a) / static_cast<double>(COIN));
         }
     }
@@ -1680,9 +1700,9 @@ void StatsWidget::renderRewardChart(const RewardStatsSnapshot& snap)
     const QStringList tipLabelsCopy = snap.tooltipLabels;
     const bool light = isLightTheme();
 
-    const CAmount periodSum = snap.periodPos + snap.periodMnLlmq + snap.periodAdamPow;
+    const CAmount periodSum = snap.periodPos + snap.periodMn + snap.periodLlmq + snap.periodAdamPow;
     if (lblChartPeriodTotal) {
-        const CAmount allTimeSum = snap.totalPos + snap.totalMnLlmq + snap.totalAdam + snap.totalGenerated;
+        const CAmount allTimeSum = snap.totalPos + snap.totalMn + snap.totalLlmq + snap.totalAdam + snap.totalGenerated;
         const CAmount shown = (chartMode == 2 && periodSum == 0) ? allTimeSum : periodSum;
         lblChartPeriodTotal->setText(tr("Shown: +%1").arg(formatAmountPlain(shown, true)));
     }
@@ -1698,9 +1718,10 @@ void StatsWidget::renderRewardChart(const RewardStatsSnapshot& snap)
 
         const bool usePeriod = (periodSum > 0);
         const CAmount posVal  = usePeriod ? snap.periodPos     : snap.totalPos;
-        const CAmount mnVal   = usePeriod ? snap.periodMnLlmq  : snap.totalMnLlmq;
+        const CAmount mnVal   = usePeriod ? snap.periodMn      : snap.totalMn;
+        const CAmount llmqVal = usePeriod ? snap.periodLlmq    : snap.totalLlmq;
         const CAmount adamVal = usePeriod ? snap.periodAdamPow : (snap.totalAdam + snap.totalGenerated);
-        const CAmount total   = posVal + mnVal + adamVal;
+        const CAmount total   = posVal + mnVal + llmqVal + adamVal;
 
         const QColor borderCol = light ? QColor("#FFFFFF") : QColor("#131C2E");
         const QColor labelCol  = light ? QColor("#334155") : QColor("#E2E8F0");
@@ -1721,7 +1742,8 @@ void StatsWidget::renderRewardChart(const RewardStatsSnapshot& snap)
         };
 
         addSlice(tr("PoS"), tr("PoS Staking"), posVal, COLOR_POS);
-        addSlice(tr("MN & LLMQ"), tr("Masternode & LLMQ"), mnVal, COLOR_MN);
+        addSlice(tr("Masternode"), tr("Masternode (5% Pool)"), mnVal, COLOR_MN);
+        addSlice(tr("LLMQ"), tr("LLMQ Quorum (10%)"), llmqVal, COLOR_LLMQ);
         addSlice(tr("ADAM / PoW"), tr("ADAM Validator & PoW Mining"), adamVal, COLOR_ADAM);
 
         if (total <= 0) {
@@ -1762,7 +1784,7 @@ void StatsWidget::renderRewardChart(const RewardStatsSnapshot& snap)
 
         const double unitScale = (unitCopy == BitcoinUnits::mPIV) ? 1000.0 : (unitCopy == BitcoinUnits::uPIV ? 1000000.0 : 1.0);
         QLineSeries* upper = new QLineSeries();
-        const int count = std::min({snap.posSats.size(), snap.mnLlmqSats.size(), snap.adamPowSats.size()});
+        const int count = std::min({snap.posSats.size(), snap.mnSats.size(), snap.llmqSats.size(), snap.adamPowSats.size()});
         CAmount runningSat = 0;
         double running = 0.0;
         QVector<CAmount> deltaSats;
@@ -1770,7 +1792,7 @@ void StatsWidget::renderRewardChart(const RewardStatsSnapshot& snap)
         deltaSats.reserve(count);
         cumSats.reserve(count);
         for (int i = 0; i < count; ++i) {
-            const CAmount dSat = snap.posSats.at(i) + snap.mnLlmqSats.at(i) + snap.adamPowSats.at(i);
+            const CAmount dSat = snap.posSats.at(i) + snap.mnSats.at(i) + snap.llmqSats.at(i) + snap.adamPowSats.at(i);
             runningSat += dSat;
             running = (static_cast<double>(runningSat) / static_cast<double>(COIN)) * unitScale;
             deltaSats.append(dSat);
@@ -1824,15 +1846,18 @@ void StatsWidget::renderRewardChart(const RewardStatsSnapshot& snap)
         axisX->setLabelsFont(xf);
 
         QBarSet* setPos  = new QBarSet(tr("PoS Staking"));
-        QBarSet* setMn   = new QBarSet(tr("MN & LLMQ"));
+        QBarSet* setMn   = new QBarSet(tr("Masternode"));
+        QBarSet* setLlmq = new QBarSet(tr("LLMQ Quorum"));
         QBarSet* setAdam = new QBarSet(tr("ADAM / PoW"));
         setPos->setColor(COLOR_POS);
         setMn->setColor(COLOR_MN);
+        setLlmq->setColor(COLOR_LLMQ);
         setAdam->setColor(COLOR_ADAM);
 
         const QColor barBorder = light ? QColor("#FFFFFF") : QColor("#131C2E");
         setPos->setBorderColor(barBorder);
         setMn->setBorderColor(barBorder);
+        setLlmq->setBorderColor(barBorder);
         setAdam->setBorderColor(barBorder);
 
         auto bindHover = [labelsCopy, tipLabelsCopy, unitCopy](QBarSet* bs, const QVector<CAmount>& exactSats, const QString& trackName) {
@@ -1851,25 +1876,29 @@ void StatsWidget::renderRewardChart(const RewardStatsSnapshot& snap)
             });
         };
         bindHover(setPos,  snap.posSats,     tr("PoS Staking"));
-        bindHover(setMn,   snap.mnLlmqSats,  tr("MN & LLMQ"));
+        bindHover(setMn,   snap.mnSats,      tr("Masternode"));
+        bindHover(setLlmq, snap.llmqSats,    tr("LLMQ Quorum"));
         bindHover(setAdam, snap.adamPowSats, tr("ADAM / PoW"));
 
         const double unitScale = (unitCopy == BitcoinUnits::mPIV) ? 1000.0 : (unitCopy == BitcoinUnits::uPIV ? 1000000.0 : 1.0);
         double maxStack = 0.0;
-        const int count = std::min({snap.posSats.size(), snap.mnLlmqSats.size(), snap.adamPowSats.size()});
+        const int count = std::min({snap.posSats.size(), snap.mnSats.size(), snap.llmqSats.size(), snap.adamPowSats.size()});
         for (int i = 0; i < count; ++i) {
             const double p = (static_cast<double>(snap.posSats.at(i)) / static_cast<double>(COIN)) * unitScale;
-            const double m = (static_cast<double>(snap.mnLlmqSats.at(i)) / static_cast<double>(COIN)) * unitScale;
+            const double m = (static_cast<double>(snap.mnSats.at(i)) / static_cast<double>(COIN)) * unitScale;
+            const double l = (static_cast<double>(snap.llmqSats.at(i)) / static_cast<double>(COIN)) * unitScale;
             const double a = (static_cast<double>(snap.adamPowSats.at(i)) / static_cast<double>(COIN)) * unitScale;
             *setPos << p;
             *setMn << m;
+            *setLlmq << l;
             *setAdam << a;
-            maxStack = std::max(maxStack, p + m + a);
+            maxStack = std::max(maxStack, p + m + l + a);
         }
 
         QStackedBarSeries* stacked = new QStackedBarSeries(chart);
         stacked->append(setPos);
         stacked->append(setMn);
+        stacked->append(setLlmq);
         stacked->append(setAdam);
         stacked->setBarWidth(periodMode == 0 || periodMode == 2 ? 0.66 : 0.56);
 
@@ -2317,7 +2346,7 @@ void StatsWidget::refreshStats()
     bool overviewNeedsRetry = false;
     const RewardStatsSnapshot snap = collectRewardSnapshot();
     const CAmount allAdamPow = snap.totalAdam + snap.totalGenerated;
-    const CAmount totalRewards = snap.totalPos + snap.totalMnLlmq + allAdamPow;
+    const CAmount totalRewards = snap.totalPos + snap.totalMn + snap.totalLlmq + allAdamPow;
 
     // Balances
     CAmount avail = 0;
@@ -2379,10 +2408,11 @@ void StatsWidget::refreshStats()
     // KPI 2: My Total Earnings
     const QLocale loc;
     lblKpiRewardsVal->setText(QString("+%1").arg(formatAmountPlain(totalRewards, true)));
-    lblKpiRewardsVal->setToolTip(tr("All-Time Valid Rewards: %1\n• PoS Staking: %2 (%3×)\n• MN & LLMQ: %4 (%5×)\n• ADAM Mining: %6 (%7×)\n• PoW Producer (Gen): %8 (%9×)\n• Network Fees Paid: -%10")
+    lblKpiRewardsVal->setToolTip(tr("All-Time Valid Rewards: %1\n• PoS Staking: %2 (%3×)\n• Masternode (5%): %4 (%5×)\n• LLMQ Quorum (10%): %6 (%7×)\n• ADAM Mining: %8 (%9×)\n• PoW Producer (Gen): %10 (%11×)\n• Network Fees Paid: -%12")
         .arg(formatAmountPlain(totalRewards, false))
         .arg(formatAmountPlain(snap.totalPos, false), loc.toString(snap.countPos))
-        .arg(formatAmountPlain(snap.totalMnLlmq, false), loc.toString(snap.countMnLlmq))
+        .arg(formatAmountPlain(snap.totalMn, false), loc.toString(snap.countMn))
+        .arg(formatAmountPlain(snap.totalLlmq, false), loc.toString(snap.countLlmq))
         .arg(formatAmountPlain(snap.totalAdam, false), loc.toString(snap.countAdam))
         .arg(formatAmountPlain(snap.totalGenerated, false), loc.toString(snap.countGenerated))
         .arg(formatAmountPlain(snap.totalFees, false)));
@@ -2568,7 +2598,8 @@ void StatsWidget::refreshStats()
         return QString("%1%").arg(100.0 * static_cast<double>(part) / static_cast<double>(totalRewards), 0, 'f', 1);
     };
     lblActPosVal->setText(tr("%1× • %2 (%3)").arg(QLocale().toString(snap.countPos)).arg(formatAmountPlain(snap.totalPos, true), rewPct(snap.totalPos)));
-    lblActMnVal->setText(tr("%1× • %2 (%3)").arg(QLocale().toString(snap.countMnLlmq)).arg(formatAmountPlain(snap.totalMnLlmq, true), rewPct(snap.totalMnLlmq)));
+    lblActMnVal->setText(tr("%1× • %2 (%3)").arg(QLocale().toString(snap.countMn)).arg(formatAmountPlain(snap.totalMn, true), rewPct(snap.totalMn)));
+    lblActLlmqVal->setText(tr("%1× • %2 (%3)").arg(QLocale().toString(snap.countLlmq)).arg(formatAmountPlain(snap.totalLlmq, true), rewPct(snap.totalLlmq)));
     lblActAdamVal->setText(tr("%1× • %2 (%3)").arg(QLocale().toString(snap.countAdam)).arg(formatAmountPlain(snap.totalAdam, true), rewPct(snap.totalAdam)));
     lblActGenVal->setText(tr("%1× • %2 (%3)").arg(QLocale().toString(snap.countGenerated)).arg(formatAmountPlain(snap.totalGenerated, true), rewPct(snap.totalGenerated)));
     const QString sentStr = (snap.totalSent > 0)

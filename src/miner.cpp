@@ -1864,6 +1864,18 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
                             setSeenProposedBlocks.erase(itEvict);
                         }
                     }
+                    mapProposedBlocks[qsig.blockHash] = std::make_pair(std::make_shared<CBlock>(*pblock), GetTime());
+                    while (mapProposedBlocks.size() > 32) {
+                        auto itOldest = mapProposedBlocks.end();
+                        for (auto it = mapProposedBlocks.begin(); it != mapProposedBlocks.end(); ++it) {
+                            if (it->first == qsig.blockHash) continue;
+                            if (itOldest == mapProposedBlocks.end() || it->second.second < itOldest->second.second) {
+                                itOldest = it;
+                            }
+                        }
+                        if (itOldest == mapProposedBlocks.end()) break;
+                        mapProposedBlocks.erase(itOldest);
+                    }
                 }
 
                 CBlockProposeMsg propMsg;

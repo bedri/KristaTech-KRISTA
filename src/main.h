@@ -39,6 +39,7 @@
 #include <atomic>
 #include <exception>
 #include <map>
+#include <memory>
 #include <set>
 #include <stdint.h>
 #include <string>
@@ -173,6 +174,7 @@ extern std::map<uint256, std::map<COutPoint, std::vector<unsigned char>>> mapQuo
 extern RecursiveMutex cs_seen_prop;
 extern std::set<uint256> setSeenProposedBlocks;
 extern std::map<uint256, uint256> mapProposedBlockPrev;
+extern std::map<uint256, std::pair<std::shared_ptr<CBlock>, int64_t>> mapProposedBlocks;
 
 /** Best header we've seen so far (used for getheaders queries' starting points). */
 extern CBlockIndex* pindexBestHeader;

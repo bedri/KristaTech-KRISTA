@@ -188,6 +188,7 @@ RecursiveMutex cs_quorum_sigs;
 std::map<uint256, std::map<COutPoint, std::vector<unsigned char>>> mapQuorumBlockSigs;
 std::set<uint256> setSeenProposedBlocks;
 std::map<uint256, uint256> mapProposedBlockPrev;
+std::map<uint256, std::pair<std::shared_ptr<CBlock>, int64_t>> mapProposedBlocks;
 RecursiveMutex cs_seen_prop;
 
 /** Constant stuff for coinbase transactions we create: */

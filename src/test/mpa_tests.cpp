@@ -3357,11 +3357,12 @@ BOOST_AUTO_TEST_CASE(llmq_livelock_recovery_and_slot_sync_test)
         BOOST_CHECK(!llmq::AllowQuorumSignature(parentDesync, k0.GetPubKey(), blkLateSlot0, 3, parentTime + 105));
     }
 
-    // 4. Hard lock immutability: once >= quorum threshold shares exist, slot advance is forbidden
+    // 4. Hard lock immutability before expiry, plus unmined share-only expiry & mined permanence
     {
         const uint256 parentLocked = GetRandHash();
         const uint256 blkLocked = GetRandHash();
         const uint256 blkNext = GetRandHash();
+        const uint256 blkAfterExpiry = GetRandHash();
 
         BOOST_CHECK(llmq::AllowQuorumSignature(parentLocked, k0.GetPubKey(), blkLocked, 1, parentTime + 45));
         {
@@ -3371,7 +3372,29 @@ BOOST_AUTO_TEST_CASE(llmq_livelock_recovery_and_slot_sync_test)
                 sigMap.emplace(COutPoint(GetRandHash(), idx), std::vector<unsigned char>(64, 0x01));
             }
         }
+        // Before 90s unmined lock expiry (elapsed = 45s < 90s), slot advance remains refused
         BOOST_CHECK(!llmq::AllowQuorumSignature(parentLocked, k1.GetPubKey(), blkNext, 2, parentTime + 90));
+        // At/after 90s expiry while blkLocked never entered mapBlockIndex, liveness recovers cleanly
+        BOOST_CHECK(llmq::AllowQuorumSignature(parentLocked, k1.GetPubKey(), blkAfterExpiry, 3, parentTime + 45 + llmq::QUORUM_UNMINED_LOCK_EXPIRY_SECS));
+        // Displaced unmined blkLocked itself remains permanently rejected
+        BOOST_CHECK(!llmq::AllowQuorumSignature(parentLocked, k0.GetPubKey(), blkLocked, 4, parentTime + 165));
+
+        // If a locked block actually entered mapBlockIndex, lock remains permanent even well past 90s
+        const uint256 parentMined = GetRandHash();
+        const uint256 blkMined = GetRandHash();
+        const uint256 blkCompeting = GetRandHash();
+        BOOST_CHECK(llmq::AllowQuorumSignature(parentMined, k0.GetPubKey(), blkMined, 1, parentTime + 45));
+        CBlock dummyMined;
+        CBlockIndex dummyIdx(dummyMined);
+        {
+            LOCK(cs_main);
+            mapBlockIndex.emplace(blkMined, &dummyIdx);
+        }
+        BOOST_CHECK(!llmq::AllowQuorumSignature(parentMined, k1.GetPubKey(), blkCompeting, 6, parentTime + 245));
+        {
+            LOCK(cs_main);
+            mapBlockIndex.erase(blkMined);
+        }
         {
             LOCK(cs_quorum_sigs);
             mapQuorumBlockSigs.erase(blkLocked);

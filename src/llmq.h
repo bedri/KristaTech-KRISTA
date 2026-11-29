@@ -97,6 +97,11 @@ static const int64_t QUORUM_EQUIVOCATION_GUARD_SECS = 25;
 /** Minimum local dwell time before a quorum member switches to a strictly higher proposal slot. */
 static const int64_t QUORUM_MIN_SLOT_SETTLE_SECS = 15;
 
+/** Maximum duration a quorum-share-only lock (where the candidate block never reached mapBlockIndex)
+ *  may block view-change to a strictly higher proposal slot. Blocks already in mapBlockIndex
+ *  remain permanently locked. */
+static const int64_t QUORUM_UNMINED_LOCK_EXPIRY_SECS = 90;
+
 /** Compute the deterministic PoBLS proposal slot index for a candidate block timestamp on top of prevTime.
  *  Returns 0 during the primary coordinator window (< ADAM_FALLBACK_COORDINATOR_TIMEOUT_SECS),
  *  and 1 + (elapsed - 45) / 30 for subsequent PoBLS fallback rotation slices. */

@@ -742,7 +742,7 @@ void SettingsFaqWidget::buildFaqContent()
                 "<p><b>KTDIP3 &amp; LLMQ Architecture:</b></p>"
                 "<ul>"
                 "<li><b>Deterministic On-Chain Registration:</b> <code>ProRegTx</code> metadata is stored in <code>evodb</code> with strict Hot/Cold BLS key separation (<code>blsPubKeyOperator</code> on VPS vs owner/payout keys in Cold Wallet).</li>"
-                "<li><b>Dynamic BFT Quorums:</b> Quorums scale from <b>3-of-5</b> up to <b>8-of-15</b> signers with 1-block lag (10% signer-only LLMQ payout and <code>-5 / +5</code> deterministic PoSe health scoring).</li>"
+                "<li><b>Dynamic BFT Quorums:</b> Quorums scale from <b>4-of-5</b> up to <b>11-of-15</b> signers with 1-block lag (10% signer-only LLMQ payout and <code>-5 / +5</code> deterministic PoSe health scoring).</li>"
                 "<li><b>VRF Weight:</b> Holds <code>4,200</code> Coordinator VRF weight (55% active MN floor under Model D) plus PoM staking bonus (up to 1.25x).</li>"
                 "</ul>"
             );

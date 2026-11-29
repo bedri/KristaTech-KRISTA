@@ -252,7 +252,8 @@ void setSortTxTypeFilter(QComboBox* filter)
     filter->addItem(QObject::tr("Sent"), TransactionFilterProxy::TYPE(TransactionRecord::SendToAddress) | TransactionFilterProxy::TYPE(TransactionRecord::SendToOther));
     filter->addItem(QObject::tr("Mined"), TransactionFilterProxy::TYPE(TransactionRecord::Generated) | TransactionFilterProxy::TYPE(TransactionRecord::AdamReward));
     filter->addItem(QObject::tr("Minted"), TransactionFilterProxy::TYPE(TransactionRecord::StakeMint));
-    filter->addItem(QObject::tr("MN reward"), TransactionFilterProxy::TYPE(TransactionRecord::MNReward) | TransactionFilterProxy::TYPE(TransactionRecord::LlmqReward));
+    filter->addItem(QObject::tr("Masternode reward"), TransactionFilterProxy::TYPE(TransactionRecord::MNReward));
+    filter->addItem(QObject::tr("LLMQ reward"), TransactionFilterProxy::TYPE(TransactionRecord::LlmqReward));
     filter->addItem(QObject::tr("To yourself"), TransactionFilterProxy::TYPE(TransactionRecord::SendToSelf));
     filter->addItem(QObject::tr("Mining Registration"), TransactionFilterProxy::TYPE(TransactionRecord::MinerRegistration));
 }
