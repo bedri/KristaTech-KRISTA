@@ -108,6 +108,7 @@ jobs:
             --with-gui=qt5 \
             CC="ccache gcc" \
             CXX="ccache g++" \
+            CXXFLAGS="-O2 -g -DBOOST_BIND_GLOBAL_PLACEHOLDERS -include boost/bind.hpp" \
             CPPFLAGS="-I/usr/local/include" \
             LDFLAGS="-L/usr/local/lib"
           make -C src -j"$(nproc)" \
