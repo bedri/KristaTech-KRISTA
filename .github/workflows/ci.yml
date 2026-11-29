@@ -17,8 +17,8 @@ concurrency:
 
 jobs:
   build-and-test:
-    name: Ubuntu 24.04 Build & Test Suite
-    runs-on: ubuntu-24.04
+    name: Ubuntu 22.04 Build & Test Suite
+    runs-on: ubuntu-22.04
     timeout-minutes: 45
 
     steps:
@@ -91,9 +91,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.ccache
-          key: ccache-${{ runner.os }}-ubuntu2404-${{ github.sha }}
+          key: ccache-${{ runner.os }}-ubuntu2204-${{ github.sha }}
           restore-keys: |
-            ccache-${{ runner.os }}-ubuntu2404-
+            ccache-${{ runner.os }}-ubuntu2204-
 
       - name: Configure and build KristaTech Core
         run: |
