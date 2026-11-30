@@ -11,6 +11,7 @@
 #include "key.h"
 #include "crypto/bls.h"
 #include "serialize.h"
+#include "consensus/adam_state_machine.h"
 
 #include <vector>
 #include <map>
@@ -92,15 +93,15 @@ bool GetMasternodePrivKey(const CPubKey& pubKey, CKey& key);
 /** A quorum member signs at most one block per parent within the active proposal slot window,
  *  using a local guard strictly shorter than the 30s PoBLS fallback slice so modest clock skew
  *  never spills across fallback rotations. */
-static const int64_t QUORUM_EQUIVOCATION_GUARD_SECS = 25;
+static const int64_t QUORUM_EQUIVOCATION_GUARD_SECS = Consensus::AdamStateMachine::QUORUM_EQUIVOCATION_GUARD_SECS;
 
 /** Minimum local dwell time before a quorum member switches to a strictly higher proposal slot. */
-static const int64_t QUORUM_MIN_SLOT_SETTLE_SECS = 15;
+static const int64_t QUORUM_MIN_SLOT_SETTLE_SECS = Consensus::AdamStateMachine::QUORUM_MIN_SLOT_SETTLE_SECS;
 
 /** Maximum duration a quorum-share-only lock (where the candidate block never reached mapBlockIndex)
  *  may block view-change to a strictly higher proposal slot. Blocks already in mapBlockIndex
  *  remain permanently locked. */
-static const int64_t QUORUM_UNMINED_LOCK_EXPIRY_SECS = 90;
+static const int64_t QUORUM_UNMINED_LOCK_EXPIRY_SECS = Consensus::AdamStateMachine::QUORUM_UNMINED_LOCK_EXPIRY_SECS;
 
 /** Compute the deterministic PoBLS proposal slot index for a candidate block timestamp on top of prevTime.
  *  Returns 0 during the primary coordinator window (< ADAM_FALLBACK_COORDINATOR_TIMEOUT_SECS),

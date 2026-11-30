@@ -3271,12 +3271,6 @@ bool CWallet::CreateCoinStake(
             const CAmount nBlockVal = nBlockValActual - nTreasurySplit;
             const CAmount nCoordPoSShare = nBlockVal * 3 / 100;
             nMasternodeCredit = nTreasurySplit + (nBlockVal * 10 / 100) + (nBlockVal * 10 / 100) + (nBlockVal * 60 / 100) + nCoordPoSShare;
-        } else if (IsAdamValidatorSplitActive(nNextHeight)) {
-            const CAmount nTreasurySplit = (nNextHeight > 1) ? (nBlockValActual * 7 / 100) : 0;
-            const CAmount nBlockVal = nBlockValActual - nTreasurySplit;
-            const CAmount nPartSplit = nBlockVal * 75 / 100;
-            const CAmount nCoordPoSShare = nBlockVal * 5 / 100;
-            nMasternodeCredit = nTreasurySplit + nPartSplit + nCoordPoSShare;
         }
 
         // Create the output transaction(s)

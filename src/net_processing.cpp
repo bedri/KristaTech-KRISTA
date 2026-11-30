@@ -1186,7 +1186,7 @@ bool ProcessHeadersMessage(CNode* pfrom, CDataStream& vRecv, CConnman& connman)
                         bool fOverflow = false;
                         bnTarget.SetCompact(hdr.nBits, &fNegative, &fOverflow);
                         CValidationState dummyHdrState;
-                        const bool fIsAdamOrPoS = (hdr.nVersion >= 11);
+                        const bool fIsAdamOrPoS = (hdr.nVersion >= 12);
                         if (fNegative || fOverflow || bnTarget == 0 || bnTarget > powLimit ||
                             !CheckBlockHeader(hdr, dummyHdrState, !fIsAdamOrPoS)) {
                             Misbehaving(pfrom->GetId(), 20);
@@ -2601,7 +2601,6 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
 
         const Consensus::Params& consensus = Params().GetConsensus();
         const int nProposalHeight = pindexPrev->nHeight + 1;
-        const bool fFallbackMode = (msg.block.nVersion == 11);
         if (msg.block.GetBlockTime() <= pindexPrev->GetBlockTime()) {
             LogPrintf("ProcessMessage: qblockprop: Proposed block %s has timestamp <= parent timestamp\n", blockHash.ToString());
             LOCK(cs_main);
@@ -2663,7 +2662,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
                     fBadAuthEncoding = true;
                 } else {
                     fCoordSigValid = VerifyAdamCoordinatorSig(msg.block, signingCoordinator, &blockHash, nProposalHeight, pindexPrev);
-                    if (!fCoordSigValid && !fFallbackMode && nBlockTimeDiff >= ADAM_FALLBACK_COORDINATOR_TIMEOUT_SECS) {
+                    if (!fCoordSigValid && nBlockTimeDiff >= ADAM_FALLBACK_COORDINATOR_TIMEOUT_SECS) {
                         const std::map<CPubKey, std::vector<unsigned char>> emptySolutions;
                         const std::vector<CPubKey>& vFbMiners = !vExpectedMiners.empty()
                             ? vExpectedMiners : msg.block.vAdamMiners;
@@ -2832,7 +2831,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         // LLMQ Primary-Solution Anti-Substitution & Omission Veto (R35-1):
         // Evaluated AFTER setSeenProposedBlocks insertion and P2P relay so non-LLMQ nodes still relay
         // valid proposals to LLMQ members and vetoed proposals are not re-validated repeatedly.
-        if (!fFallbackMode) {
+        {
             std::map<CPubKey, std::vector<unsigned char>> localSolutions;
             std::map<CPubKey, int64_t> localFirstSeen;
             {
@@ -3082,7 +3081,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             return true;
         }
 
-        if (!msg.block.IsProofOfStake() || msg.block.nVersion < 11 || !msg.targetCoordinator.IsValid() ||
+        if (!msg.block.IsProofOfStake() || msg.block.nVersion < 12 || !msg.targetCoordinator.IsValid() ||
             msg.vchStakerAuthSig.empty() || msg.vchStakerAuthSig.size() > 512 ||
             msg.block.vtx.size() < 2 || msg.block.vtx[1].vin.empty()) {
             LOCK(cs_main);
@@ -3238,16 +3237,11 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             }
             adamSeed = GetAdamSeed(pindexPrev);
             const int64_t nBlockTimeDiff = std::max<int64_t>(0, msg.block.GetBlockTime() - pindexPrev->GetBlockTime());
-            const bool fFallbackMode = (msg.block.nVersion == 11);
             std::vector<CPubKey> vExpectedMiners;
             std::vector<CPubKey> vStandbyMiners;
             CPubKey expectedCoordinator;
             bool fValidTargetCoordinator = false;
-            if (fFallbackMode) {
-                if (!msg.block.vAdamMiners.empty() && msg.block.vAdamMiners.back() == msg.targetCoordinator) {
-                    fValidTargetCoordinator = true;
-                }
-            } else if (SelectAdamNodes(adamSeed, consensus, vExpectedMiners, expectedCoordinator, nProposalHeight, pcoinsTip, &vStandbyMiners)) {
+            if (SelectAdamNodes(adamSeed, consensus, vExpectedMiners, expectedCoordinator, nProposalHeight, pcoinsTip, &vStandbyMiners)) {
                 if (msg.targetCoordinator == expectedCoordinator) {
                     fValidTargetCoordinator = true;
                 } else if (nBlockTimeDiff >= ADAM_FALLBACK_COORDINATOR_TIMEOUT_SECS) {

@@ -797,7 +797,7 @@ bool CDeterministicMNManager::ProcessBlock(const CBlock& block,
     std::vector<CPubKey> vExpectedPrimary;
     CPubKey missedPrimaryCoordKey;
     if (pindex->nHeight > 0 &&
-        block.nVersion >= 11 && IsAdamActive(pindex->nHeight, Params().GetConsensus()) &&
+        block.nVersion >= 12 && IsAdamActive(pindex->nHeight, Params().GetConsensus()) &&
         pindex->pprev && (!block.vAdamCoordinatorSig.empty() || !block.vAdamMiners.empty())) {
         const uint256 adamSeed = GetAdamSeed(pindex->pprev);
         CPubKey expectedPrimaryCoord;
@@ -809,15 +809,6 @@ bool CDeterministicMNManager::ProcessBlock(const CBlock& block,
             missedPrimaryCoordKey = expectedPrimaryCoord;
         }
     }
-    llmq::CQuorum preLockQuorum;
-    if (pindex->nHeight > 0 &&
-        IsModelDActive(pindex->nHeight) &&
-        !Params().GetConsensus().IsLlmqWitnessIsolated(pindex->nHeight) &&
-        block.nVersion >= 12 &&
-        !block.vQuorumSig.empty()) {
-        preLockQuorum = llmq::GetActiveQuorum(pindex->nHeight, pindex->pprev, &view);
-    }
-
     LOCK(cs);
     CDeterministicMNList newList;
     if (pindex->pprev && pindex->pprev->phashBlock) {
@@ -927,10 +918,8 @@ bool CDeterministicMNManager::ProcessBlock(const CBlock& block,
     }
 
     // 3. Deterministic on-chain PoSe scoring against committee participation
-    if (pindex->nHeight > 0 && block.nVersion >= 11 && IsAdamActive(pindex->nHeight, Params().GetConsensus()) && !block.vAdamMiners.empty()) {
-        const size_t nCommitteeCount = (block.nVersion == 11)
-            ? (block.vAdamMiners.size() - 1)
-            : block.vAdamMiners.size();
+    if (pindex->nHeight > 0 && block.nVersion >= 12 && IsAdamActive(pindex->nHeight, Params().GetConsensus()) && !block.vAdamMiners.empty()) {
+        const size_t nCommitteeCount = block.vAdamMiners.size();
         const size_t nScored = std::min(nCommitteeCount, block.vAdamSolutions.size());
         for (size_t idx = 0; idx < nScored; ++idx) {
             const CDeterministicMN* dmn = newList.GetMNByOwner(block.vAdamMiners[idx]);
@@ -968,38 +957,7 @@ bool CDeterministicMNManager::ProcessBlock(const CBlock& block,
         }
     }
 
-    // 4. Deterministic on-chain PoSe scoring against LLMQ quorum participation
-    if (pindex->nHeight > 0 &&
-        IsModelDActive(pindex->nHeight) &&
-        !Params().GetConsensus().IsLlmqWitnessIsolated(pindex->nHeight) &&
-        block.nVersion >= 12 &&
-        !block.vQuorumSig.empty()) {
-        try {
-            llmq::CQuorumSignature qsig;
-            CDataStream ss(block.vQuorumSig, SER_NETWORK, PROTOCOL_VERSION);
-            ss >> qsig;
-            if (ss.empty()) {
-                std::set<COutPoint> signedOutpoints;
-                for (const auto& sigPair : qsig.signatures) {
-                    signedOutpoints.insert(sigPair.first);
-                }
-                for (const auto& member : preLockQuorum.members) {
-                    const CDeterministicMN* dmn = newList.GetMNByOwner(member.pubKeyMasternode);
-                    if (!dmn || !dmn->state.IsValid()) {
-                        continue;
-                    }
-                    if (signedOutpoints.count(member.collateralOutpoint) > 0) {
-                        if (dmn->state.nPoSePenalty > 0) {
-                            CDeterministicMNState st = dmn->state;
-                            st.nPoSePenalty = std::max(0, st.nPoSePenalty - 5);
-                            newList.UpdateMN(dmn->proTxHash, st);
-                        }
-                    }
-                }
-            }
-        } catch (const std::exception&) {
-        }
-    }
+
 
     if (pPruneHashOut) {
         *pPruneHashOut = pruneHash;

@@ -1132,43 +1132,43 @@ BOOST_AUTO_TEST_CASE(mpa_security_hardening_test)
             vPowKeys.push_back(k.GetPubKey());
         }
 
-        // Case A: 31 MNs (1 coordinator + 30 remaining) + 100 Sybil PoW keys -> 8 Collateralized + 3 Open PoW
+        // Case A: 31 MNs (1 coordinator + 30 remaining) + 100 Sybil PoW keys -> 10 Collateralized + 5 Open PoW (Model D 15-seat committee)
         std::vector<CPubKey> poolSybil = vMnKeys;
         poolSybil.insert(poolSybil.end(), vPowKeys.begin(), vPowKeys.end());
         std::vector<CPubKey> electedSybil;
-        ElectDualTrackValidators(seed, poolSybil, colSet, vMnKeys[0], 11, electedSybil);
-        BOOST_CHECK_EQUAL(electedSybil.size(), 11U);
+        ElectDualTrackValidators(seed, poolSybil, colSet, vMnKeys[0], Consensus::Params::ADAM_MODELD_MINERS_COUNT, electedSybil);
+        BOOST_CHECK_EQUAL(electedSybil.size(), 15U);
         int nColElected = 0, nPowElected = 0;
         for (const auto& pk : electedSybil) {
             if (colSet.count(pk)) nColElected++;
             else nPowElected++;
         }
-        BOOST_CHECK_EQUAL(nColElected, ADAM_COLLATERALIZED_TRACK_QUOTA); // 8
-        BOOST_CHECK_EQUAL(nPowElected, ADAM_OPEN_POW_TRACK_QUOTA);       // 3
+        BOOST_CHECK_EQUAL(nColElected, Consensus::Params::ADAM_MODELD_COLLATERALIZED_TRACK_QUOTA); // 10
+        BOOST_CHECK_EQUAL(nPowElected, Consensus::Params::ADAM_MODELD_OPEN_POW_TRACK_QUOTA);       // 5
 
-        // Case B: 31 MNs + 2 Open PoW keys -> 9 Collateralized (spillover) + 2 Open PoW (both PoW keys elected!)
+        // Case B: 31 MNs + 2 Open PoW keys -> 13 Collateralized (spillover) + 2 Open PoW (both PoW keys elected!)
         std::vector<CPubKey> poolTwoPoW = vMnKeys;
         poolTwoPoW.push_back(vPowKeys[0]);
         poolTwoPoW.push_back(vPowKeys[1]);
         std::vector<CPubKey> electedTwoPoW;
-        ElectDualTrackValidators(seed, poolTwoPoW, colSet, vMnKeys[0], 11, electedTwoPoW);
-        BOOST_CHECK_EQUAL(electedTwoPoW.size(), 11U);
+        ElectDualTrackValidators(seed, poolTwoPoW, colSet, vMnKeys[0], Consensus::Params::ADAM_MODELD_MINERS_COUNT, electedTwoPoW);
+        BOOST_CHECK_EQUAL(electedTwoPoW.size(), 15U);
         nColElected = 0;
         nPowElected = 0;
         for (const auto& pk : electedTwoPoW) {
             if (colSet.count(pk)) nColElected++;
             else nPowElected++;
         }
-        BOOST_CHECK_EQUAL(nColElected, 9);
+        BOOST_CHECK_EQUAL(nColElected, 13);
         BOOST_CHECK_EQUAL(nPowElected, 2);
 
-        // Case C: Bootstrap with 4 MNs + 20 Open PoW keys -> 4 Collateralized + 7 Open PoW (spillover)
+        // Case C: Bootstrap with 4 MNs + 20 Open PoW keys -> 4 Collateralized + 11 Open PoW (spillover)
         std::set<CPubKey> bootstrapColSet(vMnKeys.begin(), vMnKeys.begin() + 4);
         std::vector<CPubKey> poolBootstrap(vMnKeys.begin(), vMnKeys.begin() + 4);
         poolBootstrap.insert(poolBootstrap.end(), vPowKeys.begin(), vPowKeys.begin() + 20);
         std::vector<CPubKey> electedBootstrap;
-        ElectDualTrackValidators(seed, poolBootstrap, bootstrapColSet, CPubKey(), 11, electedBootstrap);
-        BOOST_CHECK_EQUAL(electedBootstrap.size(), 11U);
+        ElectDualTrackValidators(seed, poolBootstrap, bootstrapColSet, CPubKey(), Consensus::Params::ADAM_MODELD_MINERS_COUNT, electedBootstrap);
+        BOOST_CHECK_EQUAL(electedBootstrap.size(), 15U);
         nColElected = 0;
         nPowElected = 0;
         for (const auto& pk : electedBootstrap) {
@@ -1176,14 +1176,14 @@ BOOST_AUTO_TEST_CASE(mpa_security_hardening_test)
             else nPowElected++;
         }
         BOOST_CHECK_EQUAL(nColElected, 4);
-        BOOST_CHECK_EQUAL(nPowElected, 7);
+        BOOST_CHECK_EQUAL(nPowElected, 11);
 
-        // Case D: 4,200 KRISTA Masternodes (primaryColKeys, 7 seats) + 1,000 KRISTA Coin-Locks (secondaryColKeys, 1 seat) + Open PoW (3 seats)
+        // Case D: 4,200 KRISTA Masternodes (primaryColKeys, 8 seats) + 250 KRISTA Coin-Locks (secondaryColKeys, 2 seats) + Open PoW (5 seats)
         std::set<CPubKey> coinLockSet(vPowKeys.begin(), vPowKeys.begin() + 10);
         std::vector<CPubKey> electedPrimaryTrack;
         std::vector<CPubKey> standbyTrack;
-        ElectDualTrackValidators(seed, poolSybil, colSet, vMnKeys[0], 11, electedPrimaryTrack, coinLockSet, &standbyTrack);
-        BOOST_CHECK_EQUAL(electedPrimaryTrack.size(), 11U);
+        ElectDualTrackValidators(seed, poolSybil, colSet, vMnKeys[0], Consensus::Params::ADAM_MODELD_MINERS_COUNT, electedPrimaryTrack, coinLockSet, &standbyTrack);
+        BOOST_CHECK_EQUAL(electedPrimaryTrack.size(), 15U);
         BOOST_CHECK(!standbyTrack.empty());
         int nMnElected = 0, nCoinLockElected = 0, nOpenPoWElected = 0;
         for (const auto& pk : electedPrimaryTrack) {
@@ -1191,9 +1191,9 @@ BOOST_AUTO_TEST_CASE(mpa_security_hardening_test)
             else if (coinLockSet.count(pk)) nCoinLockElected++;
             else nOpenPoWElected++;
         }
-        BOOST_CHECK_EQUAL(nMnElected, ADAM_MASTERNODE_TRACK_QUOTA);       // 7 Active Masternodes
-        BOOST_CHECK_EQUAL(nCoinLockElected, ADAM_COIN_LOCK_TRACK_QUOTA);  // 1 Coin-Lock (1,000 KRISTA)
-        BOOST_CHECK_EQUAL(nOpenPoWElected, ADAM_OPEN_POW_TRACK_QUOTA);    // 3 Open PoW (10 KRISTA)
+        BOOST_CHECK_EQUAL(nMnElected, Consensus::Params::ADAM_MODELD_MASTERNODE_TRACK_QUOTA);       // 8 Active Masternodes
+        BOOST_CHECK_EQUAL(nCoinLockElected, Consensus::Params::ADAM_MODELD_COIN_LOCK_TRACK_QUOTA);  // 2 Coin-Lock (250 KRISTA)
+        BOOST_CHECK_EQUAL(nOpenPoWElected, Consensus::Params::ADAM_MODELD_OPEN_POW_TRACK_QUOTA);    // 5 Open PoW (10 KRISTA / Zero-Coin cap 3)
 
         // Case E & F: Post-bootstrap liveness (RAII-guarded Regtest scope)
         struct ScopedMpaChainParams {
@@ -1352,18 +1352,19 @@ BOOST_AUTO_TEST_CASE(mpa_security_hardening_test)
             BOOST_CHECK_EQUAL(Params(CBaseChainParams::MAIN).GetConsensus().GetAdamThreshold(10000, 4), 5);
             BOOST_CHECK_EQUAL(Params(CBaseChainParams::MAIN).GetConsensus().GetAdamEffectiveThreshold(10000, 600, 4), 3);
 
-            // Pre-Model D bootstrap window (explicit UPGRADE_MODELD=500 baseline at h = 205): floor 5 with 7 MNs, floor 4/3 with 0 MNs
-            Consensus::Params preModelDMainParams = Params(CBaseChainParams::MAIN).GetConsensus();
-            preModelDMainParams.vUpgrades[Consensus::UPGRADE_MODELD].nActivationHeight = 500;
-            const int nFloorBootstrapWith7Mns = preModelDMainParams.GetAdamEffectiveThreshold(205, 600, 7);
-            BOOST_CHECK_EQUAL(nFloorBootstrapWith7Mns, Consensus::Params::ADAM_MIN_RELAXED_THRESHOLD);
-            BOOST_CHECK_EQUAL(nFloorBootstrapWith7Mns, 5);
-
-            const int nRelaxedBootstrapNoMns = preModelDMainParams.GetAdamEffectiveThreshold(205, ADAM_THRESHOLD_RELAXATION_TIMEOUT_SECS, 0);
-            BOOST_CHECK_EQUAL(nRelaxedBootstrapNoMns, 4);
-            const int nFloorBootstrapNoMns = preModelDMainParams.GetAdamEffectiveThreshold(205, 600, 0);
+            // Model D bootstrap window (h = 205 on Mainnet): < 8 MNs uses bootstrap relaxation floor 3 (4 at 120s),
+            // while >= 8 MNs enforces strict 8 > 7 floor.
+            const Consensus::Params& mainConsensus = Params(CBaseChainParams::MAIN).GetConsensus();
+            BOOST_CHECK_EQUAL(mainConsensus.GetAdamEffectiveThreshold(205, ADAM_THRESHOLD_RELAXATION_TIMEOUT_SECS, 0), 4);
+            const int nFloorBootstrapNoMns = mainConsensus.GetAdamEffectiveThreshold(205, 600, 0);
             BOOST_CHECK_EQUAL(nFloorBootstrapNoMns, Consensus::Params::ADAM_MIN_RELAXED_THRESHOLD_BOOTSTRAP);
             BOOST_CHECK_EQUAL(nFloorBootstrapNoMns, 3);
+            const int nFloorBootstrapWith7Mns = mainConsensus.GetAdamEffectiveThreshold(205, 600, 7);
+            BOOST_CHECK_EQUAL(nFloorBootstrapWith7Mns, Consensus::Params::ADAM_MIN_RELAXED_THRESHOLD_BOOTSTRAP);
+            BOOST_CHECK_EQUAL(nFloorBootstrapWith7Mns, 3);
+            const int nFloorBootstrapWith8Mns = mainConsensus.GetAdamEffectiveThreshold(205, 600, 8);
+            BOOST_CHECK_EQUAL(nFloorBootstrapWith8Mns, Consensus::Params::ADAM_MODELD_MIN_RELAXED_THRESHOLD);
+            BOOST_CHECK_EQUAL(nFloorBootstrapWith8Mns, 8);
 
             // Case G (Option A Model D: 10% Passive MN / 10% LLMQ / 60% Equal-Work Validator across 15 seats [4% each] / 20% Producer):
             {
@@ -1551,24 +1552,15 @@ BOOST_AUTO_TEST_CASE(mpa_security_hardening_test)
     }
 }
 
-BOOST_AUTO_TEST_CASE(pre_modeld_adam_validator_split_and_tier_payout_test)
+BOOST_AUTO_TEST_CASE(modeld_adam_validator_split_and_tier_payout_test)
 {
     ScopedMpaChainParams regParams(CBaseChainParams::REGTEST);
-    const int origModelDHeight = Params().GetConsensus().vUpgrades[Consensus::UPGRADE_MODELD].nActivationHeight;
-    struct ScopedModelDHeightRestore {
-        int prevHeight;
-        ~ScopedModelDHeightRestore() {
-            UpdateNetworkUpgradeParameters(Consensus::UPGRADE_MODELD, prevHeight);
-        }
-    } restoreModelD{origModelDHeight};
 
-    // Temporarily move UPGRADE_MODELD to 500 on Regtest so heights 200..499 exercise Pre-Model-D Cooperative ADAM (Fix A & Fix B)
-    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_MODELD, 500);
     BOOST_CHECK(!IsAdamValidatorSplitActive(199));
     BOOST_CHECK(IsAdamValidatorSplitActive(200));
     BOOST_CHECK(IsAdamValidatorSplitActive(250));
-    BOOST_CHECK(!IsModelDActive(250));
-    BOOST_CHECK(IsModelDActive(500));
+    BOOST_CHECK(IsModelDActive(200));
+    BOOST_CHECK(IsModelDActive(250));
 
     auto findDetKey = [](const CPubKey& pk) -> CKey {
         for (int i = 0; i < 24; ++i) {
@@ -1578,13 +1570,13 @@ BOOST_AUTO_TEST_CASE(pre_modeld_adam_validator_split_and_tier_payout_test)
         return CKey();
     };
 
-    // 1. Fix A: Pre-Model-D V11 Block (h = 250) enforces 60% Producer + 40% Active Validators + 50/50 Unclaimed Burn/Treasury
+    // 1. Model D V12 Block (h = 250) enforces 20% Producer + 10% Passive MN + 10% LLMQ + 60% Validators (15 seats) + 50/50 Unclaimed Burn/Treasury
     {
         const int nTestHeight = 250;
         CBlockIndex* pindexPrev = new CBlockIndex();
         pindexPrev->nHeight = nTestHeight - 1;
         pindexPrev->nTime = 1785000000;
-        const uint256 prevHash = Hash(std::string("pre_modeld_v11_split_prev").begin(), std::string("pre_modeld_v11_split_prev").end());
+        const uint256 prevHash = Hash(std::string("modeld_v12_split_prev").begin(), std::string("modeld_v12_split_prev").end());
         {
             LOCK(cs_main);
             auto ins = mapBlockIndex.insert(std::make_pair(prevHash, pindexPrev));
@@ -1595,20 +1587,18 @@ BOOST_AUTO_TEST_CASE(pre_modeld_adam_validator_split_and_tier_payout_test)
         std::vector<CPubKey> vElected, vStandby;
         CPubKey coord;
         BOOST_REQUIRE(SelectAdamNodes(seed, Params().GetConsensus(), vElected, coord, nTestHeight, pcoinsTip, &vStandby));
-        BOOST_REQUIRE_EQUAL(vElected.size(), 11U);
+        BOOST_REQUIRE_EQUAL(vElected.size(), 15U);
 
-        // V11 header layout: 11 committee seats + Coordinator appended as 12th element in vAdamMiners, 11 entries in vAdamSolutions
-        CBlock v11Block;
-        v11Block.nVersion = 11;
-        v11Block.hashPrevBlock = prevHash;
-        v11Block.nTime = pindexPrev->nTime + 20;
-        v11Block.nBits = 0x207fffff;
-        v11Block.vAdamMiners = vElected;
-        v11Block.vAdamMiners.push_back(coord);
-        v11Block.vAdamSolutions.resize(11);
+        CBlock v12Block;
+        v12Block.nVersion = 12;
+        v12Block.hashPrevBlock = prevHash;
+        v12Block.nTime = pindexPrev->nTime + 20;
+        v12Block.nBits = 0x207fffff;
+        v12Block.vAdamMiners = vElected;
+        v12Block.vAdamSolutions.resize(15);
 
         std::vector<CPubKey> vSolvedMiners;
-        for (int seat = 0; seat < 7; ++seat) {
+        for (int seat = 0; seat < 8; ++seat) {
             const CPubKey& seatPk = vElected[seat];
             CKey seatKey = findDetKey(seatPk);
             BOOST_REQUIRE(seatKey.IsValid());
@@ -1617,16 +1607,22 @@ BOOST_AUTO_TEST_CASE(pre_modeld_adam_validator_split_and_tier_payout_test)
             const uint32_t nNonce = 700 + seat;
             CDataStream ssIn(SER_GETHASH, 0);
             ssIn << seed << seatPk << nNonce;
-            const int algoIdx = GetAdamPuzzleAlgo(seed, seatPk);
-            const uint256 pHash = CalculateAdamPuzzleHash(algoIdx,
+            int algo1 = -1, algo2 = -1, algo3 = -1;
+            GetAdam3PermutationAlgos(prevHash, seatPk, algo1, algo2, algo3);
+            const int i_factor = seat + 1;
+            const uint256 h3 = CalculateAdamPuzzleHash(algo3,
                 reinterpret_cast<const unsigned char*>(&ssIn[0]),
                 reinterpret_cast<const unsigned char*>(&ssIn[0]) + ssIn.size());
+            const uint256 m1 = ArithToUint256(UintToArith256(h3) * i_factor);
+            const uint256 h2 = CalculateAdamPuzzleHash(algo2, m1.begin(), m1.begin() + 32);
+            const uint256 m2 = ArithToUint256(UintToArith256(h2) * i_factor);
+            const uint256 pHash = CalculateAdamPuzzleHash(algo1, m2.begin(), m2.begin() + 32);
 
             std::vector<unsigned char> vchSig;
             BOOST_CHECK(SignBLSWithECDSAFallback(pHash, seatKey, blsSk, vchSig, GetBLSDomainTag(BLSDomain::ADAM_SOL)));
             CDataStream ssSol(SER_NETWORK, PROTOCOL_VERSION);
             ssSol << nNonce << vchSig;
-            v11Block.vAdamSolutions[seat] = std::vector<unsigned char>(ssSol.begin(), ssSol.end());
+            v12Block.vAdamSolutions[seat] = std::vector<unsigned char>(ssSol.begin(), ssSol.end());
             vSolvedMiners.push_back(seatPk);
         }
 
@@ -1636,45 +1632,49 @@ BOOST_AUTO_TEST_CASE(pre_modeld_adam_validator_split_and_tier_payout_test)
         cbTx.vout.resize(1);
         cbTx.vout[0].scriptPubKey = GetScriptForDestination(coord.GetID());
         FillBlockPayee(cbTx, pindexPrev, false, &vSolvedMiners);
-        v11Block.vtx.push_back(cbTx);
+        v12Block.vtx.push_back(cbTx);
 
-        BOOST_CHECK(IsBlockPayeeValid(v11Block, nTestHeight, pcoinsTip));
+        BOOST_CHECK(IsBlockPayeeValid(v12Block, nTestHeight, pcoinsTip));
 
         const CAmount nBlockValActual = CMasternode::GetBlockValue(nTestHeight);
         const CAmount nTreasurySplit = nBlockValActual * 7 / 100;
         const CAmount nBlockVal = nBlockValActual - nTreasurySplit;
-        const CAmount nPartSplitTotal = nBlockVal * 75 / 100;
-        const CAmount nExpectedProducer = nBlockVal - nPartSplitTotal; // 25% of Net Pool under UPGRADE_FAIRNESS!
-        const CAmount nSeatBase = nPartSplitTotal / 11;
-        const CAmount nPaidPartTotal = 7 * nSeatBase;
-        const CAmount nExpectedUnclaimed = nPartSplitTotal - nPaidPartTotal;
+        const CAmount nMNSplit = nBlockVal * 10 / 100;
+        const CAmount nLLMQSplitTotal = nBlockVal * 10 / 100;
+        const CAmount nPartSplitTotal = nBlockVal * 60 / 100;
+        const CAmount nExpectedProducer = nBlockVal - nMNSplit - nLLMQSplitTotal - nPartSplitTotal; // 20% of Net Pool under Model D
+        const CAmount nSeatBase = nPartSplitTotal / 15;
+        const CAmount nPaidPartTotal = 8 * nSeatBase;
+        const llmq::CQuorum quorum = llmq::GetActiveQuorum(nTestHeight, pindexPrev, pcoinsTip);
+        const CAmount nUnclaimedLlmq = quorum.members.empty() ? nLLMQSplitTotal : 0;
+        const CAmount nExpectedUnclaimed = (nPartSplitTotal - nPaidPartTotal) + nUnclaimedLlmq;
         const CAmount nExpectedBurn = nExpectedUnclaimed / 2;
         const CAmount nExpectedUnclaimedTreasury = nExpectedUnclaimed - nExpectedBurn;
 
-        BOOST_CHECK_EQUAL(v11Block.vtx[0].vout[0].nValue, nExpectedProducer);
+        BOOST_CHECK_EQUAL(v12Block.vtx[0].vout[0].nValue, nExpectedProducer);
 
         const CScript treasuryScript = GetScriptForDestination(DecodeDestination(Params().DeveloperFundAddress()));
         const CScript burnScript = GetScriptForDestination(DecodeDestination(Params().GetConsensus().mBurnAddresses.begin()->first));
         bool foundTreasury = false, foundBurn = false;
-        for (const auto& out : v11Block.vtx[0].vout) {
+        for (const auto& out : v12Block.vtx[0].vout) {
             if (out.scriptPubKey == treasuryScript && out.nValue == nTreasurySplit + nExpectedUnclaimedTreasury) foundTreasury = true;
             if (out.scriptPubKey == burnScript && out.nValue == nExpectedBurn) foundBurn = true;
         }
         BOOST_CHECK(foundTreasury);
         BOOST_CHECK(foundBurn);
 
-        // Reject 100% Producer-only coinbase that strips the 40% Validator split
-        CBlock bad100PctProducer = v11Block;
+        // Reject 100% Producer-only coinbase that strips Model D MN/LLMQ/Validator splits
+        CBlock bad100PctProducer = v12Block;
         CMutableTransaction badProdTx;
-        badProdTx.vin = v11Block.vtx[0].vin;
+        badProdTx.vin = v12Block.vtx[0].vin;
         badProdTx.vout.push_back(CTxOut(nBlockVal, GetScriptForDestination(coord.GetID())));
         badProdTx.vout.push_back(CTxOut(nTreasurySplit, treasuryScript));
         bad100PctProducer.vtx[0] = badProdTx;
         BOOST_CHECK(!IsBlockPayeeValid(bad100PctProducer, nTestHeight, pcoinsTip));
 
         // Reject diverting unclaimed validator shares to Producer instead of 50/50 Burn + Treasury
-        CBlock badUnclaimedToProducer = v11Block;
-        CMutableTransaction badUnclaimedTx(v11Block.vtx[0]);
+        CBlock badUnclaimedToProducer = v12Block;
+        CMutableTransaction badUnclaimedTx(v12Block.vtx[0]);
         badUnclaimedTx.vout[0].nValue += nExpectedBurn;
         for (auto it = badUnclaimedTx.vout.begin(); it != badUnclaimedTx.vout.end(); ) {
             if (it->scriptPubKey == burnScript) it = badUnclaimedTx.vout.erase(it);
@@ -1690,7 +1690,7 @@ BOOST_AUTO_TEST_CASE(pre_modeld_adam_validator_split_and_tier_payout_test)
         delete pindexPrev;
     }
 
-    // 2. Fix B: Strict Collateral-Tier Payout Priority when < 7 Masternodes (250 KRISTA Coin-Lock -> 10 KRISTA PoW-Lock -> Bootstrap/Zero-Coin)
+    // 2. Fix B: Strict Collateral-Tier Payout Priority when < 8 Masternodes (250 KRISTA Coin-Lock -> 10 KRISTA PoW-Lock -> Bootstrap/Zero-Coin)
     {
         LOCK(cs_main);
         CBlockIndex* pOrigTip = chainActive.Tip();
@@ -1753,7 +1753,7 @@ BOOST_AUTO_TEST_CASE(pre_modeld_adam_validator_split_and_tier_payout_test)
         auto appendBlock = [&](const std::vector<CTransaction>& extraTxs) -> CBlockIndex* {
             const int h = pPrev->nHeight + 1;
             CBlock blk;
-            blk.nVersion = 11;
+            blk.nVersion = 12;
             blk.hashPrevBlock = pPrev->GetBlockHash();
             blk.nTime = pPrev->nTime + 30;
             blk.nNonce = (uint32_t)h;
@@ -1829,7 +1829,7 @@ BOOST_AUTO_TEST_CASE(pre_modeld_adam_validator_split_and_tier_payout_test)
         BOOST_REQUIRE_EQUAL(nEvalHeight, 251);
 
         // Choose a seed where the VRF-top Coin-Lock is elected Coordinator:
-        // Committee MUST contain strictly 1 Coin-Lock (Sub-track 1B) + 3 Funded PoW-Locks (Track 2) + 7 Bootstrap spillover seats!
+        // Model D committee MUST contain 2 Coin-Locks (Sub-track 1B) + 3 Funded PoW-Locks (Track 2) + 10 Bootstrap spillover seats = 15!
         std::vector<CPubKey> vElected;
         CPubKey coord;
         bool foundClCoordSeed = false;
@@ -1850,9 +1850,9 @@ BOOST_AUTO_TEST_CASE(pre_modeld_adam_validator_split_and_tier_payout_test)
             else if (fpSet.count(pk)) vFpSolved.push_back(pk);
             else vBootSolved.push_back(pk);
         }
-        BOOST_REQUIRE_EQUAL(vClSolved.size(), 1U);
+        BOOST_REQUIRE_EQUAL(vClSolved.size(), 2U);
         BOOST_REQUIRE_EQUAL(vFpSolved.size(), 3U);
-        BOOST_REQUIRE_EQUAL(vBootSolved.size(), 7U);
+        BOOST_REQUIRE_EQUAL(vBootSolved.size(), 10U);
 
         std::vector<CPubKey> vReversedSolved;
         vReversedSolved.insert(vReversedSolved.end(), vBootSolved.begin(), vBootSolved.end());
@@ -1868,36 +1868,37 @@ BOOST_AUTO_TEST_CASE(pre_modeld_adam_validator_split_and_tier_payout_test)
 
         const CAmount nBlockValActual = CMasternode::GetBlockValue(nEvalHeight);
         const CAmount nBlockVal = nBlockValActual - (nBlockValActual * 7 / 100);
-        const CAmount nPartSplitTotal = nBlockVal * 75 / 100;
-        const CAmount nSeatBase = nPartSplitTotal / 11;
-        const CAmount nSeatRem = nPartSplitTotal % 11;
+        const CAmount nPartSplitTotal = nBlockVal * 60 / 100;
+        const CAmount nSeatBase = nPartSplitTotal / 15;
+        const CAmount nSeatRem = nPartSplitTotal % 15;
 
-        auto getPayeeAmount = [&](const CPubKey& pk) -> CAmount {
+        auto hasPayeeAmount = [](const CMutableTransaction& tx, const CPubKey& pk, CAmount expected) -> bool {
             const CScript scr = GetScriptForDestination(pk.GetID());
-            for (size_t idx = 1; idx < cbTx.vout.size(); ++idx) {
-                if (cbTx.vout[idx].scriptPubKey == scr) return cbTx.vout[idx].nValue;
+            for (size_t idx = 1; idx < tx.vout.size(); ++idx) {
+                if (tx.vout[idx].scriptPubKey == scr && tx.vout[idx].nValue == expected) return true;
             }
-            return -1;
+            return false;
         };
 
-        // Under UPGRADE_FAIRNESS (Equal Work -> Equal Pay), all 11 solved seats receive equal nSeatBase
+        // Under Equal Work -> Equal Pay, all 15 solved seats receive equal nSeatBase
         // (with remainder nSeatRem on the final solved seat regardless of Coin-Lock / Funded PoW-Lock / Bootstrap track)!
-        BOOST_CHECK_EQUAL(getPayeeAmount(vClSolved[0]), nSeatBase + nSeatRem);
+        BOOST_CHECK(hasPayeeAmount(cbTx, vClSolved[0], nSeatBase));
+        BOOST_CHECK(hasPayeeAmount(cbTx, vClSolved[1], nSeatBase + nSeatRem));
         for (const CPubKey& pk : vFpSolved) {
-            BOOST_CHECK_EQUAL(getPayeeAmount(pk), nSeatBase);
+            BOOST_CHECK(hasPayeeAmount(cbTx, pk, nSeatBase));
         }
         for (const CPubKey& pk : vBootSolved) {
-            BOOST_CHECK_EQUAL(getPayeeAmount(pk), nSeatBase);
+            BOOST_CHECK(hasPayeeAmount(cbTx, pk, nSeatBase));
         }
 
         // Also verify standby / liveness-fallback seats earn the exact same equal per-seat share nSeatBase:
         std::vector<CPubKey> vFallbackSolved;
-        for (size_t i = 0; i < 5; ++i) vFallbackSolved.push_back(vBootSolved[i]);
+        for (size_t i = 0; i < 9; ++i) vFallbackSolved.push_back(vBootSolved[i]);
         for (const CPubKey& pk : vFpSolved) vFallbackSolved.push_back(pk);
         for (const CPubKey& pk : clSet) {
-            if (pk != coord) vFallbackSolved.push_back(pk); // 1 primary Coin-Lock + 2 standby Coin-Locks = 3 Coin-Locks
+            if (pk != coord) vFallbackSolved.push_back(pk); // 2 primary Coin-Locks + 1 standby Coin-Lock = 3 Coin-Locks
         }
-        BOOST_REQUIRE_EQUAL(vFallbackSolved.size(), 11U);
+        BOOST_REQUIRE_EQUAL(vFallbackSolved.size(), 15U);
         CMutableTransaction cbTxFallback;
         cbTxFallback.vin.resize(1);
         cbTxFallback.vin[0].prevout.SetNull();
@@ -1905,16 +1906,9 @@ BOOST_AUTO_TEST_CASE(pre_modeld_adam_validator_split_and_tier_payout_test)
         cbTxFallback.vout[0].scriptPubKey = GetScriptForDestination(coord.GetID());
         FillBlockPayee(cbTxFallback, pPrev, false, &vFallbackSolved);
 
-        auto getFallbackAmount = [&](const CPubKey& pk) -> CAmount {
-            const CScript scr = GetScriptForDestination(pk.GetID());
-            for (size_t idx = 1; idx < cbTxFallback.vout.size(); ++idx) {
-                if (cbTxFallback.vout[idx].scriptPubKey == scr) return cbTxFallback.vout[idx].nValue;
-            }
-            return -1;
-        };
         for (size_t idx = 0; idx < vFallbackSolved.size(); ++idx) {
             const CAmount expected = nSeatBase + ((idx + 1 == vFallbackSolved.size()) ? nSeatRem : 0);
-            BOOST_CHECK_EQUAL(getFallbackAmount(vFallbackSolved[idx]), expected);
+            BOOST_CHECK(hasPayeeAmount(cbTxFallback, vFallbackSolved[idx], expected));
         }
 
         // Verify LLMQ < 5 Active Masternodes fallback guarantees existing real Active Masternodes
@@ -2411,15 +2405,6 @@ BOOST_AUTO_TEST_CASE(llmq_signer_only_payout_and_pose_test)
 BOOST_AUTO_TEST_CASE(pos_coordinator_share_and_fees_test)
 {
     ScopedMpaChainParams regParams(CBaseChainParams::REGTEST);
-    const int origRegModelD = Params().GetConsensus().vUpgrades[Consensus::UPGRADE_MODELD].nActivationHeight;
-    struct RegModelDGuard {
-        int prevHeight;
-        explicit RegModelDGuard(int h) : prevHeight(h) {}
-        ~RegModelDGuard() {
-            UpdateNetworkUpgradeParameters(Consensus::UPGRADE_MODELD, prevHeight);
-        }
-    } regModelDGuard(origRegModelD);
-    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_MODELD, 500);
 
     std::unique_ptr<dip3::CDeterministicMNManager> origMgr = std::move(deterministicMNManager);
     deterministicMNManager.reset(new dip3::CDeterministicMNManager(1 << 20, true, true));
@@ -2525,69 +2510,7 @@ BOOST_AUTO_TEST_CASE(pos_coordinator_share_and_fees_test)
     const CScript stakerScript = GetScriptForDestination(stakerKey.GetPubKey().GetID());
     const CAmount nStakeIn = 1000 * COIN;
 
-    // 1. Pre-Model D PoS (height 251 on Regtest with temporary UPGRADE_MODELD=500): 20% Staker / 5% Coordinator / 75% Validators
-    {
-        const int h = 251;
-        CBlockIndex* pIdx250 = pPrev;
-        uint256 seed = GetAdamSeed(pIdx250);
-        std::vector<CPubKey> vElected;
-        CPubKey coord;
-        BOOST_REQUIRE(SelectAdamNodes(seed, Params().GetConsensus(), vElected, coord, h, pcoinsTip));
-        BOOST_REQUIRE(coord.IsValid());
-
-        const CAmount nValActual = CMasternode::GetBlockValue(h);
-        const CAmount nTreasury = nValActual * 7 / 100;
-        const CAmount nNet = nValActual - nTreasury;
-        const CAmount nExpectedCoordShare = nNet * 5 / 100;
-        const CAmount nExpectedStakerReward = nNet - (nNet * 75 / 100) - nExpectedCoordShare; // 20% of Net
-
-        CMutableTransaction mtxCs;
-        mtxCs.vin.push_back(CTxIn(GetRandHash(), 0));
-        mtxCs.vout.push_back(CTxOut(0, CScript()));
-        mtxCs.vout.push_back(CTxOut(nStakeIn + nValActual, stakerScript));
-        std::vector<CPubKey> vNoSolved;
-        FillBlockPayee(mtxCs, pIdx250, true, &vNoSolved, &coord);
-
-        BOOST_CHECK_EQUAL(mtxCs.vout[1].nValue, nStakeIn + nExpectedStakerReward);
-        const CScript coordScript = GetScriptForDestination(coord.GetID());
-        bool foundCoord = false;
-        for (size_t oi = 2; oi < mtxCs.vout.size(); ++oi) {
-            if (mtxCs.vout[oi].scriptPubKey == coordScript && mtxCs.vout[oi].nValue == nExpectedCoordShare) {
-                foundCoord = true;
-                break;
-            }
-        }
-        BOOST_CHECK(foundCoord);
-
-        CBlock blkPre;
-        blkPre.nVersion = 12;
-        blkPre.hashPrevBlock = pIdx250->GetBlockHash();
-        blkPre.nTime = pIdx250->nTime + 30;
-        blkPre.nBits = 0x207fffff;
-        blkPre.vAdamMiners = vElected;
-        blkPre.vAdamSolutions.resize(vElected.size());
-        CMutableTransaction emptyCb;
-        emptyCb.vin.push_back(CTxIn(COutPoint(), CScript() << h << OP_0));
-        emptyCb.vout.push_back(CTxOut(0, CScript()));
-        blkPre.vtx.push_back(emptyCb);
-        blkPre.vtx.push_back(mtxCs);
-        blkPre.hashMerkleRoot = BlockMerkleRoot(blkPre);
-        BOOST_CHECK(IsBlockPayeeValid(blkPre, h, pcoinsTip));
-
-        // Stripping coordinator output MUST fail validation
-        CMutableTransaction badCs = mtxCs;
-        for (auto it = badCs.vout.begin() + 2; it != badCs.vout.end(); ++it) {
-            if (it->scriptPubKey == coordScript && it->nValue == nExpectedCoordShare) {
-                badCs.vout[1].nValue += nExpectedCoordShare;
-                badCs.vout.erase(it);
-                break;
-            }
-        }
-        blkPre.vtx[1] = badCs;
-        BOOST_CHECK(!IsBlockPayeeValid(blkPre, h, pcoinsTip));
-    }
-
-    // 2. Option A Model D PoS (height 505 on Regtest): 17% Staker (+ symmetric nFees) / 3% Coordinator / 10% Passive MN / 10% LLMQ / 60% Validators (15 seats)
+    // Balanced Model D PoS (height 505 on Regtest): 17% Staker (+ symmetric nFees) / 3% Coordinator / 10% Passive MN / 10% LLMQ / 60% Validators (15 seats)
     advanceTo(504);
     InitializeAdamMinerRegCache(true);
     {
@@ -2633,6 +2556,22 @@ BOOST_AUTO_TEST_CASE(pos_coordinator_share_and_fees_test)
         blkModelD.vtx.push_back(mtxCs);
         blkModelD.hashMerkleRoot = BlockMerkleRoot(blkModelD);
         BOOST_CHECK(IsBlockPayeeValid(blkModelD, h, pcoinsTip));
+
+        // Stripping coordinator output MUST fail validation
+        const CScript coordScript = GetScriptForDestination(coord.GetID());
+        CMutableTransaction badCs = mtxCs;
+        bool strippedCoord = false;
+        for (auto it = badCs.vout.begin() + 2; it != badCs.vout.end(); ++it) {
+            if (it->scriptPubKey == coordScript && it->nValue == nExpectedCoordShare) {
+                badCs.vout[1].nValue += nExpectedCoordShare;
+                badCs.vout.erase(it);
+                strippedCoord = true;
+                break;
+            }
+        }
+        BOOST_REQUIRE(strippedCoord);
+        blkModelD.vtx[1] = badCs;
+        BOOST_CHECK(!IsBlockPayeeValid(blkModelD, h, pcoinsTip));
     }
 
     // Cleanup
@@ -2653,8 +2592,7 @@ BOOST_AUTO_TEST_CASE(pos_coordinator_share_and_fees_test)
 
 BOOST_AUTO_TEST_CASE(llmq_equivocation_and_cache_clear_test)
 {
-    // C-3: Smoke check clearing previous LLMQ cache runs cleanly
-    ClearPrevLlmqCache();
+    // C-3: Smoke check clearing LLMQ quorum cache runs cleanly
     llmq::ClearQuorumCache();
 
     // H-8b: AllowQuorumSignature prevents same-coordinator equivocation and enforces rotation slice

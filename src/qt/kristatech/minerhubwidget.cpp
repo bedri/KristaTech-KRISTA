@@ -1235,7 +1235,6 @@ void MinerHubWidget::refreshMinerHubStatus()
     CAmount nPosStakeEarned = 0;
     CAmount nImmatureBalance = pwalletMain->GetImmatureBalance();
     std::set<std::pair<int, CKeyID>> setCreditedMinerBlocks;
-    std::map<int, CAmount> mapUnassignedPreModelDCoordPayout;
 
     for (const auto& pair : pwalletMain->mapWallet) {
         const CWalletTx& wtx = pair.second;
@@ -1280,17 +1279,11 @@ void MinerHubWidget::refreshMinerHubStatus()
                 if (pwalletMain->IsMine(vout) & ISMINE_SPENDABLE) {
                     nMinerValidatorHits++;
                     nMinerValidatorEarned += vout.nValue;
-                    bool creditedToMinerRow = false;
                     CTxDestination dest;
                     if (ExtractDestination(vout.scriptPubKey, dest)) {
                         if (const CKeyID* pKeyID = boost::get<CKeyID>(&dest)) {
-                            creditedToMinerRow = creditDirectPayout(*pKeyID, vout.nValue);
+                            creditDirectPayout(*pKeyID, vout.nValue);
                         }
-                    }
-                    // If a pre-Model-D ADAM PoW Coordinator block paid vout[0] to an unassigned reservekey,
-                    // remember it so Step 2c can attribute it to the on-chain Coordinator key from our wallet.
-                    if (fIsAdamBlock && !IsModelDActive(nTxHeight) && vIdx == 0 && !creditedToMinerRow) {
-                        mapUnassignedPreModelDCoordPayout[nTxHeight] = vout.nValue;
                     }
                 }
             }
@@ -1349,7 +1342,6 @@ void MinerHubWidget::refreshMinerHubStatus()
     static int s_nLastScannedHeight = -1;
     static uint256 s_hashLastScannedBlock;
     static std::map<CKeyID, AdamMinerBlockStats> s_mapAdamMinerStats;
-    static std::map<CKeyID, std::vector<int>> s_mapPreModelDCoordHeights;
 
     if (s_nLastScannedHeight >= nAdamStartHeight) {
         if (s_nLastScannedHeight > nTipHeight ||
@@ -1358,7 +1350,6 @@ void MinerHubWidget::refreshMinerHubStatus()
             s_nLastScannedHeight = -1;
             s_hashLastScannedBlock.SetNull();
             s_mapAdamMinerStats.clear();
-            s_mapPreModelDCoordHeights.clear();
         }
     }
 
@@ -1373,57 +1364,16 @@ void MinerHubWidget::refreshMinerHubStatus()
             CBlock block;
             if (!ReadBlockFromDisk(block, pindex)) continue;
 
-            if (block.nVersion >= 11) {
-                std::set<CKeyID> solvedSeatsInBlock;
+            if (block.nVersion >= 12) {
                 for (size_t i = 0; i < block.vAdamMiners.size(); ++i) {
                     const CPubKey& pk = block.vAdamMiners[i];
                     if (!pk.IsValid()) continue;
                     const CKeyID kid = pk.GetID();
                     const bool isSolvedSeat = (i < block.vAdamSolutions.size() && !block.vAdamSolutions[i].empty());
-                    const bool isV11CoordEntry = (block.nVersion == 11 && i + 1 == block.vAdamMiners.size());
-                    if (isSolvedSeat && !isV11CoordEntry) {
+                    if (isSolvedSeat) {
                         AdamMinerBlockStats& stats = s_mapAdamMinerStats[kid];
                         stats.nPuzzlesSolved++;
                         if (h > stats.nLastPuzzleHeight) stats.nLastPuzzleHeight = h;
-                        solvedSeatsInBlock.insert(kid);
-                    }
-                    if (isV11CoordEntry) {
-                        AdamMinerBlockStats& stats = s_mapAdamMinerStats[kid];
-                        stats.nCoordSigned++;
-                        if (h > stats.nLastCoordHeight) stats.nLastCoordHeight = h;
-                        if (!IsModelDActive(h) && !block.IsProofOfStake() && !solvedSeatsInBlock.count(kid)) {
-                            s_mapPreModelDCoordHeights[kid].push_back(h);
-                        }
-                    }
-                }
-                if (block.nVersion >= 12 && pindex->pprev && !IsModelDActive(h)) {
-                    const uint256 blockHash = pindex->GetBlockHash();
-                    const uint256 adamSeed = GetAdamSeed(pindex->pprev);
-                    std::vector<CPubKey> vDummyMiners;
-                    CPubKey v12Coord;
-                    bool fFoundV12Coord = false;
-                    if (SelectAdamNodes(adamSeed, Params().GetConsensus(), vDummyMiners, v12Coord, h) &&
-                        v12Coord.IsValid() && VerifyAdamCoordinatorSig(block, v12Coord, &blockHash)) {
-                        fFoundV12Coord = true;
-                    } else {
-                        for (size_t i = 0; i < block.vAdamMiners.size(); ++i) {
-                            if (i < block.vAdamSolutions.size() && !block.vAdamSolutions[i].empty() &&
-                                block.vAdamMiners[i].IsValid() &&
-                                VerifyAdamCoordinatorSig(block, block.vAdamMiners[i], &blockHash)) {
-                                v12Coord = block.vAdamMiners[i];
-                                fFoundV12Coord = true;
-                                break;
-                            }
-                        }
-                    }
-                    if (fFoundV12Coord && v12Coord.IsValid()) {
-                        const CKeyID coordKid = v12Coord.GetID();
-                        AdamMinerBlockStats& stats = s_mapAdamMinerStats[coordKid];
-                        stats.nCoordSigned++;
-                        if (h > stats.nLastCoordHeight) stats.nLastCoordHeight = h;
-                        if (!block.IsProofOfStake() && !solvedSeatsInBlock.count(coordKid)) {
-                            s_mapPreModelDCoordHeights[coordKid].push_back(h);
-                        }
                     }
                 }
             }
@@ -1445,20 +1395,6 @@ void MinerHubWidget::refreshMinerHubStatus()
             e.nLastPuzzleHeight = itStats->second.nLastPuzzleHeight;
             e.nCoordSigned = itStats->second.nCoordSigned;
             e.nLastCoordHeight = itStats->second.nLastCoordHeight;
-        }
-        auto itCoord = s_mapPreModelDCoordHeights.find(e.keyId);
-        if (itCoord != s_mapPreModelDCoordHeights.end()) {
-            for (int h : itCoord->second) {
-                if (!setCreditedMinerBlocks.count(std::make_pair(h, e.keyId))) {
-                    auto itUnassigned = mapUnassignedPreModelDCoordPayout.find(h);
-                    if (itUnassigned != mapUnassignedPreModelDCoordPayout.end()) {
-                        e.nPaidHits++;
-                        e.nEarned += itUnassigned->second;
-                        if (h > e.nLastHitHeight) e.nLastHitHeight = h;
-                        mapUnassignedPreModelDCoordPayout.erase(itUnassigned);
-                    }
-                }
-            }
         }
     }
 
@@ -2121,16 +2057,13 @@ void MinerHubWidget::refreshMinerHubStatus()
                     QString algoText;
                     if (nNextHeight < nAdamStartHeight) {
                         algoText = QStringLiteral("X11KVS");
-                    } else if (Params().GetConsensus().NetworkUpgradeActive(nNextHeight, Consensus::UPGRADE_POMBL)) {
+                    } else {
                         int a1 = 0, a2 = 0, a3 = 0;
                         GetAdam3PermutationAlgos(chainActive.Tip()->GetBlockHash(), e.pubKey, a1, a2, a3);
                         algoText = QString("%1→%2→%3")
                             .arg(QString::fromStdString(GetAdamPuzzleAlgoName(a1)).left(5))
                             .arg(QString::fromStdString(GetAdamPuzzleAlgoName(a2)).left(5))
                             .arg(QString::fromStdString(GetAdamPuzzleAlgoName(a3)).left(5));
-                    } else {
-                        int algoIdx = GetAdamPuzzleAlgo(nextSeed, e.pubKey);
-                        algoText = QString::fromStdString(GetAdamPuzzleAlgoName(algoIdx));
                     }
                     if (isRemoteMN) {
                         roleStr = tr("● VPS • Seat #%1 (%2)").arg(seatIdx).arg(algoText);
@@ -2240,20 +2173,6 @@ void MinerHubWidget::refreshMinerHubStatus()
                 hitsTooltip += "<br/><br/>" + tr("<b>Note:</b> Currently in Bootstrap PoW era (Blocks #1–#%1). ADAM committee puzzles and seat rewards activate at Block #%2.")
                     .arg(nAdamStartHeight - 1)
                     .arg(nAdamStartHeight);
-            } else if (!IsModelDActive(nTipHeight)) {
-                if (IsAdamValidatorSplitActive(nTipHeight)) {
-                    hitsTooltip += "<br/><br/>" + tr("<b>Note:</b> During Blocks #%1–#%2, 75% of the net block reward is paid equally to active committee validators "
-                                                     "and 25% goes to the Block Producer (20% Staker + 5% Signing Coordinator in PoS). Full Balanced Model D (10% Passive MN + 10% LLMQ + 60% Validators across 15 seats [4% each] + 20% Producer [17% Staker + 3% Coordinator in PoS]) activates at Block #%3.")
-                        .arg(nAdamStartHeight)
-                        .arg(nModelDStartHeight - 1)
-                        .arg(nModelDStartHeight);
-                } else {
-                    hitsTooltip += "<br/><br/>" + tr("<b>Note:</b> Individual committee seat payouts (60% split across 15 seats) activate at Model D (Block #%1). "
-                                                     "During Blocks #%2–#%3, 100% of the net block reward goes to the Block Producer (Coordinator / Staker).")
-                        .arg(nModelDStartHeight)
-                        .arg(nAdamStartHeight)
-                        .arg(nModelDStartHeight - 1);
-                }
             }
             hitsTooltip += "</qt>";
         }

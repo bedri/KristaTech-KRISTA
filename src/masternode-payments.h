@@ -19,7 +19,6 @@ class CBlockIndex;
 class CCoinsViewCache;
 
 bool IsBlockPayeeValid(const CBlock& block, int nBlockHeight, const CCoinsViewCache* pView = nullptr);
-void ClearPrevLlmqCache();
 bool IsBlockValueValid(int nHeight, CAmount nExpectedValue, CAmount nMinted);
 void FillBlockPayee(CMutableTransaction& txNew, const CBlockIndex* pindexPrev, bool fProofOfStake, const std::vector<CPubKey>* pvValidMiners = nullptr, const CPubKey* pCoordinatorKey = nullptr);
 

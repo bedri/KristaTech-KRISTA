@@ -110,12 +110,8 @@ check_wallet_meta:
 
 static TransactionRecord::Type ClassifyRewardType(int nHeight, const CAmount& nValue, const CScript* pOutScript = nullptr, const CWallet* wallet = nullptr)
 {
-    if (!IsAdamValidatorSplitActive(nHeight)) {
-        return TransactionRecord::MNReward;
-    }
-    const bool isMnPayout = (pOutScript != nullptr) && IsKnownMasternodePayoutScript(wallet, *pOutScript);
     if (!IsModelDActive(nHeight)) {
-        return isMnPayout ? TransactionRecord::MNReward : TransactionRecord::AdamReward;
+        return TransactionRecord::MNReward;
     }
 
     CAmount nBlockValActual = CMasternode::GetBlockValue(nHeight);
@@ -136,6 +132,7 @@ static TransactionRecord::Type ClassifyRewardType(int nHeight, const CAmount& nV
         }
     }
 
+    const bool isMnPayout = (pOutScript != nullptr) && IsKnownMasternodePayoutScript(wallet, *pOutScript);
     return isMnPayout ? TransactionRecord::MNReward : TransactionRecord::AdamReward;
 }
 

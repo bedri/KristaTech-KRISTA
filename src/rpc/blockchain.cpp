@@ -162,7 +162,7 @@ UniValue blockToJSON(const CBlock& block, const CBlockIndex* blockindex, bool tx
     result.push_back(Pair("isProofOfStake", block.IsProofOfStake()));
     result.push_back(Pair("isProofOfWork", block.IsProofOfWork()));
 
-    if (block.nVersion >= 11) {
+    if (block.nVersion >= 12) {
         UniValue miners(UniValue::VARR);
         for (const CPubKey& miner : block.vAdamMiners) {
             miners.push_back(EncodeDestination(miner.GetID()));
@@ -179,28 +179,19 @@ UniValue blockToJSON(const CBlock& block, const CBlockIndex* blockindex, bool tx
         result.push_back(Pair("vAdamCoordinatorSig", HexStr(block.vAdamCoordinatorSig.begin(), block.vAdamCoordinatorSig.end())));
 
         const uint256 adamSeed = (blockindex && blockindex->pprev) ? GetAdamSeed(blockindex->pprev) : uint256();
-        const size_t nCommitteeSeats = (block.vAdamMiners.size() == block.vAdamSolutions.size() + 1)
-            ? block.vAdamSolutions.size()
-            : block.vAdamMiners.size();
+        const size_t nCommitteeSeats = block.vAdamMiners.size();
 
         UniValue seatAlgos(UniValue::VARR);
         for (size_t i = 0; i < nCommitteeSeats; ++i) {
-            if (block.nVersion >= 12) {
-                int a1 = 0, a2 = 0, a3 = 0;
-                GetAdam3PermutationAlgos(block.hashPrevBlock, block.vAdamMiners[i], a1, a2, a3);
-                seatAlgos.push_back(GetAdamPuzzleAlgoName(a1) + "+" + GetAdamPuzzleAlgoName(a2) + "+" + GetAdamPuzzleAlgoName(a3));
-            } else {
-                const int algoIdx = GetAdamPuzzleAlgo(adamSeed, block.vAdamMiners[i]);
-                seatAlgos.push_back(GetAdamPuzzleAlgoName(algoIdx));
-            }
+            int a1 = 0, a2 = 0, a3 = 0;
+            GetAdam3PermutationAlgos(block.hashPrevBlock, block.vAdamMiners[i], a1, a2, a3);
+            seatAlgos.push_back(GetAdamPuzzleAlgoName(a1) + "+" + GetAdamPuzzleAlgoName(a2) + "+" + GetAdamPuzzleAlgoName(a3));
         }
         result.push_back(Pair("adamSeatAlgos", seatAlgos));
 
         std::string strCoordAddr;
         const uint256 hashBlock = block.GetHash();
-        if (block.vAdamMiners.size() == block.vAdamSolutions.size() + 1 && !block.vAdamMiners.empty()) {
-            strCoordAddr = EncodeDestination(block.vAdamMiners.back().GetID());
-        } else if (blockindex && !block.vAdamCoordinatorSig.empty()) {
+        if (blockindex && !block.vAdamCoordinatorSig.empty()) {
             CPubKey resolvedCoord;
             if (!adamSeed.IsNull()) {
                 std::vector<CPubKey> vExpected;

@@ -26,6 +26,7 @@ class CKeyStore;
 
 extern RecursiveMutex cs_adam_seeds;
 extern std::map<uint256, uint256> mapAdamSeeds;
+extern std::map<uint256, uint256> mapSeedToBlockHash;
 
 extern RecursiveMutex cs_recent_vrf_proofs;
 extern std::map<uint256, std::vector<unsigned char>> mapRecentVRFProofs;
@@ -104,15 +105,13 @@ bool CheckRegistrationBlsBinding(const CPubKey& minerPubKey, const CBLSPubKey& b
 void RegisterBlockAdamActivity(const CBlock& block, int nHeight, const CCoinsViewCache* pView = nullptr, bool fTrustedReplay = false);
 uint256 ComputeNextAdamSeed(const uint256& prevSeed, const std::vector<unsigned char>& vAdamVRFProof);
 
+#include "consensus/adam_state_machine.h"
+
 // Helper functions for ADAM (A Decentralized Approach Model) cooperative consensus
 
 static const CAmount MINER_REGISTRATION_LOCK_AMOUNT = 250 * COIN;
 static const CAmount POW_LOCK_REGISTRATION_AMOUNT = 10 * COIN;
-static const int64_t ADAM_FALLBACK_COORDINATOR_TIMEOUT_SECS = 45;
-static const int ADAM_COLLATERALIZED_TRACK_QUOTA = Consensus::Params::ADAM_COLLATERALIZED_TRACK_QUOTA;
-static const int ADAM_MASTERNODE_TRACK_QUOTA = Consensus::Params::ADAM_MASTERNODE_TRACK_QUOTA;
-static const int ADAM_COIN_LOCK_TRACK_QUOTA = Consensus::Params::ADAM_COIN_LOCK_TRACK_QUOTA;
-static const int ADAM_OPEN_POW_TRACK_QUOTA = Consensus::Params::ADAM_OPEN_POW_TRACK_QUOTA;
+static const int64_t ADAM_FALLBACK_COORDINATOR_TIMEOUT_SECS = Consensus::AdamStateMachine::FALLBACK_COORDINATOR_TIMEOUT_SECS;
 static const int ADAM_MODELD_MINERS_COUNT = Consensus::Params::ADAM_MODELD_MINERS_COUNT;
 static const int ADAM_MODELD_COLLATERALIZED_TRACK_QUOTA = Consensus::Params::ADAM_MODELD_COLLATERALIZED_TRACK_QUOTA;
 static const int ADAM_MODELD_MASTERNODE_TRACK_QUOTA = Consensus::Params::ADAM_MODELD_MASTERNODE_TRACK_QUOTA;
@@ -126,15 +125,8 @@ static const int64_t ADAM_COMMITTEE_FALLBACK_TIMEOUT_SECS = Consensus::Params::A
 static const int64_t ADAM_COMMITTEE_FALLBACK_SLOT_SECS = Consensus::Params::ADAM_COMMITTEE_FALLBACK_SLOT_SECS;
 static const int64_t ADAM_THRESHOLD_RELAXATION_TIMEOUT_SECS = Consensus::Params::ADAM_THRESHOLD_RELAXATION_TIMEOUT_SECS;
 static const int64_t ADAM_THRESHOLD_RELAXATION_SLOT_SECS = Consensus::Params::ADAM_THRESHOLD_RELAXATION_SLOT_SECS;
-static const int ADAM_MIN_RELAXED_THRESHOLD = Consensus::Params::ADAM_MIN_RELAXED_THRESHOLD;
 static const int ADAM_MODELD_MIN_RELAXED_THRESHOLD = Consensus::Params::ADAM_MODELD_MIN_RELAXED_THRESHOLD;
 static const int ADAM_MIN_RELAXED_THRESHOLD_BOOTSTRAP = Consensus::Params::ADAM_MIN_RELAXED_THRESHOLD_BOOTSTRAP;
-static_assert(ADAM_MASTERNODE_TRACK_QUOTA + ADAM_COIN_LOCK_TRACK_QUOTA == ADAM_COLLATERALIZED_TRACK_QUOTA,
-              "Collateralized sub-track quotas must sum to ADAM_COLLATERALIZED_TRACK_QUOTA");
-static_assert(ADAM_MASTERNODE_TRACK_QUOTA >= Consensus::Params::ADAM_MAX_CONSENSUS_THRESHOLD,
-              "Masternode track quota must be at least ADAM_MAX_CONSENSUS_THRESHOLD so Masternodes alone can always form a quorum");
-static_assert(Consensus::Params::ADAM_MIN_RELAXED_THRESHOLD > ADAM_COIN_LOCK_TRACK_QUOTA + ADAM_OPEN_POW_TRACK_QUOTA,
-              "Post-bootstrap relaxed threshold floor must exceed non-Masternode seats so at least 1 Masternode is always required");
 static_assert(ADAM_MODELD_MASTERNODE_TRACK_QUOTA + ADAM_MODELD_COIN_LOCK_TRACK_QUOTA == ADAM_MODELD_COLLATERALIZED_TRACK_QUOTA,
               "Model D collateralized sub-track quotas must sum to ADAM_MODELD_COLLATERALIZED_TRACK_QUOTA");
 static_assert(ADAM_MODELD_COLLATERALIZED_TRACK_QUOTA + ADAM_MODELD_OPEN_POW_TRACK_QUOTA == ADAM_MODELD_MINERS_COUNT,
@@ -293,10 +285,7 @@ bool ValidateAdamCommitteeForTime(
     const std::set<CPubKey>* pSecondaryColKeys = nullptr,
     const CCoinsViewCache* pView = nullptr);
 
-/**
- * Get the deterministic puzzle hash algorithm index for an elected miner.
- */
-int GetAdamPuzzleAlgo(const uint256& hashAdamSeed, const CPubKey& minerKey);
+
 
 /**
  * Get the name of a puzzle hash algorithm.

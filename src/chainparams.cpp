@@ -135,16 +135,10 @@ public:
         consensus.nTimeSlotLength = 15;
 
         // ADAM consensus parameters
-        consensus.nAdamMinersCount = 11;
-        consensus.nAdamThreshold = 7;
         consensus.nAdamThresholdModelD = 8;
-        assert(consensus.nAdamThreshold <= Consensus::Params::ADAM_MAX_CONSENSUS_THRESHOLD);
-        assert(Consensus::Params::ADAM_MASTERNODE_TRACK_QUOTA >= consensus.nAdamThreshold);
-        assert(Consensus::Params::ADAM_MIN_RELAXED_THRESHOLD > Consensus::Params::ADAM_COIN_LOCK_TRACK_QUOTA + Consensus::Params::ADAM_OPEN_POW_TRACK_QUOTA);
         assert(consensus.nAdamThresholdModelD <= Consensus::Params::ADAM_MODELD_MAX_CONSENSUS_THRESHOLD);
         assert(Consensus::Params::ADAM_MODELD_MASTERNODE_TRACK_QUOTA >= consensus.nAdamThresholdModelD);
         assert(Consensus::Params::ADAM_MODELD_MIN_RELAXED_THRESHOLD > Consensus::Params::ADAM_MODELD_COIN_LOCK_TRACK_QUOTA + Consensus::Params::ADAM_MODELD_OPEN_POW_TRACK_QUOTA);
-        consensus.nAdamDifficultyShiftV1 = 10;
         consensus.nAdamDifficultyShiftV2 = 6;
         consensus.nAdamBootstrapLimit = 2500;
         consensus.nAdamThresholdBootstrapLimit = 50000;
@@ -257,16 +251,10 @@ public:
         consensus.nTimeSlotLength = 15;
 
         // ADAM consensus parameters
-        consensus.nAdamMinersCount = 11;
-        consensus.nAdamThreshold = 3;
         consensus.nAdamThresholdModelD = 3;
-        assert(consensus.nAdamThreshold <= Consensus::Params::ADAM_MAX_CONSENSUS_THRESHOLD);
-        assert(Consensus::Params::ADAM_MASTERNODE_TRACK_QUOTA >= consensus.nAdamThreshold);
-        assert(Consensus::Params::ADAM_MIN_RELAXED_THRESHOLD > Consensus::Params::ADAM_COIN_LOCK_TRACK_QUOTA + Consensus::Params::ADAM_OPEN_POW_TRACK_QUOTA);
         assert(consensus.nAdamThresholdModelD <= Consensus::Params::ADAM_MODELD_MAX_CONSENSUS_THRESHOLD);
         assert(Consensus::Params::ADAM_MODELD_MASTERNODE_TRACK_QUOTA >= consensus.nAdamThresholdModelD);
         assert(Consensus::Params::ADAM_MODELD_MIN_RELAXED_THRESHOLD > Consensus::Params::ADAM_MODELD_COIN_LOCK_TRACK_QUOTA + Consensus::Params::ADAM_MODELD_OPEN_POW_TRACK_QUOTA);
-        consensus.nAdamDifficultyShiftV1 = 10;
         consensus.nAdamDifficultyShiftV2 = 6;
         consensus.nAdamBootstrapLimit = 100000;
         consensus.nAdamThresholdBootstrapLimit = 100000;
@@ -383,16 +371,10 @@ public:
         consensus.nTimeSlotLength = 15;
 
         // ADAM consensus parameters
-        consensus.nAdamMinersCount = 11;
-        consensus.nAdamThreshold = 7;
         consensus.nAdamThresholdModelD = 8;
-        assert(consensus.nAdamThreshold <= Consensus::Params::ADAM_MAX_CONSENSUS_THRESHOLD);
-        assert(Consensus::Params::ADAM_MASTERNODE_TRACK_QUOTA >= consensus.nAdamThreshold);
-        assert(Consensus::Params::ADAM_MIN_RELAXED_THRESHOLD > Consensus::Params::ADAM_COIN_LOCK_TRACK_QUOTA + Consensus::Params::ADAM_OPEN_POW_TRACK_QUOTA);
         assert(consensus.nAdamThresholdModelD <= Consensus::Params::ADAM_MODELD_MAX_CONSENSUS_THRESHOLD);
         assert(Consensus::Params::ADAM_MODELD_MASTERNODE_TRACK_QUOTA >= consensus.nAdamThresholdModelD);
         assert(Consensus::Params::ADAM_MODELD_MIN_RELAXED_THRESHOLD > Consensus::Params::ADAM_MODELD_COIN_LOCK_TRACK_QUOTA + Consensus::Params::ADAM_MODELD_OPEN_POW_TRACK_QUOTA);
-        consensus.nAdamDifficultyShiftV1 = 10;
         consensus.nAdamDifficultyShiftV2 = 6;
         consensus.nAdamBootstrapLimit = 1000;
         consensus.nAdamThresholdBootstrapLimit = 1000;
@@ -434,12 +416,12 @@ public:
                 Consensus::NetworkUpgrade::ALWAYS_ACTIVE;
         consensus.vUpgrades[Consensus::UPGRADE_TIME_PROTOCOL_V2].nActivationHeight          =
                 Consensus::NetworkUpgrade::ALWAYS_ACTIVE;
-        consensus.vUpgrades[Consensus::UPGRADE_P2PKH_BLOCK_SIGNATURES].nActivationHeight       = 300;
+        consensus.vUpgrades[Consensus::UPGRADE_P2PKH_BLOCK_SIGNATURES].nActivationHeight       = 200;
         consensus.vUpgrades[Consensus::UPGRADE_STAKE_MIN_DEPTH_V2].nActivationHeight        =
                 Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
         consensus.vUpgrades[Consensus::UPGRADE_ADAM].nActivationHeight                      = 200;
         consensus.vUpgrades[Consensus::UPGRADE_ADAM_V2].nActivationHeight                   = 200;
-        consensus.vUpgrades[Consensus::UPGRADE_POMBL].nActivationHeight                     = 300;
+        consensus.vUpgrades[Consensus::UPGRADE_POMBL].nActivationHeight                     = 200;
         consensus.vUpgrades[Consensus::UPGRADE_MODELD].nActivationHeight                    = 200;
         consensus.vUpgrades[Consensus::UPGRADE_DIP3].nActivationHeight                      = 1;
         consensus.vUpgrades[Consensus::UPGRADE_FAIRNESS].nActivationHeight                  = 1;

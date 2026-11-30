@@ -11,6 +11,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include "miner.h"
+#include "miner_autoreg.h"
 #include <thread>
 #include "adam.h"
 #include "crypto/bls.h"
@@ -64,11 +65,6 @@ static CKeyID GetCompressedKeyID(const CPubKey& pubkey) {
     return pubkey.GetID();
 }
 
-static bool ComparePubKeys(const CPubKey& pk1, const CPubKey& pk2) {
-    if (pk1 == pk2) return true;
-    if (!pk1.IsValid() || !pk2.IsValid()) return false;
-    return CXOnlyPubKey(pk1) == CXOnlyPubKey(pk2);
-}
 
 //////////////////////////////////////////////////////////////////////////////
 //
@@ -320,67 +316,7 @@ bool SignAdamOrDip3(const uint256& hash, const CKey& ecdsaKey, const CBLSSecretK
     return SignBLSWithECDSAFallback(hash, ecdsaKey, blsKey, vchSigOut, dst);
 }
 
-static constexpr int64_t PROPOSAL_SLOT_LEASE_SECS = 30;
-struct AcceptedRemoteReqEntry {
-    uint256 requestId;
-    int64_t nTime{0};
-    AcceptedRemoteReqEntry() = default;
-    AcceptedRemoteReqEntry(const uint256& reqIn, int64_t timeIn)
-        : requestId(reqIn), nTime(timeIn) {}
-};
-static std::mutex cs_active_proposal;
-static std::map<std::pair<uint256, CPubKey>, int64_t> mapInFlightParentCoord;
-static std::map<std::pair<uint256, CPubKey>, int64_t> mapProducedParentCoord;
-static std::map<std::pair<uint256, CPubKey>, AcceptedRemoteReqEntry> mapAcceptedRemoteReqId;
-
-static void PruneParentCoordMap(std::map<std::pair<uint256, CPubKey>, int64_t>& targetMap, const uint256& keepParentHash, int64_t now, int64_t maxAgeSecs, size_t maxEntries = 256)
-{
-    if (targetMap.size() <= maxEntries) {
-        return;
-    }
-    for (auto it = targetMap.begin(); it != targetMap.end(); ) {
-        if (it->first.first != keepParentHash && (now - it->second) > maxAgeSecs) {
-            it = targetMap.erase(it);
-        } else {
-            ++it;
-        }
-    }
-    while (targetMap.size() > maxEntries) {
-        auto oldestIt = targetMap.end();
-        for (auto it = targetMap.begin(); it != targetMap.end(); ++it) {
-            if (it->first.first == keepParentHash) continue;
-            if (oldestIt == targetMap.end() || it->second < oldestIt->second) {
-                oldestIt = it;
-            }
-        }
-        if (oldestIt == targetMap.end()) {
-            break;
-        }
-        targetMap.erase(oldestIt);
-    }
-}
-
-static bool IsParentBlockProducedOrInFlight(const uint256& parentHash, const CPubKey& coordKey)
-{
-    std::lock_guard<std::mutex> lock(cs_active_proposal);
-    const int64_t now = GetTime();
-    const auto key = std::make_pair(parentHash, coordKey);
-    auto itProduced = mapProducedParentCoord.find(key);
-    if (itProduced != mapProducedParentCoord.end()) {
-        if ((now - itProduced->second) < PROPOSAL_SLOT_LEASE_SECS) {
-            return true;
-        }
-        mapProducedParentCoord.erase(itProduced);
-    }
-    auto it = mapInFlightParentCoord.find(key);
-    if (it != mapInFlightParentCoord.end()) {
-        if ((now - it->second) < 15) {
-            return true;
-        }
-        mapInFlightParentCoord.erase(it);
-    }
-    return false;
-}
+#include "miner_proposal_guard.h"
 
 static std::map<CPubKey, std::vector<unsigned char>> BuildVerifiedSolutionsMap(
     const std::vector<CPubKey>& vResolvedMiners,
@@ -580,100 +516,6 @@ void AgeCoordinatorProposalSlotsForTest(int64_t nSeconds)
     }
 }
 
-static void ReleaseParentBlockInFlight(const uint256& parentHash)
-{
-    std::lock_guard<std::mutex> lock(cs_active_proposal);
-    for (auto it = mapInFlightParentCoord.begin(); it != mapInFlightParentCoord.end(); ) {
-        if (it->first.first == parentHash) {
-            it = mapInFlightParentCoord.erase(it);
-        } else {
-            ++it;
-        }
-    }
-    for (auto it = mapProducedParentCoord.begin(); it != mapProducedParentCoord.end(); ) {
-        if (it->first.first == parentHash) {
-            it = mapProducedParentCoord.erase(it);
-        } else {
-            ++it;
-        }
-    }
-    for (auto it = mapAcceptedRemoteReqId.begin(); it != mapAcceptedRemoteReqId.end(); ) {
-        if (it->first.first == parentHash) {
-            it = mapAcceptedRemoteReqId.erase(it);
-        } else {
-            ++it;
-        }
-    }
-}
-
-struct ActiveProposalGuard {
-    uint256 parentHash;
-    CPubKey coordKey;
-    bool fEngaged{false};
-    bool fAcquired{false};
-    bool fSucceeded{false};
-
-    ActiveProposalGuard() = default;
-
-    bool Acquire(const uint256& parentHashIn, const CPubKey& coordKeyIn)
-    {
-        parentHash = parentHashIn;
-        coordKey = coordKeyIn;
-        fEngaged = true;
-        std::lock_guard<std::mutex> lock(cs_active_proposal);
-        const int64_t now = GetTime();
-        const auto key = std::make_pair(parentHash, coordKey);
-        auto itProduced = mapProducedParentCoord.find(key);
-        if (itProduced != mapProducedParentCoord.end()) {
-            if ((now - itProduced->second) < PROPOSAL_SLOT_LEASE_SECS) {
-                fAcquired = false;
-                return false;
-            }
-            mapProducedParentCoord.erase(itProduced);
-        }
-        auto it = mapInFlightParentCoord.find(key);
-        if (it != mapInFlightParentCoord.end()) {
-            if ((now - it->second) < 15) {
-                fAcquired = false;
-                return false;
-            }
-            mapInFlightParentCoord.erase(it);
-        }
-        PruneParentCoordMap(mapInFlightParentCoord, parentHash, now, 60);
-        mapInFlightParentCoord[key] = now;
-        fAcquired = true;
-        return true;
-    }
-
-    void MarkSucceeded()
-    {
-        fSucceeded = true;
-        if (fEngaged && fAcquired && !Params().IsRegTestNet()) {
-            std::lock_guard<std::mutex> lock(cs_active_proposal);
-            const int64_t now = GetTime();
-            PruneParentCoordMap(mapProducedParentCoord, parentHash, now, PROPOSAL_SLOT_LEASE_SECS);
-            mapProducedParentCoord[std::make_pair(parentHash, coordKey)] = now;
-        }
-    }
-
-    void MarkBroadcastAttempted()
-    {
-        MarkSucceeded();
-        if (fEngaged && fAcquired && !Params().IsRegTestNet()) {
-            std::lock_guard<std::mutex> lock(cs_active_proposal);
-            mapInFlightParentCoord.erase(std::make_pair(parentHash, coordKey));
-        }
-    }
-
-    ~ActiveProposalGuard()
-    {
-        if (fEngaged && fAcquired && !fSucceeded) {
-            std::lock_guard<std::mutex> lock(cs_active_proposal);
-            mapInFlightParentCoord.erase(std::make_pair(parentHash, coordKey));
-        }
-    }
-};
-
 bool SolveProofOfStake(CBlock* pblock, CBlockIndex* pindexPrev, CWallet* pwallet, std::vector<COutput>* availableCoins, const std::vector<CPubKey>* pvValidMiners = nullptr, const CPubKey* pCoordinatorKey = nullptr)
 {
     boost::this_thread::interruption_point();
@@ -713,10 +555,8 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
     // Make sure to create the correct block version
     const Consensus::Params& consensus = Params().GetConsensus();
 
-    if (consensus.NetworkUpgradeActive(nHeight, Consensus::UPGRADE_POMBL))
+    if (consensus.NetworkUpgradeActive(nHeight, Consensus::UPGRADE_POMBL) || IsAdamActive(nHeight, consensus))
         pblock->nVersion = 12;
-    else if (IsAdamActive(nHeight, consensus))
-        pblock->nVersion = 11;
     else if (consensus.NetworkUpgradeActive(nHeight, Consensus::UPGRADE_TIME_PROTOCOL_V2))
         pblock->nVersion = 7;
     else if (consensus.NetworkUpgradeActive(nHeight, Consensus::UPGRADE_BIP65))
@@ -733,7 +573,6 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
     uint256 adamSeed;
     int threshold = 0;
     int availableSolutions = 0;
-    bool fFallbackMode = false;
     std::vector<CPubKey> vExpectedMiners;
     std::vector<CPubKey> vPrimaryExpectedMiners;
     std::vector<CPubKey> vValidSolutionMiners;
@@ -741,7 +580,7 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
     ActiveProposalGuard proposalGuard;
 
     // Solve partial puzzles if ADAM is active before constructing coinbase/coinstake payouts
-    if (pblock->nVersion >= 11) {
+    if (pblock->nVersion >= 12) {
         pblock->hashPrevBlock = pindexPrev->GetBlockHash();
         pblock->nBits = GetNextWorkRequired(pindexPrev, pblock);
         adamSeed = GetAdamSeed(pindexPrev);
@@ -751,7 +590,6 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
         int64_t nTemplateTimeDiff = std::max<int64_t>(0, nCandidateTime - pindexPrev->GetBlockTime());
         int nActiveMns = GetActiveMasternodePoolCount(nHeight - 1, nullptr);
         threshold = consensus.GetAdamEffectiveThreshold(nHeight, nTemplateTimeDiff, nActiveMns);
-        fFallbackMode = (pblock->nVersion == 11) || !IsModelDActive(nHeight);
 
         std::map<CPubKey, std::vector<unsigned char>> solutionsForBlock;
         bool hasSolutions = false;
@@ -830,30 +668,22 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
                             memcpy(inputBuf + 33, minerKey.begin(), keyLen);
                         }
                         const size_t inputLen = 37 + keyLen;
-                        int algoIndex = (pblock->nVersion == 11) ? GetAdamPuzzleAlgo(adamSeed, minerKey) : 12;
                         int algo1 = -1, algo2 = -1, algo3 = -1;
-                        if (pblock->nVersion >= 12) {
-                            GetAdam3PermutationAlgos(pblock->hashPrevBlock, minerKey, algo1, algo2, algo3);
-                        }
+                        GetAdam3PermutationAlgos(pblock->hashPrevBlock, minerKey, algo1, algo2, algo3);
                         const int i_factor = (int)minerIndex + 1;
                         
                         while (true) {
                             WriteLE32(inputBuf + 33 + keyLen, nNonce);
                             
-                            uint256 puzzleHash;
-                            if (pblock->nVersion == 11) {
-                                puzzleHash = CalculateAdamPuzzleHash(algoIndex, inputBuf, inputBuf + inputLen);
-                            } else { // nVersion >= 12
-                                uint256 hash3 = CalculateAdamPuzzleHash(algo3, inputBuf, inputBuf + inputLen);
-                                arith_uint256 val1 = UintToArith256(hash3) * i_factor;
-                                uint256 multiplied1 = ArithToUint256(val1);
-                                
-                                uint256 hash2 = CalculateAdamPuzzleHash(algo2, multiplied1.begin(), multiplied1.begin() + 32);
-                                arith_uint256 val2 = UintToArith256(hash2) * i_factor;
-                                uint256 multiplied2 = ArithToUint256(val2);
-                                
-                                puzzleHash = CalculateAdamPuzzleHash(algo1, multiplied2.begin(), multiplied2.begin() + 32);
-                            }
+                            uint256 hash3 = CalculateAdamPuzzleHash(algo3, inputBuf, inputBuf + inputLen);
+                            arith_uint256 val1 = UintToArith256(hash3) * i_factor;
+                            uint256 multiplied1 = ArithToUint256(val1);
+                            
+                            uint256 hash2 = CalculateAdamPuzzleHash(algo2, multiplied1.begin(), multiplied1.begin() + 32);
+                            arith_uint256 val2 = UintToArith256(hash2) * i_factor;
+                            uint256 multiplied2 = ArithToUint256(val2);
+                            
+                            uint256 puzzleHash = CalculateAdamPuzzleHash(algo1, multiplied2.begin(), multiplied2.begin() + 32);
                             
                              if (puzzleHash <= scaledTarget) {
                                  const std::string& solDst = GetBLSDomainTag(BLSDomain::ADAM_SOL);
@@ -1001,7 +831,7 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
 
         // Verify coordinator ownership (or cooperative remote PoS coordinator target) and acquire proposalGuard BEFORE scanning wallet UTXOs in SolveProofOfStake
         const bool fFallbackWindow = !Params().IsRegTestNet() && (nTemplateTimeDiff >= ADAM_FALLBACK_COORDINATOR_TIMEOUT_SECS);
-        bool fAllowCoordinatorRotation = (pblock->nVersion == 11) || (nTemplateTimeDiff >= ADAM_FALLBACK_COORDINATOR_TIMEOUT_SECS);
+        bool fAllowCoordinatorRotation = (nTemplateTimeDiff >= ADAM_FALLBACK_COORDINATOR_TIMEOUT_SECS);
         CKey kTest;
         CBLSSecretKey blsTest;
         bool fOpTest = false;
@@ -1067,7 +897,7 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
 
     // Depending on the tip height, try to find a coinstake who solves the block or create a coinbase tx.
     CScript effectiveScriptPubKey = scriptPubKeyIn;
-    if (pblock->nVersion >= 11 && !fProofOfStake && expectedCoordinator.IsValid() &&
+    if (pblock->nVersion >= 12 && !fProofOfStake && expectedCoordinator.IsValid() &&
         (effectiveScriptPubKey.empty() || effectiveScriptPubKey == (CScript() << OP_TRUE))) {
         bool resolvedMnCollateralScript = false;
         if (deterministicMNManager) {
@@ -1083,8 +913,8 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
         }
     }
 
-    const std::vector<CPubKey>* pvValidMiners = (pblock->nVersion >= 11) ? &vValidSolutionMiners : nullptr;
-    const CPubKey* pCoordKey = (pblock->nVersion >= 11 && expectedCoordinator.IsValid()) ? &expectedCoordinator : nullptr;
+    const std::vector<CPubKey>* pvValidMiners = (pblock->nVersion >= 12) ? &vValidSolutionMiners : nullptr;
+    const CPubKey* pCoordKey = (pblock->nVersion >= 12 && expectedCoordinator.IsValid()) ? &expectedCoordinator : nullptr;
     if (!(fProofOfStake ? SolveProofOfStake(pblock, pindexPrev, pwallet, availableCoins, pvValidMiners, pCoordKey)
                         : CreateCoinbaseTx(pblock, effectiveScriptPubKey, pindexPrev, pvValidMiners))) {
         return nullptr;
@@ -1092,12 +922,9 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
     if (!fProofOfStake)
         UpdateTime(pblock, pindexPrev);
 
-    if (pblock->nVersion >= 11) {
+    if (pblock->nVersion >= 12) {
         LogPrintf("CreateNewBlock: SelectAdamNodes succeeded. elected %d miners. seed:%s\n", vExpectedMiners.size(), adamSeed.ToString());
         pblock->vAdamMiners = vExpectedMiners;
-        if (pblock->nVersion == 11) {
-            pblock->vAdamMiners.push_back(expectedCoordinator);
-        }
     }
 
 
@@ -1564,17 +1391,17 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
 
         // Fill in header
         pblock->hashPrevBlock = pindexPrev->GetBlockHash();
-        if (!fProofOfStake && pblock->nVersion < 11)
+        if (!fProofOfStake && pblock->nVersion < 12)
             UpdateTime(pblock, pindexPrev);
         pblock->nBits = GetNextWorkRequired(pindexPrev, pblock);
         pblock->nNonce = 0;
 
         pblocktemplate->vTxSigOps[0] = GetLegacySigOpCount(pblock->vtx[0]);
 
-        if (fProofOfStake || pblock->nVersion >= 11) {
+        if (fProofOfStake || pblock->nVersion >= 12) {
             pblock->hashMerkleRoot = BlockMerkleRoot(*pblock);
         }
-        if (pblock->nVersion >= 11) {
+        if (pblock->nVersion >= 12) {
             adamSeed = GetAdamSeed(pindexPrev);
         }
     } // Release cs_main and mempool.cs before wallet signing / TestBlockValidity to preserve lock order
@@ -1599,7 +1426,7 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
     }
 #endif
 
-    if (pblock->nVersion >= 11) {
+    if (pblock->nVersion >= 12) {
         bool fSignedLocally = false;
         if (expectedCoordinator.IsValid()) {
             CKey coordKey;
@@ -1768,8 +1595,7 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
         }
     }
 
-    fFallbackMode = (pblock->nVersion == 11) || !IsModelDActive(nHeight);
-    if (pblock->nVersion >= 12 && !fFallbackMode) {
+    if (pblock->nVersion >= 12 && IsModelDActive(nHeight)) {
         llmq::CQuorum quorum = llmq::GetActiveQuorum(nHeight, pindexPrev);
         if (!quorum.members.empty()) {
             llmq::CQuorumSignature qsig;
@@ -2143,598 +1969,6 @@ void CheckForCoins(CWallet* pwallet, const int minutes, std::vector<COutput>* av
 static std::mutex cs_auto_register_thread;
 static std::thread autoRegisterThread;
 static std::atomic<bool> g_fAutoRegisterThreadRunning{false};
-static std::atomic<bool> g_fSharedMinerRegInProgress{false};
-
-bool TryAcquireMinerRegistrationSlot()
-{
-    bool expected = false;
-    return g_fSharedMinerRegInProgress.compare_exchange_strong(expected, true, std::memory_order_acq_rel);
-}
-
-void ReleaseMinerRegistrationSlot()
-{
-    g_fSharedMinerRegInProgress.store(false, std::memory_order_release);
-}
-
-void AutoRegisterMiner(CWallet* pwallet, const CPubKey& pubkey)
-{
-    if (!pwallet || !pubkey.IsValid() || !pubkey.IsCompressed() || ShutdownRequested() || !fGenerateBitcoins) return;
-
-    {
-        bool fWaitingSync = false;
-        if (!Params().IsRegTestNet()) {
-            if (IsInitialBlockDownload()) {
-                fWaitingSync = true;
-            } else {
-                LOCK(cs_main);
-                if (IsModelDActive(chainActive.Height() + 1) && !masternodeSync.IsSynced()) {
-                    fWaitingSync = true;
-                }
-            }
-        }
-        if (fWaitingSync) {
-            return;
-        }
-    }
-
-    CMinerRegistrationSlotGuard regSlotGuard;
-    if (!regSlotGuard.fAcquired) {
-        return;
-    }
-
-    if (ShutdownRequested() || !fGenerateBitcoins) return;
-
-    // Check if this wallet already holds an active funded validator seat or unfunded seat in the ADAM pool
-    bool fKeyUnfundedInPool = false;
-    bool fWalletHasActiveZeroCoinSeat = false;
-    bool fWalletRenewingCoinLock = false;
-    {
-        LOCK2(cs_main, pwallet->cs_wallet);
-        const int nCurH = chainActive.Height();
-        const int nFundedRenewWindow = ((Params().NetworkID() == CBaseChainParams::TESTNET || Params().NetworkID() == CBaseChainParams::REGTEST) &&
-                                        IsModelDActive(nCurH + 1)) ? 15 : 240;
-        const int nZeroRenewWindow = ((Params().NetworkID() == CBaseChainParams::TESTNET || Params().NetworkID() == CBaseChainParams::REGTEST) &&
-                                      IsModelDActive(nCurH + 1)) ? 8 : 24;
-        std::vector<CAdamValidatorPoolInfo> detailedPool = GetAdamMinerPoolDetailed(nCurH);
-        for (const auto& info : detailedPool) {
-            const bool isMineKey = pwallet->HaveKey(info.pubkey.GetID());
-            const bool isFundedKey = (info.track == "masternode" || info.track == "coin_lock" || info.track == "pow_lock");
-            if (ComparePubKeys(info.pubkey, pubkey)) {
-                if (isFundedKey) {
-                    const int64_t nRem = (info.nUnlockHeight > nCurH) ? (info.nUnlockHeight - nCurH) : 2880;
-                    if (info.track == "masternode" || nRem > nFundedRenewWindow) {
-                        return;
-                    }
-                    if (info.track == "coin_lock") {
-                        fWalletRenewingCoinLock = true;
-                    }
-                } else {
-                    fKeyUnfundedInPool = true;
-                }
-            }
-            if (isMineKey) {
-                if (info.track == "masternode") {
-                    return;
-                }
-                if (info.track == "coin_lock" || info.track == "pow_lock") {
-                    const int64_t nRem = (info.nUnlockHeight > nCurH) ? (info.nUnlockHeight - nCurH) : 2880;
-                    if (nRem > nFundedRenewWindow) {
-                        return;
-                    }
-                    if (info.track == "coin_lock") {
-                        fWalletRenewingCoinLock = true;
-                    }
-                } else if (info.track == "zerocoin_pow") {
-                    const int64_t nRemZero = (info.nUnlockHeight > nCurH) ? (info.nUnlockHeight - nCurH) : GetZeroCoinRegPeriod(nCurH);
-                    if (nRemZero > nZeroRenewWindow) {
-                        fWalletHasActiveZeroCoinSeat = true;
-                    }
-                }
-            }
-        }
-        if (fKeyUnfundedInPool || fWalletHasActiveZeroCoinSeat) {
-            // Only proceed if the wallet now holds matured funds (>= 100 confs) to upgrade to a Funded validator!
-            const bool fDualTrackNext = IsAdamDualTrackActive(nCurH + 1);
-            CAmount nMatureCoinLockAvail = 0;
-            CAmount nMaturePoWLockAvail = 0;
-            std::vector<COutput> vCoins;
-            pwallet->AvailableCoins(&vCoins, nullptr, ALL_COINS, true);
-            for (const COutput& out : vCoins) {
-                if (!out.fSpendable) continue;
-                if (!fDualTrackNext || out.nDepth >= ADAM_COIN_LOCK_MIN_INPUT_DEPTH) {
-                    nMatureCoinLockAvail += out.Value();
-                }
-                if (!fDualTrackNext || out.nDepth >= ADAM_POW_LOCK_MIN_INPUT_DEPTH) {
-                    nMaturePoWLockAvail += out.Value();
-                }
-            }
-            const bool fCanUpgradeToCoinLock = (IsModelDActive(nCurH) && nMatureCoinLockAvail >= MINER_REGISTRATION_LOCK_AMOUNT + 1 * CENT);
-            const bool fCanUpgradeToFundedPoW = (nMaturePoWLockAvail >= POW_LOCK_REGISTRATION_AMOUNT + (COIN / 100));
-            if (!fCanUpgradeToCoinLock && !fCanUpgradeToFundedPoW) {
-                return;
-            }
-            LogPrintf("AutoRegisterMiner: Upgrading unfunded validator seat to a Funded registration...\n");
-        }
-    }
-
-    if (ShutdownRequested() || !fGenerateBitcoins) return;
-
-    // Check if the mempool already contains any registration for this wallet or pubkey
-    std::vector<CPubKey> vMempoolCoinLockKeys;
-    std::vector<CPubKey> vMempoolPoWKeys;
-    {
-        LOCK(mempool.cs);
-        for (const auto& entry : mempool.mapTx) {
-            const CTransaction& tx = entry.GetTx();
-            for (const auto& vout : tx.vout) {
-                CPubKey pkey;
-                int64_t lockTime = 0;
-                CKeyID pubkeyHash;
-                if (MatchCoinLockRegistration(vout.scriptPubKey, pkey, lockTime, pubkeyHash)) {
-                    vMempoolCoinLockKeys.push_back(pkey);
-                }
-                std::vector<unsigned char> nonce;
-                uint256 challenge;
-                if (MatchPoWLockRegistration(vout.scriptPubKey, nonce, challenge, pkey, lockTime, pubkeyHash)) {
-                    vMempoolPoWKeys.push_back(pkey);
-                }
-            }
-        }
-    }
-    if (!vMempoolCoinLockKeys.empty() || !vMempoolPoWKeys.empty()) {
-        LOCK(pwallet->cs_wallet);
-        for (const CPubKey& pkey : vMempoolCoinLockKeys) {
-            if (ComparePubKeys(pkey, pubkey) || pwallet->HaveKey(pkey.GetID())) {
-                LogPrintf("AutoRegisterMiner: A Coin-Lock registration transaction for this wallet is already in the mempool. Skipping.\n");
-                return;
-            }
-        }
-        for (const CPubKey& pkey : vMempoolPoWKeys) {
-            if (ComparePubKeys(pkey, pubkey) || pwallet->HaveKey(pkey.GetID())) {
-                LogPrintf("AutoRegisterMiner: A PoW-Lock registration transaction for this wallet is already in the mempool. Skipping.\n");
-                return;
-            }
-        }
-    }
-
-    if (ShutdownRequested() || !fGenerateBitcoins) return;
-
-    // Check if there is an active unconfirmed registration in the wallet
-    {
-        LOCK2(cs_main, pwallet->cs_wallet);
-        int64_t nNow = GetAdjustedTime();
-        for (auto it = pwallet->wtxOrdered.rbegin(); it != pwallet->wtxOrdered.rend(); ++it) {
-            const CWalletTx* pwtx = it->second.first;
-            if (!pwtx) continue;
-            const CWalletTx& wtx = *pwtx;
-            if (wtx.GetDepthInMainChain() == 0 && !wtx.isAbandoned() && (wtx.InMempool() || nNow - wtx.nTimeReceived < 300)) {
-                for (const auto& vout : wtx.vout) {
-                    CPubKey pkey;
-                    int64_t lockTime = 0;
-                    CKeyID pubkeyHash;
-                    if (MatchCoinLockRegistration(vout.scriptPubKey, pkey, lockTime, pubkeyHash)) {
-                        if (ComparePubKeys(pkey, pubkey) || pwallet->HaveKey(pkey.GetID())) {
-                            LogPrintf("AutoRegisterMiner: An unconfirmed Coin-Lock registration transaction exists in the wallet. Skipping.\n");
-                            return;
-                        }
-                    }
-                    std::vector<unsigned char> nonce;
-                    uint256 challenge;
-                    if (MatchPoWLockRegistration(vout.scriptPubKey, nonce, challenge, pkey, lockTime, pubkeyHash)) {
-                        if (ComparePubKeys(pkey, pubkey) || pwallet->HaveKey(pkey.GetID())) {
-                            LogPrintf("AutoRegisterMiner: An unconfirmed PoW-Lock registration transaction exists in the wallet. Skipping.\n");
-                            return;
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    static RecursiveMutex cs_last_reg_send;
-    static int nLastRegSendHeight = 0;
-    {
-        LOCK2(cs_main, cs_last_reg_send);
-        if (nLastRegSendHeight > 0 && chainActive.Height() - nLastRegSendHeight < 50) {
-            // We already sent a registration transaction recently (less than 50 blocks ago)
-            return;
-        }
-    }
-
-    if (ShutdownRequested() || !fGenerateBitcoins) return;
-
-    LogPrintf("AutoRegisterMiner: Miner key %s is not registered in the ADAM pool. Attempting auto-registration...\n", pubkey.GetID().ToString());
-
-    if (pwallet->IsLocked()) {
-        LogPrintf("AutoRegisterMiner: Wallet is locked. Cannot auto-register. Please unlock your wallet or run registerminer manually.\n");
-        return;
-    }
-
-    // Deterministically derive and persist the canonical BLS key from the ECDSA private key
-    CBLSSecretKey minerBlsKey;
-    {
-        LOCK(pwallet->cs_wallet);
-        CKey minerPrivKey;
-        if (pwallet->GetKey(pubkey.GetID(), minerPrivKey) && minerPrivKey.IsValid()) {
-            CBLSSecretKey blsKey = DeriveBLSFromCKey(minerPrivKey);
-            if (blsKey.IsValid()) {
-                minerBlsKey = blsKey;
-                CBLSSecretKey existingBls;
-                if (!pwallet->GetBLSKey(pubkey.GetID(), existingBls) || CBLSPubKey(existingBls) != CBLSPubKey(blsKey)) {
-                    pwallet->AddBLSKey(pubkey.GetID(), blsKey);
-                }
-            }
-        }
-        if (!minerBlsKey.IsValid()) {
-            pwallet->GetBLSKey(pubkey.GetID(), minerBlsKey);
-        }
-    }
-
-    CScript scriptPubKey;
-    CAmount nAmount = 0;
-
-    while (true) {
-        if (ShutdownRequested() || !fGenerateBitcoins) return;
-        CAmount nMatureCoinLockBal = 0;
-        int nCurrentHeight = 0;
-        size_t nOtherActiveCoinLocks = 0;
-        size_t nOtherFundedPoWLocks = 0;
-        {
-            LOCK2(cs_main, pwallet->cs_wallet);
-            nCurrentHeight = chainActive.Height();
-            const bool fDualTrackNext = IsAdamDualTrackActive(nCurrentHeight + 1);
-            std::vector<COutput> vCoins;
-            pwallet->AvailableCoins(&vCoins, nullptr, ALL_COINS, true);
-            for (const COutput& out : vCoins) {
-                if (out.fSpendable && (!fDualTrackNext || out.nDepth >= ADAM_COIN_LOCK_MIN_INPUT_DEPTH)) {
-                    nMatureCoinLockBal += out.Value();
-                }
-            }
-            std::vector<CAdamValidatorPoolInfo> curPool = GetAdamMinerPoolDetailed(nCurrentHeight);
-            for (const auto& info : curPool) {
-                if (pwallet->HaveKey(info.pubkey.GetID())) continue;
-                if (info.track == "coin_lock") {
-                    ++nOtherActiveCoinLocks;
-                } else if (info.track == "pow_lock") {
-                    ++nOtherFundedPoWLocks;
-                }
-            }
-        }
-        size_t nPendingOtherCoinLocks = 0;
-        {
-            LOCK(mempool.cs);
-            for (const auto& entry : mempool.mapTx) {
-                const CTransaction& tx = entry.GetTx();
-                for (const auto& vout : tx.vout) {
-                    CPubKey pkey;
-                    int64_t lockTime = 0;
-                    CKeyID pubkeyHash;
-                    if (vout.nValue >= MINER_REGISTRATION_LOCK_AMOUNT &&
-                        MatchCoinLockRegistration(vout.scriptPubKey, pkey, lockTime, pubkeyHash)) {
-                        ++nPendingOtherCoinLocks;
-                    }
-                }
-            }
-        }
-        int nMnQuota = 7, nCoinLockQuota = 1, nOpenPoWQuota = 3, nZeroMax = 1;
-        Params().GetConsensus().GetAdamTrackQuotas(nCurrentHeight, nMnQuota, nCoinLockQuota, nOpenPoWQuota, nZeroMax);
-        const int nFundedPoWTarget = std::max(0, nOpenPoWQuota - nZeroMax);
-        const bool fShouldAutoSelectCoinLock =
-            fWalletRenewingCoinLock ||
-            ((nOtherActiveCoinLocks + nPendingOtherCoinLocks) < (size_t)nCoinLockQuota &&
-             nOtherFundedPoWLocks >= (size_t)nFundedPoWTarget);
-
-        if (IsModelDActive(nCurrentHeight) && fShouldAutoSelectCoinLock && pubkey.IsCompressed() && nMatureCoinLockBal >= MINER_REGISTRATION_LOCK_AMOUNT + 1 * CENT) {
-            // Renew our existing Coin-Lock seat or fill a vacant Coin-Lock quota slot once Funded PoW-Locks are populated!
-            int64_t locktime = nCurrentHeight + 2900;
-            if (!minerBlsKey.IsValid()) {
-                LogPrintf("AutoRegisterMiner: Valid BLS key required to build Coin-Lock registration.\n");
-                return;
-            }
-            CBLSPubKey minerBlsPubKey(minerBlsKey);
-            CBLSSignature minerBlsPoP;
-            if (!minerBlsPubKey.IsValid() || !minerBlsPoP.SignPoP(minerBlsKey) || !minerBlsPoP.IsValid()) {
-                LogPrintf("AutoRegisterMiner: Failed to sign BLS PoP for Coin-Lock registration.\n");
-                return;
-            }
-            scriptPubKey = CScript() << ToByteVector(minerBlsPubKey) << ToByteVector(minerBlsPoP) << OP_2DROP
-                                     << std::vector<unsigned char>(pubkey.begin(), pubkey.end()) << OP_DROP
-                                     << CScriptNum(locktime) << OP_CHECKLOCKTIMEVERIFY << OP_DROP
-                                     << OP_DUP << OP_HASH160 << ToByteVector(pubkey.GetID()) << OP_EQUALVERIFY << OP_CHECKSIG;
-            nAmount = MINER_REGISTRATION_LOCK_AMOUNT;
-            LogPrintf("AutoRegisterMiner: Selecting Coin-Lock (PoL) registration (lock amount: %d KRISTA, locktime: %d blocks)\n", MINER_REGISTRATION_LOCK_AMOUNT / COIN, locktime);
-            break;
-        } else {
-            // Fallback to PoW registration
-            static const COutPoint zeroCoinSentinel(uint256S("0000000000000000000000000000000000000000000000000000000000000001"), 0);
-            uint256 challengeHash;
-            uint256 target;
-            int64_t currentHeight = 0;
-            {
-                LOCK2(cs_main, pwallet->cs_wallet);
-                if (chainActive.Tip()) {
-                    challengeHash = chainActive.Tip()->GetBlockHash();
-                } else {
-                    LogPrintf("AutoRegisterMiner: Chain tip is null. Cannot perform PoW registration.\n");
-                    return;
-                }
-                currentHeight = chainActive.Height();
-                const size_t nBootstrapGateCount = GetFundedAdamMinerPoolCount(currentHeight);
-                const size_t maxBootstrapPoolSize = (size_t)(Params().GetConsensus().GetAdamMinersCount(currentHeight + 1) + 2);
-                const bool fDualTrackNext = IsAdamDualTrackActive(currentHeight + 1);
-
-                CAmount nMatureSelected = 0;
-                std::vector<COutput> vCoins;
-                pwallet->AvailableCoins(&vCoins, nullptr, ALL_COINS, true);
-                for (const COutput& out : vCoins) {
-                    if (out.fSpendable && (!fDualTrackNext || out.nDepth >= ADAM_POW_LOCK_MIN_INPUT_DEPTH)) {
-                        if (out.nDepth >= ADAM_POW_LOCK_MIN_INPUT_DEPTH || (!fDualTrackNext && nBootstrapGateCount >= maxBootstrapPoolSize)) {
-                            nMatureSelected += out.Value();
-                        }
-                    }
-                }
-
-                if (nMatureSelected >= POW_LOCK_REGISTRATION_AMOUNT + (COIN / 100)) {
-                    if (!pubkey.IsCompressed()) {
-                        LogPrintf("AutoRegisterMiner: Funded PoW-Lock requires a compressed public key.\n");
-                        return;
-                    }
-                    nAmount = POW_LOCK_REGISTRATION_AMOUNT;
-                    target = GetMinerPoWLimit(Params().NetworkIDString());
-                } else if (!fKeyUnfundedInPool && !fWalletHasActiveZeroCoinSeat &&
-                           (Params().GetConsensus().IsAdamOpenEntryActive(currentHeight + 1) || nBootstrapGateCount < maxBootstrapPoolSize)) {
-                    if (!pubkey.IsCompressed()) {
-                        LogPrintf("AutoRegisterMiner: Zero-Coin PoW requires a compressed public key.\n");
-                        return;
-                    }
-                    nAmount = 0;
-                    target = GetZeroCoinPoWLimit(Params().NetworkIDString());
-                    LOCK(mempool.cs);
-                    if (mempool.mapNextTx.count(zeroCoinSentinel) > 0) {
-                        LogPrintf("AutoRegisterMiner: Another Zero-Coin PoW registration is already pending in mempool; deferring until next block.\n");
-                        return;
-                    }
-                } else {
-                    if (fWalletHasActiveZeroCoinSeat || fKeyUnfundedInPool) {
-                        return;
-                    }
-                    LogPrintf("AutoRegisterMiner: Zero-Coin bootstrap pool is full (%u/%u funded validators) and wallet lacks 10.01 KRISTA with %d confirmations.\n",
-                              (unsigned int)nBootstrapGateCount, (unsigned int)maxBootstrapPoolSize, ADAM_POW_LOCK_MIN_INPUT_DEPTH);
-                    {
-                        LOCK(cs_last_reg_send);
-                        nLastRegSendHeight = currentHeight - 30;
-                    }
-                    return;
-                }
-            }
-
-            if (!minerBlsKey.IsValid()) {
-                LogPrintf("AutoRegisterMiner: Valid BLS key required to build PoW registration.\n");
-                return;
-            }
-            CBLSPubKey minerBlsPubKey(minerBlsKey);
-            CBLSSignature minerBlsPoP;
-            if (!minerBlsPubKey.IsValid() || !minerBlsPoP.SignPoP(minerBlsKey) || !minerBlsPoP.IsValid()) {
-                LogPrintf("AutoRegisterMiner: Failed to sign BLS PoP for PoW registration.\n");
-                return;
-            }
-            unsigned char powHeaderBuf[80];
-            if (nAmount == 0) {
-                BuildZeroCoinRegistrationHeaderPrefix(challengeHash, pubkey, powHeaderBuf, minerBlsPubKey);
-            } else {
-                BuildMinerPoWRegistrationHeaderPrefix(challengeHash, pubkey, powHeaderBuf, minerBlsPubKey);
-            }
-            uint32_t nonce = 0;
-            uint256 puzzleHash;
-            LogPrintf("AutoRegisterMiner: Starting PoW search (%s) for challenge %s...\n",
-                      nAmount == 0 ? "Zero-Coin HashX11KVS" : "Funded HashX11KVS",
-                      challengeHash.ToString());
-            bool fOutdated = false;
-            const uint32_t cancelMask = 0xFFU;
-            const uint32_t stateCheckMask = 0x7FFU;
-            const int nMaxSearchBlockDrift = (nAmount == 0) ? 6 : 50;
-            while (true) {
-                WriteLE32(powHeaderBuf + 76, nonce);
-                puzzleHash = HashX11KVS(powHeaderBuf, powHeaderBuf + 80);
-                if (puzzleHash <= target) {
-                    break;
-                }
-                nonce++;
-                if ((nonce & cancelMask) == 0) {
-                    if (ShutdownRequested() || !fGenerateBitcoins) {
-                        LogPrintf("AutoRegisterMiner: PoW search cancelled due to shutdown\n");
-                        return;
-                    }
-                }
-                if ((nonce & stateCheckMask) == 0) {
-                    int nTipHeightNow = 0;
-                    {
-                        LOCK(cs_main);
-                        nTipHeightNow = chainActive.Height();
-                    }
-                    if (nTipHeightNow - currentHeight >= nMaxSearchBlockDrift) {
-                        LogPrintf("AutoRegisterMiner: Challenge hash is outdated (tip height: %d vs challenge height: %d). Restarting PoW search with latest block...\n", 
-                            nTipHeightNow, currentHeight);
-                        fOutdated = true;
-                        break;
-                    }
-                    // Abort PoW search if we got registered in active pool in the meantime
-                    {
-                        LOCK(cs_main);
-                        std::set<CPubKey> mnKeys, coinLockKeys, fundedPoWKeys;
-                        std::vector<CPubKey> pool = GetAdamMinerPool(chainActive.Height(), nullptr, &mnKeys, &coinLockKeys, nullptr, nullptr, &fundedPoWKeys);
-                        for (const auto& key : pool) {
-                            if (key == pubkey) {
-                                const bool isNowFunded = mnKeys.count(key) || coinLockKeys.count(key) || fundedPoWKeys.count(key);
-                                if (nAmount == 0 || isNowFunded) {
-                                    LogPrintf("AutoRegisterMiner: Key %s is now registered in the pool. Aborting PoW search.\n", pubkey.GetID().ToString());
-                                    return;
-                                }
-                            }
-                        }
-                    }
-                    if (ShutdownRequested() || !fGenerateBitcoins) return;
-                    // Abort PoW search if a registration was broadcasted to the mempool in the meantime
-                    {
-                        LOCK(mempool.cs);
-                        if (nAmount == 0 && mempool.mapNextTx.count(zeroCoinSentinel) > 0) {
-                            LogPrintf("AutoRegisterMiner: Another Zero-Coin PoW registration entered the mempool. Deferring until next block.\n");
-                            return;
-                        }
-                        for (const auto& entry : mempool.mapTx) {
-                            const CTransaction& tx = entry.GetTx();
-                            for (const auto& vout : tx.vout) {
-                                CPubKey pkey;
-                                int64_t lockTime = 0;
-                                CKeyID pubkeyHash;
-                                if (MatchCoinLockRegistration(vout.scriptPubKey, pkey, lockTime, pubkeyHash)) {
-                                    if (pkey == pubkey) {
-                                        LogPrintf("AutoRegisterMiner: A registration for key %s is now in the mempool. Aborting PoW search.\n", pubkey.GetID().ToString());
-                                        return;
-                                    }
-                                }
-                                std::vector<unsigned char> vchNonce;
-                                uint256 challenge;
-                                if (MatchPoWLockRegistration(vout.scriptPubKey, vchNonce, challenge, pkey, lockTime, pubkeyHash)) {
-                                    if (pkey == pubkey) {
-                                        LogPrintf("AutoRegisterMiner: A registration for key %s is now in the mempool. Aborting PoW search.\n", pubkey.GetID().ToString());
-                                        return;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            if (fOutdated) {
-                continue; // Restart the outer loop to get a fresh challenge!
-            }
-            
-            LogPrintf("AutoRegisterMiner: Found PoW solution! nonce=%u, hash=%s\n", nonce, puzzleHash.ToString());
-
-            int64_t locktime = (nAmount == 0)
-                ? (currentHeight + GetZeroCoinRegPeriod(currentHeight + 1) + 20)
-                : (currentHeight + 2900);
-            CDataStream ssNonce(SER_NETWORK, PROTOCOL_VERSION);
-            ssNonce << nonce;
-            scriptPubKey = CScript() << ToByteVector(minerBlsPubKey) << ToByteVector(minerBlsPoP) << OP_2DROP
-                                     << std::vector<unsigned char>(ssNonce.begin(), ssNonce.end())
-                                     << std::vector<unsigned char>(challengeHash.begin(), challengeHash.end())
-                                     << std::vector<unsigned char>(pubkey.begin(), pubkey.end())
-                                     << OP_DROP << OP_DROP << OP_DROP
-                                     << CScriptNum(locktime) << OP_CHECKLOCKTIMEVERIFY << OP_DROP
-                                     << OP_DUP << OP_HASH160 << ToByteVector(pubkey.GetID()) << OP_EQUALVERIFY << OP_CHECKSIG;
-            LogPrintf("AutoRegisterMiner: Selecting PoW-Lock registration (amount: %lld, locktime: %d blocks)\n", (long long)nAmount, locktime);
-            break;
-        }
-    }
-
-    if (ShutdownRequested() || !fGenerateBitcoins) return;
-
-    CReserveKey reservekey(pwallet);
-    CAmount nFeeRequired;
-    std::string strError;
-    CWalletTx wtx;
-    
-    // Create and commit the transaction
-    bool created = false;
-    if (nAmount == 0) {
-        static const COutPoint zeroCoinSentinel(uint256S("0000000000000000000000000000000000000000000000000000000000000001"), 0);
-        {
-            LOCK2(cs_main, mempool.cs);
-            const int nTipNow = chainActive.Height();
-            const size_t maxBootstrapPoolSize = (size_t)(Params().GetConsensus().GetAdamMinersCount(nTipNow + 1) + 2);
-            const size_t nGateNow = GetFundedAdamMinerPoolCount(nTipNow);
-            if (!Params().GetConsensus().IsAdamOpenEntryActive(nTipNow + 1) && nGateNow >= maxBootstrapPoolSize) {
-                LogPrintf("AutoRegisterMiner: Funded validator pool reached %u/%u while solving Zero-Coin PoW; aborting.\n",
-                          (unsigned int)nGateNow, (unsigned int)maxBootstrapPoolSize);
-                return;
-            }
-            if (mempool.mapNextTx.count(zeroCoinSentinel) > 0) {
-                LogPrintf("AutoRegisterMiner: Another Zero-Coin PoW registration is already in mempool; deferring until next block.\n");
-                return;
-            }
-        }
-        CMutableTransaction mtx;
-        mtx.nVersion = 1;
-        mtx.nLockTime = 0;
-        CTxIn txin;
-        txin.prevout = zeroCoinSentinel;
-        mtx.vin.push_back(txin);
-        CTxOut txout(0, scriptPubKey);
-        mtx.vout.push_back(txout);
-        wtx = CWalletTx(pwallet, mtx);
-        wtx.fFromMe = true;
-        created = true;
-    } else {
-        LOCK2(cs_main, pwallet->cs_wallet);
-        if ((nAmount == POW_LOCK_REGISTRATION_AMOUNT || nAmount == MINER_REGISTRATION_LOCK_AMOUNT) &&
-            IsAdamDualTrackActive(chainActive.Height() + 1)) {
-            const int nReqInputDepth = (nAmount == MINER_REGISTRATION_LOCK_AMOUNT)
-                ? ADAM_COIN_LOCK_MIN_INPUT_DEPTH
-                : ADAM_POW_LOCK_MIN_INPUT_DEPTH;
-            CCoinControl regCoinControl;
-            regCoinControl.fAllowOtherInputs = false;
-            std::vector<COutput> vCoins;
-            pwallet->AvailableCoins(&vCoins, nullptr, ALL_COINS, true);
-            CAmount nSelected = 0;
-            const CAmount nMinRequired = nAmount + (COIN / 100);
-            for (const COutput& out : vCoins) {
-                if (out.fSpendable && out.nDepth >= nReqInputDepth) {
-                    regCoinControl.Select(COutPoint(out.tx->GetHash(), out.i));
-                    nSelected += out.Value();
-                    if (nSelected >= nMinRequired) {
-                        break;
-                    }
-                }
-            }
-            if (!regCoinControl.HasSelected() || nSelected < nAmount) {
-                LogPrintf("AutoRegisterMiner: Waiting for an input UTXO with at least %d confirmations for registration.\n",
-                          nReqInputDepth);
-                {
-                    LOCK(cs_last_reg_send);
-                    nLastRegSendHeight = chainActive.Height() - 30;
-                }
-                return;
-            }
-            created = pwallet->CreateTransaction(scriptPubKey, nAmount, wtx, reservekey, nFeeRequired, strError, &regCoinControl, ALL_COINS, (CAmount)0);
-        } else {
-            created = pwallet->CreateTransaction(scriptPubKey, nAmount, wtx, reservekey, nFeeRequired, strError, nullptr, ALL_COINS, (CAmount)0);
-        }
-    }
-
-    if (!created) {
-        LogPrintf("AutoRegisterMiner ERROR: CreateTransaction failed: %s\n", strError);
-        {
-            LOCK2(cs_main, cs_last_reg_send);
-            nLastRegSendHeight = chainActive.Height() - 30; // backoff 20 blocks before retrying
-        }
-        return;
-    }
-
-    if (ShutdownRequested() || !fGenerateBitcoins) return;
-
-    CWallet::CommitResult res;
-    {
-        LOCK2(cs_main, pwallet->cs_wallet);
-        res = pwallet->CommitTransaction(wtx, reservekey, g_connman.get());
-    }
-
-    if (res.status != CWallet::CommitStatus::OK) {
-        LogPrintf("AutoRegisterMiner ERROR: CommitTransaction failed!\n");
-        {
-            LOCK2(cs_main, cs_last_reg_send);
-            nLastRegSendHeight = chainActive.Height() - 30; // backoff 20 blocks before retrying
-        }
-        return;
-    }
-
-    {
-        LOCK2(cs_main, cs_last_reg_send);
-        nLastRegSendHeight = chainActive.Height();
-    }
-    LogPrintf("AutoRegisterMiner: Successfully broadcasted registration transaction %s\n", wtx.GetHash().GetHex());
-}
 #endif
 
 void BitcoinMiner(CWallet* pwallet, bool fProofOfStake)
@@ -2896,9 +2130,7 @@ void BitcoinMiner(CWallet* pwallet, bool fProofOfStake)
                     CKey privKey;
                     CBLSSecretKey blsKey;
                     bool fOperatorBlsOnly{false};
-                    int algoIndex;
                     int algo1, algo2, algo3;
-                    bool fV12;
                     uint256 scaledTarget;
                     uint32_t startNonce;
                 };
@@ -2949,8 +2181,7 @@ void BitcoinMiner(CWallet* pwallet, bool fProofOfStake)
                         }
                     }
                     if (hasSol) {
-                        bool fV12 = consensus.NetworkUpgradeActive(pindexPrev->nHeight + 1, Consensus::UPGRADE_POMBL);
-                        int nVersion = fV12 ? 12 : 11;
+                        const int nVersion = 12;
                         CBlockHeader dummyHeader;
                         dummyHeader.nVersion = nVersion;
                         unsigned int nBits = GetNextWorkRequired(pindexPrev, &dummyHeader);
@@ -2973,30 +2204,17 @@ void BitcoinMiner(CWallet* pwallet, bool fProofOfStake)
                     if (alreadySolved) continue;
 
                     {
-                        bool fV12 = consensus.NetworkUpgradeActive(pindexPrev->nHeight + 1, Consensus::UPGRADE_POMBL);
-                        int algoIndex = 12;
                         int algo1 = -1, algo2 = -1, algo3 = -1;
-                        if (!fV12) {
-                            algoIndex = GetAdamPuzzleAlgo(adamSeed, myMinerKey);
-                        } else {
-                            GetAdam3PermutationAlgos(pindexPrev->GetBlockHash(), myMinerKey, algo1, algo2, algo3);
-                        }
+                        GetAdam3PermutationAlgos(pindexPrev->GetBlockHash(), myMinerKey, algo1, algo2, algo3);
 
                         CBlockHeader dummyHeader;
                         int nNextHeight = pindexPrev->nHeight + 1;
-                        if (fV12) {
-                            dummyHeader.nVersion = 12;
-                        } else {
-                            dummyHeader.nVersion = 11;
-                        }
+                        dummyHeader.nVersion = 12;
                         unsigned int nBits = GetNextWorkRequired(pindexPrev, &dummyHeader);
                         uint256 bnTarget = uint256().SetCompact(nBits);
                         uint256 scaledTarget = bnTarget;
                         if (!Params().IsRegTestNet()) {
-                            bool fFallbackMode = (dummyHeader.nVersion == 11) || !IsModelDActive(nNextHeight);
-                            int shift = fFallbackMode ? consensus.nAdamDifficultyShiftV1 :
-                                        ((consensus.NetworkUpgradeActive(nNextHeight, Consensus::UPGRADE_ADAM_V2)) ? 
-                                         consensus.nAdamDifficultyShiftV2 : consensus.nAdamDifficultyShiftV1);
+                            const int shift = consensus.nAdamDifficultyShiftV2;
                             scaledTarget = bnTarget << shift;
                             uint256 powLimit = consensus.powLimit;
                             if (scaledTarget > powLimit || scaledTarget < bnTarget) {
@@ -3011,11 +2229,9 @@ void BitcoinMiner(CWallet* pwallet, bool fProofOfStake)
                         task.privKey = privKey;
                         task.blsKey = blsKey;
                         task.fOperatorBlsOnly = fOpOnly;
-                        task.algoIndex = algoIndex;
                         task.algo1 = algo1;
                         task.algo2 = algo2;
                         task.algo3 = algo3;
-                        task.fV12 = fV12;
                         task.scaledTarget = scaledTarget;
                         {
                             LOCK(cs_adam_solutions);
@@ -3038,13 +2254,8 @@ void BitcoinMiner(CWallet* pwallet, bool fProofOfStake)
                             solverThreads.create_thread([task, w, nWorkersPerTask, pTaskSolved, pAdamHashes, adamSeed, tipHash, pindexPrev, &fHasUnsolvedLocalTasks]() {
                                 SetThreadPriority(THREAD_PRIORITY_LOWEST);
                                 if (w == 0 && task.startNonce == 0) {
-                                    if (task.fV12) {
-                                        LogPrintf("BitcoinMiner: Elected miner at index %d (algos %d, %d and %d) for tip %s. Solving puzzle across %u worker(s)...\n",
-                                            task.i, task.algo1, task.algo2, task.algo3, tipHash.ToString(), (unsigned int)nWorkersPerTask);
-                                    } else {
-                                        LogPrintf("BitcoinMiner: Elected miner at index %d (algo %d) for tip %s. Solving puzzle across %u worker(s)...\n",
-                                            task.i, task.algoIndex, tipHash.ToString(), (unsigned int)nWorkersPerTask);
-                                    }
+                                    LogPrintf("BitcoinMiner: Elected miner at index %d (algos %d, %d and %d) for tip %s. Solving puzzle across %u worker(s)...\n",
+                                        task.i, task.algo1, task.algo2, task.algo3, tipHash.ToString(), (unsigned int)nWorkersPerTask);
                                 }
 
                                 const uint32_t stride = static_cast<uint32_t>(nWorkersPerTask);
@@ -3081,20 +2292,15 @@ void BitcoinMiner(CWallet* pwallet, bool fProofOfStake)
                                     }
                                     WriteLE32(inputBuf + 33 + keyLen, nNonce);
 
-                                    uint256 puzzleHash;
-                                    if (!task.fV12) {
-                                        puzzleHash = CalculateAdamPuzzleHash(task.algoIndex, inputBuf, inputBuf + inputLen);
-                                    } else {
-                                        uint256 hash3 = CalculateAdamPuzzleHash(task.algo3, inputBuf, inputBuf + inputLen);
-                                        arith_uint256 val1 = UintToArith256(hash3) * i_factor;
-                                        uint256 multiplied1 = ArithToUint256(val1);
+                                    uint256 hash3 = CalculateAdamPuzzleHash(task.algo3, inputBuf, inputBuf + inputLen);
+                                    arith_uint256 val1 = UintToArith256(hash3) * i_factor;
+                                    uint256 multiplied1 = ArithToUint256(val1);
 
-                                        uint256 hash2 = CalculateAdamPuzzleHash(task.algo2, multiplied1.begin(), multiplied1.begin() + 32);
-                                        arith_uint256 val2 = UintToArith256(hash2) * i_factor;
-                                        uint256 multiplied2 = ArithToUint256(val2);
+                                    uint256 hash2 = CalculateAdamPuzzleHash(task.algo2, multiplied1.begin(), multiplied1.begin() + 32);
+                                    arith_uint256 val2 = UintToArith256(hash2) * i_factor;
+                                    uint256 multiplied2 = ArithToUint256(val2);
 
-                                        puzzleHash = CalculateAdamPuzzleHash(task.algo1, multiplied2.begin(), multiplied2.begin() + 32);
-                                    }
+                                    uint256 puzzleHash = CalculateAdamPuzzleHash(task.algo1, multiplied2.begin(), multiplied2.begin() + 32);
 
                                     if (puzzleHash <= task.scaledTarget) {
                                         if (!pTaskSolved->exchange(true)) {
@@ -3115,7 +2321,7 @@ void BitcoinMiner(CWallet* pwallet, bool fProofOfStake)
                                     }
                                     nNonce = nextNonce;
                                 }
-                                pAdamHashes->fetch_add(static_cast<uint64_t>(iter) * (task.fV12 ? 3ULL : 1ULL), std::memory_order_relaxed);
+                                pAdamHashes->fetch_add(static_cast<uint64_t>(iter) * 3ULL, std::memory_order_relaxed);
 
                                 if (solved && GetChainTip() == pindexPrev) {
                                     CDataStream ss(SER_NETWORK, PROTOCOL_VERSION);
@@ -3240,7 +2446,7 @@ void BitcoinMiner(CWallet* pwallet, bool fProofOfStake)
                 if (!vExpectedMiners.empty()) {
                     CBlockHeader dummyHeader;
                     int nNextHeight = pindexPrev->nHeight + 1;
-                    dummyHeader.nVersion = consensus.NetworkUpgradeActive(nNextHeight, Consensus::UPGRADE_POMBL) ? 12 : 11;
+                    dummyHeader.nVersion = 12;
                     UpdateTime(&dummyHeader, pindexPrev);
                     int64_t timeElapsed = dummyHeader.GetBlockTime() - pindexPrev->GetBlockTime();
                     const bool fFallbackWindow = !Params().IsRegTestNet() && (timeElapsed >= ADAM_FALLBACK_COORDINATOR_TIMEOUT_SECS);
@@ -3348,7 +2554,7 @@ void BitcoinMiner(CWallet* pwallet, bool fProofOfStake)
                     continue;
                 }
                 CBlockHeader dummyHeader;
-                dummyHeader.nVersion = consensus.NetworkUpgradeActive(nHeight, Consensus::UPGRADE_POMBL) ? 12 : 11;
+                dummyHeader.nVersion = 12;
                 UpdateTime(&dummyHeader, pindexPrev);
                 int64_t timeElapsed = std::max<int64_t>(0, dummyHeader.GetBlockTime() - pindexPrev->GetBlockTime());
                 int nActiveMns = GetActiveMasternodePoolCount(nHeight - 1, nullptr);
@@ -3377,9 +2583,8 @@ void BitcoinMiner(CWallet* pwallet, bool fProofOfStake)
                     continue;
                 }
 
-                bool fFallbackMode = !consensus.NetworkUpgradeActive(nHeight, Consensus::UPGRADE_POMBL) && IsAdamActive(nHeight, consensus);
                 const bool fFallbackWindow = !Params().IsRegTestNet() && (timeElapsed >= ADAM_FALLBACK_COORDINATOR_TIMEOUT_SECS);
-                bool fAllowCoordinatorRotation = fFallbackMode || fFallbackWindow || (timeElapsed >= ADAM_FALLBACK_COORDINATOR_TIMEOUT_SECS);
+                bool fAllowCoordinatorRotation = fFallbackWindow || (timeElapsed >= ADAM_FALLBACK_COORDINATOR_TIMEOUT_SECS);
                 CKey coordKey;
                 CBLSSecretKey coordBlsKey;
                 bool fCoordOpOnly = false;
@@ -3448,11 +2653,11 @@ void BitcoinMiner(CWallet* pwallet, bool fProofOfStake)
         }
 
         // POW - miner main
-        if (pblock->nVersion < 11) {
+        if (pblock->nVersion < 12) {
             IncrementExtraNonce(pblock, pindexPrev, nExtraNonce);
         }
 
-        if (pblock->nVersion >= 11) {
+        if (pblock->nVersion >= 12) {
             // CreateNewBlock already signed the block as coordinator (including VRF and LLMQ signatures)
             if (!pblock->vAdamCoordinatorSig.empty()) {
                 LogPrintf("%s: Signed ADAM block found, submitting block %s\n", __func__, pblock->GetHash().ToString());
@@ -3683,7 +2888,7 @@ void TryAssembleCoordinatorBlockAsync(const uint256& tipHash)
             }
 
             CBlockHeader dummyHeader;
-            dummyHeader.nVersion = consensus.NetworkUpgradeActive(nNextHeight, Consensus::UPGRADE_POMBL) ? 12 : 11;
+            dummyHeader.nVersion = 12;
             UpdateTime(&dummyHeader, pindexPrev);
             int64_t timeElapsed = std::max<int64_t>(0, dummyHeader.GetBlockTime() - pindexPrev->GetBlockTime());
             int nActiveMns = GetActiveMasternodePoolCount(nNextHeight - 1, nullptr);
@@ -3818,7 +3023,5 @@ void ThreadStakeMinter()
 
 #else
 int GetConfiguredMinerThreads() { return 0; }
-bool TryAcquireMinerRegistrationSlot() { return false; }
-void ReleaseMinerRegistrationSlot() {}
 void TryAssembleCoordinatorBlockAsync(const uint256&) {}
 #endif // ENABLE_WALLET

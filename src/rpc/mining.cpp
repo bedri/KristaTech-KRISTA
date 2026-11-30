@@ -347,11 +347,11 @@ UniValue generate(const JSONRPCRequest& request)
         CBlock *pblock = &pblocktemplate->block;
 
         if(!fPoS) {
-            if (pblock->nVersion < 11) {
+            if (pblock->nVersion < 12) {
                 LOCK(cs_main);
                 IncrementExtraNonce(pblock, chainActive.Tip(), nExtraNonce);
             }
-            if (pblock->nVersion >= 11) {
+            if (pblock->nVersion >= 12) {
                 // For ADAM blocks, sign the block with the coordinator's key
                 CBlockIndex* pindexTip = nullptr;
                 uint256 adamSeed;
@@ -830,35 +830,21 @@ UniValue getblocktemplate(const JSONRPCRequest& request)
                 myMinerKey = vExpectedMiners[minerIdx];
             }
 
-            bool fV12 = consensus.NetworkUpgradeActive(pindexPrevTmp->nHeight + 1, Consensus::UPGRADE_POMBL);
-            int algoIndex = 12;
             int algo1 = -1, algo2 = -1, algo3 = -1;
             if (minerIdx >= 0) {
                 if (myMinerKey.IsValid()) {
                     RecordExternalAdamMinerPoll(myMinerKey.GetID(), false);
                 }
-                if (!fV12) {
-                    algoIndex = GetAdamPuzzleAlgo(adamSeed, myMinerKey);
-                } else {
-                    GetAdam3PermutationAlgos(pindexPrevTmp->GetBlockHash(), myMinerKey, algo1, algo2, algo3);
-                }
+                GetAdam3PermutationAlgos(pindexPrevTmp->GetBlockHash(), myMinerKey, algo1, algo2, algo3);
 
                 CBlockHeader dummyHeader;
                 int nNextHeight = pindexPrevTmp->nHeight + 1;
-                if (consensus.NetworkUpgradeActive(nNextHeight, Consensus::UPGRADE_POMBL)) {
-                    dummyHeader.nVersion = 12;
-                } else {
-                    dummyHeader.nVersion = 11;
-                }
+                dummyHeader.nVersion = 12;
                 unsigned int nBits = GetNextWorkRequired(pindexPrevTmp, &dummyHeader);
                 uint256 bnTarget = uint256().SetCompact(nBits);
                 uint256 scaledTarget = bnTarget;
                 if (!Params().IsRegTestNet()) {
-                    bool fFallbackMode = (dummyHeader.nVersion == 11) || !IsModelDActive(nNextHeight);
-                    int shift = fFallbackMode ? consensus.nAdamDifficultyShiftV1 :
-                                ((consensus.NetworkUpgradeActive(nNextHeight, Consensus::UPGRADE_ADAM_V2)) ? 
-                                 consensus.nAdamDifficultyShiftV2 : consensus.nAdamDifficultyShiftV1);
-                    scaledTarget = bnTarget << shift;
+                    scaledTarget = bnTarget << consensus.nAdamDifficultyShiftV2;
                     uint256 powLimit = consensus.powLimit;
                     if (scaledTarget > powLimit || scaledTarget < bnTarget) {
                         scaledTarget = powLimit;
@@ -888,7 +874,7 @@ UniValue getblocktemplate(const JSONRPCRequest& request)
                 result.push_back(Pair("height", (int64_t)nNextHeight));
                 result.push_back(Pair("curtime", (int64_t)GetTime()));
                 result.push_back(Pair("puzzleheader", HexStr(puzzleHeader.begin(), puzzleHeader.end())));
-                std::string powalgo = !fV12 ? GetAdamPuzzleAlgoName(algoIndex) : (GetAdamPuzzleAlgoName(algo1) + "+" + GetAdamPuzzleAlgoName(algo2) + "+" + GetAdamPuzzleAlgoName(algo3) + "+" + std::to_string(minerIdx));
+                std::string powalgo = GetAdamPuzzleAlgoName(algo1) + "+" + GetAdamPuzzleAlgoName(algo2) + "+" + GetAdamPuzzleAlgoName(algo3) + "+" + std::to_string(minerIdx);
                 result.push_back(Pair("powalgo", powalgo));
                 return result;
             }
@@ -898,7 +884,7 @@ UniValue getblocktemplate(const JSONRPCRequest& request)
             UniValue aCaps(UniValue::VARR);
             UniValue result(UniValue::VOBJ);
             result.push_back(Pair("capabilities", aCaps));
-            result.push_back(Pair("version", fV12 ? 12 : 11));
+            result.push_back(Pair("version", 12));
             result.push_back(Pair("previousblockhash", pindexPrevTmp->GetBlockHash().GetHex()));
             result.push_back(Pair("transactions", UniValue(UniValue::VARR)));
             result.push_back(Pair("height", (int64_t)(pindexPrevTmp->nHeight + 1)));
@@ -908,11 +894,10 @@ UniValue getblocktemplate(const JSONRPCRequest& request)
         }
 
         // Active quorum / miner pool is empty (SelectAdamNodes == false); return waiting_for_election without falling through to classic BIP22
-        const bool fV12 = consensus.NetworkUpgradeActive(pindexPrevTmp->nHeight + 1, Consensus::UPGRADE_POMBL);
         UniValue aCaps(UniValue::VARR);
         UniValue result(UniValue::VOBJ);
         result.push_back(Pair("capabilities", aCaps));
-        result.push_back(Pair("version", fV12 ? 12 : 11));
+        result.push_back(Pair("version", 12));
         result.push_back(Pair("previousblockhash", pindexPrevTmp->GetBlockHash().GetHex()));
         result.push_back(Pair("transactions", UniValue(UniValue::VARR)));
         result.push_back(Pair("height", (int64_t)(pindexPrevTmp->nHeight + 1)));
@@ -1076,7 +1061,7 @@ UniValue getblocktemplate(const JSONRPCRequest& request)
     result.push_back(Pair("votes", aVotes));
     result.push_back(Pair("enforce_masternode_payments", true));
 
-    if (pblock->nVersion >= 11) {
+    if (pblock->nVersion >= 12) {
         UniValue miners(UniValue::VARR);
         for (const auto& key : pblock->vAdamMiners) {
             miners.push_back(HexStr(key.begin(), key.end()));
@@ -1162,8 +1147,6 @@ UniValue submitblock(const JSONRPCRequest& request)
         CBlockIndex* pindexPrev = nullptr;
         uint256 tipHash;
         int nNextHeight = 0;
-        bool fV12 = false;
-        int algoIndex = 12;
         int algo1 = -1, algo2 = -1, algo3 = -1;
         int minerIdx = -1;
         unsigned int nBits = 0;
@@ -1178,7 +1161,6 @@ UniValue submitblock(const JSONRPCRequest& request)
             }
             tipHash = pindexPrev->GetBlockHash();
             nNextHeight = pindexPrev->nHeight + 1;
-            fV12 = Params().GetConsensus().NetworkUpgradeActive(nNextHeight, Consensus::UPGRADE_POMBL);
             std::vector<CPubKey> vExpectedMiners;
             std::vector<CPubKey> vStandbyMiners;
             CPubKey expectedCoordinator;
@@ -1198,14 +1180,10 @@ UniValue submitblock(const JSONRPCRequest& request)
                     }
                 }
                 if (minerIdx >= 0) {
-                    if (!fV12) {
-                        algoIndex = GetAdamPuzzleAlgo(adamSeed, minerKey);
-                    } else {
-                        GetAdam3PermutationAlgos(tipHash, minerKey, algo1, algo2, algo3);
-                    }
+                    GetAdam3PermutationAlgos(tipHash, minerKey, algo1, algo2, algo3);
                 }
             }
-            dummyHeader.nVersion = fV12 ? 12 : 11;
+            dummyHeader.nVersion = 12;
             nBits = GetNextWorkRequired(pindexPrev, &dummyHeader);
         }
 
@@ -1223,35 +1201,26 @@ UniValue submitblock(const JSONRPCRequest& request)
             return "miner-key-not-found";
         }
 
-        uint256 puzzleHash;
-        if (!fV12) {
-            puzzleHash = CalculateAdamPuzzleHash(algoIndex, (const unsigned char*)&ssInput[0], (const unsigned char*)&ssInput[0] + ssInput.size());
-        } else {
-            if (minerIdx < 0) {
-                LogPrintf("submitblock: Miner %s was not elected for height %d\n", minerKey.GetID().ToString(), nNextHeight);
-                return "not-elected";
-            }
-            uint256 hash3 = CalculateAdamPuzzleHash(algo3, (const unsigned char*)&ssInput[0], (const unsigned char*)&ssInput[0] + ssInput.size());
-            int i_factor = minerIdx + 1;
-            arith_uint256 val1 = UintToArith256(hash3) * i_factor;
-            uint256 multiplied1 = ArithToUint256(val1);
-            
-            uint256 hash2 = CalculateAdamPuzzleHash(algo2, multiplied1.begin(), multiplied1.begin() + 32);
-            arith_uint256 val2 = UintToArith256(hash2) * i_factor;
-            uint256 multiplied2 = ArithToUint256(val2);
-            
-            puzzleHash = CalculateAdamPuzzleHash(algo1, multiplied2.begin(), multiplied2.begin() + 32);
+        if (minerIdx < 0) {
+            LogPrintf("submitblock: Miner %s was not elected for height %d\n", minerKey.GetID().ToString(), nNextHeight);
+            return "not-elected";
         }
+        uint256 hash3 = CalculateAdamPuzzleHash(algo3, (const unsigned char*)&ssInput[0], (const unsigned char*)&ssInput[0] + ssInput.size());
+        int i_factor = minerIdx + 1;
+        arith_uint256 val1 = UintToArith256(hash3) * i_factor;
+        uint256 multiplied1 = ArithToUint256(val1);
+
+        uint256 hash2 = CalculateAdamPuzzleHash(algo2, multiplied1.begin(), multiplied1.begin() + 32);
+        arith_uint256 val2 = UintToArith256(hash2) * i_factor;
+        uint256 multiplied2 = ArithToUint256(val2);
+
+        uint256 puzzleHash = CalculateAdamPuzzleHash(algo1, multiplied2.begin(), multiplied2.begin() + 32);
 
         uint256 bnTarget = uint256().SetCompact(nBits);
         uint256 scaledTarget = bnTarget;
         if (!Params().IsRegTestNet()) {
             const auto& consensusParams = Params().GetConsensus();
-            bool fFallbackMode = (dummyHeader.nVersion == 11) || !IsModelDActive(nNextHeight);
-            int shift = fFallbackMode ? consensusParams.nAdamDifficultyShiftV1 :
-                        ((consensusParams.NetworkUpgradeActive(nNextHeight, Consensus::UPGRADE_ADAM_V2)) ? 
-                         consensusParams.nAdamDifficultyShiftV2 : consensusParams.nAdamDifficultyShiftV1);
-            scaledTarget = bnTarget << shift;
+            scaledTarget = bnTarget << consensusParams.nAdamDifficultyShiftV2;
             uint256 powLimit = Params().GetConsensus().powLimit;
             if (scaledTarget > powLimit || scaledTarget < bnTarget) {
                 scaledTarget = powLimit;
@@ -1261,8 +1230,8 @@ UniValue submitblock(const JSONRPCRequest& request)
         }
 
         if (puzzleHash > scaledTarget) {
-            LogPrintf("submitblock: Puzzle hash does not meet difficulty target. puzzleHash=%s, scaledTarget=%s, nBits=%08x, fV12=%d\n",
-                puzzleHash.ToString(), scaledTarget.ToString(), nBits, fV12);
+            LogPrintf("submitblock: Puzzle hash does not meet difficulty target. puzzleHash=%s, scaledTarget=%s, nBits=%08x\n",
+                puzzleHash.ToString(), scaledTarget.ToString(), nBits);
             return "high-hash";
         }
 
@@ -1284,7 +1253,7 @@ UniValue submitblock(const JSONRPCRequest& request)
 
         {
             LOCK(cs_main);
-            if (!VerifyAdamSolution(tipHash, adamSeed, minerKey, vchSolution, nBits, dummyHeader.nVersion, nNextHeight, fV12 ? minerIdx : -1)) {
+            if (!VerifyAdamSolution(tipHash, adamSeed, minerKey, vchSolution, nBits, dummyHeader.nVersion, nNextHeight, minerIdx)) {
                 LogPrintf("submitblock: Constructed solution failed VerifyAdamSolution for miner %s\n", minerKey.GetID().ToString());
                 return "invalid-solution";
             }
@@ -1329,7 +1298,7 @@ UniValue submitblock(const JSONRPCRequest& request)
         throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "Block does not start with a coinbase");
     }
 
-    if (block.nVersion >= 11 && block.vAdamCoordinatorSig.empty()) {
+    if (block.nVersion >= 12 && block.vAdamCoordinatorSig.empty()) {
         CBlockIndex* pindexTip = nullptr;
         uint256 adamSeed;
         std::vector<CPubKey> vExpectedMiners;

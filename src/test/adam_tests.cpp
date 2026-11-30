@@ -354,12 +354,12 @@ BOOST_AUTO_TEST_CASE(adam_node_selection_test)
     CPubKey coordinator1;
 
     BOOST_CHECK(SelectAdamNodes(seed1, Params().GetConsensus(), miners1, coordinator1));
-    BOOST_CHECK_EQUAL(miners1.size(), 11U);
+    BOOST_CHECK_EQUAL(miners1.size(), 15U);
     BOOST_CHECK(coordinator1.IsValid());
 
     std::set<CPubKey> uniqueMiners(miners1.begin(), miners1.end());
-    BOOST_CHECK_EQUAL(uniqueMiners.size(), 11U);
-    // Coordinator must be distinct from the 11 elected miners
+    BOOST_CHECK_EQUAL(uniqueMiners.size(), 15U);
+    // Coordinator must be distinct from the 15 elected miners
     BOOST_CHECK_EQUAL(uniqueMiners.count(coordinator1), 0U);
 
     // Determinism check: identical seed must elect identical miners in identical order and identical coordinator
@@ -374,7 +374,7 @@ BOOST_AUTO_TEST_CASE(adam_node_selection_test)
     std::vector<CPubKey> miners2;
     CPubKey coordinator2;
     BOOST_CHECK(SelectAdamNodes(seed2, Params().GetConsensus(), miners2, coordinator2));
-    BOOST_CHECK_EQUAL(miners2.size(), 11U);
+    BOOST_CHECK_EQUAL(miners2.size(), 15U);
     BOOST_CHECK(miners1 != miners2 || coordinator1 != coordinator2);
 }
 
@@ -499,22 +499,7 @@ BOOST_AUTO_TEST_CASE(adam_verify_solution_v11_and_v12_test)
     ssInput << electedMinerPubKey;
     ssInput << nNonce;
 
-    // 1. Version 11 (Fallback single-algorithm mode)
-    int algoV11 = GetAdamPuzzleAlgo(hashAdamSeed, electedMinerPubKey);
-    uint256 puzzleHashV11 = CalculateAdamPuzzleHash(algoV11,
-        reinterpret_cast<const unsigned char*>(&ssInput[0]),
-        reinterpret_cast<const unsigned char*>(&ssInput[0]) + ssInput.size());
-
-    std::vector<unsigned char> vchSigV11;
-    BOOST_CHECK(SignBLSWithECDSAFallback(puzzleHashV11, electedMinerKey, blsMinerKey, vchSigV11, GetBLSDomainTag(BLSDomain::ADAM_SOL)));
-
-    CDataStream ssSolV11(SER_NETWORK, PROTOCOL_VERSION);
-    ssSolV11 << nNonce << vchSigV11;
-    std::vector<unsigned char> vchSolutionV11(ssSolV11.begin(), ssSolV11.end());
-
-    BOOST_CHECK(VerifyAdamSolution(hashPrevBlock, hashAdamSeed, electedMinerPubKey, vchSolutionV11, 0x207fffff, 11, 500));
-
-    // 2. Version 12 (Standard 3-Permutation mode)
+    // Version 12 (3-Permutation mode)
     int algo1 = -1, algo2 = -1, algo3 = -1;
     GetAdam3PermutationAlgos(hashPrevBlock, electedMinerPubKey, algo1, algo2, algo3);
     int i_factor = 1; // minerIdx == 0 -> i_factor = 1
@@ -535,8 +520,17 @@ BOOST_AUTO_TEST_CASE(adam_verify_solution_v11_and_v12_test)
 
     BOOST_CHECK(VerifyAdamSolution(hashPrevBlock, hashAdamSeed, electedMinerPubKey, vchSolutionV12, 0x207fffff, 12, 500));
 
-    // Negative checks: V11 solution must not pass V12 verification, and non-elected miner key must fail V12
-    BOOST_CHECK(!VerifyAdamSolution(hashPrevBlock, hashAdamSeed, electedMinerPubKey, vchSolutionV11, 0x207fffff, 12, 500));
+    // Negative checks: single-algo solution must not pass V12 verification, and non-elected miner key must fail V12
+    uint256 singleAlgoHash = CalculateAdamPuzzleHash(12,
+        reinterpret_cast<const unsigned char*>(&ssInput[0]),
+        reinterpret_cast<const unsigned char*>(&ssInput[0]) + ssInput.size());
+    std::vector<unsigned char> vchSigSingle;
+    BOOST_CHECK(SignBLSWithECDSAFallback(singleAlgoHash, electedMinerKey, blsMinerKey, vchSigSingle, GetBLSDomainTag(BLSDomain::ADAM_SOL)));
+    CDataStream ssSolSingle(SER_NETWORK, PROTOCOL_VERSION);
+    ssSolSingle << nNonce << vchSigSingle;
+    std::vector<unsigned char> vchSolutionSingle(ssSolSingle.begin(), ssSolSingle.end());
+
+    BOOST_CHECK(!VerifyAdamSolution(hashPrevBlock, hashAdamSeed, electedMinerPubKey, vchSolutionSingle, 0x207fffff, 12, 500));
     BOOST_CHECK(!VerifyAdamSolution(hashPrevBlock, hashAdamSeed, coordinator, vchSolutionV12, 0x207fffff, 12, 500));
     BOOST_CHECK(!VerifyAdamSolution(hashPrevBlock, hashAdamSeed, electedMinerPubKey, std::vector<unsigned char>(), 0x207fffff, 12, 500));
 }
@@ -1499,22 +1493,22 @@ BOOST_AUTO_TEST_CASE(rev45_hardening_v2_zerocoin_sybil_defense_test)
 
 BOOST_AUTO_TEST_CASE(adam_fairness_overflow_and_weighted_coordinator_test)
 {
-    // 1. Strict 1-seat Coin-Lock quota isolation & Open PoW spillover priority (Active MN -> Open PoW -> Coin-Lock last-resort fallback)
+    // 1. Strict 2-seat Coin-Lock quota isolation & Open PoW spillover priority (Active MN -> Open PoW -> Coin-Lock last-resort fallback)
     {
         ScopedChainParams regParams(CBaseChainParams::REGTEST);
         std::set<CPubKey> mnSet, clSet, fpSet, bootSet, sybilSet;
         std::vector<CPubKey> pool;
-        std::vector<CKey> keys(39);
+        std::vector<CKey> keys(42);
         for (size_t i = 0; i < keys.size(); ++i) {
             keys[i].MakeNewKey(true);
             const CPubKey pk = keys[i].GetPubKey();
             pool.push_back(pk);
-            if (i < 8) mnSet.insert(pk);
-            else if (i < 28) clSet.insert(pk);      // 20 Coin-Locks (250 KRISTA)
-            else if (i < 31) fpSet.insert(pk);      // 3 Funded PoW-Locks (10 KRISTA)
+            if (i < 9) mnSet.insert(pk);
+            else if (i < 29) clSet.insert(pk);      // 20 Coin-Locks (250 KRISTA)
+            else if (i < 34) fpSet.insert(pk);      // 5 Funded PoW-Locks (10 KRISTA)
             else sybilSet.insert(pk);               // 8 Zero-Coin Sybils (0 KRISTA)
         }
-        const CPubKey coord = *mnSet.begin(); // 7 MNs remain for Sub-track 1A
+        const CPubKey coord = *mnSet.begin(); // 8 MNs remain for Sub-track 1A
 
         for (int round = 0; round < 400; ++round) {
             CHashWriter ssSeed(SER_GETHASH, 0);
@@ -1522,18 +1516,19 @@ BOOST_AUTO_TEST_CASE(adam_fairness_overflow_and_weighted_coordinator_test)
             const uint256 seed = ssSeed.GetHash();
 
             std::vector<CPubKey> vElected, vStandby;
-            ElectDualTrackValidators(seed, pool, mnSet, coord, 11, vElected, clSet, &vStandby, &fpSet, &bootSet);
-            BOOST_REQUIRE_EQUAL(vElected.size(), 11U);
+            ElectDualTrackValidators(seed, pool, mnSet, coord, Consensus::Params::ADAM_MODELD_MINERS_COUNT,
+                                     vElected, clSet, &vStandby, &fpSet, &bootSet);
+            BOOST_REQUIRE_EQUAL(vElected.size(), 15U);
 
             std::set<CPubKey> electedUnique(vElected.begin(), vElected.end());
-            BOOST_CHECK_EQUAL(electedUnique.size(), 11U);
+            BOOST_CHECK_EQUAL(electedUnique.size(), 15U);
 
             std::set<CPubKey> standbyUnique;
             for (const CPubKey& spk : vStandby) {
                 BOOST_CHECK(!electedUnique.count(spk));
                 BOOST_CHECK(standbyUnique.insert(spk).second);
             }
-            BOOST_CHECK_EQUAL(electedUnique.size() + standbyUnique.size(), 38U);
+            BOOST_CHECK_EQUAL(electedUnique.size() + standbyUnique.size(), 41U);
 
             int nMnSeats = 0, nClSeats = 0, nFpSeats = 0, nSybilSeats = 0;
             for (const CPubKey& pk : vElected) {
@@ -1542,19 +1537,19 @@ BOOST_AUTO_TEST_CASE(adam_fairness_overflow_and_weighted_coordinator_test)
                 else if (fpSet.count(pk)) nFpSeats++;
                 else if (sybilSet.count(pk)) nSybilSeats++;
             }
-            // Coin-Lock MUST stay strictly isolated to its 1 dedicated seat; all 3 Funded PoW-Locks keep Track 2!
-            BOOST_CHECK_EQUAL(nMnSeats, 7);
-            BOOST_CHECK_EQUAL(nClSeats, 1);
-            BOOST_CHECK_EQUAL(nFpSeats, 3);
+            // Coin-Lock MUST stay strictly isolated to its 2 dedicated seats; all 5 Funded PoW-Locks keep Track 2!
+            BOOST_CHECK_EQUAL(nMnSeats, 8);
+            BOOST_CHECK_EQUAL(nClSeats, 2);
+            BOOST_CHECK_EQUAL(nFpSeats, 5);
             BOOST_CHECK_EQUAL(nSybilSeats, 0);
         }
 
-        // Empty-MN Spillover Check: 0 Active MNs, 10 Coin-Locks, 5 Funded PoW-Locks, 4 Bootstrap keys (= 9 Open PoW)
-        // Open PoW (5 Funded PoW-Lock + 4 Bootstrap = 9 seats) MUST fill vacant MN seats BEFORE extra Coin-Locks,
-        // so Coin-Locks take 1 primary seat + only 1 last-resort liveness fallback seat (2 total, NOT 10)!
+        // Empty-MN Spillover Check: 0 Active MNs, 10 Coin-Locks, 5 Funded PoW-Locks, 7 Bootstrap keys (= 12 Open PoW)
+        // Open PoW (5 Funded PoW-Lock + 7 Bootstrap = 12 seats) MUST fill vacant MN seats BEFORE extra Coin-Locks,
+        // so Coin-Locks take 2 primary seats + only 1 last-resort liveness fallback seat (3 total, NOT 10)!
         std::set<CPubKey> emptyMnSet, clSet2, fpSet2, bootSet2;
         std::vector<CPubKey> pool2;
-        std::vector<CKey> keys2(20);
+        std::vector<CKey> keys2(23);
         for (size_t i = 0; i < keys2.size(); ++i) {
             keys2[i].MakeNewKey(true);
             const CPubKey pk = keys2[i].GetPubKey();
@@ -1563,11 +1558,12 @@ BOOST_AUTO_TEST_CASE(adam_fairness_overflow_and_weighted_coordinator_test)
             else if (i < 15) fpSet2.insert(pk);
             else bootSet2.insert(pk);
         }
-        const CPubKey coord2 = *bootSet2.begin(); // 4 Bootstrap keys remain + 5 Funded PoW-Locks = 9 Open PoW
+        const CPubKey coord2 = *bootSet2.begin(); // 7 Bootstrap keys remain + 5 Funded PoW-Locks = 12 Open PoW
         std::vector<CPubKey> vElected2, vStandby2;
         ElectDualTrackValidators(uint256S("abababababababababababababababababababababababababababababababab"),
-                                 pool2, emptyMnSet, coord2, 11, vElected2, clSet2, &vStandby2, &fpSet2, &bootSet2);
-        BOOST_REQUIRE_EQUAL(vElected2.size(), 11U);
+                                 pool2, emptyMnSet, coord2, Consensus::Params::ADAM_MODELD_MINERS_COUNT,
+                                 vElected2, clSet2, &vStandby2, &fpSet2, &bootSet2);
+        BOOST_REQUIRE_EQUAL(vElected2.size(), 15U);
         int nCl2 = 0, nFp2 = 0, nBoot2 = 0;
         for (const CPubKey& pk : vElected2) {
             if (clSet2.count(pk)) nCl2++;
@@ -1575,8 +1571,8 @@ BOOST_AUTO_TEST_CASE(adam_fairness_overflow_and_weighted_coordinator_test)
             else if (bootSet2.count(pk)) nBoot2++;
         }
         BOOST_CHECK_EQUAL(nFp2, 5);
-        BOOST_CHECK_EQUAL(nBoot2, 4);
-        BOOST_CHECK_EQUAL(nCl2, 2); // 1 dedicated Sub-track 1B seat + 1 last-resort liveness fallback seat
+        BOOST_CHECK_EQUAL(nBoot2, 7);
+        BOOST_CHECK_EQUAL(nCl2, 3); // 2 dedicated Sub-track 1B seats + 1 last-resort liveness fallback seat
 
         // 1b. Balanced Model D 15-seat Dual-Track quota test (8 MN + 2 Coin-Lock + 3 Funded PoW-Lock + 2 Free Entry)
         {
@@ -1804,9 +1800,9 @@ BOOST_AUTO_TEST_CASE(adam_fairness_overflow_and_weighted_coordinator_test)
             BOOST_CHECK_EQUAL(checkFpSet.size(), 6U);
         }
 
-        // (2a) Proportional Capital Coordinator Weighting (ADAM_FAIR_COORD_V4: 4200 : 250 : 10) at h=229 with
+        // (2a) Proportional Capital Coordinator Weighting (ADAM_FAIR_COORD_V5: 4200 : 250 : 10) at h=229 with
         //      7 Active MNs (29,400 weight) + 16 Coin-Locks (4,000 weight) + 6 Funded PoW-Locks (60 weight) = 33,460 total weight.
-        //      3 * 4,060 = 12,180 <= 29,400 (no floor clamp): MN ~87.9% (~1757/2000), CL ~12.0% (~239/2000), FP ~0.18% (~4/2000).
+        //      11 * 4,060 = 44,660 <= 9 * 29,400 = 264,600 (no floor clamp): MN ~87.9% (~1757/2000), CL ~12.0% (~239/2000), FP ~0.18% (~4/2000).
         int nMnCoord = 0, nClCoord = 0, nFpCoord = 0, nOtherCoord = 0;
         for (int round = 0; round < 2000; ++round) {
             CHashWriter ssSeed(SER_GETHASH, 0);
@@ -1827,9 +1823,9 @@ BOOST_AUTO_TEST_CASE(adam_fairness_overflow_and_weighted_coordinator_test)
         BOOST_CHECK_LT(nClCoord, 310);
         BOOST_CHECK_LT(nFpCoord, 20);
 
-        // (2b) Single-MN Anti-Domination Floor under UPGRADE_FAIRNESS (ADAM_FAIR_COORD_V4, Pre-Model D at 75.0% MN floor):
+        // (2b) Single-MN Anti-Domination Floor under Balanced Model D (ADAM_FAIR_COORD_V5 at 55.0% MN floor):
         //      1 Active MN (4,200 weight) vs 16 Coin-Locks (4,000 weight) + 6 Funded PoW-Locks (60 weight) = 4,060 non-MN weight.
-        //      Using preModelDParams (UPGRADE_MODELD=500 at h=230) verifies 3 * 4,060 = 12,180 > 4,200 -> exact 75.0% MN floor (~1500 / 2000).
+        //      Verifies 11 * 4,060 = 44,660 > 9 * 4,200 = 37,800 -> exact 55.0% MN floor (~1100 / 2000).
         {
             CMutableTransaction spendMns;
             for (int i = 1; i < 7; ++i) {
@@ -1842,8 +1838,7 @@ BOOST_AUTO_TEST_CASE(adam_fairness_overflow_and_weighted_coordinator_test)
         }
         BumpAdamStateGen();
 
-        Consensus::Params preModelDParams = Params().GetConsensus();
-        preModelDParams.vUpgrades[Consensus::UPGRADE_MODELD].nActivationHeight = 500;
+        BOOST_CHECK_EQUAL(Params().GetConsensus().nAdamCoordWeightV2Height, 1);
 
         int nSingleMnCoord = 0, nSplitPoolCoord = 0;
         for (int round = 0; round < 2000; ++round) {
@@ -1851,35 +1846,17 @@ BOOST_AUTO_TEST_CASE(adam_fairness_overflow_and_weighted_coordinator_test)
             ssSeed << uint256S("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee") << round;
             std::vector<CPubKey> vElected;
             CPubKey coord;
-            BOOST_REQUIRE(SelectAdamNodes(ssSeed.GetHash(), preModelDParams, vElected, coord, pPrev->nHeight + 1, &testCoins));
+            BOOST_REQUIRE(SelectAdamNodes(ssSeed.GetHash(), Params().GetConsensus(), vElected, coord, pPrev->nHeight + 1, &testCoins));
             if (coord == vMnPubKeys[0]) nSingleMnCoord++;
             else if (clKeysSet.count(coord) || fpKeysSet.count(coord)) nSplitPoolCoord++;
         }
         BOOST_CHECK_EQUAL(nSingleMnCoord + nSplitPoolCoord, 2000);
-        BOOST_CHECK_GT(nSingleMnCoord, 1410);
-        BOOST_CHECK_LT(nSingleMnCoord, 1590);
+        BOOST_CHECK_GT(nSingleMnCoord, 1010);
+        BOOST_CHECK_LT(nSingleMnCoord, 1190);
 
-        // (2b-V2) Verify live SelectAdamNodes election from nAdamCoordWeightV2Height (Block 1) enforces exact 75.0% MN floor pre-Model D (~1500 / 2000).
+        // (2b-ModelD) Verify Balanced Model D (active at UPGRADE_MODELD = 200 on Testnet) maintains the
+        //             exact 55.0% MN Coordinator VRF floor (~1100 / 2000) under ADAM_FAIR_COORD_V5.
         {
-            BOOST_CHECK_EQUAL(Params().GetConsensus().nAdamCoordWeightV2Height, 1);
-
-            int nSingleMnCoordV2 = 0, nSplitPoolCoordV2 = 0;
-            const int hV2 = std::max(pPrev->nHeight + 1, preModelDParams.nAdamCoordWeightV2Height);
-            for (int round = 0; round < 2000; ++round) {
-                CHashWriter ssSeed(SER_GETHASH, 0);
-                ssSeed << uint256S("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee") << round;
-                std::vector<CPubKey> vElected;
-                CPubKey coord;
-                BOOST_REQUIRE(SelectAdamNodes(ssSeed.GetHash(), preModelDParams, vElected, coord, hV2, &testCoins));
-                if (coord == vMnPubKeys[0]) nSingleMnCoordV2++;
-                else if (clKeysSet.count(coord) || fpKeysSet.count(coord)) nSplitPoolCoordV2++;
-            }
-            BOOST_CHECK_EQUAL(nSingleMnCoordV2 + nSplitPoolCoordV2, 2000);
-            BOOST_CHECK_GT(nSingleMnCoordV2, 1410);
-            BOOST_CHECK_LT(nSingleMnCoordV2, 1590);
-
-            // (2b-ModelD) Verify Balanced Model D (active at UPGRADE_MODELD = 200 on Testnet) shifts the active MN
-            //             Coordinator VRF floor cleanly from 75% to 55.0% (~1100 / 2000) under ADAM_FAIR_COORD_V5.
             int nSingleMnCoordModelD = 0, nSplitPoolCoordModelD = 0;
             const int hModelDCord = std::max(pPrev->nHeight + 1, Params().GetConsensus().vUpgrades[Consensus::UPGRADE_MODELD].nActivationHeight);
             for (int round = 0; round < 2000; ++round) {
@@ -2285,13 +2262,6 @@ BOOST_AUTO_TEST_CASE(adam_fairness_17algo_and_compressed_pubkey_test)
         BOOST_CHECK(a2 >= 0 && a2 <= 17);
         BOOST_CHECK(a3 >= 0 && a3 <= 17);
         BOOST_CHECK(a1 != a2 && a2 != a3 && a1 != a3);
-    }
-    for (int i = 0; i < 500; ++i) {
-        CHashWriter ss(SER_GETHASH, 0);
-        ss << uint256S("fedcba0987654321fedcba0987654321fedcba0987654321fedcba0987654321") << i;
-        int algoV11 = GetAdamPuzzleAlgo(ss.GetHash(), samplePk);
-        BOOST_CHECK_NE(algoV11, 11);
-        BOOST_CHECK(algoV11 >= 0 && algoV11 <= 17);
     }
 
     // 2. VerifyAdamSolution rejects uncompressed 65B pubkeys under UPGRADE_FAIRNESS, accepts 33B compressed pubkeys
@@ -3423,7 +3393,6 @@ BOOST_AUTO_TEST_CASE(mainnet_unified_200_boundary_transition_test)
             for (CBlockIndex* p : indices) delete p;
             deterministicMNManager = std::move(origM);
             InitializeAdamMinerRegCache(true);
-            ClearPrevLlmqCache();
             llmq::ClearQuorumCache();
             boost::system::error_code ec;
             fs::remove(GetBlockPosFilename(CDiskBlockPos(99, 0), "blk"), ec);
@@ -3432,7 +3401,6 @@ BOOST_AUTO_TEST_CASE(mainnet_unified_200_boundary_transition_test)
 
     deterministicMNManager.reset(new dip3::CDeterministicMNManager(1 << 20, true, true));
     InitializeAdamMinerRegCache(true);
-    ClearPrevLlmqCache();
     llmq::ClearQuorumCache();
     g_fAdamStateInitialized = true;
 

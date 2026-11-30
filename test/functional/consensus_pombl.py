@@ -5,8 +5,8 @@
 """Test MPA (Multi-Proof Algorithm) Consensus Activation.
 
 Test that:
-1. Version 12 blocks are enforced after height 300 (Regtest activation height).
-2. Blocks of version < 12 are rejected after height 300.
+1. Version 12 blocks are enforced after height 200 (Regtest activation height).
+2. Blocks of version < 12 are rejected after height 200.
 3. Sending coins to the designated burn address is accepted.
 4. Attempts to spend from a burn address are strictly rejected by the consensus.
 """
@@ -17,7 +17,7 @@ from test_framework.mininode import *
 from test_framework.blocktools import create_coinbase, create_block
 from io import BytesIO
 
-MPA_HEIGHT = 300
+MPA_HEIGHT = 200
 REJECT_INVALID = 16
 
 class MPAConsensusTest(KristaTechTestFramework):
@@ -52,34 +52,34 @@ class MPAConsensusTest(KristaTechTestFramework):
         # Burn addresses configured for Regtest:
         burn_address = "ktBurn42LtQP2pJ2fS5X2kpRx4Sd86kNgx4"
 
-        # 1. Mine blocks up to height 298
-        self.log.info("Mining 298 blocks to approach activation height")
-        self.nodes[0].generate(298)
-        assert_equal(self.nodes[0].getblockcount(), 298)
+        # 1. Mine blocks up to height 198
+        self.log.info("Mining 198 blocks to approach activation height")
+        self.nodes[0].generate(198)
+        assert_equal(self.nodes[0].getblockcount(), 198)
 
         # 2. Verify we can send to a burn address pre-activation
         self.log.info("Sending 10 coins to the burn address %s", burn_address)
         burn_txid = self.nodes[0].sendtoaddress(burn_address, 10.0)
-        self.nodes[0].generate(1) # Mine block 299
-        assert_equal(self.nodes[0].getblockcount(), 299)
+        self.nodes[0].generate(1) # Mine block 199
+        assert_equal(self.nodes[0].getblockcount(), 199)
 
-        # Consensus::UPGRADE_POMBL activates deterministically at height 300 on Regtest
+        # Consensus::UPGRADE_POMBL activates deterministically at height 200 on Regtest
 
-        # 3. Test version 12 block enforcement at height 300
-        self.log.info("Testing version 12 block enforcement at height 300")
+        # 3. Test version 12 block enforcement at height 200
+        self.log.info("Testing version 12 block enforcement at height 200")
         tip = self.nodes[0].getbestblockhash()
         block_time = self.nodes[0].getblockheader(tip)['mediantime'] + 1
         
-        # Create a block with version 10 at height 300
-        block = create_block(int(tip, 16), create_coinbase(300), block_time)
+        # Create a block with version 10 at height 200
+        block = create_block(int(tip, 16), create_coinbase(200), block_time)
         block.nVersion = 10
         block.solve()
         
         self.nodes[0].p2p.send_and_ping(msg_block(block))
         
         # Verify block was not accepted
-        assert_equal(self.nodes[0].getblockcount(), 299)
-        self.log.info("Block version 10 rejected successfully at height 300")
+        assert_equal(self.nodes[0].getblockcount(), 199)
+        self.log.info("Block version 10 rejected successfully at height 200")
 
         # Verify reject message was received
         wait_until(lambda: "reject" in self.nodes[0].p2p.last_message.keys(), lock=mininode_lock)
@@ -88,14 +88,14 @@ class MPAConsensusTest(KristaTechTestFramework):
             assert b'bad-version' in self.nodes[0].p2p.last_message["reject"].reason
             del self.nodes[0].p2p.last_message["reject"]
 
-        # 4. Mine block 300 with version 12
+        # 4. Mine block 200 with version 12
         self.nodes[0].generate(1)
         
         # Verify version 12 block is accepted
-        assert_equal(self.nodes[0].getblockcount(), 300)
+        assert_equal(self.nodes[0].getblockcount(), 200)
         tip = self.nodes[0].getbestblockhash()
         assert_equal(self.nodes[0].getblockheader(tip)['version'], 12)
-        self.log.info("Block version 12 accepted successfully at height 300")
+        self.log.info("Block version 12 accepted successfully at height 200")
 
         # 5. Verify spending from a burn address is rejected
         self.log.info("Verifying spending from a burn address is rejected")

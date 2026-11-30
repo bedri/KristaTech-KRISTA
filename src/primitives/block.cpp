@@ -21,14 +21,8 @@
 // TODO: Change X11KVS algorithm call to whatever the coin being adapted is used.
 uint256 CBlockHeader::GetHash() const
 {
-    if (nVersion == 11 || nVersion == 12) {
-        bool fFallbackMode = (nVersion == 11) || (vAdamMiners.size() == vAdamSolutions.size() + 1);
-        int M = 0;
-        if (fFallbackMode) {
-            M = (int)vAdamMiners.size() - 1;
-        } else {
-            M = (int)vAdamMiners.size();
-        }
+    if (nVersion >= 12) {
+        const int M = (int)vAdamMiners.size();
 
         if (M <= 0 || vAdamMiners.size() > 32 || vAdamSolutions.size() > 32) {
             return SerializeHash(*this);
@@ -37,34 +31,23 @@ uint256 CBlockHeader::GetHash() const
         uint256 H_prev;
 
         // Round 0: Serialize block header (excluding coordinator signature and quorum signature via SER_GETHASH type)
-        // Hash it using miner 0's algorithm
+        // Hash it using miner 0's 3-permutation algorithm pipeline
         CDataStream ssHeader(SER_GETHASH, PROTOCOL_VERSION);
         ssHeader << *this;
 
         uint256 H_0;
-        if (fFallbackMode) {
-            static constexpr int kUniformAlgos[17] = {
-                0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17
-            };
-            CHashWriter ssAlgo(SER_GETHASH, 0);
-            ssAlgo << hashPrevBlock;
-            ssAlgo << vAdamMiners[0];
-            uint256 h = ssAlgo.GetHash();
-            arith_uint256 tmp = UintToArith256(h);
-            int algo0 = kUniformAlgos[(tmp - (tmp / 17) * 17).GetLow64()];
-            H_0 = CalculateAdamPuzzleHash(algo0, (const unsigned char*)&ssHeader[0], (const unsigned char*)&ssHeader[0] + ssHeader.size());
-        } else {
+        {
             int algo1 = -1, algo2 = -1, algo3 = -1;
             GetAdam3PermutationAlgos(hashPrevBlock, vAdamMiners[0], algo1, algo2, algo3);
             uint256 hash3 = CalculateAdamPuzzleHash(algo3, (const unsigned char*)&ssHeader[0], (const unsigned char*)&ssHeader[0] + ssHeader.size());
             int i_factor = 1;
             arith_uint256 val1 = UintToArith256(hash3) * i_factor;
             uint256 multiplied1 = ArithToUint256(val1);
-            
+
             uint256 hash2 = CalculateAdamPuzzleHash(algo2, multiplied1.begin(), multiplied1.begin() + 32);
             arith_uint256 val2 = UintToArith256(hash2) * i_factor;
             uint256 multiplied2 = ArithToUint256(val2);
-            
+
             H_0 = CalculateAdamPuzzleHash(algo1, multiplied2.begin(), multiplied2.begin() + 32);
         }
 
@@ -84,29 +67,18 @@ uint256 CBlockHeader::GetHash() const
         // Rounds 1 to M-1
         for (int i = 1; i < M; ++i) {
             uint256 H_i;
-            if (fFallbackMode) {
-                static constexpr int kUniformAlgos[17] = {
-                    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17
-                };
-                CHashWriter ssAlgo(SER_GETHASH, 0);
-                ssAlgo << hashPrevBlock;
-                ssAlgo << vAdamMiners[i];
-                uint256 h = ssAlgo.GetHash();
-                arith_uint256 tmp = UintToArith256(h);
-                int algo_i = kUniformAlgos[(tmp - (tmp / 17) * 17).GetLow64()];
-                H_i = CalculateAdamPuzzleHash(algo_i, H_prev.begin(), H_prev.begin() + H_prev.size());
-            } else {
+            {
                 int algo1 = -1, algo2 = -1, algo3 = -1;
                 GetAdam3PermutationAlgos(hashPrevBlock, vAdamMiners[i], algo1, algo2, algo3);
                 uint256 hash3 = CalculateAdamPuzzleHash(algo3, H_prev.begin(), H_prev.begin() + H_prev.size());
                 int i_factor = i + 1;
                 arith_uint256 val1 = UintToArith256(hash3) * i_factor;
                 uint256 multiplied1 = ArithToUint256(val1);
-                
+
                 uint256 hash2 = CalculateAdamPuzzleHash(algo2, multiplied1.begin(), multiplied1.begin() + 32);
                 arith_uint256 val2 = UintToArith256(hash2) * i_factor;
                 uint256 multiplied2 = ArithToUint256(val2);
-                
+
                 H_i = CalculateAdamPuzzleHash(algo1, multiplied2.begin(), multiplied2.begin() + 32);
             }
 

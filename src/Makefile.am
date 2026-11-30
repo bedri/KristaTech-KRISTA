@@ -79,6 +79,7 @@ BITCOIN_CORE_H = \
   activemasternodeman.h \
   activemasternodeconfig.h \
   adam.h \
+  adam/adam_internal.h \
   evo/deterministicmns.h \
   addrdb.h \
   addrman.h \
@@ -111,6 +112,7 @@ BITCOIN_CORE_H = \
   consensus/validation.h \
   consensus/tx_verify.h \
   consensus/params.h \
+  consensus/adam_state_machine.h \
   consensus/upgrades.h \
   primitives/block.h \
   primitives/transaction.h \
@@ -144,6 +146,8 @@ BITCOIN_CORE_H = \
   merkleblock.h \
   messagesigner.h \
   miner.h \
+  miner_autoreg.h \
+  miner_proposal_guard.h \
   net.h \
   netaddress.h \
   netbase.h \
@@ -199,6 +203,8 @@ BITCOIN_CORE_H = \
   utilmoneystr.h \
   utiltime.h \
   validationinterface.h \
+  validation_adam.h \
+  validation_treasury.h \
   version.h \
   wallet/hdchain.h \
   wallet/rpcwallet.h \
@@ -220,7 +226,11 @@ libbitcoin_util_a-clientversion.$(OBJEXT): obj/build.h
 libbitcoin_server_a_CPPFLAGS = $(AM_CPPFLAGS) $(BITCOIN_INCLUDES) $(MINIUPNPC_CPPFLAGS) $(EVENT_CFLAGS) $(EVENT_PTHREADS_CFLAGS)
 libbitcoin_server_a_CXXFLAGS = $(AM_CXXFLAGS) $(PIE_FLAGS)
 libbitcoin_server_a_SOURCES = \
-  adam.cpp \
+  adam/adam_cache.cpp \
+  adam/adam_election.cpp \
+  adam/adam_pos_coord.cpp \
+  adam/adam_puzzle.cpp \
+  adam/adam_registration.cpp \
   evo/deterministicmns.cpp \
   addrdb.cpp \
   addrman.cpp \
@@ -239,6 +249,7 @@ libbitcoin_server_a_SOURCES = \
   net_processing.cpp \
   merkleblock.cpp \
   miner.cpp \
+  miner_autoreg.cpp \
   net.cpp \
   noui.cpp \
   policy/fees.cpp \
@@ -259,6 +270,8 @@ libbitcoin_server_a_SOURCES = \
   torcontrol.cpp \
   txdb.cpp \
   txmempool.cpp \
+  validation_adam.cpp \
+  validation_treasury.cpp \
   validationinterface.cpp \
   $(BITCOIN_CORE_H)
 

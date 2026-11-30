@@ -11,6 +11,7 @@
 #include "amount.h"
 #include "optional.h"
 #include "uint256.h"
+#include "consensus/adam_state_machine.h"
 #include <map>
 #include <string>
 
@@ -92,11 +93,7 @@ struct Params {
     int64_t nTargetSpacing;
     int nTimeSlotLength;
 
-    // ADAM consensus parameters
-    static constexpr int ADAM_COLLATERALIZED_TRACK_QUOTA = 8;
-    static constexpr int ADAM_MASTERNODE_TRACK_QUOTA = 7;
-    static constexpr int ADAM_COIN_LOCK_TRACK_QUOTA = 1;
-    static constexpr int ADAM_OPEN_POW_TRACK_QUOTA = 3;
+    // ADAM consensus parameters (Model D unified 15-seat committee: 8 MN + 2 Coin-Lock + 5 Open PoW)
     static constexpr int ADAM_MODELD_MINERS_COUNT = 15;
     static constexpr int ADAM_MODELD_COLLATERALIZED_TRACK_QUOTA = 10;
     static constexpr int ADAM_MODELD_MASTERNODE_TRACK_QUOTA = 8;
@@ -108,44 +105,29 @@ struct Params {
     static constexpr uint64_t ADAM_COORD_WEIGHT_POW_LOCK = 4;    // legacy pre-V2 PoW-Lock weight
     static constexpr uint64_t ADAM_COORD_WEIGHT_COIN_LOCK_V2 = 8; // V2 Sybil-hardened Coin-Lock weight
     static constexpr uint64_t ADAM_COORD_WEIGHT_POW_LOCK_V2 = 2;  // V2 Sybil-hardened PoW-Lock weight
-    static constexpr int ADAM_MAX_CONSENSUS_THRESHOLD = 7;
     static constexpr int ADAM_MODELD_MAX_CONSENSUS_THRESHOLD = 8;
-    static constexpr int64_t ADAM_COMMITTEE_FALLBACK_TIMEOUT_SECS = 60;
-    static constexpr int64_t ADAM_COMMITTEE_FALLBACK_SLOT_SECS = 30;
-    static constexpr int64_t ADAM_THRESHOLD_RELAXATION_TIMEOUT_SECS = 120;
-    static constexpr int64_t ADAM_THRESHOLD_RELAXATION_SLOT_SECS = 60;
-    static constexpr int ADAM_MIN_RELAXED_THRESHOLD = 5;
+    static constexpr int64_t ADAM_COMMITTEE_FALLBACK_TIMEOUT_SECS = Consensus::AdamStateMachine::COMMITTEE_FALLBACK_TIMEOUT_SECS;
+    static constexpr int64_t ADAM_COMMITTEE_FALLBACK_SLOT_SECS = Consensus::AdamStateMachine::COMMITTEE_FALLBACK_SLOT_SECS;
+    static constexpr int64_t ADAM_THRESHOLD_RELAXATION_TIMEOUT_SECS = Consensus::AdamStateMachine::THRESHOLD_RELAXATION_TIMEOUT_SECS;
+    static constexpr int64_t ADAM_THRESHOLD_RELAXATION_SLOT_SECS = Consensus::AdamStateMachine::THRESHOLD_RELAXATION_SLOT_SECS;
     static constexpr int ADAM_MODELD_MIN_RELAXED_THRESHOLD = 8;
     static constexpr int ADAM_MIN_RELAXED_THRESHOLD_BOOTSTRAP = 3;
 
-    int nAdamMinersCount;
-    int nAdamThreshold;
     int nAdamThresholdModelD;
-    int nAdamDifficultyShiftV1;
     int nAdamDifficultyShiftV2;
     int nAdamBootstrapLimit;
     int nAdamThresholdBootstrapLimit;
     int nAdamCoordWeightV2Height;
 
-    int GetAdamMinersCount(int nHeight) const {
-        if (nHeight >= 0 && NetworkUpgradeActive(nHeight, UPGRADE_MODELD)) {
-            return ADAM_MODELD_MINERS_COUNT;
-        }
-        return nAdamMinersCount;
+    int GetAdamMinersCount(int /*nHeight*/) const {
+        return ADAM_MODELD_MINERS_COUNT;
     }
 
-    void GetAdamTrackQuotas(int nHeight, int& nMnOut, int& nCoinLockOut, int& nOpenPoWOut, int& nZeroCoinMaxOut) const {
-        if (nHeight >= 0 && NetworkUpgradeActive(nHeight, UPGRADE_MODELD)) {
-            nMnOut = ADAM_MODELD_MASTERNODE_TRACK_QUOTA;
-            nCoinLockOut = ADAM_MODELD_COIN_LOCK_TRACK_QUOTA;
-            nOpenPoWOut = ADAM_MODELD_OPEN_POW_TRACK_QUOTA;
-            nZeroCoinMaxOut = ADAM_MODELD_ZERO_COIN_OPEN_SEATS;
-        } else {
-            nMnOut = ADAM_MASTERNODE_TRACK_QUOTA;
-            nCoinLockOut = ADAM_COIN_LOCK_TRACK_QUOTA;
-            nOpenPoWOut = ADAM_OPEN_POW_TRACK_QUOTA;
-            nZeroCoinMaxOut = 1;
-        }
+    void GetAdamTrackQuotas(int /*nHeight*/, int& nMnOut, int& nCoinLockOut, int& nOpenPoWOut, int& nZeroCoinMaxOut) const {
+        nMnOut = ADAM_MODELD_MASTERNODE_TRACK_QUOTA;
+        nCoinLockOut = ADAM_MODELD_COIN_LOCK_TRACK_QUOTA;
+        nOpenPoWOut = ADAM_MODELD_OPEN_POW_TRACK_QUOTA;
+        nZeroCoinMaxOut = ADAM_MODELD_ZERO_COIN_OPEN_SEATS;
     }
 
     int nAdamQuorumEnforcementHeight;
@@ -162,17 +144,14 @@ struct Params {
     }
 
     int GetAdamThreshold(int nHeight, int nActiveMasternodes = -1) const {
-        const bool fModelD = (nHeight >= 0 && NetworkUpgradeActive(nHeight, UPGRADE_MODELD));
-        const int nBaseTarget = fModelD ? nAdamThresholdModelD : nAdamThreshold;
-        const int nMnQuota = fModelD ? ADAM_MODELD_MASTERNODE_TRACK_QUOTA : ADAM_MASTERNODE_TRACK_QUOTA;
         if (nHeight >= 0 && nHeight < nAdamThresholdBootstrapLimit) {
             // Under Model D, enforce 8 > 7 non-MN seats as soon as the active MN quota exists.
-            if (fModelD && nActiveMasternodes >= nMnQuota) {
+            if (nActiveMasternodes >= ADAM_MODELD_MASTERNODE_TRACK_QUOTA) {
                 return nAdamThresholdModelD;
             }
-            return (nBaseTarget < 5) ? nBaseTarget : 5;
+            return (nAdamThresholdModelD < 5) ? nAdamThresholdModelD : 5;
         }
-        return nBaseTarget;
+        return nAdamThresholdModelD;
     }
 
     int GetAdamEffectiveThreshold(int nHeight, int64_t nTimeElapsed, int nActiveMasternodes = -1) const {
@@ -181,14 +160,11 @@ struct Params {
             return baseThreshold;
         }
         int64_t nRelaxSteps = 1 + ((nTimeElapsed - ADAM_THRESHOLD_RELAXATION_TIMEOUT_SECS) / ADAM_THRESHOLD_RELAXATION_SLOT_SECS);
-        const bool fModelD = (nHeight >= 0 && NetworkUpgradeActive(nHeight, UPGRADE_MODELD));
-        const int nMnQuota = fModelD ? ADAM_MODELD_MASTERNODE_TRACK_QUOTA : ADAM_MASTERNODE_TRACK_QUOTA;
-        const int nPostBootstrapFloor = fModelD ? ADAM_MODELD_MIN_RELAXED_THRESHOLD : ADAM_MIN_RELAXED_THRESHOLD;
         const bool fUseBootstrapFloor = (nHeight >= 0 && nHeight < nAdamThresholdBootstrapLimit) &&
-                                        (nActiveMasternodes < 0 || nActiveMasternodes < nMnQuota);
+                                        (nActiveMasternodes < 0 || nActiveMasternodes < ADAM_MODELD_MASTERNODE_TRACK_QUOTA);
         int floorThreshold = fUseBootstrapFloor
                                  ? ADAM_MIN_RELAXED_THRESHOLD_BOOTSTRAP
-                                 : nPostBootstrapFloor;
+                                 : ADAM_MODELD_MIN_RELAXED_THRESHOLD;
         int minThreshold = (baseThreshold < floorThreshold) ? baseThreshold : floorThreshold;
         if (nRelaxSteps >= (int64_t)(baseThreshold - minThreshold)) {
             return minThreshold;

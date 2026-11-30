@@ -70,16 +70,12 @@ public:
     template <typename Stream, typename Operation>
     inline void SerializeAdamMpaFields(Stream& s, Operation ser_action)
     {
-        if (nVersion >= 11) {
+        if (nVersion >= 12) {
             READWRITE(vAdamMiners);
             READWRITE(vAdamSolutions);
             READWRITE(vAdamVRFProof);
             if (!(s.GetType() & SER_GETHASH)) {
                 READWRITE(vAdamCoordinatorSig);
-            }
-        }
-        if (nVersion >= 12) {
-            if (!(s.GetType() & SER_GETHASH)) {
                 READWRITE(vQuorumSig);
             }
         }
@@ -88,7 +84,7 @@ public:
     template <typename Stream>
     inline void SerializeAdamMpaFields(Stream& s, CSerActionUnserialize)
     {
-        if (nVersion >= 11) {
+        if (nVersion >= 12) {
             const uint64_t nMiners = ::ReadCompactSize(s);
             if (nMiners > 32) {
                 throw std::ios_base::failure("CBlockHeader vAdamMiners size too large");
@@ -112,10 +108,6 @@ public:
             ReadBoundedByteVector(s, vAdamVRFProof, 512, "CBlockHeader vAdamVRFProof");
             if (!(s.GetType() & SER_GETHASH)) {
                 ReadBoundedByteVector(s, vAdamCoordinatorSig, 512, "CBlockHeader vAdamCoordinatorSig");
-            }
-        }
-        if (nVersion >= 12) {
-            if (!(s.GetType() & SER_GETHASH)) {
                 ReadBoundedByteVector(s, vQuorumSig, 4096, "CBlockHeader vQuorumSig");
             }
         }
@@ -234,13 +226,11 @@ public:
         block.nNonce         = nNonce;
         if(nVersion > 3 && nVersion < 7)
             block.nAccumulatorCheckpoint = nAccumulatorCheckpoint;
-        if (nVersion >= 11) {
+        if (nVersion >= 12) {
             block.vAdamMiners = vAdamMiners;
             block.vAdamSolutions = vAdamSolutions;
             block.vAdamVRFProof = vAdamVRFProof;
             block.vAdamCoordinatorSig = vAdamCoordinatorSig;
-        }
-        if (nVersion >= 12) {
             block.vQuorumSig = vQuorumSig;
         }
         return block;

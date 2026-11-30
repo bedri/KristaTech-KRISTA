@@ -179,7 +179,7 @@ BOOST_AUTO_TEST_CASE(test_combiner_all)
 BOOST_AUTO_TEST_CASE(debug_block_hashing)
 {
     CBlock block;
-    block.nVersion = 11;
+    block.nVersion = 12;
     block.hashPrevBlock = uint256S("0768e3a54adc76099a5c0c9f78eb72999f11120e98178493ef577045cbad3240");
     block.hashMerkleRoot = uint256S("cda6ecfc5d14c88f86e29fce1cf1a300c259d7b2d11e7a1d29b7857b9ac5aae9");
     block.nTime = 1780825609;

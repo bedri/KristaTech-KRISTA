@@ -2683,14 +2683,12 @@ void StatsWidget::refreshStats()
         lblSplitLlmqVal->setToolTip(tr("Shared equally among LLMQ quorum members signing the block."));
         lblSplitDevVal->setText(formatAmountPlain(devShare, true));
     } else {
-        const int valPct = IsAdamValidatorSplitActive(evalHeight) ? 75 : 0;
-        const int prodPct = 100 - valPct;
-        const CAmount validatorPool = IsAdamValidatorSplitActive(evalHeight) ? ((netPool * valPct) / 100) : 0;
-        const CAmount producerPool  = netPool - validatorPool;
-        lblModelDSplitTitle->setText(tr("Pre-Model D Block Split (Model D at #%1)").arg(loc.toString(modelDHeight)));
-        if (lblSplitAdamKey) lblSplitAdamKey->setText(tr("ADAM Validators (%1% net):").arg(valPct));
+        const CAmount validatorPool = 0;
+        const CAmount producerPool  = netPool;
+        lblModelDSplitTitle->setText(tr("Bootstrap PoW Block Split (Model D at #%1)").arg(loc.toString(modelDHeight)));
+        if (lblSplitAdamKey) lblSplitAdamKey->setText(tr("ADAM Validators (at #%1):").arg(loc.toString(modelDHeight)));
         if (lblSplitMnKey)   lblSplitMnKey->setText(tr("Passive Masternode (at #%1):").arg(loc.toString(modelDHeight)));
-        if (lblSplitPosKey)  lblSplitPosKey->setText(tr("Block Producer (%1% net):").arg(prodPct));
+        if (lblSplitPosKey)  lblSplitPosKey->setText(tr("Block Producer (100% net):"));
         if (lblSplitLlmqKey) lblSplitLlmqKey->setText(tr("LLMQ Quorum (at #%1):").arg(loc.toString(modelDHeight)));
         if (lblSplitDevKey)  lblSplitDevKey->setText(tr("Developer Treasury (7% gross):"));
         if (barModelDSplit) {
@@ -2701,13 +2699,13 @@ void StatsWidget::refreshStats()
             }, QColor(trackBg));
         }
         lblSplitAdamVal->setText(formatAmountPlain(validatorPool, true));
-        lblSplitAdamVal->setToolTip(tr("Shared across active ADAM validator seats (Masternodes, Coin-Lock, and PoW-Lock) until Model D activates at block #%1.").arg(loc.toString(modelDHeight)));
+        lblSplitAdamVal->setToolTip(tr("Shared across active ADAM validator seats (Masternodes, Coin-Lock, and PoW-Lock) once Model D activates at block #%1.").arg(loc.toString(modelDHeight)));
         lblSplitMnVal->setText(formatAmountPlain(0, true));
-        lblSplitMnVal->setToolTip(tr("Separate 10% Passive Masternode split activates under Model D at block #%1. Currently MN seats earn from the %2% ADAM validator pool.")
-            .arg(loc.toString(modelDHeight)).arg(valPct));
+        lblSplitMnVal->setToolTip(tr("Separate 10% Passive Masternode split activates under Model D at block #%1.")
+            .arg(loc.toString(modelDHeight)));
         lblSplitPosVal->setText(formatAmountPlain(producerPool, true));
-        lblSplitPosVal->setToolTip(tr("Awarded to the block producer / coordinator (%1% net + tx fees) until block #%2.")
-            .arg(prodPct).arg(loc.toString(modelDHeight)));
+        lblSplitPosVal->setToolTip(tr("Awarded to the block producer (100% net + tx fees) until block #%1.")
+            .arg(loc.toString(modelDHeight)));
         lblSplitLlmqVal->setText(formatAmountPlain(0, true));
         lblSplitLlmqVal->setToolTip(tr("Separate 10% LLMQ Quorum signer split activates under Model D at block #%1.").arg(loc.toString(modelDHeight)));
         lblSplitDevVal->setText(formatAmountPlain(devShare, true));

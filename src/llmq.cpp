@@ -375,9 +375,11 @@ std::vector<CQuorumMember> ElectQuorumMembers(int nHeight, int nQuorumSize, cons
         std::sort(vZeroOrUntieredRanked.begin(), vZeroOrUntieredRanked.end(), cmpScore);
 
         // Primary quota-capped funded fallback tier: max 1 Coin-Lock + max 3 Funded PoW-Locks, ranked fairly by score
+        static constexpr size_t LLMQ_FALLBACK_COIN_LOCK_CAP = 1;
+        static constexpr size_t LLMQ_FALLBACK_FUNDED_POW_CAP = 3;
         std::vector<std::pair<uint256, CQuorumMember>> vPrimaryQuotaFunded;
-        const size_t nClPrimary = std::min<size_t>(vCoinLockRanked.size(), ADAM_COIN_LOCK_TRACK_QUOTA);
-        const size_t nFpPrimary = std::min<size_t>(vFundedPoWRanked.size(), ADAM_OPEN_POW_TRACK_QUOTA);
+        const size_t nClPrimary = std::min<size_t>(vCoinLockRanked.size(), LLMQ_FALLBACK_COIN_LOCK_CAP);
+        const size_t nFpPrimary = std::min<size_t>(vFundedPoWRanked.size(), LLMQ_FALLBACK_FUNDED_POW_CAP);
         for (size_t i = 0; i < nClPrimary; ++i) vPrimaryQuotaFunded.push_back(vCoinLockRanked[i]);
         for (size_t i = 0; i < nFpPrimary; ++i) vPrimaryQuotaFunded.push_back(vFundedPoWRanked[i]);
         std::sort(vPrimaryQuotaFunded.begin(), vPrimaryQuotaFunded.end(), cmpScore);
@@ -579,7 +581,7 @@ bool GetMasternodePrivKey(const CPubKey& pubKey, CKey& key)
 }
 
 namespace {
-static const int64_t QUORUM_FALLBACK_ROTATION_SLICE_SECS = 30;
+static const int64_t QUORUM_FALLBACK_ROTATION_SLICE_SECS = Consensus::AdamStateMachine::FALLBACK_COORDINATOR_SLOT_SECS;
 
 struct CoordProposalRecord {
     uint256 blockHash;
@@ -696,11 +698,7 @@ void RecordAcceptedProposal(SignedProposal& prev, const uint256& blockHash, cons
 
 int64_t ComputeQuorumProposalSlot(int64_t nParentBlockTime, int64_t nProposalBlockTime)
 {
-    const int64_t elapsed = std::max<int64_t>(0, nProposalBlockTime - nParentBlockTime);
-    if (elapsed < ADAM_FALLBACK_COORDINATOR_TIMEOUT_SECS) {
-        return 0;
-    }
-    return 1 + (elapsed - ADAM_FALLBACK_COORDINATOR_TIMEOUT_SECS) / QUORUM_FALLBACK_ROTATION_SLICE_SECS;
+    return Consensus::AdamStateMachine::ComputeAdamProposalSlot(nParentBlockTime, nProposalBlockTime);
 }
 
 bool AllowQuorumSignature(const uint256& prevHash, const CPubKey& coordinator, const uint256& blockHash, int64_t nProposalSlot, int64_t nNowOverride)
