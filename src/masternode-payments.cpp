@@ -198,6 +198,36 @@ static CScript ResolveCollateralOrPubKeyScript(
     return CScript();
 }
 
+bool IsLlmqReceiptRequired(int nBlockHeight, const CBlockIndex* pindexPrev, dip3::CDeterministicMNList* pPrevDip3Out)
+{
+    const Consensus::Params& consensus = Params().GetConsensus();
+    if (!consensus.NetworkUpgradeActive(nBlockHeight, Consensus::UPGRADE_LLMQ_RECEIPT)) {
+        return false;
+    }
+    if (!pindexPrev || !pindexPrev->pprev) {
+        return false;
+    }
+    const int nPrevHeight = nBlockHeight - 1;
+    if (!IsModelDActive(nPrevHeight)) {
+        return false;
+    }
+    if (!Params().IsRegTestNet() && nPrevHeight <= consensus.nAdamQuorumEnforcementHeight) {
+        return false;
+    }
+    if (!deterministicMNManager || !pindexPrev->pprev->phashBlock ||
+        !deterministicMNManager->HasListForBlock(pindexPrev->pprev->GetBlockHash())) {
+        return false;
+    }
+    dip3::CDeterministicMNList prevList = deterministicMNManager->GetListForBlock(pindexPrev->pprev);
+    if (prevList.GetValidMNs().size() < 5) {
+        return false;
+    }
+    if (pPrevDip3Out) {
+        *pPrevDip3Out = std::move(prevList);
+    }
+    return true;
+}
+
 static void ComputeModelDLlmqPayments(
     int nBlockHeight,
     const CBlockIndex* pindexPrev,
@@ -205,12 +235,45 @@ static void ComputeModelDLlmqPayments(
     const dip3::CDeterministicMNList* pDip3List,
     CAmount nLLMQSplitTotal,
     std::vector<std::pair<CScript, CAmount>>& vLlmqPaymentsOut,
-    CAmount& nPaidLlmqTotalOut)
+    CAmount& nPaidLlmqTotalOut,
+    const llmq::CQuorum* pReceiptQuorumPrev = nullptr,
+    const dip3::CDeterministicMNList* pPrevDip3List = nullptr,
+    const llmq::CQuorumSignature* pReceiptSig = nullptr)
 {
     vLlmqPaymentsOut.clear();
     nPaidLlmqTotalOut = 0;
 
-    // Witness-isolated deterministic header-committed full-quorum distribution (nLlmqWitnessIsolationHeight = 1).
+    if (pReceiptQuorumPrev != nullptr && pReceiptSig != nullptr) {
+        const size_t nQuorumCount = pReceiptQuorumPrev->members.size();
+        if (nQuorumCount == 0) {
+            return;
+        }
+        std::vector<size_t> vSignedIndices = pReceiptSig->GetSignerIndices(nQuorumCount);
+        if (vSignedIndices.empty()) {
+            return;
+        }
+        const CAmount nLLMQPaymentPerMember = nLLMQSplitTotal / (CAmount)nQuorumCount;
+        const CAmount nLLMQRemainder = nLLMQSplitTotal % (CAmount)nQuorumCount;
+        for (size_t pos = 0; pos < vSignedIndices.size(); ++pos) {
+            const llmq::CQuorumMember& member = pReceiptQuorumPrev->members[vSignedIndices[pos]];
+            const dip3::CDeterministicMNList* pRoutingList = nullptr;
+            if (pDip3List && member.pubKeyMasternode.IsValid() && pDip3List->GetMNByOwner(member.pubKeyMasternode) != nullptr) {
+                pRoutingList = pDip3List;
+            } else if (pPrevDip3List && member.pubKeyMasternode.IsValid() && pPrevDip3List->GetMNByOwner(member.pubKeyMasternode) != nullptr) {
+                pRoutingList = pPrevDip3List;
+            }
+            CScript fallbackScript = ResolveCollateralOrPubKeyScript(member.pubKeyMasternode, &member.collateralOutpoint, nBlockHeight, coinsView);
+            if (!fallbackScript.empty() || pRoutingList != nullptr) {
+                const bool fGiveRem = (vSignedIndices.size() == nQuorumCount) && (pos + 1 == vSignedIndices.size());
+                const CAmount memberAmt = nLLMQPaymentPerMember + (fGiveRem ? nLLMQRemainder : 0);
+                AppendDip3OrDirectPayment(pRoutingList, member.pubKeyMasternode, fallbackScript, memberAmt, vLlmqPaymentsOut);
+                nPaidLlmqTotalOut += memberAmt;
+            }
+        }
+        return;
+    }
+
+    // Witness-isolated deterministic header-committed full-quorum distribution (pre-UPGRADE_LLMQ_RECEIPT or bootstrap < 5 MNs).
     llmq::CQuorum quorum = llmq::GetActiveQuorum(nBlockHeight, pindexPrev, coinsView);
     std::vector<std::pair<CPubKey, CScript>> vLlmqBasePayees;
     for (const auto& member : quorum.members) {
@@ -312,10 +375,38 @@ bool IsBlockPayeeValid(const CBlock& block, int nBlockHeight, const CCoinsViewCa
         pDip3List = &dip3List;
     }
 
+    size_t nReceiptOutIdx = std::numeric_limits<size_t>::max();
+    bool fRequireLlmqReceipt = false;
     if (hasModelDPayment) {
         CAmount nPaidLlmqTotal = 0;
         AppendDip3OrDirectPayment(pDip3List, passiveWinnerOwner, expectedMnPayee, nMNSplit, vPassiveMnPayments);
-        ComputeModelDLlmqPayments(nBlockHeight, pindexPrev, coinsView, pDip3List, nLLMQSplitTotal, vLlmqPayments, nPaidLlmqTotal);
+
+        dip3::CDeterministicMNList prevDip3List;
+        fRequireLlmqReceipt = IsLlmqReceiptRequired(nBlockHeight, pindexPrev, &prevDip3List);
+        if (fRequireLlmqReceipt) {
+            if (!pTxNew) {
+                return false;
+            }
+            llmq::CQuorumSignature qsigReceipt;
+            bool fFoundReceipt = false;
+            if (!llmq::ExtractLlmqReceiptFromTx(*pTxNew, qsigReceipt, fFoundReceipt, &nReceiptOutIdx) || !fFoundReceipt) {
+                LogPrintf("%s : Missing or malformed KTLQ receipt in block %s (height %d)\n",
+                          __func__, block.GetHash().ToString().c_str(), nBlockHeight);
+                return false;
+            }
+            const llmq::CQuorum quorumPrev = llmq::GetActiveQuorum(nBlockHeight - 1, pindexPrev->pprev, nullptr);
+            if (quorumPrev.members.empty() ||
+                !qsigReceipt.Verify(pindexPrev->GetBlockHash(), quorumPrev, pindexPrev->pprev, BLSDomain::LLMQ_BLOCK, pindexPrev->nHeight)) {
+                LogPrintf("%s : Invalid KTLQ receipt quorum signature in block %s (height %d)\n",
+                          __func__, block.GetHash().ToString().c_str(), nBlockHeight);
+                return false;
+            }
+            ComputeModelDLlmqPayments(
+                nBlockHeight, pindexPrev, coinsView, pDip3List, nLLMQSplitTotal,
+                vLlmqPayments, nPaidLlmqTotal, &quorumPrev, &prevDip3List, &qsigReceipt);
+        } else {
+            ComputeModelDLlmqPayments(nBlockHeight, pindexPrev, coinsView, pDip3List, nLLMQSplitTotal, vLlmqPayments, nPaidLlmqTotal);
+        }
 
         uint256 hashAdamSeed = GetAdamSeed(pindexPrev);
         std::vector<CPubKey> vMiners;
@@ -421,6 +512,9 @@ bool IsBlockPayeeValid(const CBlock& block, int nBlockHeight, const CCoinsViewCa
     }
 
     std::vector<bool> vOutUsed(pTxNew ? pTxNew->vout.size() : 0, false);
+    if (fRequireLlmqReceipt && nReceiptOutIdx < vOutUsed.size()) {
+        vOutUsed[nReceiptOutIdx] = true;
+    }
 
     // Validate Developer Treasury and Protocol Burn splits for all blocks starting after block 1
     if (nBlockHeight > 1 && pTxNew) {
@@ -535,7 +629,7 @@ bool IsBlockPayeeValid(const CBlock& block, int nBlockHeight, const CCoinsViewCa
 }
 
 
-void FillBlockPayee(CMutableTransaction& txNew, const CBlockIndex* pindexPrev, bool fProofOfStake, const std::vector<CPubKey>* pvValidMiners, const CPubKey* pCoordinatorKey)
+void FillBlockPayee(CMutableTransaction& txNew, const CBlockIndex* pindexPrev, bool fProofOfStake, const std::vector<CPubKey>* pvValidMiners, const CPubKey* pCoordinatorKey, const llmq::CQuorumSignature* pPrevQuorumSigOverride)
 {
     if (!pindexPrev) return;
 
@@ -547,6 +641,8 @@ void FillBlockPayee(CMutableTransaction& txNew, const CBlockIndex* pindexPrev, b
     CAmount nUnclaimedPartSplit = 0;
 
     bool hasPayment = true;
+    bool fHaveLlmqReceipt = false;
+    llmq::CQuorumSignature qsigLlmqReceipt;
     CScript payee;
     CPubKey passiveWinnerOwner;
 
@@ -580,10 +676,33 @@ void FillBlockPayee(CMutableTransaction& txNew, const CBlockIndex* pindexPrev, b
             // 0. Passive Masternode Split (10%, split if operator reward configured)
             AppendDip3OrDirectPayment(pDip3List, passiveWinnerOwner, payee, nMNSplit, vAllModelDPayments);
 
-            // 1. LLMQ Quorum Split (10% total; signer-only from prev block)
+            // 1. LLMQ Quorum Split (10% total; signer-only from prev block when KTLQ receipt is active)
             std::vector<std::pair<CScript, CAmount>> vLlmqPayments;
             CAmount nPaidLlmqTotal = 0;
-            ComputeModelDLlmqPayments(nHeight, pindexPrev, pcoinsTip, pDip3List, nLLMQSplitTotal, vLlmqPayments, nPaidLlmqTotal);
+            dip3::CDeterministicMNList prevDip3List;
+            const bool fRequireLlmqReceipt = IsLlmqReceiptRequired(nHeight, pindexPrev, &prevDip3List);
+            if (fRequireLlmqReceipt) {
+                const llmq::CQuorum quorumPrev = llmq::GetActiveQuorum(nHeight - 1, pindexPrev->pprev, nullptr);
+                if (!quorumPrev.members.empty()) {
+                    if (pPrevQuorumSigOverride != nullptr) {
+                        if (pPrevQuorumSigOverride->Verify(pindexPrev->GetBlockHash(), quorumPrev, pindexPrev->pprev, BLSDomain::LLMQ_BLOCK, pindexPrev->nHeight)) {
+                            qsigLlmqReceipt = *pPrevQuorumSigOverride;
+                            fHaveLlmqReceipt = true;
+                        }
+                    } else {
+                        fHaveLlmqReceipt = llmq::BuildBestPrevBlockQuorumSignature(pindexPrev, quorumPrev, qsigLlmqReceipt);
+                    }
+                }
+                if (fHaveLlmqReceipt) {
+                    ComputeModelDLlmqPayments(
+                        nHeight, pindexPrev, pcoinsTip, pDip3List, nLLMQSplitTotal,
+                        vLlmqPayments, nPaidLlmqTotal, &quorumPrev, &prevDip3List, &qsigLlmqReceipt);
+                } else {
+                    LogPrintf("FillBlockPayee: Failed to assemble verified lag-1 KTLQ receipt at height %d\n", nHeight);
+                }
+            } else {
+                ComputeModelDLlmqPayments(nHeight, pindexPrev, pcoinsTip, pDip3List, nLLMQSplitTotal, vLlmqPayments, nPaidLlmqTotal);
+            }
             vAllModelDPayments.insert(vAllModelDPayments.end(), vLlmqPayments.begin(), vLlmqPayments.end());
             totalMasternodePayments += nPaidLlmqTotal;
 
@@ -684,6 +803,10 @@ void FillBlockPayee(CMutableTransaction& txNew, const CBlockIndex* pindexPrev, b
             outBurn.nValue = nProtocolBurnSplit;
             txNew.vout.push_back(outBurn);
         }
+    }
+
+    if (fHaveLlmqReceipt) {
+        txNew.vout.emplace_back(0, llmq::BuildLlmqReceiptScript(qsigLlmqReceipt));
     }
 }
 

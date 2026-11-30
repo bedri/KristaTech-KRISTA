@@ -46,6 +46,7 @@ struct ScopedAdamForkState {
     std::map<uint256, std::map<CPubKey, std::vector<unsigned char>>> prevSolutionsCache;
     std::map<uint256, std::map<CPubKey, int64_t>> prevSolutionFirstSeen;
     std::map<uint256, std::map<COutPoint, std::vector<unsigned char>>> prevQuorumSigs;
+    std::map<uint256, std::map<COutPoint, int64_t>> prevQuorumSigFirstSeen;
 
     ScopedAdamForkState()
     {
@@ -66,6 +67,7 @@ struct ScopedAdamForkState {
         {
             LOCK(cs_quorum_sigs);
             prevQuorumSigs = mapQuorumBlockSigs;
+            prevQuorumSigFirstSeen = mapQuorumSigFirstSeen;
         }
     }
 
@@ -88,6 +90,7 @@ struct ScopedAdamForkState {
         {
             LOCK(cs_quorum_sigs);
             mapQuorumBlockSigs = std::move(prevQuorumSigs);
+            mapQuorumSigFirstSeen = std::move(prevQuorumSigFirstSeen);
         }
         BumpAdamStateGen();
         llmq::ClearQuorumCache();

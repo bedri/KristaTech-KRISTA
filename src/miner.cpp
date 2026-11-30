@@ -169,6 +169,15 @@ bool CreateCoinbaseTx(CBlock* pblock, const CScript& scriptPubKeyIn, CBlockIndex
     //Masternode and general budget payments
     FillBlockPayee(txNew, pindexPrev, false, pvValidMiners);
 
+    if (pindexPrev && IsLlmqReceiptRequired(pindexPrev->nHeight + 1, pindexPrev)) {
+        llmq::CQuorumSignature qsigCheck;
+        bool fFoundReceipt = false;
+        if (!llmq::ExtractLlmqReceiptFromTx(txNew, qsigCheck, fFoundReceipt) || !fFoundReceipt) {
+            LogPrintf("CreateCoinbaseTx: Failed to attach required lag-1 KTLQ receipt at height %d\n", pindexPrev->nHeight + 1);
+            return false;
+        }
+    }
+
     txNew.vin[0].scriptSig = CScript() << pindexPrev->nHeight + 1 << OP_0;
     // If no payee was detected, then the whole block value goes to the first output.
     if (txNew.vout.size() == 1) {
@@ -1656,6 +1665,7 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
                             }
                         }
                         mapQuorumBlockSigs[blockHash][member.collateralOutpoint] = sig;
+                        mapQuorumSigFirstSeen[blockHash].emplace(member.collateralOutpoint, GetTime());
                     }
                 }
             }

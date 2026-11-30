@@ -3072,6 +3072,11 @@ BOOST_AUTO_TEST_CASE(proposeblock_r35_1_omission_veto_5s_test)
                 LOCK(cs_quorum_sigs);
                 for (const uint256& bh : propBlocks) {
                     mapQuorumBlockSigs.erase(bh);
+                    mapQuorumSigFirstSeen.erase(bh);
+                }
+                if (!prevHashRef.IsNull()) {
+                    mapQuorumBlockSigs.erase(prevHashRef);
+                    mapQuorumSigFirstSeen.erase(prevHashRef);
                 }
             }
             for (const COutPoint& o : coins) {
@@ -3194,6 +3199,20 @@ BOOST_AUTO_TEST_CASE(proposeblock_r35_1_omission_veto_5s_test)
     const CBLSSecretKey& localQuorumOpSk = mapOpSks.at(quorum.members[0].pubKeyMasternode);
     mapArgs["-masternodeblsprivkey"] = HexStr(localQuorumOpSk.begin(), localQuorumOpSk.end());
 
+    // Populate valid lag-1 LLMQ shares for testPrevHash (height 805) so FillBlockPayee attaches a valid KTLQ receipt at height 806.
+    const llmq::CQuorum quorumPrev = llmq::GetActiveQuorum(pPrev->nHeight, pPrev->pprev, nullptr);
+    const size_t nPrevThreshold = llmq::GetQuorumThreshold(quorumPrev.members.size());
+    BOOST_REQUIRE_GT(quorumPrev.members.size(), nPrevThreshold);
+    {
+        LOCK(cs_quorum_sigs);
+        for (size_t i = 0; i < nPrevThreshold; ++i) {
+            std::vector<unsigned char> vchPrevSig;
+            BOOST_REQUIRE(SignBLSOperatorOnly(testPrevHash, mapOpSks.at(quorumPrev.members[i].pubKeyMasternode), vchPrevSig, GetBLSDomainTag(BLSDomain::LLMQ_BLOCK)));
+            mapQuorumBlockSigs[testPrevHash][quorumPrev.members[i].collateralOutpoint] = vchPrevSig;
+            mapQuorumSigFirstSeen[testPrevHash][quorumPrev.members[i].collateralOutpoint] = GetTime() - 10;
+        }
+    }
+
     std::vector<CPubKey> vExpectedMiners;
     std::vector<CPubKey> vStandbyMiners;
     CPubKey expectedCoordinator;
@@ -3201,19 +3220,19 @@ BOOST_AUTO_TEST_CASE(proposeblock_r35_1_omission_veto_5s_test)
     BOOST_REQUIRE_GE(vExpectedMiners.size(), 2U);
     const CBLSSecretKey& coordOpSk = mapOpSks.at(expectedCoordinator);
 
-    auto buildValidSol = [&](int idx, const CPubKey& minerPk) -> std::vector<unsigned char> {
+    auto buildValidSol = [&](const uint256& solPrevHash, const uint256& solSeed, int solHeight, int idx, const CPubKey& minerPk) -> std::vector<unsigned char> {
         const CBLSSecretKey& opSk = mapOpSks.at(minerPk);
         arith_uint256 bnTarget;
         bnTarget.SetCompact(0x207fffff);
         unsigned char inputBuf[104];
         const unsigned int keyLen = minerPk.size();
-        std::memcpy(inputBuf, adamSeed.begin(), 32);
+        std::memcpy(inputBuf, solSeed.begin(), 32);
         inputBuf[32] = static_cast<unsigned char>(keyLen);
         std::memcpy(inputBuf + 33, minerPk.begin(), keyLen);
         const size_t inputLen = 37 + keyLen;
 
         int algo1 = -1, algo2 = -1, algo3 = -1;
-        GetAdam3PermutationAlgos(testPrevHash, minerPk, algo1, algo2, algo3);
+        GetAdam3PermutationAlgos(solPrevHash, minerPk, algo1, algo2, algo3);
         const int i_factor = idx + 1;
 
         for (uint32_t solNonce = 0; solNonce < 256; ++solNonce) {
@@ -3229,7 +3248,7 @@ BOOST_AUTO_TEST_CASE(proposeblock_r35_1_omission_veto_5s_test)
                 CDataStream ss(SER_NETWORK, PROTOCOL_VERSION);
                 ss << solNonce << vchSig;
                 std::vector<unsigned char> sol(ss.begin(), ss.end());
-                BOOST_REQUIRE(VerifyAdamSolution(testPrevHash, adamSeed, minerPk, sol, 0x207fffff, 12, nH, idx, pcoinsTip));
+                BOOST_REQUIRE(VerifyAdamSolution(solPrevHash, solSeed, minerPk, sol, 0x207fffff, 12, solHeight, idx, pcoinsTip));
                 return sol;
             }
         }
@@ -3237,11 +3256,11 @@ BOOST_AUTO_TEST_CASE(proposeblock_r35_1_omission_veto_5s_test)
         return {};
     };
 
-    const std::vector<unsigned char> omittedPrimarySol = buildValidSol(0, vExpectedMiners[0]);
+    const std::vector<unsigned char> omittedPrimarySol = buildValidSol(testPrevHash, adamSeed, nH, 0, vExpectedMiners[0]);
     std::vector<std::vector<unsigned char>> blockSols(vExpectedMiners.size());
     std::vector<CPubKey> solvedMiners;
     for (size_t i = 1; i < vExpectedMiners.size(); ++i) {
-        blockSols[i] = buildValidSol(static_cast<int>(i), vExpectedMiners[i]);
+        blockSols[i] = buildValidSol(testPrevHash, adamSeed, nH, static_cast<int>(i), vExpectedMiners[i]);
         solvedMiners.push_back(vExpectedMiners[i]);
     }
 
@@ -3358,6 +3377,177 @@ BOOST_AUTO_TEST_CASE(proposeblock_r35_1_omission_veto_5s_test)
         BOOST_CHECK_EQUAL(mapQuorumBlockSigs[hashAllowed].count(quorum.members[0].collateralOutpoint), 1U);
     }
 
+    // Helper for building a full-ADAM proposal (no missing primary ADAM solutions) with an explicit KTLQ receipt
+    auto makeFullAdamPartialKtlqProposal = [&](CBlockIndex* pParent, int nHeight, const uint256& seed,
+                                               const std::vector<CPubKey>& vMiners,
+                                               const std::vector<std::vector<unsigned char>>& fullSols,
+                                               const llmq::CQuorumSignature& ktlqSig,
+                                               uint32_t nNonce, int64_t nTimeOffset, const CPubKey& coordPk) -> CBlock {
+        std::vector<CPubKey> solved = vMiners;
+        CBlock blk;
+        blk.nVersion = 12;
+        blk.hashPrevBlock = pParent->GetBlockHash();
+        blk.nTime = pParent->GetBlockTime() + nTimeOffset;
+        blk.nBits = GetNextWorkRequired(pParent, &blk);
+        blk.nNonce = nNonce;
+        blk.vAdamMiners = vMiners;
+        blk.vAdamSolutions = fullSols;
+
+        CMutableTransaction cb;
+        cb.vin.push_back(CTxIn(COutPoint(), CScript() << nHeight << OP_0));
+        cb.vout.push_back(CTxOut(0, GetScriptForDestination(coordPk.GetID())));
+        FillBlockPayee(cb, pParent, false, &solved, &coordPk, &ktlqSig);
+        blk.vtx.push_back(CTransaction(cb));
+        blk.hashMerkleRoot = BlockMerkleRoot(blk);
+
+        const CBLSSecretKey& sk = mapOpSks.at(coordPk);
+        BOOST_REQUIRE(SignBLSOperatorOnly(seed, sk, blk.vAdamVRFProof, GetBLSDomainTag(BLSDomain::ADAM_VRF)));
+        BOOST_REQUIRE(SignBLSOperatorOnly(blk.GetHash(), sk, blk.vAdamCoordinatorSig, GetBLSDomainTag(BLSDomain::ADAM_COORD)));
+        vPropBlocks.push_back(blk.GetHash());
+        return blk;
+    };
+
+    // Case C1..C3: Fresh parent height 806 (prevHashC1) so Case B's slot-0 lock on testPrevHash does not conflict
+    CBlockIndex* pPrevC1 = pushRegBlock({});
+    const uint256 prevHashC1 = pPrevC1->GetBlockHash();
+    pcoinsTip->SetBestBlock(prevHashC1);
+    vPropBlocks.push_back(prevHashC1);
+    const int nHC1 = pPrevC1->nHeight + 1;
+    const uint256 adamSeedC1 = GetAdamSeed(pPrevC1);
+    const llmq::CQuorum quorumC1 = llmq::GetActiveQuorum(nHC1, pPrevC1, pcoinsTip);
+    const llmq::CQuorum quorumPrevC1 = llmq::GetActiveQuorum(pPrevC1->nHeight, pPrevC1->pprev, nullptr);
+    const size_t nPrevThresholdC1 = llmq::GetQuorumThreshold(quorumPrevC1.members.size());
+    BOOST_REQUIRE_GT(quorumPrevC1.members.size(), nPrevThresholdC1);
+    mapArgs["-masternodeblsprivkey"] = HexStr(mapOpSks.at(quorumC1.members[0].pubKeyMasternode).begin(),
+                                              mapOpSks.at(quorumC1.members[0].pubKeyMasternode).end());
+
+    std::vector<std::pair<COutPoint, std::vector<unsigned char>>> vPartialPrevC1;
+    {
+        LOCK(cs_quorum_sigs);
+        for (size_t i = 0; i < nPrevThresholdC1; ++i) {
+            std::vector<unsigned char> vchSig;
+            BOOST_REQUIRE(SignBLSOperatorOnly(prevHashC1, mapOpSks.at(quorumPrevC1.members[i].pubKeyMasternode), vchSig, GetBLSDomainTag(BLSDomain::LLMQ_BLOCK)));
+            mapQuorumBlockSigs[prevHashC1][quorumPrevC1.members[i].collateralOutpoint] = vchSig;
+            mapQuorumSigFirstSeen[prevHashC1][quorumPrevC1.members[i].collateralOutpoint] = GetTime() - 10;
+            vPartialPrevC1.emplace_back(quorumPrevC1.members[i].collateralOutpoint, vchSig);
+        }
+    }
+    llmq::CQuorumSignature partialKtlqC1;
+    BOOST_REQUIRE(llmq::BuildCompactQuorumSignature(prevHashC1, quorumPrevC1, vPartialPrevC1, partialKtlqC1, pPrevC1->pprev, BLSDomain::LLMQ_BLOCK, pPrevC1->nHeight));
+
+    std::vector<CPubKey> vExpectedMinersC1, vStandbyMinersC1;
+    CPubKey expectedCoordinatorC1;
+    BOOST_REQUIRE(SelectAdamNodes(adamSeedC1, Params().GetConsensus(), vExpectedMinersC1, expectedCoordinatorC1, nHC1, pcoinsTip, &vStandbyMinersC1));
+    std::vector<std::vector<unsigned char>> fullAdamSolsC1(vExpectedMinersC1.size());
+    for (size_t i = 0; i < vExpectedMinersC1.size(); ++i) {
+        fullAdamSolsC1[i] = buildValidSol(prevHashC1, adamSeedC1, nHC1, static_cast<int>(i), vExpectedMinersC1[i]);
+    }
+
+    // C1: Submit a late valid share from member[nPrevThresholdC1] for connected tip prevHashC1 -> accepted cleanly (0 DoS, no finalize)
+    const llmq::CQuorumMember& latePrevMember = quorumPrevC1.members[nPrevThresholdC1];
+    {
+        CQuorumSigShareMsg lateShareMsg;
+        lateShareMsg.blockHash = prevHashC1;
+        lateShareMsg.collateralOutpoint = latePrevMember.collateralOutpoint;
+        BOOST_REQUIRE(SignBLSOperatorOnly(prevHashC1, mapOpSks.at(latePrevMember.pubKeyMasternode), lateShareMsg.vchSig, GetBLSDomainTag(BLSDomain::LLMQ_BLOCK)));
+        CDataStream ssLate(SER_NETWORK, PROTOCOL_VERSION);
+        ssLate << lateShareMsg;
+        pushMsgToNode(dummyNode, NetMsgType::QUORUMSIGSHARE, ssLate.str());
+
+        BOOST_REQUIRE(GetNodeStateStats(dummyNode.GetId(), stats));
+        BOOST_CHECK_EQUAL(stats.nMisbehavior, 0);
+        LOCK(cs_quorum_sigs);
+        BOOST_REQUIRE(mapQuorumBlockSigs.count(prevHashC1) > 0U);
+        BOOST_CHECK_EQUAL(mapQuorumBlockSigs[prevHashC1].count(latePrevMember.collateralOutpoint), 1U);
+        BOOST_CHECK_GT(mapQuorumSigFirstSeen[prevHashC1].count(latePrevMember.collateralOutpoint), 0U);
+    }
+
+    // C3 (run before C2 so C2's signature does not lock prevHashC1): Late tip share seen >= 5s ago (< 90s gap) -> VETOED
+    {
+        LOCK(cs_quorum_sigs);
+        mapQuorumSigFirstSeen[prevHashC1][latePrevMember.collateralOutpoint] = GetTime() - 6;
+    }
+    const CBlock blkKtlqVetoed = makeFullAdamPartialKtlqProposal(pPrevC1, nHC1, adamSeedC1, vExpectedMinersC1, fullAdamSolsC1, partialKtlqC1, 1003, 15, expectedCoordinatorC1);
+    {
+        CBlockProposeMsg propMsg;
+        propMsg.block = blkKtlqVetoed;
+        CDataStream ss(SER_NETWORK, PROTOCOL_VERSION);
+        ss << propMsg;
+        pushMsgToNode(dummyNode, NetMsgType::PROPOSEBLOCK, ss.str());
+        LOCK(cs_quorum_sigs);
+        BOOST_CHECK_EQUAL(mapQuorumBlockSigs.count(blkKtlqVetoed.GetHash()), 0U);
+    }
+
+    // C2: Late tip share seen < 5s ago -> proposal omitting latePrevMember is ALLOWED & signed
+    {
+        LOCK(cs_quorum_sigs);
+        mapQuorumSigFirstSeen[prevHashC1][latePrevMember.collateralOutpoint] = GetTime() - 1;
+    }
+    const CBlock blkKtlqGraceOk = makeFullAdamPartialKtlqProposal(pPrevC1, nHC1, adamSeedC1, vExpectedMinersC1, fullAdamSolsC1, partialKtlqC1, 1004, 15, expectedCoordinatorC1);
+    {
+        CBlockProposeMsg propMsg;
+        propMsg.block = blkKtlqGraceOk;
+        CDataStream ss(SER_NETWORK, PROTOCOL_VERSION);
+        ss << propMsg;
+        pushMsgToNode(dummyNode, NetMsgType::PROPOSEBLOCK, ss.str());
+        LOCK(cs_quorum_sigs);
+        BOOST_REQUIRE(mapQuorumBlockSigs.count(blkKtlqGraceOk.GetHash()) > 0U);
+        BOOST_CHECK_EQUAL(mapQuorumBlockSigs[blkKtlqGraceOk.GetHash()].count(quorumC1.members[0].collateralOutpoint), 1U);
+    }
+
+    // C4: Fresh parent height 807 (prevHashC4); after >= 90s block gap, stall recovery bypasses KTLQ omission veto even when omitted share is >= 5s old
+    CBlockIndex* pPrevC4 = pushRegBlock({});
+    const uint256 prevHashC4 = pPrevC4->GetBlockHash();
+    pcoinsTip->SetBestBlock(prevHashC4);
+    vPropBlocks.push_back(prevHashC4);
+    const int nHC4 = pPrevC4->nHeight + 1;
+    const uint256 adamSeedC4 = GetAdamSeed(pPrevC4);
+    const llmq::CQuorum quorumC4 = llmq::GetActiveQuorum(nHC4, pPrevC4, pcoinsTip);
+    const llmq::CQuorum quorumPrevC4 = llmq::GetActiveQuorum(pPrevC4->nHeight, pPrevC4->pprev, nullptr);
+    const size_t nPrevThresholdC4 = llmq::GetQuorumThreshold(quorumPrevC4.members.size());
+    BOOST_REQUIRE_GT(quorumPrevC4.members.size(), nPrevThresholdC4);
+    mapArgs["-masternodeblsprivkey"] = HexStr(mapOpSks.at(quorumC4.members[0].pubKeyMasternode).begin(),
+                                              mapOpSks.at(quorumC4.members[0].pubKeyMasternode).end());
+
+    std::vector<std::pair<COutPoint, std::vector<unsigned char>>> vPartialPrevC4;
+    {
+        LOCK(cs_quorum_sigs);
+        for (size_t i = 0; i <= nPrevThresholdC4; ++i) {
+            std::vector<unsigned char> vchSig;
+            BOOST_REQUIRE(SignBLSOperatorOnly(prevHashC4, mapOpSks.at(quorumPrevC4.members[i].pubKeyMasternode), vchSig, GetBLSDomainTag(BLSDomain::LLMQ_BLOCK)));
+            mapQuorumBlockSigs[prevHashC4][quorumPrevC4.members[i].collateralOutpoint] = vchSig;
+            mapQuorumSigFirstSeen[prevHashC4][quorumPrevC4.members[i].collateralOutpoint] = (i == nPrevThresholdC4) ? (GetTime() - 6) : (GetTime() - 10);
+            if (i < nPrevThresholdC4) {
+                vPartialPrevC4.emplace_back(quorumPrevC4.members[i].collateralOutpoint, vchSig);
+            }
+        }
+    }
+    llmq::CQuorumSignature partialKtlqC4;
+    BOOST_REQUIRE(llmq::BuildCompactQuorumSignature(prevHashC4, quorumPrevC4, vPartialPrevC4, partialKtlqC4, pPrevC4->pprev, BLSDomain::LLMQ_BLOCK, pPrevC4->nHeight));
+
+    std::vector<CPubKey> vExpectedMinersC4, vStandbyMinersC4;
+    CPubKey expectedCoordinatorC4;
+    BOOST_REQUIRE(SelectAdamNodes(adamSeedC4, Params().GetConsensus(), vExpectedMinersC4, expectedCoordinatorC4, nHC4, pcoinsTip, &vStandbyMinersC4));
+    std::vector<std::vector<unsigned char>> fullAdamSolsC4(vExpectedMinersC4.size());
+    for (size_t i = 0; i < vExpectedMinersC4.size(); ++i) {
+        fullAdamSolsC4[i] = buildValidSol(prevHashC4, adamSeedC4, nHC4, static_cast<int>(i), vExpectedMinersC4[i]);
+    }
+    {
+        const std::map<CPubKey, std::vector<unsigned char>> emptySols;
+        CPubKey activeFb, prevFb;
+        int rotIdx = 0;
+        BOOST_REQUIRE(GetAdamFallbackCoordinatorForSlot(adamSeedC4, nHC4, 90, vExpectedMinersC4, emptySols, activeFb, prevFb, rotIdx, pPrevC4));
+        const CBlock blkStallBypass = makeFullAdamPartialKtlqProposal(pPrevC4, nHC4, adamSeedC4, vExpectedMinersC4, fullAdamSolsC4, partialKtlqC4, 1005, 90, activeFb);
+        CBlockProposeMsg propMsg;
+        propMsg.block = blkStallBypass;
+        CDataStream ss(SER_NETWORK, PROTOCOL_VERSION);
+        ss << propMsg;
+        pushMsgToNode(dummyNode, NetMsgType::PROPOSEBLOCK, ss.str());
+        LOCK(cs_quorum_sigs);
+        BOOST_REQUIRE(mapQuorumBlockSigs.count(blkStallBypass.GetHash()) > 0U);
+        BOOST_CHECK_EQUAL(mapQuorumBlockSigs[blkStallBypass.GetHash()].count(quorumC4.members[0].collateralOutpoint), 1U);
+    }
+
     bool fUpdate = false;
     GetNodeSignals().FinalizeNode(dummyNode.GetId(), fUpdate);
 }
@@ -3373,6 +3563,7 @@ BOOST_AUTO_TEST_CASE(mainnet_unified_200_boundary_transition_test)
     BOOST_CHECK_EQUAL(consensus.vUpgrades[Consensus::UPGRADE_ADAM_V2].nActivationHeight, 200);
     BOOST_CHECK_EQUAL(consensus.vUpgrades[Consensus::UPGRADE_POMBL].nActivationHeight, 200);
     BOOST_CHECK_EQUAL(consensus.vUpgrades[Consensus::UPGRADE_MODELD].nActivationHeight, 200);
+    BOOST_CHECK_EQUAL(consensus.vUpgrades[Consensus::UPGRADE_LLMQ_RECEIPT].nActivationHeight, 202);
     BOOST_CHECK_EQUAL(consensus.nTreasuryGovernanceStartHeight, 200);
     BOOST_CHECK_EQUAL(consensus.nAdamQuorumEnforcementHeight, 200);
     BOOST_CHECK_EQUAL(consensus.nAdamOpenEntryHeight, 1);
@@ -3381,8 +3572,11 @@ BOOST_AUTO_TEST_CASE(mainnet_unified_200_boundary_transition_test)
     BOOST_CHECK(NextEpoch(199, consensus) == Optional<int>(Consensus::UPGRADE_POS));
     BOOST_CHECK(NextActivationHeight(199, consensus) == Optional<int>(200));
     BOOST_CHECK_EQUAL(CurrentEpoch(200, consensus), (int)Consensus::UPGRADE_MODELD);
-    BOOST_CHECK(NextEpoch(200, consensus) == nullopt);
-    BOOST_CHECK(NextActivationHeight(200, consensus) == nullopt);
+    BOOST_CHECK(NextEpoch(200, consensus) == Optional<int>(Consensus::UPGRADE_LLMQ_RECEIPT));
+    BOOST_CHECK(NextActivationHeight(200, consensus) == Optional<int>(202));
+    BOOST_CHECK_EQUAL(CurrentEpoch(202, consensus), (int)Consensus::UPGRADE_LLMQ_RECEIPT);
+    BOOST_CHECK(NextEpoch(202, consensus) == nullopt);
+    BOOST_CHECK(NextActivationHeight(202, consensus) == nullopt);
 
     BOOST_CHECK(!consensus.HasStakeMinAgeOrDepth(199, 5000, 99, 5000 - 3599));
     BOOST_CHECK(consensus.HasStakeMinAgeOrDepth(199, 5000, 99, 5000 - 3600));

@@ -45,6 +45,7 @@ enum UpgradeIndex : uint32_t {
     UPGRADE_HARDENING_V3,
     UPGRADE_HARDENING_V4,
     UPGRADE_SEGWIT,
+    UPGRADE_LLMQ_RECEIPT,
     // NOTE: Also add new upgrades to NetworkUpgradeInfo in upgrades.cpp
     UPGRADE_TESTDUMMY,
     MAX_NETWORK_UPGRADES,

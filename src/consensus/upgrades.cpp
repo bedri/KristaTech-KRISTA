@@ -85,6 +85,10 @@ const struct NUInfo NetworkUpgradeInfo[Consensus::MAX_NETWORK_UPGRADES] = {
                 /*.strInfo =*/ "BIP141/143/144 Segregated Witness and native witness BIP340/341/342 Taproot",
         },
         {
+                /*.strName =*/ "LLMQ_Receipt",
+                /*.strInfo =*/ "Hash-committed 99-byte lag-1 KTLQ quorum receipt for signer-only LLMQ payouts",
+        },
+        {
                 /*.strName =*/ "Test_dummy",
                 /*.strInfo =*/ "Test dummy info",
         },

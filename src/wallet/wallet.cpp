@@ -17,6 +17,7 @@
 #include "evo/deterministicmns.h"
 #include "init.h"
 #include "guiinterfaceutil.h"
+#include "llmq.h"
 #include "masternode.h"
 #include "masternode-payments.h"
 #include "netbase.h"
@@ -3417,6 +3418,17 @@ bool CWallet::CreateCoinStake(
 
         // Masternode payment
         FillBlockPayee(txNew, pindexPrev, true, pvValidMiners, pCoordinatorKey);
+
+        if (pindexPrev && IsLlmqReceiptRequired(pindexPrev->nHeight + 1, pindexPrev)) {
+            llmq::CQuorumSignature qsigCheck;
+            bool fFoundReceipt = false;
+            if (!llmq::ExtractLlmqReceiptFromTx(txNew, qsigCheck, fFoundReceipt) || !fFoundReceipt) {
+                LogPrintf("%s : failed to attach required lag-1 KTLQ receipt at height %d\n", __func__, pindexPrev->nHeight + 1);
+                txNew.vin.clear();
+                txNew.vout.clear();
+                return false;
+            }
+        }
 
         const uint256& hashTxOut = txNew.GetHash();
         CTxIn in;

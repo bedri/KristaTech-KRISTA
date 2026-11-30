@@ -270,6 +270,45 @@ UniValue blockToJSON(const CBlock& block, const CBlockIndex* blockindex, bool tx
                 quorumObj.pushKV("signers", signersArr);
                 result.push_back(Pair("adamQuorumSigners", quorumObj));
             }
+
+            if (blockindex && blockindex->pprev && block.vtx.size() >= (block.IsProofOfStake() ? 2 : 1)) {
+                const CTransaction& txPayee = block.IsProofOfStake() ? block.vtx[1] : block.vtx[0];
+                llmq::CQuorumSignature qsigReceipt;
+                bool fFoundReceipt = false;
+                const bool fReceiptValidSyntax = llmq::ExtractLlmqReceiptFromTx(txPayee, qsigReceipt, fFoundReceipt);
+                if (fFoundReceipt) {
+                    UniValue receiptObj(UniValue::VOBJ);
+                    receiptObj.pushKV("validSyntax", fReceiptValidSyntax);
+                    if (fReceiptValidSyntax) {
+                        const std::string strFmt = (qsigReceipt.nFormat == llmq::CQuorumSignature::FORMAT_COMPACT_AGG_BLS)
+                            ? "compact_bls_v2"
+                            : "hybrid_bootstrap_v3";
+                        CDataStream ssRec(SER_NETWORK, PROTOCOL_VERSION);
+                        ssRec << qsigReceipt;
+                        receiptObj.pushKV("format", strFmt);
+                        receiptObj.pushKV("signerMask", strprintf("0x%04x", (unsigned int)qsigReceipt.nSignerMask));
+                        receiptObj.pushKV("signedCount", (int)qsigReceipt.GetSignerCount());
+                        receiptObj.pushKV("bytes", (int)ssRec.size());
+                        int nQuorumSize = 0;
+                        bool fReceiptVerified = false;
+                        UniValue creditedArr(UniValue::VARR);
+                        const llmq::CQuorum quorumPrev = llmq::GetActiveQuorum(blockindex->nHeight - 1, blockindex->pprev->pprev);
+                        if (!quorumPrev.members.empty()) {
+                            nQuorumSize = static_cast<int>(quorumPrev.members.size());
+                            fReceiptVerified = qsigReceipt.Verify(blockindex->pprev->GetBlockHash(), quorumPrev, blockindex->pprev->pprev, BLSDomain::LLMQ_BLOCK, blockindex->pprev->nHeight);
+                            for (size_t idx : qsigReceipt.GetSignerIndices(quorumPrev.members.size())) {
+                                if (quorumPrev.members[idx].pubKeyMasternode.IsValid()) {
+                                    creditedArr.push_back(EncodeDestination(quorumPrev.members[idx].pubKeyMasternode.GetID()));
+                                }
+                            }
+                        }
+                        receiptObj.pushKV("quorumSize", nQuorumSize);
+                        receiptObj.pushKV("verified", fReceiptVerified);
+                        receiptObj.pushKV("signers", creditedArr);
+                    }
+                    result.push_back(Pair("llmqReceipt", receiptObj));
+                }
+            }
         }
     }
 

@@ -171,6 +171,7 @@ extern bool fLargeWorkInvalidChainFound;
 extern std::map<uint256, int64_t> mapRejectedBlocks;
 extern RecursiveMutex cs_quorum_sigs;
 extern std::map<uint256, std::map<COutPoint, std::vector<unsigned char>>> mapQuorumBlockSigs;
+extern std::map<uint256, std::map<COutPoint, int64_t>> mapQuorumSigFirstSeen;
 extern RecursiveMutex cs_seen_prop;
 extern std::set<uint256> setSeenProposedBlocks;
 extern std::map<uint256, uint256> mapProposedBlockPrev;

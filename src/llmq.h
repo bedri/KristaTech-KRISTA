@@ -168,6 +168,27 @@ bool BuildCompactQuorumSignature(
     BLSDomain domain = BLSDomain::LLMQ_BLOCK,
     int nVerifyHeight = -1);
 
+/** 4-byte OP_RETURN tag identifying a hash-committed lag-1 LLMQ receipt in coinbase/coinstake. */
+static constexpr uint8_t LLMQ_RECEIPT_TAG[4] = {'K', 'T', 'L', 'Q'};
+
+/** Build the OP_RETURN <"KTLQ" || serialized CQuorumSignature> receipt script. */
+CScript BuildLlmqReceiptScript(const CQuorumSignature& qsig);
+
+/** Return true iff script is an exact single-push OP_RETURN receipt prefixed by LLMQ_RECEIPT_TAG. */
+bool IsLlmqReceiptScript(const CScript& script);
+
+/** Extract and deserialize a KTLQ receipt from a coinbase/coinstake transaction.
+ *  Returns true if absent (fFoundOut=false) or valid single 0-value receipt (fFoundOut=true);
+ *  returns false on duplicate KTLQ outputs, non-zero value, or malformed serialization. */
+bool ExtractLlmqReceiptFromTx(const CTransaction& tx, CQuorumSignature& qsigOut, bool& fFoundOut, size_t* pOutIdxOut = nullptr);
+
+/** Build the highest-signer-count valid CQuorumSignature for pindexPrev by combining
+ *  in-memory quorum shares with disk pindexPrev->vQuorumSig (including disjoint BLS share merging). */
+bool BuildBestPrevBlockQuorumSignature(const CBlockIndex* pindexPrev, const CQuorum& quorumPrev, CQuorumSignature& qsigOut);
+
+/** Anti-equivocation check before emitting a late QUORUMSIGSHARE for an already-connected tip. */
+bool CanSignConnectedTipBlock(const uint256& prevHash, const uint256& blockHash);
+
 // Compute target LLMQ quorum size from verified on-chain active Masternode count (5 -> 9 -> 11 -> 15)
 int GetTargetQuorumSize(int nHeight, size_t nActiveOnChainMNs);
 

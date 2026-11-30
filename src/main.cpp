@@ -185,6 +185,7 @@ std::map<uint256, std::set<uint256> > mapOrphanTransactionsByPrev GUARDED_BY(cs_
 std::map<uint256, int64_t> mapRejectedBlocks;
 RecursiveMutex cs_quorum_sigs;
 std::map<uint256, std::map<COutPoint, std::vector<unsigned char>>> mapQuorumBlockSigs;
+std::map<uint256, std::map<COutPoint, int64_t>> mapQuorumSigFirstSeen;
 std::set<uint256> setSeenProposedBlocks;
 std::map<uint256, uint256> mapProposedBlockPrev;
 std::map<uint256, std::pair<std::shared_ptr<CBlock>, int64_t>> mapProposedBlocks;
@@ -2926,13 +2927,39 @@ bool static ConnectTip(CValidationState& state, CBlockIndex* pindexNew, const CB
             for (auto it = mapQuorumBlockSigs.begin(); it != mapQuorumBlockSigs.end();) {
                 auto mi = mapBlockIndex.find(it->first);
                 if (mi != mapBlockIndex.end() && mi->second && mi->second->nHeight < nPruneHeight) {
+                    mapQuorumSigFirstSeen.erase(it->first);
                     it = mapQuorumBlockSigs.erase(it);
                 } else {
                     ++it;
                 }
             }
             while (mapQuorumBlockSigs.size() > 500) {
-                mapQuorumBlockSigs.erase(mapQuorumBlockSigs.begin());
+                auto itEvict = mapQuorumBlockSigs.begin();
+                if (itEvict != mapQuorumBlockSigs.end() && itEvict->first == pindexNew->GetBlockHash()) {
+                    ++itEvict;
+                }
+                if (itEvict == mapQuorumBlockSigs.end()) break;
+                mapQuorumSigFirstSeen.erase(itEvict->first);
+                mapQuorumBlockSigs.erase(itEvict);
+            }
+        }
+        if (mapQuorumSigFirstSeen.size() > 50) {
+            for (auto it = mapQuorumSigFirstSeen.begin(); it != mapQuorumSigFirstSeen.end();) {
+                auto mi = mapBlockIndex.find(it->first);
+                if ((mi != mapBlockIndex.end() && mi->second && mi->second->nHeight < nPruneHeight) ||
+                    (mapQuorumBlockSigs.find(it->first) == mapQuorumBlockSigs.end() && it->first != pindexNew->GetBlockHash())) {
+                    it = mapQuorumSigFirstSeen.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+            while (mapQuorumSigFirstSeen.size() > 500) {
+                auto itEvict = mapQuorumSigFirstSeen.begin();
+                if (itEvict != mapQuorumSigFirstSeen.end() && itEvict->first == pindexNew->GetBlockHash()) {
+                    ++itEvict;
+                }
+                if (itEvict == mapQuorumSigFirstSeen.end()) break;
+                mapQuorumSigFirstSeen.erase(itEvict);
             }
         }
     }
@@ -4405,6 +4432,107 @@ void CBlockIndex::BuildSkip()
         pskip = pprev->GetAncestor(GetSkipHeight(nHeight));
 }
 
+static void BroadcastLateQuorumSigIfNeeded(const CBlock& block, CConnman* connman)
+{
+    if (!connman || block.nVersion < 12 || IsInitialBlockDownload()) {
+        return;
+    }
+
+    const uint256 blockHash = block.GetHash();
+    int nTipHeight = 0;
+    const CBlockIndex* pPrevIdx = nullptr;
+    llmq::CQuorum quorumPrev;
+    {
+        LOCK(cs_main);
+        const CBlockIndex* pindexTip = chainActive.Tip();
+        if (!pindexTip || !pindexTip->pprev || pindexTip->GetBlockHash() != blockHash || !IsModelDActive(pindexTip->nHeight)) {
+            return;
+        }
+        nTipHeight = pindexTip->nHeight;
+        pPrevIdx = pindexTip->pprev;
+        quorumPrev = llmq::GetActiveQuorum(nTipHeight, pPrevIdx, nullptr);
+    }
+    if (quorumPrev.members.empty() || quorumPrev.members.size() > llmq::CQuorumSignature::MAX_QUORUM_MEMBERS) {
+        return;
+    }
+
+    uint16_t alreadyMask = 0;
+    if (!block.vQuorumSig.empty()) {
+        try {
+            CDataStream ssQ(block.vQuorumSig, SER_NETWORK, PROTOCOL_VERSION);
+            llmq::CQuorumSignature qsigExisting;
+            ssQ >> qsigExisting;
+            if (ssQ.empty()) {
+                alreadyMask = qsigExisting.nSignerMask;
+            }
+        } catch (...) {
+            alreadyMask = 0;
+        }
+    }
+
+    std::set<COutPoint> alreadyRam;
+    {
+        LOCK(cs_quorum_sigs);
+        auto itSigs = mapQuorumBlockSigs.find(blockHash);
+        if (itSigs != mapQuorumBlockSigs.end()) {
+            for (const auto& entry : itSigs->second) {
+                alreadyRam.insert(entry.first);
+            }
+        }
+    }
+
+#ifdef ENABLE_WALLET
+    CWallet* pSigningWallet = pwalletMain;
+#else
+    CWallet* pSigningWallet = nullptr;
+#endif
+    const std::string& quorumDst = GetBLSDomainTag(BLSDomain::LLMQ_BLOCK);
+    bool fCheckedEquivocation = false;
+
+    for (size_t idx = 0; idx < quorumPrev.members.size(); ++idx) {
+        const uint16_t bit = static_cast<uint16_t>(1u << idx);
+        const llmq::CQuorumMember& member = quorumPrev.members[idx];
+        if ((alreadyMask & bit) != 0 || alreadyRam.count(member.collateralOutpoint) > 0) {
+            continue;
+        }
+        CKey keyMn;
+        CBLSSecretKey blsKeyMn;
+        bool fOpOnly = false;
+        if (!ResolveLocalSigningKey(member.pubKeyMasternode, pSigningWallet, nTipHeight, keyMn, blsKeyMn, fOpOnly, pPrevIdx) ||
+            !blsKeyMn.IsValid()) {
+            continue;
+        }
+        if (!fCheckedEquivocation) {
+            if (!llmq::CanSignConnectedTipBlock(block.hashPrevBlock, blockHash)) {
+                break;
+            }
+            fCheckedEquivocation = true;
+        }
+        std::vector<unsigned char> vchSig;
+        if (!SignAdamOrDip3(blockHash, keyMn, blsKeyMn, fOpOnly, vchSig, quorumDst)) {
+            continue;
+        }
+        {
+            LOCK(cs_quorum_sigs);
+            if (mapQuorumBlockSigs.size() > 1000 && !mapQuorumBlockSigs.count(blockHash)) {
+                mapQuorumSigFirstSeen.erase(mapQuorumBlockSigs.begin()->first);
+                mapQuorumBlockSigs.erase(mapQuorumBlockSigs.begin());
+            }
+            mapQuorumBlockSigs[blockHash][member.collateralOutpoint] = vchSig;
+            mapQuorumSigFirstSeen[blockHash].emplace(member.collateralOutpoint, GetTime());
+        }
+        CQuorumSigShareMsg sigShare;
+        sigShare.blockHash = blockHash;
+        sigShare.collateralOutpoint = member.collateralOutpoint;
+        sigShare.vchSig = vchSig;
+        LogPrint(BCLog::MASTERNODE, "BroadcastLateQuorumSigIfNeeded: Emitting late share for tip %s (height %d, member %u)\n",
+                 blockHash.ToString(), nTipHeight, static_cast<unsigned int>(idx));
+        connman->ForEachNode([&sigShare, connman](CNode* pnode) {
+            connman->PushMessage(pnode, CNetMsgMaker(pnode->GetSendVersion()).Make(NetMsgType::QUORUMSIGSHARE, sigShare));
+        });
+    }
+}
+
 bool ProcessNewBlock(CValidationState& state, CNode* pfrom, const CBlock* pblock, CDiskBlockPos* dbp, CConnman* connman)
 {
     AssertLockNotHeld(cs_main);
@@ -4490,6 +4618,8 @@ bool ProcessNewBlock(CValidationState& state, CNode* pfrom, const CBlock* pblock
 
     if (!ActivateBestChain(state, pblock, checked && pblock->fChecked, connman))
         return error("%s : ActivateBestChain failed", __func__);
+
+    BroadcastLateQuorumSigIfNeeded(*pblock, connman);
 
     if (pwalletMain) {
         // If turned on Auto Combine will scan wallet for dust to combine

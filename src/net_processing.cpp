@@ -32,6 +32,7 @@
 #include "kernel.h"
 #include "llmq.h"
 #include "llmq_messages.h"
+#include "masternode-payments.h"
 #include "merkleblock.h"
 #include "miner.h"
 #include "blockencodings.h"
@@ -2892,6 +2893,53 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             }
         }
 
+        // LLMQ Lag-1 KTLQ Receipt Omission Veto (1A):
+        // Refuse to sign a proposal for H if it omits a valid H-1 quorum signer share seen >= 5s ago
+        // (bypassed after 90s block gap so deep stall recovery remains live).
+        if (nBlockTimeDiff < 90 && IsLlmqReceiptRequired(nProposalHeight, pindexPrev)) {
+            const CTransaction* pPropPayeeTx = (msg.block.vtx.size() >= (msg.block.IsProofOfStake() ? 2U : 1U))
+                ? &(msg.block.IsProofOfStake() ? msg.block.vtx[1] : msg.block.vtx[0])
+                : nullptr;
+            llmq::CQuorumSignature qsigCommitted;
+            bool fFoundCommitted = false;
+            if (!pPropPayeeTx || !llmq::ExtractLlmqReceiptFromTx(*pPropPayeeTx, qsigCommitted, fFoundCommitted) || !fFoundCommitted) {
+                return true;
+            }
+            const llmq::CQuorum quorumPrev = llmq::GetActiveQuorum(pindexPrev->nHeight, pindexPrev->pprev, nullptr);
+            std::map<COutPoint, std::vector<unsigned char>> localPrevSigs;
+            std::map<COutPoint, int64_t> localPrevFirstSeen;
+            {
+                LOCK(cs_quorum_sigs);
+                auto itPrevSigs = mapQuorumBlockSigs.find(msg.block.hashPrevBlock);
+                if (itPrevSigs != mapQuorumBlockSigs.end()) {
+                    localPrevSigs = itPrevSigs->second;
+                }
+                auto itPrevSeen = mapQuorumSigFirstSeen.find(msg.block.hashPrevBlock);
+                if (itPrevSeen != mapQuorumSigFirstSeen.end()) {
+                    localPrevFirstSeen = itPrevSeen->second;
+                }
+            }
+            if (!localPrevSigs.empty() && !quorumPrev.members.empty()) {
+                const int64_t nowVeto = GetTime();
+                for (size_t idx = 0; idx < quorumPrev.members.size(); ++idx) {
+                    if ((qsigCommitted.nSignerMask & static_cast<uint16_t>(1u << idx)) != 0) {
+                        continue;
+                    }
+                    const llmq::CQuorumMember& member = quorumPrev.members[idx];
+                    auto itSig = localPrevSigs.find(member.collateralOutpoint);
+                    auto itSeen = localPrevFirstSeen.find(member.collateralOutpoint);
+                    if (itSig != localPrevSigs.end() && !itSig->second.empty() &&
+                        itSeen != localPrevFirstSeen.end() && itSeen->second > 0 &&
+                        (nowVeto - itSeen->second) >= 5 &&
+                        VerifyAdamOrDip3Signature(msg.block.hashPrevBlock, member.pubKeyMasternode, itSig->second, pindexPrev->nHeight, pindexPrev->pprev, nullptr, nullptr, BLSDomain::LLMQ_BLOCK)) {
+                        LogPrintf("ProcessMessage: qblockprop: Refusing to sign proposal %s that omits prev-block LLMQ signer %u (%s) seen %llds ago\n",
+                                  blockHash.ToString(), static_cast<unsigned int>(idx), member.pubKeyMasternode.GetID().ToString(), (long long)(nowVeto - itSeen->second));
+                        return true;
+                    }
+                }
+            }
+        }
+
         // Anti-equivocation & slot-aligned view-change: never let our quorum keys sign competing blocks within a slot
         const int64_t nProposalSlot = llmq::ComputeQuorumProposalSlot(
             pindexPrev ? pindexPrev->GetBlockTime() : 0, msg.block.GetBlockTime());
@@ -2932,6 +2980,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
                     }
                 }
                 mapQuorumBlockSigs[blockHash][signer.member.collateralOutpoint] = vchSig;
+                mapQuorumSigFirstSeen[blockHash].emplace(signer.member.collateralOutpoint, GetTime());
             }
 
             // Signature share mesajını oluştur ve tüm bağlı peer'lara yayınla
@@ -2975,13 +3024,11 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             }
         }
 
+        bool fSeenProposal = false;
         uint256 hashProposedPrev;
         {
             LOCK(cs_seen_prop);
-            if (!setSeenProposedBlocks.count(msg.blockHash)) {
-                LogPrint(BCLog::MASTERNODE, "ProcessMessage: qsigshare: Unknown proposed block %s from peer %d\n", msg.blockHash.ToString(), pfrom->GetId());
-                return true;
-            }
+            fSeenProposal = (setSeenProposedBlocks.count(msg.blockHash) > 0);
             auto itPrev = mapProposedBlockPrev.find(msg.blockHash);
             if (itPrev != mapProposedBlockPrev.end()) {
                 hashProposedPrev = itPrev->second;
@@ -2995,9 +3042,11 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             }
         }
 
-        // Aktif zincirin bir üst yüksekliği için quorum'u al
-        int nHeight = 0;
+        // Evaluate either active tip+1 proposal OR late share for already-connected chainActive.Tip()
+        bool fIsLateTipShare = false;
+        int nEvalHeight = 0;
         const CBlockIndex* pindexTip = nullptr;
+        const CBlockIndex* pEvalPrev = nullptr;
         llmq::CQuorum quorum;
         {
             LOCK(cs_main);
@@ -3005,15 +3054,30 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             if (!pindexTip) {
                 return true;
             }
-            if (!hashProposedPrev.IsNull()) {
-                auto miPrev = mapBlockIndex.find(hashProposedPrev);
-                if (miPrev == mapBlockIndex.end() || !miPrev->second || miPrev->second != pindexTip) {
-                    // Proposal belongs to a non-tip/stale predecessor; benignly ignore share without penalizing peer.
+            if (msg.blockHash == pindexTip->GetBlockHash()) {
+                if (!pindexTip->pprev || !IsModelDActive(pindexTip->nHeight)) {
                     return true;
                 }
+                fIsLateTipShare = true;
+                nEvalHeight = pindexTip->nHeight;
+                pEvalPrev = pindexTip->pprev;
+                quorum = llmq::GetActiveQuorum(nEvalHeight, pEvalPrev, nullptr);
+            } else {
+                if (!fSeenProposal) {
+                    LogPrint(BCLog::MASTERNODE, "ProcessMessage: qsigshare: Unknown proposed block %s from peer %d\n", msg.blockHash.ToString(), pfrom->GetId());
+                    return true;
+                }
+                if (!hashProposedPrev.IsNull()) {
+                    auto miPrev = mapBlockIndex.find(hashProposedPrev);
+                    if (miPrev == mapBlockIndex.end() || !miPrev->second || miPrev->second != pindexTip) {
+                        // Proposal belongs to a non-tip/stale predecessor; benignly ignore share without penalizing peer.
+                        return true;
+                    }
+                }
+                nEvalHeight = pindexTip->nHeight + 1;
+                pEvalPrev = pindexTip;
+                quorum = llmq::GetActiveQuorum(nEvalHeight, pEvalPrev, pcoinsTip);
             }
-            nHeight = pindexTip->nHeight + 1;
-            quorum = llmq::GetActiveQuorum(nHeight, pindexTip, pcoinsTip);
         }
         bool found = false;
         CPubKey memberPubKey;
@@ -3040,7 +3104,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         }
 
         // Verify signature share using KTDIP3 pure operator BLS or hybrid BLS12-381 + secp256k1 authorization
-        if (!VerifyAdamOrDip3Signature(msg.blockHash, memberPubKey, msg.vchSig, nHeight, pindexTip, nullptr, nullptr, BLSDomain::LLMQ_BLOCK)) {
+        if (!VerifyAdamOrDip3Signature(msg.blockHash, memberPubKey, msg.vchSig, nEvalHeight, pEvalPrev, nullptr, nullptr, BLSDomain::LLMQ_BLOCK)) {
             LogPrintf("ProcessMessage: qsigshare: Invalid signature verification from outpoint %s for block %s\n",
                 msg.collateralOutpoint.ToString(), msg.blockHash.ToString());
             LOCK(cs_main);
@@ -3067,18 +3131,20 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
                 if (itEvict == mapQuorumBlockSigs.end()) {
                     return true;
                 }
+                mapQuorumSigFirstSeen.erase(itEvict->first);
                 mapQuorumBlockSigs.erase(itEvict);
             }
             if (!mapQuorumBlockSigs.count(msg.blockHash) || !mapQuorumBlockSigs[msg.blockHash].count(msg.collateralOutpoint)) {
                 mapQuorumBlockSigs[msg.blockHash][msg.collateralOutpoint] = msg.vchSig;
+                mapQuorumSigFirstSeen[msg.blockHash].emplace(msg.collateralOutpoint, GetTime());
                 isNewSignature = true;
             }
             totalSigs = mapQuorumBlockSigs[msg.blockHash].size();
         }
 
         if (isNewSignature) {
-            LogPrintf("ProcessMessage: qsigshare: Valid signature share accepted from %s for block %s. Total signatures for this block: %d\n",
-                msg.collateralOutpoint.ToString(), msg.blockHash.ToString(), totalSigs);
+            LogPrintf("ProcessMessage: qsigshare: Valid %s signature share accepted from %s for block %s. Total signatures for this block: %d\n",
+                fIsLateTipShare ? "late-tip" : "proposal", msg.collateralOutpoint.ToString(), msg.blockHash.ToString(), totalSigs);
 
             // Relay the QUORUMSIGSHARE message to all other peers
             connman.ForEachNode([&msg, pfrom, &connman](CNode* pnode) {
@@ -3086,7 +3152,9 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
                     connman.PushMessage(pnode, CNetMsgMaker(pnode->GetSendVersion()).Make(NetMsgType::QUORUMSIGSHARE, msg));
                 }
             });
-            TryFinalizeProposedBlockIfReady(msg.blockHash, connman);
+            if (!fIsLateTipShare) {
+                TryFinalizeProposedBlockIfReady(msg.blockHash, connman);
+            }
         }
     }
 

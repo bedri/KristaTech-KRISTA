@@ -230,6 +230,24 @@ BOOST_AUTO_TEST_CASE(HardeningV4UpgradeMetadataTest)
     BOOST_CHECK_EQUAL(Params().GetConsensus().nProUpRegCooldownBlocks, 100);
 }
 
+BOOST_AUTO_TEST_CASE(LlmqReceiptUpgradeMetadataTest)
+{
+    BOOST_CHECK_EQUAL(std::string(NetworkUpgradeInfo[Consensus::UPGRADE_LLMQ_RECEIPT].strName), "LLMQ_Receipt");
+    BOOST_CHECK_EQUAL(DefaultActivation[Consensus::UPGRADE_LLMQ_RECEIPT], 201);
+
+    SelectParams(CBaseChainParams::MAIN);
+    BOOST_CHECK_EQUAL(Params().GetConsensus().vUpgrades[Consensus::UPGRADE_LLMQ_RECEIPT].nActivationHeight, 202);
+    BOOST_CHECK(!Params().GetConsensus().NetworkUpgradeActive(201, Consensus::UPGRADE_LLMQ_RECEIPT));
+    BOOST_CHECK(Params().GetConsensus().NetworkUpgradeActive(202, Consensus::UPGRADE_LLMQ_RECEIPT));
+
+    SelectParams(CBaseChainParams::TESTNET);
+    BOOST_CHECK_EQUAL(Params().GetConsensus().vUpgrades[Consensus::UPGRADE_LLMQ_RECEIPT].nActivationHeight, 201);
+    BOOST_CHECK(!Params().GetConsensus().NetworkUpgradeActive(200, Consensus::UPGRADE_LLMQ_RECEIPT));
+    BOOST_CHECK(Params().GetConsensus().NetworkUpgradeActive(201, Consensus::UPGRADE_LLMQ_RECEIPT));
+
+    SelectParams(CBaseChainParams::REGTEST);
+}
+
 BOOST_AUTO_TEST_CASE(OutOfOrderEpochProgressionTest)
 {
     const Consensus::Params& mainParams = Params(CBaseChainParams::MAIN).GetConsensus();
@@ -242,14 +260,20 @@ BOOST_AUTO_TEST_CASE(OutOfOrderEpochProgressionTest)
     BOOST_CHECK(NextEpoch(1, mainParams) == Optional<int>(Consensus::UPGRADE_POS));
     BOOST_CHECK(NextActivationHeight(1, mainParams) == Optional<int>(200));
     BOOST_CHECK_EQUAL(CurrentEpoch(200, mainParams), (int)Consensus::UPGRADE_MODELD);
-    BOOST_CHECK(NextEpoch(200, mainParams) == nullopt);
-    BOOST_CHECK(NextActivationHeight(200, mainParams) == nullopt);
+    BOOST_CHECK(NextEpoch(200, mainParams) == Optional<int>(Consensus::UPGRADE_LLMQ_RECEIPT));
+    BOOST_CHECK(NextActivationHeight(200, mainParams) == Optional<int>(202));
+    BOOST_CHECK_EQUAL(CurrentEpoch(202, mainParams), (int)Consensus::UPGRADE_LLMQ_RECEIPT);
+    BOOST_CHECK(NextEpoch(202, mainParams) == nullopt);
+    BOOST_CHECK(NextActivationHeight(202, mainParams) == nullopt);
 
     const Consensus::Params& testParams = Params(CBaseChainParams::TESTNET).GetConsensus();
     BOOST_CHECK(NextActivationHeight(1, testParams) == Optional<int>(200));
     BOOST_CHECK_EQUAL(CurrentEpoch(200, testParams), (int)Consensus::UPGRADE_MODELD);
-    BOOST_CHECK(NextEpoch(200, testParams) == nullopt);
-    BOOST_CHECK(NextActivationHeight(200, testParams) == nullopt);
+    BOOST_CHECK(NextEpoch(200, testParams) == Optional<int>(Consensus::UPGRADE_LLMQ_RECEIPT));
+    BOOST_CHECK(NextActivationHeight(200, testParams) == Optional<int>(201));
+    BOOST_CHECK_EQUAL(CurrentEpoch(201, testParams), (int)Consensus::UPGRADE_LLMQ_RECEIPT);
+    BOOST_CHECK(NextEpoch(201, testParams) == nullopt);
+    BOOST_CHECK(NextActivationHeight(201, testParams) == nullopt);
 }
 
 BOOST_AUTO_TEST_CASE(RegtestExplicitUpgradeDefaultsTest)

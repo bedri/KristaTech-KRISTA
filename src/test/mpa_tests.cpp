@@ -2433,7 +2433,7 @@ BOOST_AUTO_TEST_CASE(llmq_signer_only_payout_and_pose_test)
     }
     InitializeAdamMinerRegCache(true);
 
-    // Build block 509 with ONLY first 3 of 5 LLMQ members signing
+    // Build block 509 with ONLY first 4 of 5 LLMQ members signing (2/3 BFT supermajority = 4-of-5)
     llmq::CQuorum q509 = llmq::GetActiveQuorum(509, pPrev, pcoinsTip);
     BOOST_REQUIRE_EQUAL(q509.members.size(), 5U);
 
@@ -2450,7 +2450,21 @@ BOOST_AUTO_TEST_CASE(llmq_signer_only_payout_and_pose_test)
     }
     blk509.hashMerkleRoot = BlockMerkleRoot(blk509);
 
-    auto makeQsigBytes = [&](const uint256& blockHash, const llmq::CQuorum& q, const std::vector<size_t>& signerIndices) -> std::vector<unsigned char> {
+    auto signMemberShare = [&](const uint256& blockHash, const llmq::CQuorumMember& member) -> std::vector<unsigned char> {
+        CBLSSecretKey opSk;
+        for (int m = 0; m < 5; ++m) {
+            if (colOuts[m] == member.collateralOutpoint) {
+                opSk = opKeys[m];
+                break;
+            }
+        }
+        BOOST_REQUIRE(opSk.IsValid());
+        std::vector<unsigned char> vchSig;
+        BOOST_REQUIRE(SignBLSOperatorOnly(blockHash, opSk, vchSig, GetBLSDomainTag(BLSDomain::LLMQ_BLOCK)));
+        return vchSig;
+    };
+
+    auto makeQsig = [&](const uint256& blockHash, const llmq::CQuorum& q, const std::vector<size_t>& signerIndices) -> llmq::CQuorumSignature {
         llmq::CQuorumSignature qsig;
         qsig.nFormat = llmq::CQuorumSignature::FORMAT_COMPACT_AGG_BLS;
         const std::string& dst = GetBLSDomainTag(BLSDomain::LLMQ_BLOCK);
@@ -2472,13 +2486,17 @@ BOOST_AUTO_TEST_CASE(llmq_signer_only_payout_and_pose_test)
         }
         qsig.nAggMask = qsig.nSignerMask;
         qsig.aggSig = CBLSSignature::Aggregate(vSigs);
+        return qsig;
+    };
+
+    auto serializeQsig99 = [](const llmq::CQuorumSignature& qsig) -> std::vector<unsigned char> {
         CDataStream ss(SER_NETWORK, PROTOCOL_VERSION);
         ss << qsig;
         BOOST_REQUIRE_EQUAL(ss.size(), 99U);
         return std::vector<unsigned char>(ss.begin(), ss.end());
     };
 
-    blk509.vQuorumSig = makeQsigBytes(blk509.GetHash(), q509, {0, 1, 2});
+    blk509.vQuorumSig = serializeQsig99(makeQsig(blk509.GetHash(), q509, {0, 1, 2, 3}));
     CDiskBlockPos pos509(1, 0);
     BOOST_REQUIRE(WriteBlockToDisk(blk509, pos509));
     vHashes.push_back(blk509.GetHash());
@@ -2496,23 +2514,19 @@ BOOST_AUTO_TEST_CASE(llmq_signer_only_payout_and_pose_test)
         chainActive.SetTip(pIdx509);
     }
 
-    // M-4 under UPGRADE_HARDENING_V4: LLMQ omission no longer triggers PoSe penalty (only standby substitution in primary slots does)
+    // Option 1A + M-4: LLMQ omission NEVER triggers PoSe penalty
     {
         CValidationState st;
         BOOST_REQUIRE(deterministicMNManager->ProcessBlock(blk509, pIdx509, st, *pcoinsTip, false));
         const dip3::CDeterministicMNList list509 = deterministicMNManager->GetListForBlock(pIdx509);
-        for (size_t idx = 0; idx < 3; ++idx) {
-            const uint256& ptxHash = mapColToProTx.at(q509.members[idx].collateralOutpoint);
-            BOOST_CHECK_EQUAL(list509.GetMN(ptxHash)->state.nPoSePenalty, 0);
-        }
-        for (size_t idx = 3; idx < 5; ++idx) {
+        for (size_t idx = 0; idx < 5; ++idx) {
             const uint256& ptxHash = mapColToProTx.at(q509.members[idx].collateralOutpoint);
             BOOST_CHECK_EQUAL(list509.GetMN(ptxHash)->state.nPoSePenalty, 0);
         }
     }
 
-    // At height 510: under LLMQ Witness Isolation (IsLlmqWitnessIsolated(510)), all 5/5 active
-    // quorum members receive equal LLMQ payout regardless of blk509's 3/5 witness subset (0 forfeited).
+    // At height 510 (UPGRADE_LLMQ_RECEIPT active): blk510 embeds a 99B KTLQ receipt for blk509's 4/5 signers,
+    // pays ONLY members 0..3, pays 0 to non-signer 4, and routes member 4's unclaimed share 50/50 Burn/Treasury.
     uint256 seed510 = GetAdamSeed(pIdx509);
     std::vector<CPubKey> vElected510;
     CPubKey coord510;
@@ -2534,13 +2548,26 @@ BOOST_AUTO_TEST_CASE(llmq_signer_only_payout_and_pose_test)
     blk510.hashMerkleRoot = BlockMerkleRoot(blk510);
     BOOST_CHECK(IsBlockPayeeValid(blk510, 510, pcoinsTip));
 
+    // Verify embedded 99B KTLQ receipt in cb510
+    {
+        llmq::CQuorumSignature qsigRec;
+        bool fFoundRec = false;
+        BOOST_REQUIRE(llmq::ExtractLlmqReceiptFromTx(blk510.vtx[0], qsigRec, fFoundRec));
+        BOOST_REQUIRE(fFoundRec);
+        BOOST_CHECK_EQUAL(qsigRec.nFormat, llmq::CQuorumSignature::FORMAT_COMPACT_AGG_BLS);
+        BOOST_CHECK_EQUAL(qsigRec.nSignerMask, 0x000fU);
+        BOOST_CHECK_EQUAL(qsigRec.GetSignerCount(), 4U);
+        BOOST_CHECK_EQUAL(serializeQsig99(qsigRec).size(), 99U);
+    }
+
     const CAmount nVal510 = CMasternode::GetBlockValue(510);
-    const CAmount nNet510 = nVal510 - (nVal510 * 7 / 100);
+    const CAmount nTreasurySplit510 = nVal510 * 7 / 100;
+    const CAmount nNet510 = nVal510 - nTreasurySplit510;
     const CAmount nLlmqPool = nNet510 * 10 / 100;
+    const CAmount nPartPool = nNet510 * 60 / 100;
     llmq::CQuorum q510 = llmq::GetActiveQuorum(510, pIdx509, pcoinsTip);
     BOOST_REQUIRE_EQUAL(q510.members.size(), 5U);
     const CAmount nPerLlmqMember = nLlmqPool / 5;
-    const CAmount nLlmqRem = nLlmqPool % 5;
     auto countLlmqOutput = [&](const CTransaction& cbTx, const CPubKey& pk, CAmount expectedAmt) -> CAmount {
         const CScript scr = GetScriptForDestination(pk.GetID());
         CAmount sum = 0;
@@ -2551,21 +2578,36 @@ BOOST_AUTO_TEST_CASE(llmq_signer_only_payout_and_pose_test)
         }
         return sum;
     };
-    for (size_t idx = 0; idx < q510.members.size(); ++idx) {
-        const CAmount expAmt = nPerLlmqMember + (idx + 1 == q510.members.size() ? nLlmqRem : 0);
-        BOOST_CHECK_EQUAL(countLlmqOutput(blk510.vtx[0], q510.members[idx].pubKeyMasternode, expAmt), expAmt);
+    for (size_t idx = 0; idx < 4; ++idx) {
+        BOOST_CHECK_EQUAL(countLlmqOutput(blk510.vtx[0], q509.members[idx].pubKeyMasternode, nPerLlmqMember), nPerLlmqMember);
     }
+    // Non-signer member 4 receives 0 LLMQ reward
+    BOOST_CHECK_EQUAL(countLlmqOutput(blk510.vtx[0], q509.members[4].pubKeyMasternode, nPerLlmqMember), 0);
 
-    // Tamper blk510 by diverting member 0's LLMQ payout to treasury -> IsBlockPayeeValid MUST reject
+    // Check 50/50 Burn/Treasury includes member 4's unclaimed LLMQ share
+    const CAmount nPaidLlmq4 = 4 * nPerLlmqMember;
+    const CAmount nExpectedUnclaimed510 = nPartPool + (nLlmqPool - nPaidLlmq4);
+    const CAmount nExpectedBurn510 = nExpectedUnclaimed510 / 2;
+    const CAmount nExpectedTreasury510 = nTreasurySplit510 + (nExpectedUnclaimed510 - nExpectedBurn510);
+    const CScript treasuryScr510 = GetScriptForDestination(DecodeDestination(Params().DeveloperFundAddress()));
+    const CScript burnScr510 = GetScriptForDestination(DecodeDestination(Params().GetConsensus().mBurnAddresses.begin()->first));
+    bool foundBurn510 = false, foundTreasury510 = false;
+    for (const CTxOut& o : blk510.vtx[0].vout) {
+        if (o.scriptPubKey == burnScr510 && o.nValue == nExpectedBurn510) foundBurn510 = true;
+        if (o.scriptPubKey == treasuryScr510 && o.nValue == nExpectedTreasury510) foundTreasury510 = true;
+    }
+    BOOST_CHECK(foundBurn510);
+    BOOST_CHECK(foundTreasury510);
+
+    // Reject tampering: diverting member 0's LLMQ payout to treasury MUST fail
     {
         CBlock bad510 = blk510;
         CMutableTransaction badCb(bad510.vtx[0]);
-        CScript treasuryScr = GetScriptForDestination(DecodeDestination(Params().DeveloperFundAddress()));
-        CScript member0Scr = GetScriptForDestination(q510.members[0].pubKeyMasternode.GetID());
+        CScript member0Scr = GetScriptForDestination(q509.members[0].pubKeyMasternode.GetID());
         bool deducted = false;
         for (auto& o : badCb.vout) {
             if (o.scriptPubKey == member0Scr && o.nValue == nPerLlmqMember) {
-                o.scriptPubKey = treasuryScr;
+                o.scriptPubKey = treasuryScr510;
                 deducted = true;
                 break;
             }
@@ -2575,29 +2617,123 @@ BOOST_AUTO_TEST_CASE(llmq_signer_only_payout_and_pose_test)
         BOOST_CHECK(!IsBlockPayeeValid(bad510, 510, pcoinsTip));
     }
 
+    // Reject missing KTLQ receipt
+    {
+        CBlock badNoKtlq = blk510;
+        CMutableTransaction badCb(badNoKtlq.vtx[0]);
+        badCb.vout.erase(std::remove_if(badCb.vout.begin(), badCb.vout.end(), [](const CTxOut& o) {
+            return llmq::IsLlmqReceiptScript(o.scriptPubKey);
+        }), badCb.vout.end());
+        badNoKtlq.vtx[0] = badCb;
+        BOOST_CHECK(!IsBlockPayeeValid(badNoKtlq, 510, pcoinsTip));
+    }
+
+    // Reject duplicate KTLQ receipt
+    {
+        CBlock badDupKtlq = blk510;
+        CMutableTransaction badCb(badDupKtlq.vtx[0]);
+        llmq::CQuorumSignature qRec;
+        bool fRec = false;
+        BOOST_REQUIRE(llmq::ExtractLlmqReceiptFromTx(badCb, qRec, fRec) && fRec);
+        badCb.vout.emplace_back(0, llmq::BuildLlmqReceiptScript(qRec));
+        badDupKtlq.vtx[0] = badCb;
+        BOOST_CHECK(!IsBlockPayeeValid(badDupKtlq, 510, pcoinsTip));
+    }
+
+    // Reject non-zero KTLQ nValue and corrupted BLS signature
+    {
+        CBlock badValKtlq = blk510;
+        CMutableTransaction badCb(badValKtlq.vtx[0]);
+        for (auto& o : badCb.vout) {
+            if (llmq::IsLlmqReceiptScript(o.scriptPubKey)) {
+                o.nValue = 1;
+            }
+        }
+        badValKtlq.vtx[0] = badCb;
+        BOOST_CHECK(!IsBlockPayeeValid(badValKtlq, 510, pcoinsTip));
+
+        CBlock badSigKtlq = blk510;
+        CMutableTransaction badSigCb(badSigKtlq.vtx[0]);
+        llmq::CQuorumSignature qGood;
+        bool fGood = false;
+        BOOST_REQUIRE(llmq::ExtractLlmqReceiptFromTx(badSigCb, qGood, fGood) && fGood);
+        // Replace with below-threshold 3/5 signature
+        llmq::CQuorumSignature qBelow = makeQsig(blk509.GetHash(), q509, {0, 1, 2});
+        for (auto& o : badSigCb.vout) {
+            if (llmq::IsLlmqReceiptScript(o.scriptPubKey)) {
+                o.scriptPubKey = llmq::BuildLlmqReceiptScript(qBelow);
+            }
+        }
+        badSigKtlq.vtx[0] = badSigCb;
+        BOOST_CHECK(!IsBlockPayeeValid(badSigKtlq, 510, pcoinsTip));
+    }
+
+    // Reject paying non-signer member 4 when 4/5 receipt is committed
+    {
+        CBlock badFreeRider = blk510;
+        CMutableTransaction badCb(badFreeRider.vtx[0]);
+        badCb.vout.emplace_back(nPerLlmqMember, GetScriptForDestination(q509.members[4].pubKeyMasternode.GetID()));
+        for (auto& o : badCb.vout) {
+            if (o.scriptPubKey == burnScr510 && o.nValue >= nPerLlmqMember) {
+                o.nValue -= nPerLlmqMember;
+                break;
+            }
+        }
+        badFreeRider.vtx[0] = badCb;
+        BOOST_CHECK(!IsBlockPayeeValid(badFreeRider, 510, pcoinsTip));
+    }
+
     // Malleability immunity regression test: replace blk509 on disk with an alternate 5/5 vQuorumSig
-    // having the exact same GetHash(). Coinbase payouts, IsBlockPayeeValid, and PoSe MUST be identical.
+    // having the exact same GetHash(). IsBlockPayeeValid MUST still accept blk510's hash-committed 4/5 KTLQ receipt.
     CBlock blk509Full = blk509;
-    blk509Full.vQuorumSig = makeQsigBytes(blk509.GetHash(), q509, {0, 1, 2, 3, 4});
+    blk509Full.vQuorumSig = serializeQsig99(makeQsig(blk509.GetHash(), q509, {0, 1, 2, 3, 4}));
     BOOST_REQUIRE(blk509Full.GetHash() == blk509.GetHash());
     {
         CDiskBlockPos pos509Full(1, 0);
         BOOST_REQUIRE(WriteBlockToDisk(blk509Full, pos509Full));
         pIdx509->nFile = pos509Full.nFile;
         pIdx509->nDataPos = pos509Full.nPos;
+        BOOST_CHECK(IsBlockPayeeValid(blk510, 510, pcoinsTip));
+
+        // Restore 4/5 disk blk509 and verify disjoint BLS merge in BuildBestPrevBlockQuorumSignature
+        // combines disk 4/5 {0,1,2,3} + late RAM share {4} into a single verified 5/5 99B 0x02 receipt.
+        CDiskBlockPos pos509Four(1, 0);
+        BOOST_REQUIRE(WriteBlockToDisk(blk509, pos509Four));
+        pIdx509->nFile = pos509Four.nFile;
+        pIdx509->nDataPos = pos509Four.nPos;
+        {
+            LOCK(cs_quorum_sigs);
+            mapQuorumBlockSigs[blk509.GetHash()][q509.members[4].collateralOutpoint] = signMemberShare(blk509.GetHash(), q509.members[4]);
+        }
+        llmq::CQuorumSignature qMerged;
+        BOOST_REQUIRE(llmq::BuildBestPrevBlockQuorumSignature(pIdx509, q509, qMerged));
+        BOOST_CHECK_EQUAL(qMerged.nFormat, llmq::CQuorumSignature::FORMAT_COMPACT_AGG_BLS);
+        BOOST_CHECK_EQUAL(qMerged.GetSignerCount(), 5U);
+        BOOST_CHECK_EQUAL(qMerged.nSignerMask, 0x001fU);
+        BOOST_CHECK(qMerged.Verify(blk509.GetHash(), q509, pPrev, BLSDomain::LLMQ_BLOCK, 509));
+
         CMutableTransaction cb510Full;
         cb510Full.vin.push_back(CTxIn(COutPoint(), CScript() << 510 << OP_0));
         cb510Full.vout.push_back(CTxOut(0, GetScriptForDestination(coord510.GetID())));
         FillBlockPayee(cb510Full, pIdx509, false, &vNoSolved, &coord510);
-        BOOST_CHECK(cb510Full.vout == blk510.vtx[0].vout);
-        BOOST_CHECK(IsBlockPayeeValid(blk510, 510, pcoinsTip));
+        CBlock blk510Full = blk510;
+        blk510Full.vtx[0] = cb510Full;
+        BOOST_CHECK(IsBlockPayeeValid(blk510Full, 510, pcoinsTip));
+        for (size_t idx = 0; idx < 5; ++idx) {
+            BOOST_CHECK_GT(countLlmqOutput(blk510Full.vtx[0], q509.members[idx].pubKeyMasternode, nPerLlmqMember), 0);
+        }
+        {
+            LOCK(cs_quorum_sigs);
+            mapQuorumBlockSigs.erase(blk509.GetHash());
+            mapQuorumSigFirstSeen.erase(blk509.GetHash());
+        }
     }
 
-    // Block 510 PoSe parity check under witness isolation (no vQuorumSig-driven PoSe differences)
+    // Block 510 PoSe parity check (0 PoSe penalty across all quorum members under Option 1A)
     std::vector<size_t> sigs510 = {0, 1, 2, 3};
     blk510.vAdamMiners.clear();
     blk510.vAdamSolutions.clear();
-    blk510.vQuorumSig = makeQsigBytes(blk510.GetHash(), q510, sigs510);
+    blk510.vQuorumSig = serializeQsig99(makeQsig(blk510.GetHash(), q510, sigs510));
     vHashes.push_back(blk510.GetHash());
     CBlockIndex* pIdx510 = new CBlockIndex(blk510);
     pIdx510->nHeight = 510;
@@ -2677,6 +2813,7 @@ BOOST_AUTO_TEST_CASE(pos_coordinator_share_and_fees_test)
         }
     };
 
+    std::map<CPubKey, CBLSSecretKey> mapMnOpKeys;
     advanceTo(249);
     {
         CBlock blk250;
@@ -2702,6 +2839,7 @@ BOOST_AUTO_TEST_CASE(pos_coordinator_share_and_fees_test)
 
             CBLSSecretKey opSk;
             opSk.MakeNewKey();
+            mapMnOpKeys[pk] = opSk;
             CMutableTransaction mtx;
             mtx.vin.push_back(CTxIn(feeOut));
             dip3::CProRegTx ptx;
@@ -2740,12 +2878,23 @@ BOOST_AUTO_TEST_CASE(pos_coordinator_share_and_fees_test)
     const CScript stakerScript = GetScriptForDestination(stakerKey.GetPubKey().GetID());
     const CAmount nStakeIn = 1000 * COIN;
 
-    // Balanced Model D PoS (height 505 on Regtest): 17% Staker (+ symmetric nFees) / 3% Coordinator / 10% Passive MN / 10% LLMQ / 60% Validators (15 seats)
+    // Balanced Model D PoS (height 505 on Regtest): 17% Staker (+ symmetric nFees) / 3% Coordinator / 10% Passive MN / 10% LLMQ / 60% Validators (15 seats) + lag-1 KTLQ receipt in coinstake
     advanceTo(504);
     InitializeAdamMinerRegCache(true);
     {
         const int h = 505;
         CBlockIndex* pIdx504 = pPrev;
+        const llmq::CQuorum q504 = llmq::GetActiveQuorum(504, pIdx504->pprev, nullptr);
+        BOOST_REQUIRE_EQUAL(q504.members.size(), 5U);
+        {
+            LOCK(cs_quorum_sigs);
+            for (size_t i = 0; i < 4; ++i) {
+                std::vector<unsigned char> sigShare;
+                BOOST_REQUIRE(SignBLSOperatorOnly(pIdx504->GetBlockHash(), mapMnOpKeys.at(q504.members[i].pubKeyMasternode), sigShare, GetBLSDomainTag(BLSDomain::LLMQ_BLOCK)));
+                mapQuorumBlockSigs[pIdx504->GetBlockHash()][q504.members[i].collateralOutpoint] = sigShare;
+            }
+        }
+
         uint256 seed = GetAdamSeed(pIdx504);
         std::vector<CPubKey> vElected;
         CPubKey coord;
@@ -2767,6 +2916,13 @@ BOOST_AUTO_TEST_CASE(pos_coordinator_share_and_fees_test)
         std::vector<CPubKey> vNoSolved;
         FillBlockPayee(mtxCs, pIdx504, true, &vNoSolved, &coord);
         BOOST_CHECK_EQUAL(mtxCs.vout[1].nValue, nStakeIn + nExpectedStakerReward);
+        {
+            llmq::CQuorumSignature qCsRec;
+            bool fCsRec = false;
+            BOOST_REQUIRE(llmq::ExtractLlmqReceiptFromTx(mtxCs, qCsRec, fCsRec));
+            BOOST_CHECK(fCsRec);
+            BOOST_CHECK_EQUAL(qCsRec.GetSignerCount(), 4U);
+        }
 
         // Add transaction fees to staker output symmetrically (CreateNewBlock PoS fee step)
         mtxCs.vout[1].nValue += nSimFees;
@@ -2782,10 +2938,23 @@ BOOST_AUTO_TEST_CASE(pos_coordinator_share_and_fees_test)
         CMutableTransaction emptyCb;
         emptyCb.vin.push_back(CTxIn(COutPoint(), CScript() << h << OP_0));
         emptyCb.vout.push_back(CTxOut(0, CScript()));
+        // Verify SegWit witness commitment in vtx[0].vout[1] coexists cleanly with KTLQ in PoS coinstake vtx[1]
+        std::vector<unsigned char> vchWitCommit(36, 0x11);
+        vchWitCommit[0] = 0xaa;
+        vchWitCommit[1] = 0x21;
+        vchWitCommit[2] = 0xa9;
+        vchWitCommit[3] = 0xed;
+        emptyCb.vout.emplace_back(0, CScript() << OP_RETURN << vchWitCommit);
+        BOOST_REQUIRE(IsWitnessCommitmentScript(emptyCb.vout[1].scriptPubKey));
         blkModelD.vtx.push_back(emptyCb);
         blkModelD.vtx.push_back(mtxCs);
         blkModelD.hashMerkleRoot = BlockMerkleRoot(blkModelD);
         BOOST_CHECK(IsBlockPayeeValid(blkModelD, h, pcoinsTip));
+        {
+            LOCK(cs_quorum_sigs);
+            mapQuorumBlockSigs.erase(pIdx504->GetBlockHash());
+            mapQuorumSigFirstSeen.erase(pIdx504->GetBlockHash());
+        }
 
         // Stripping coordinator output MUST fail validation
         const CScript coordScript = GetScriptForDestination(coord.GetID());

@@ -373,6 +373,218 @@ bool BuildCompactQuorumSignature(
     return qsigOut.Verify(msgHash, quorum, pindexPrev, domain, nVerifyHeight);
 }
 
+static bool ParseLlmqReceiptPayload(const CScript& script, std::vector<unsigned char>& vchPayloadOut)
+{
+    vchPayloadOut.clear();
+    CScript::const_iterator pc = script.begin();
+    opcodetype opcode;
+    std::vector<unsigned char> vch;
+    if (!script.GetOp(pc, opcode) || opcode != OP_RETURN) {
+        return false;
+    }
+    if (!script.GetOp(pc, opcode, vch) || opcode == 0 || opcode > OP_PUSHDATA4 || pc != script.end()) {
+        return false;
+    }
+    if (vch.size() < sizeof(LLMQ_RECEIPT_TAG) ||
+        memcmp(vch.data(), LLMQ_RECEIPT_TAG, sizeof(LLMQ_RECEIPT_TAG)) != 0) {
+        return false;
+    }
+    vchPayloadOut = std::move(vch);
+    return true;
+}
+
+CScript BuildLlmqReceiptScript(const CQuorumSignature& qsig)
+{
+    CDataStream ss(SER_NETWORK, PROTOCOL_VERSION);
+    ss << qsig;
+    std::vector<unsigned char> vchPayload(LLMQ_RECEIPT_TAG, LLMQ_RECEIPT_TAG + sizeof(LLMQ_RECEIPT_TAG));
+    vchPayload.insert(vchPayload.end(), ss.begin(), ss.end());
+    return CScript() << OP_RETURN << vchPayload;
+}
+
+bool IsLlmqReceiptScript(const CScript& script)
+{
+    std::vector<unsigned char> vchDummy;
+    return ParseLlmqReceiptPayload(script, vchDummy);
+}
+
+bool ExtractLlmqReceiptFromTx(const CTransaction& tx, CQuorumSignature& qsigOut, bool& fFoundOut, size_t* pOutIdxOut)
+{
+    qsigOut = CQuorumSignature();
+    fFoundOut = false;
+    if (pOutIdxOut) {
+        *pOutIdxOut = std::numeric_limits<size_t>::max();
+    }
+
+    size_t nMatches = 0;
+    size_t matchIdx = 0;
+    std::vector<unsigned char> vchPayload;
+    for (size_t i = 0; i < tx.vout.size(); ++i) {
+        std::vector<unsigned char> vchCur;
+        if (ParseLlmqReceiptPayload(tx.vout[i].scriptPubKey, vchCur)) {
+            if (nMatches == 0) {
+                matchIdx = i;
+                vchPayload = std::move(vchCur);
+            }
+            ++nMatches;
+        }
+    }
+
+    if (nMatches == 0) {
+        return true;
+    }
+    fFoundOut = true;
+    if (nMatches > 1) {
+        return false;
+    }
+    if (tx.vout[matchIdx].nValue != 0 || vchPayload.size() <= sizeof(LLMQ_RECEIPT_TAG)) {
+        return false;
+    }
+
+    try {
+        CDataStream ss(reinterpret_cast<const char*>(vchPayload.data() + sizeof(LLMQ_RECEIPT_TAG)),
+                       reinterpret_cast<const char*>(vchPayload.data() + vchPayload.size()),
+                       SER_NETWORK, PROTOCOL_VERSION);
+        CQuorumSignature qsig;
+        ss >> qsig;
+        if (!ss.empty() || !qsig.IsPopulated()) {
+            return false;
+        }
+        qsigOut = std::move(qsig);
+        if (pOutIdxOut) {
+            *pOutIdxOut = matchIdx;
+        }
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+bool BuildBestPrevBlockQuorumSignature(const CBlockIndex* pindexPrev, const CQuorum& quorumPrev, CQuorumSignature& qsigOut)
+{
+    qsigOut = CQuorumSignature();
+    if (!pindexPrev || !pindexPrev->phashBlock || quorumPrev.members.empty() ||
+        quorumPrev.members.size() > CQuorumSignature::MAX_QUORUM_MEMBERS) {
+        return false;
+    }
+
+    const uint256 hashPrev = pindexPrev->GetBlockHash();
+    const CBlockIndex* pPrevPrev = pindexPrev->pprev;
+    const int nVerifyHeight = pindexPrev->nHeight;
+
+    std::vector<std::pair<COutPoint, std::vector<unsigned char>>> vRamShares;
+    {
+        LOCK(cs_quorum_sigs);
+        auto itSigs = mapQuorumBlockSigs.find(hashPrev);
+        if (itSigs != mapQuorumBlockSigs.end()) {
+            vRamShares.assign(itSigs->second.begin(), itSigs->second.end());
+        }
+    }
+
+    CQuorumSignature qsigRam;
+    bool fRamOk = false;
+    if (!vRamShares.empty()) {
+        fRamOk = BuildCompactQuorumSignature(hashPrev, quorumPrev, vRamShares, qsigRam, pPrevPrev, BLSDomain::LLMQ_BLOCK, nVerifyHeight);
+    }
+
+    CQuorumSignature qsigDisk;
+    bool fDiskOk = false;
+    if ((pindexPrev->nStatus & BLOCK_HAVE_DATA) != 0) {
+        CBlock prevBlock;
+        if (ReadBlockFromDisk(prevBlock, pindexPrev) && !prevBlock.vQuorumSig.empty()) {
+            try {
+                CDataStream ssDisk(prevBlock.vQuorumSig, SER_NETWORK, PROTOCOL_VERSION);
+                ssDisk >> qsigDisk;
+                if (ssDisk.empty() && qsigDisk.Verify(hashPrev, quorumPrev, pPrevPrev, BLSDomain::LLMQ_BLOCK, nVerifyHeight)) {
+                    fDiskOk = true;
+                }
+            } catch (...) {
+                fDiskOk = false;
+            }
+        }
+    }
+
+    CQuorumSignature qsigMerged;
+    bool fMergedOk = false;
+    if (fDiskOk && qsigDisk.nFormat == CQuorumSignature::FORMAT_COMPACT_AGG_BLS && !vRamShares.empty()) {
+        uint16_t extraMask = 0;
+        std::set<CBLSPubKey> seenExtraBls;
+        std::vector<CBLSSignature> vMergeSigs;
+        vMergeSigs.push_back(qsigDisk.aggSig);
+        for (const auto& share : vRamShares) {
+            if (share.second.empty() || share.second.size() > 512 || !HasExactBLSSignedDataEncoding(share.second)) {
+                continue;
+            }
+            int memberIdx = -1;
+            for (size_t i = 0; i < quorumPrev.members.size(); ++i) {
+                if (quorumPrev.members[i].collateralOutpoint == share.first) {
+                    memberIdx = static_cast<int>(i);
+                    break;
+                }
+            }
+            if (memberIdx < 0) {
+                continue;
+            }
+            const uint16_t bit = static_cast<uint16_t>(1u << memberIdx);
+            if ((qsigDisk.nSignerMask & bit) != 0 || (extraMask & bit) != 0) {
+                continue;
+            }
+            const CQuorumMember& member = quorumPrev.members[static_cast<size_t>(memberIdx)];
+            if (!member.pubKeyMasternode.IsValid() || !member.blsPubKey.IsValid()) {
+                continue;
+            }
+            CBLSPubKey blsPk;
+            CBLSSignature blsSig;
+            if (!VerifyAdamOrDip3Signature(hashPrev, member.pubKeyMasternode, share.second, nVerifyHeight, pPrevPrev, &blsPk, &blsSig, BLSDomain::LLMQ_BLOCK) ||
+                !blsPk.IsValid() || !blsSig.IsValid() || blsPk != member.blsPubKey) {
+                continue;
+            }
+            if (!seenExtraBls.insert(blsPk).second) {
+                continue;
+            }
+            extraMask |= bit;
+            vMergeSigs.push_back(blsSig);
+        }
+        if (extraMask != 0) {
+            qsigMerged.nFormat = CQuorumSignature::FORMAT_COMPACT_AGG_BLS;
+            qsigMerged.nSignerMask = static_cast<uint16_t>(qsigDisk.nSignerMask | extraMask);
+            qsigMerged.nAggMask = qsigMerged.nSignerMask;
+            qsigMerged.aggSig = CBLSSignature::Aggregate(vMergeSigs);
+            qsigMerged.vFallbackSigs.clear();
+            if (qsigMerged.Verify(hashPrev, quorumPrev, pPrevPrev, BLSDomain::LLMQ_BLOCK, nVerifyHeight)) {
+                fMergedOk = true;
+            }
+        }
+    }
+
+    const CQuorumSignature* pBest = nullptr;
+    auto considerCandidate = [&](bool fOk, const CQuorumSignature& cand) {
+        if (!fOk) {
+            return;
+        }
+        if (!pBest) {
+            pBest = &cand;
+            return;
+        }
+        const size_t nCand = cand.GetSignerCount();
+        const size_t nBest = pBest->GetSignerCount();
+        if (nCand > nBest ||
+            (nCand == nBest && cand.nFormat == CQuorumSignature::FORMAT_COMPACT_AGG_BLS &&
+             pBest->nFormat != CQuorumSignature::FORMAT_COMPACT_AGG_BLS)) {
+            pBest = &cand;
+        }
+    };
+    considerCandidate(fRamOk, qsigRam);
+    considerCandidate(fDiskOk, qsigDisk);
+    considerCandidate(fMergedOk, qsigMerged);
+
+    if (!pBest) {
+        return false;
+    }
+    qsigOut = *pBest;
+    return true;
+}
+
 int GetTargetQuorumSize(int nHeight, size_t nActiveOnChainMNs)
 {
     if (nHeight <= 0) {
@@ -999,6 +1211,45 @@ bool AllowQuorumSignature(const uint256& prevHash, const CPubKey& coordinator, c
         RecordAcceptedProposal(prev, blockHash, coordinator, nProposalSlot, now, true);
         return true;
     }
+    return false;
+}
+
+bool CanSignConnectedTipBlock(const uint256& prevHash, const uint256& blockHash)
+{
+    if (prevHash.IsNull() || blockHash.IsNull()) {
+        return false;
+    }
+    const int64_t now = GetTime();
+    LOCK(cs_signed_proposals);
+    if (mapSignedProposalByPrev.size() > 1000) {
+        for (auto it = mapSignedProposalByPrev.begin(); it != mapSignedProposalByPrev.end();) {
+            if (now - it->second.nTime > 3600) it = mapSignedProposalByPrev.erase(it);
+            else ++it;
+        }
+    }
+    while (mapSignedProposalByPrev.size() >= 2000) {
+        auto itOldest = mapSignedProposalByPrev.begin();
+        for (auto it = mapSignedProposalByPrev.begin(); it != mapSignedProposalByPrev.end(); ++it) {
+            if (it->second.nTime < itOldest->second.nTime) {
+                itOldest = it;
+            }
+        }
+        mapSignedProposalByPrev.erase(itOldest);
+    }
+    auto it = mapSignedProposalByPrev.find(prevHash);
+    if (it == mapSignedProposalByPrev.end()) {
+        SignedProposal sp;
+        sp.blockHash = blockHash;
+        sp.nTime = now;
+        sp.nSlot = -1;
+        mapSignedProposalByPrev.emplace(prevHash, std::move(sp));
+        return true;
+    }
+    if (it->second.blockHash == blockHash) {
+        return true;
+    }
+    LogPrintf("%s: Refusing to sign connected tip %s on parent %s: already signed competing block %s\n",
+        __func__, blockHash.ToString(), prevHash.ToString(), it->second.blockHash.ToString());
     return false;
 }
 
