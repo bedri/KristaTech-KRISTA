@@ -258,12 +258,33 @@ public:
         return EncodeBase58Check(data);
     }
 
+    std::string operator()(const WitnessV0KeyHash& id) const
+    {
+        std::vector<unsigned char> data = {0};
+        ConvertBits<8, 5, true>([&](unsigned char c) { data.push_back(c); }, id.begin(), id.end());
+        return bech32::Encode(m_params.Bech32HRP(), data, bech32::Encoding::BECH32);
+    }
+
+    std::string operator()(const WitnessV0ScriptHash& id) const
+    {
+        std::vector<unsigned char> data = {0};
+        ConvertBits<8, 5, true>([&](unsigned char c) { data.push_back(c); }, id.begin(), id.end());
+        return bech32::Encode(m_params.Bech32HRP(), data, bech32::Encoding::BECH32);
+    }
+
     std::string operator()(const WitnessV1Taproot& dest) const
     {
         std::vector<unsigned char> data;
         data.push_back(1);
         ConvertBits<8, 5, true>([&](unsigned char c) { data.push_back(c); }, dest.begin(), dest.end());
         return bech32::Encode(m_params.Bech32HRP(), data, bech32::Encoding::BECH32M);
+    }
+
+    std::string operator()(const WitnessUnknown& id) const
+    {
+        std::vector<unsigned char> data = {(unsigned char)id.version};
+        ConvertBits<8, 5, true>([&](unsigned char c) { data.push_back(c); }, id.program, id.program + id.length);
+        return bech32::Encode(m_params.Bech32HRP(), data, id.version == 0 ? bech32::Encoding::BECH32 : bech32::Encoding::BECH32M);
     }
 
     std::string operator()(const CNoDestination& no) const { return ""; }
@@ -290,15 +311,35 @@ CTxDestination DecodeDestination(const std::string& str, const CChainParams& par
             return CScriptID(hash);
         }
     }
-    // Try decoding as Bech32m address
+    // Try decoding as Bech32 (v0) or Bech32m (v1+) address per BIP-173 / BIP-350
     auto bech = bech32::Decode(str);
-    if (bech.encoding != bech32::Encoding::INVALID && bech.hrp == params.Bech32HRP()) {
-        if (bech.data.size() > 0 && bech.data[0] == 1) {
+    if (bech.encoding != bech32::Encoding::INVALID && bech.hrp == params.Bech32HRP() && !bech.data.empty()) {
+        int version = bech.data[0];
+        if (version <= 16 &&
+            ((version == 0 && bech.encoding == bech32::Encoding::BECH32) ||
+             (version >= 1 && bech.encoding == bech32::Encoding::BECH32M))) {
             std::vector<unsigned char> program;
             program.reserve(40);
-            bool convert = ConvertBits<5, 8, false>([&](unsigned char c) { program.push_back(c); }, bech.data.begin() + 1, bech.data.end());
-            if (convert && program.size() == 32 && bech.encoding == bech32::Encoding::BECH32M) {
-                return WitnessV1Taproot(CXOnlyPubKey(program.data(), program.size()));
+            if (ConvertBits<5, 8, false>([&](unsigned char c) { program.push_back(c); }, bech.data.begin() + 1, bech.data.end())) {
+                if (version == 0) {
+                    if (program.size() == WITNESS_V0_KEYHASH_SIZE) {
+                        return WitnessV0KeyHash(uint160(program));
+                    }
+                    if (program.size() == WITNESS_V0_SCRIPTHASH_SIZE) {
+                        return WitnessV0ScriptHash(uint256(program));
+                    }
+                    return CNoDestination();
+                }
+                if (program.size() >= 2 && program.size() <= 40) {
+                    if (version == 1 && program.size() == WITNESS_V1_TAPROOT_SIZE) {
+                        return WitnessV1Taproot(CXOnlyPubKey(program.data(), program.size()));
+                    }
+                    WitnessUnknown unk;
+                    unk.version = version;
+                    std::copy(program.begin(), program.end(), unk.program);
+                    unk.length = program.size();
+                    return unk;
+                }
             }
         }
     }

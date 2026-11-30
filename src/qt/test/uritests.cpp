@@ -7,6 +7,7 @@
 
 #include "uritests.h"
 
+#include "bitcoinaddressvalidator.h"
 #include "chainparams.h"
 #include "coincontrol.h"
 #include "guiutil.h"
@@ -464,6 +465,55 @@ void URITests::taprootAndPsbtUiTests()
         QVERIFY(IsValidDestination(decoded));
         CScript tapScript = GetScriptForDestination(decoded);
         QVERIFY(wallet.IsMine(CTxOut(COIN, tapScript)) == ISMINE_WATCH_ONLY);
+    }
+
+    // 1b. Bech32 (kt1q...) & Bech32m (kt1p...) validator acceptance with '0' and 'l' chars + URI parsing
+    {
+        BitcoinAddressEntryValidator entryVal(nullptr);
+        BitcoinAddressCheckValidator checkVal(nullptr);
+
+        QString segwitWith0AndL;
+        for (uint32_t i = 0; i < 10000; ++i) {
+            std::vector<unsigned char> h(20, 0);
+            h[0] = static_cast<unsigned char>(i & 0xff);
+            h[1] = static_cast<unsigned char>((i >> 8) & 0xff);
+            const std::string candidate = EncodeDestination(WitnessV0KeyHash(uint160(h)));
+            if (candidate.find('0') != std::string::npos && candidate.find('l') != std::string::npos) {
+                segwitWith0AndL = QString::fromStdString(candidate);
+                break;
+            }
+        }
+        QVERIFY(!segwitWith0AndL.isEmpty());
+        QVERIFY(segwitWith0AndL.startsWith("kt1q"));
+
+        QString taprootWith0AndL;
+        for (uint32_t i = 0; i < 10000; ++i) {
+            std::vector<unsigned char> h(32, 0x02);
+            h[0] = static_cast<unsigned char>(i & 0xff);
+            h[1] = static_cast<unsigned char>((i >> 8) & 0xff);
+            const std::string candidate = EncodeDestination(WitnessV1Taproot(CXOnlyPubKey(h.data(), 32)));
+            if (candidate.find('0') != std::string::npos && candidate.find('l') != std::string::npos) {
+                taprootWith0AndL = QString::fromStdString(candidate);
+                break;
+            }
+        }
+        QVERIFY(!taprootWith0AndL.isEmpty());
+        QVERIFY(taprootWith0AndL.startsWith("kt1p"));
+
+        int pos = 0;
+        QString s1 = segwitWith0AndL;
+        QString s2 = taprootWith0AndL;
+        QCOMPARE(entryVal.validate(s1, pos), QValidator::Acceptable);
+        QCOMPARE(checkVal.validate(s1, pos), QValidator::Acceptable);
+        QCOMPARE(entryVal.validate(s2, pos), QValidator::Acceptable);
+        QCOMPARE(checkVal.validate(s2, pos), QValidator::Acceptable);
+
+        SendCoinsRecipient rv;
+        QUrl segwitUri(QString("kristatech:%1?amount=1.5&label=SegWitTest").arg(segwitWith0AndL));
+        QVERIFY(GUIUtil::parseBitcoinURI(segwitUri, &rv));
+        QCOMPARE(rv.address, segwitWith0AndL);
+        QCOMPARE(rv.amount, static_cast<CAmount>(150000000));
+        QCOMPARE(rv.label, QString("SegWitTest"));
     }
 
     // 2. PSBT Base64 encode/decode roundtrip and malformed input rejection

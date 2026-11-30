@@ -24,6 +24,10 @@
 
 namespace llmq {
 
+constexpr uint8_t CQuorumSignature::FORMAT_COMPACT_AGG_BLS;
+constexpr uint8_t CQuorumSignature::FORMAT_HYBRID_BOOTSTRAP_BLS;
+constexpr size_t CQuorumSignature::MAX_QUORUM_MEMBERS;
+
 static RecursiveMutex cs_quorum_cache;
 static std::map<std::pair<int, uint256>, CQuorum> mapQuorumCache;
 static uint64_t cachedQuorumPingGen = 0;
@@ -59,123 +63,314 @@ static bool ComparePubKeys(const CPubKey& pk1, const CPubKey& pk2) {
     return CXOnlyPubKey(pk1) == CXOnlyPubKey(pk2);
 }
 
-bool CQuorumSignature::Verify(const CQuorum& quorum, const CBlockIndex* pindexPrev, BLSDomain domain, int nVerifyHeight) const
+static inline size_t CountMaskBits(uint16_t mask)
 {
-    if (quorum.members.empty() || signatures.empty() || signatures.size() > 32) return false;
-    const int nSigHeight = (nVerifyHeight >= 0) ? nVerifyHeight : (pindexPrev ? (pindexPrev->nHeight + 1) : quorum.nHeight);
-    const std::string& aggDst = GetBLSDomainTag(domain);
-
-    // Threshold is BFT supermajority (floor(2N/3)+1)
-    const size_t threshold = GetQuorumThreshold(quorum.members.size());
-
-    size_t validSigsCount = 0;
-    std::set<COutPoint> verifiedMembers;
-    std::set<CBLSPubKey> verifiedBlsKeys;
-    std::vector<CBLSPubKey> vBlsPubKeys;
-    std::vector<CBLSSignature> vBlsSigs;
-
-    for (const auto& sigPair : signatures) {
-        const COutPoint& memberOutpoint = sigPair.first;
-        const std::vector<unsigned char>& sig = sigPair.second;
-        if (sig.empty() || sig.size() > 512 || !HasExactBLSSignedDataEncoding(sig)) return false;
-
-        // Verify that this member is part of the quorum
-        bool isMember = false;
-        CPubKey memberPubKey;
-        for (const auto& member : quorum.members) {
-            if (member.collateralOutpoint == memberOutpoint) {
-                isMember = true;
-                memberPubKey = member.pubKeyMasternode;
-                break;
-            }
-        }
-
-        if (!isMember || !memberPubKey.IsValid()) return false;
-        if (verifiedMembers.count(memberOutpoint) > 0) return false; // Prevent double signing by same member
-
-        // Verify hybrid BLS12-381 + secp256k1 or KTDIP3 v2 pure operator BLS signature
-        CBLSPubKey verifiedBlsPk;
-        CBLSSignature verifiedBlsSig;
-        if (!VerifyAdamOrDip3Signature(blockHash, memberPubKey, sig, nSigHeight, pindexPrev, &verifiedBlsPk, &verifiedBlsSig, domain) ||
-            !verifiedBlsPk.IsValid() || !verifiedBlsSig.IsValid()) {
-            return false;
-        }
-        if (!verifiedBlsKeys.insert(verifiedBlsPk).second) {
-            return false;
-        }
-        validSigsCount++;
-        verifiedMembers.insert(memberOutpoint);
-        vBlsPubKeys.push_back(verifiedBlsPk);
-        vBlsSigs.push_back(verifiedBlsSig);
+    size_t count = 0;
+    while (mask != 0) {
+        count += (mask & 1u);
+        mask >>= 1;
     }
-
-    if (validSigsCount < threshold || vBlsSigs.size() < threshold) {
-        return false;
-    }
-
-    // Verify aggregated BLS12-381 signature across all signing quorum members
-    CBLSPubKey aggPubKey = CBLSPubKey::Aggregate(vBlsPubKeys);
-    CBLSSignature aggSig = CBLSSignature::Aggregate(vBlsSigs);
-    if (!aggPubKey.IsValid() || !aggSig.IsValid() || !aggSig.Verify(aggPubKey, blockHash, aggDst)) {
-        return false;
-    }
-
-    return true;
+    return count;
 }
 
-bool CQuorumSignature::AggregateBLSSignatures(const CQuorum& quorum, CBLSPubKey& aggPubKeyOut, CBLSSignature& aggSigOut, const CBlockIndex* pindexPrev, BLSDomain domain, int nVerifyHeight) const
+size_t CQuorumSignature::GetSignerCount() const
 {
-    aggPubKeyOut.Reset();
-    aggSigOut.Reset();
-    if (quorum.members.empty() || signatures.empty() || signatures.size() > 32) return false;
-    const int nSigHeight = (nVerifyHeight >= 0) ? nVerifyHeight : (pindexPrev ? (pindexPrev->nHeight + 1) : quorum.nHeight);
-    const std::string& aggDst = GetBLSDomainTag(domain);
+    return CountMaskBits(static_cast<uint16_t>(nSignerMask & 0x7FFFu));
+}
 
-    std::set<COutPoint> verifiedMembers;
-    std::set<CBLSPubKey> verifiedBlsKeys;
-    std::vector<CBLSPubKey> vBlsPubKeys;
-    std::vector<CBLSSignature> vBlsSigs;
-
-    for (const auto& sigPair : signatures) {
-        const COutPoint& memberOutpoint = sigPair.first;
-        const std::vector<unsigned char>& sig = sigPair.second;
-        if (sig.empty() || sig.size() > 512 || !HasExactBLSSignedDataEncoding(sig)) return false;
-        if (verifiedMembers.count(memberOutpoint) > 0) return false;
-
-        bool isMember = false;
-        CPubKey memberPubKey;
-        for (const auto& member : quorum.members) {
-            if (member.collateralOutpoint == memberOutpoint) {
-                isMember = true;
-                memberPubKey = member.pubKeyMasternode;
-                break;
-            }
-        }
-        if (!isMember || sig.empty() || !memberPubKey.IsValid()) return false;
-
-        CBLSPubKey verifiedBlsPk;
-        CBLSSignature verifiedBlsSig;
-        if (!VerifyAdamOrDip3Signature(blockHash, memberPubKey, sig, nSigHeight, pindexPrev, &verifiedBlsPk, &verifiedBlsSig, domain) ||
-            !verifiedBlsPk.IsValid() || !verifiedBlsSig.IsValid()) {
-            return false;
-        }
-        if (!verifiedBlsKeys.insert(verifiedBlsPk).second) {
-            return false;
-        }
-        verifiedMembers.insert(memberOutpoint);
-        vBlsPubKeys.push_back(verifiedBlsPk);
-        vBlsSigs.push_back(verifiedBlsSig);
+bool CQuorumSignature::IsPopulated() const
+{
+    if (nSignerMask == 0 || (nSignerMask & 0x8000u) != 0) {
+        return false;
     }
+    if (nFormat == FORMAT_COMPACT_AGG_BLS) {
+        return nAggMask == nSignerMask && aggSig.IsValid() && vFallbackSigs.empty();
+    }
+    if (nFormat == FORMAT_HYBRID_BOOTSTRAP_BLS) {
+        if ((nAggMask & ~nSignerMask) != 0 || nAggMask == nSignerMask) {
+            return false;
+        }
+        if (nAggMask != 0) {
+            if (!aggSig.IsValid()) {
+                return false;
+            }
+        } else if (aggSig.IsValid()) {
+            return false;
+        }
+        if (vFallbackSigs.empty() || vFallbackSigs.size() > MAX_QUORUM_MEMBERS) {
+            return false;
+        }
+        int prevIdx = -1;
+        uint16_t fallbackMask = 0;
+        for (const auto& entry : vFallbackSigs) {
+            if (entry.first >= MAX_QUORUM_MEMBERS || static_cast<int>(entry.first) <= prevIdx) {
+                return false;
+            }
+            if (entry.second.empty() || entry.second.size() > 512 || !HasExactBLSSignedDataEncoding(entry.second)) {
+                return false;
+            }
+            prevIdx = static_cast<int>(entry.first);
+            fallbackMask |= static_cast<uint16_t>(1u << entry.first);
+        }
+        return fallbackMask == static_cast<uint16_t>(nSignerMask & ~nAggMask);
+    }
+    return false;
+}
 
-    const size_t threshold = GetQuorumThreshold(quorum.members.size());
+std::vector<size_t> CQuorumSignature::GetSignerIndices(size_t nMaxMembers) const
+{
+    std::vector<size_t> indices;
+    const size_t limit = std::min(nMaxMembers, MAX_QUORUM_MEMBERS);
+    for (size_t i = 0; i < limit; ++i) {
+        if ((nSignerMask & static_cast<uint16_t>(1u << i)) != 0) {
+            indices.push_back(i);
+        }
+    }
+    return indices;
+}
 
-    if (vBlsSigs.size() < threshold) {
+static bool VerifyQuorumSignatureInternal(
+    const CQuorumSignature& qsig,
+    const uint256& msgHash,
+    const CQuorum& quorum,
+    const CBlockIndex* pindexPrev,
+    BLSDomain domain,
+    int nVerifyHeight,
+    std::vector<std::pair<CPubKey, CBLSPubKey>>* pVerifiedSignersOut,
+    CBLSPubKey* pAggPubKeyOut,
+    CBLSSignature* pAggSigOut)
+{
+    if (pVerifiedSignersOut) pVerifiedSignersOut->clear();
+    if (pAggPubKeyOut) pAggPubKeyOut->Reset();
+    if (pAggSigOut) pAggSigOut->Reset();
+
+    if (quorum.members.empty() || quorum.members.size() > CQuorumSignature::MAX_QUORUM_MEMBERS || !qsig.IsPopulated()) {
         return false;
     }
 
-    aggPubKeyOut = CBLSPubKey::Aggregate(vBlsPubKeys);
-    aggSigOut = CBLSSignature::Aggregate(vBlsSigs);
-    return aggPubKeyOut.IsValid() && aggSigOut.IsValid() && aggSigOut.Verify(aggPubKeyOut, blockHash, aggDst);
+    const size_t nMembers = quorum.members.size();
+    const uint16_t validMemberMask = static_cast<uint16_t>((1u << nMembers) - 1u);
+    if ((qsig.nSignerMask & ~validMemberMask) != 0) {
+        return false;
+    }
+
+    const size_t threshold = GetQuorumThreshold(nMembers);
+    if (qsig.GetSignerCount() < threshold) {
+        return false;
+    }
+
+    uint16_t onChainBlsMask = 0;
+    for (size_t i = 0; i < nMembers; ++i) {
+        if (quorum.members[i].blsPubKey.IsValid()) {
+            onChainBlsMask |= static_cast<uint16_t>(1u << i);
+        }
+    }
+
+    const int nSigHeight = (nVerifyHeight >= 0) ? nVerifyHeight : (pindexPrev ? (pindexPrev->nHeight + 1) : quorum.nHeight);
+    const std::string& aggDst = GetBLSDomainTag(domain);
+
+    std::set<CBLSPubKey> verifiedBlsKeys;
+    std::vector<std::pair<CPubKey, CBLSPubKey>> vResolvedSigners;
+    std::vector<CBLSPubKey> vAllBlsPks;
+    std::vector<CBLSSignature> vAllBlsSigs;
+
+    auto collectAggregatedSigners = [&](uint16_t mask, std::vector<CBLSPubKey>& vAggPksOut) -> bool {
+        for (size_t i = 0; i < nMembers; ++i) {
+            if ((mask & static_cast<uint16_t>(1u << i)) == 0) {
+                continue;
+            }
+            const CQuorumMember& member = quorum.members[i];
+            if (!member.pubKeyMasternode.IsValid() || !member.blsPubKey.IsValid()) {
+                return false;
+            }
+            if (!verifiedBlsKeys.insert(member.blsPubKey).second) {
+                return false;
+            }
+            vAggPksOut.push_back(member.blsPubKey);
+            vAllBlsPks.push_back(member.blsPubKey);
+            vResolvedSigners.emplace_back(member.pubKeyMasternode, member.blsPubKey);
+        }
+        return !vAggPksOut.empty();
+    };
+
+    if (qsig.nFormat == CQuorumSignature::FORMAT_COMPACT_AGG_BLS) {
+        if ((qsig.nSignerMask & ~onChainBlsMask) != 0) {
+            return false;
+        }
+        std::vector<CBLSPubKey> vAggPks;
+        if (!collectAggregatedSigners(qsig.nSignerMask, vAggPks)) {
+            return false;
+        }
+        const CBLSPubKey aggPk = CBLSPubKey::Aggregate(vAggPks);
+        if (!aggPk.IsValid() || !qsig.aggSig.IsValid() || !qsig.aggSig.Verify(aggPk, msgHash, aggDst)) {
+            return false;
+        }
+        if (pAggPubKeyOut) *pAggPubKeyOut = aggPk;
+        if (pAggSigOut) *pAggSigOut = qsig.aggSig;
+        if (pVerifiedSignersOut) *pVerifiedSignersOut = std::move(vResolvedSigners);
+        return true;
+    }
+
+    if (qsig.nFormat == CQuorumSignature::FORMAT_HYBRID_BOOTSTRAP_BLS) {
+        const uint16_t expectedFallbackMask = static_cast<uint16_t>(qsig.nSignerMask & ~onChainBlsMask);
+        // Canonical rule: reject hybrid format when every signer has an on-chain PoP-verified BLS key
+        if (expectedFallbackMask == 0 || qsig.nAggMask != static_cast<uint16_t>(qsig.nSignerMask & onChainBlsMask)) {
+            return false;
+        }
+        if (qsig.nAggMask != 0) {
+            std::vector<CBLSPubKey> vAggPks;
+            if (!collectAggregatedSigners(qsig.nAggMask, vAggPks)) {
+                return false;
+            }
+            const CBLSPubKey partialAggPk = CBLSPubKey::Aggregate(vAggPks);
+            if (!partialAggPk.IsValid() || !qsig.aggSig.IsValid() || !qsig.aggSig.Verify(partialAggPk, msgHash, aggDst)) {
+                return false;
+            }
+            vAllBlsSigs.push_back(qsig.aggSig);
+        }
+        if (qsig.vFallbackSigs.size() != CountMaskBits(expectedFallbackMask)) {
+            return false;
+        }
+        for (const auto& entry : qsig.vFallbackSigs) {
+            const size_t idx = entry.first;
+            if (idx >= nMembers || (expectedFallbackMask & static_cast<uint16_t>(1u << idx)) == 0) {
+                return false;
+            }
+            const CQuorumMember& member = quorum.members[idx];
+            if (!member.pubKeyMasternode.IsValid() || member.blsPubKey.IsValid()) {
+                return false;
+            }
+            CBLSPubKey verifiedBlsPk;
+            CBLSSignature verifiedBlsSig;
+            if (!VerifyAdamOrDip3Signature(msgHash, member.pubKeyMasternode, entry.second, nSigHeight, pindexPrev, &verifiedBlsPk, &verifiedBlsSig, domain) ||
+                !verifiedBlsPk.IsValid() || !verifiedBlsSig.IsValid()) {
+                return false;
+            }
+            if (!verifiedBlsKeys.insert(verifiedBlsPk).second) {
+                return false;
+            }
+            vAllBlsPks.push_back(verifiedBlsPk);
+            vAllBlsSigs.push_back(verifiedBlsSig);
+            vResolvedSigners.emplace_back(member.pubKeyMasternode, verifiedBlsPk);
+        }
+        if (vResolvedSigners.size() < threshold) {
+            return false;
+        }
+        if (pAggPubKeyOut || pAggSigOut) {
+            const CBLSPubKey totalAggPk = CBLSPubKey::Aggregate(vAllBlsPks);
+            const CBLSSignature totalAggSig = CBLSSignature::Aggregate(vAllBlsSigs);
+            if (!totalAggPk.IsValid() || !totalAggSig.IsValid() || !totalAggSig.Verify(totalAggPk, msgHash, aggDst)) {
+                return false;
+            }
+            if (pAggPubKeyOut) *pAggPubKeyOut = totalAggPk;
+            if (pAggSigOut) *pAggSigOut = totalAggSig;
+        }
+        if (pVerifiedSignersOut) *pVerifiedSignersOut = std::move(vResolvedSigners);
+        return true;
+    }
+
+    return false;
+}
+
+bool CQuorumSignature::Verify(const uint256& msgHash, const CQuorum& quorum, const CBlockIndex* pindexPrev, BLSDomain domain, int nVerifyHeight, std::vector<std::pair<CPubKey, CBLSPubKey>>* pVerifiedSignersOut) const
+{
+    return VerifyQuorumSignatureInternal(*this, msgHash, quorum, pindexPrev, domain, nVerifyHeight, pVerifiedSignersOut, nullptr, nullptr);
+}
+
+bool CQuorumSignature::AggregateBLSSignatures(const uint256& msgHash, const CQuorum& quorum, CBLSPubKey& aggPubKeyOut, CBLSSignature& aggSigOut, const CBlockIndex* pindexPrev, BLSDomain domain, int nVerifyHeight) const
+{
+    return VerifyQuorumSignatureInternal(*this, msgHash, quorum, pindexPrev, domain, nVerifyHeight, nullptr, &aggPubKeyOut, &aggSigOut);
+}
+
+bool BuildCompactQuorumSignature(
+    const uint256& msgHash,
+    const CQuorum& quorum,
+    const std::vector<std::pair<COutPoint, std::vector<unsigned char>>>& vShares,
+    CQuorumSignature& qsigOut,
+    const CBlockIndex* pindexPrev,
+    BLSDomain domain,
+    int nVerifyHeight)
+{
+    qsigOut = CQuorumSignature();
+    if (quorum.members.empty() || quorum.members.size() > CQuorumSignature::MAX_QUORUM_MEMBERS) {
+        return false;
+    }
+
+    const int nSigHeight = (nVerifyHeight >= 0) ? nVerifyHeight : (pindexPrev ? (pindexPrev->nHeight + 1) : quorum.nHeight);
+    const size_t threshold = GetQuorumThreshold(quorum.members.size());
+
+    uint16_t signerMask = 0;
+    uint16_t aggMask = 0;
+    std::set<CBLSPubKey> seenBlsKeys;
+    std::vector<CBLSSignature> vAggSigs;
+    std::vector<std::pair<uint8_t, std::vector<unsigned char>>> vFallback;
+
+    for (const auto& share : vShares) {
+        if (share.second.empty() || share.second.size() > 512 || !HasExactBLSSignedDataEncoding(share.second)) {
+            continue;
+        }
+        int memberIdx = -1;
+        for (size_t i = 0; i < quorum.members.size(); ++i) {
+            if (quorum.members[i].collateralOutpoint == share.first) {
+                memberIdx = static_cast<int>(i);
+                break;
+            }
+        }
+        if (memberIdx < 0) {
+            continue;
+        }
+        const uint16_t bit = static_cast<uint16_t>(1u << memberIdx);
+        if ((signerMask & bit) != 0) {
+            continue;
+        }
+        const CQuorumMember& member = quorum.members[static_cast<size_t>(memberIdx)];
+        if (!member.pubKeyMasternode.IsValid()) {
+            continue;
+        }
+        CBLSPubKey blsPk;
+        CBLSSignature blsSig;
+        if (!VerifyAdamOrDip3Signature(msgHash, member.pubKeyMasternode, share.second, nSigHeight, pindexPrev, &blsPk, &blsSig, domain) ||
+            !blsPk.IsValid() || !blsSig.IsValid()) {
+            continue;
+        }
+        if (member.blsPubKey.IsValid() && blsPk != member.blsPubKey) {
+            continue;
+        }
+        if (!seenBlsKeys.insert(blsPk).second) {
+            continue;
+        }
+        signerMask |= bit;
+        if (member.blsPubKey.IsValid()) {
+            aggMask |= bit;
+            vAggSigs.push_back(blsSig);
+        } else {
+            vFallback.emplace_back(static_cast<uint8_t>(memberIdx), share.second);
+        }
+    }
+
+    if (CountMaskBits(signerMask) < threshold) {
+        return false;
+    }
+
+    std::sort(vFallback.begin(), vFallback.end(), [](const std::pair<uint8_t, std::vector<unsigned char>>& a, const std::pair<uint8_t, std::vector<unsigned char>>& b) {
+        return a.first < b.first;
+    });
+
+    if (vFallback.empty()) {
+        qsigOut.nFormat = CQuorumSignature::FORMAT_COMPACT_AGG_BLS;
+        qsigOut.nSignerMask = signerMask;
+        qsigOut.nAggMask = signerMask;
+        qsigOut.aggSig = CBLSSignature::Aggregate(vAggSigs);
+        qsigOut.vFallbackSigs.clear();
+    } else {
+        qsigOut.nFormat = CQuorumSignature::FORMAT_HYBRID_BOOTSTRAP_BLS;
+        qsigOut.nSignerMask = signerMask;
+        qsigOut.nAggMask = aggMask;
+        qsigOut.aggSig = vAggSigs.empty() ? CBLSSignature() : CBLSSignature::Aggregate(vAggSigs);
+        qsigOut.vFallbackSigs = std::move(vFallback);
+    }
+
+    return qsigOut.Verify(msgHash, quorum, pindexPrev, domain, nVerifyHeight);
 }
 
 int GetTargetQuorumSize(int nHeight, size_t nActiveOnChainMNs)
@@ -206,8 +401,8 @@ std::vector<CQuorumMember> ElectQuorumMembers(int nHeight, int nQuorumSize, cons
 
     int seedHeight = nHeight - 1;
     if (fRotationActive) {
-        int dkgInterval = (Params().NetworkID() == CBaseChainParams::MAIN) ? 100 : 10;
-        seedHeight = (nHeight / dkgInterval) * dkgInterval - 1;
+        int quorumEpochInterval = (Params().NetworkID() == CBaseChainParams::MAIN) ? 100 : 10;
+        seedHeight = (nHeight / quorumEpochInterval) * quorumEpochInterval - 1;
     }
 
     const CBlockIndex* pSnapshotIdx = nullptr;
@@ -319,20 +514,21 @@ std::vector<CQuorumMember> ElectQuorumMembers(int nHeight, int nQuorumSize, cons
     {
         for (size_t i = 0; i < sortedMns.size() && members.size() < (size_t)nEffectiveQuorumSize; ++i) {
             const QuorumCandidate& mn = sortedMns[i].second;
-            CBLSPubKey candBls;
+            CBLSPubKey onChainBls;
             if (fUseDip3) {
                 const dip3::CDeterministicMN* dmn = mnList.GetMNByOwner(mn.pubKeyMasternode);
                 if (dmn && dmn->state.blsPubKeyOperator.IsValid()) {
-                    candBls = dmn->state.blsPubKeyOperator;
+                    onChainBls = dmn->state.blsPubKeyOperator;
                 }
             }
-            if (!candBls.IsValid() && !fUseDip3) {
-                GetPinnedBLSPubKey(mn.pubKeyMasternode, candBls, MakeActiveChainPinPredicate(pindexPrev));
+            CBLSPubKey dedupBls = onChainBls;
+            if (!dedupBls.IsValid() && !fUseDip3) {
+                GetPinnedBLSPubKey(mn.pubKeyMasternode, dedupBls, MakeActiveChainPinPredicate(pindexPrev));
             }
-            if (candBls.IsValid() && !seenQuorumBlsKeys.insert(candBls).second) {
+            if (dedupBls.IsValid() && !seenQuorumBlsKeys.insert(dedupBls).second) {
                 continue;
             }
-            members.push_back(CQuorumMember(mn.collateralOutpoint, mn.pubKeyMasternode));
+            members.push_back(CQuorumMember(mn.collateralOutpoint, mn.pubKeyMasternode, onChainBls));
             selectedPubKeys.insert(mn.pubKeyMasternode);
         }
     }
@@ -343,7 +539,8 @@ std::vector<CQuorumMember> ElectQuorumMembers(int nHeight, int nQuorumSize, cons
     // followed by Open PoW overflow and last-resort Coin-Lock fallback), preventing multi-lock quorum capture.
     if (nVerifiedOnChainMNs < 5 && members.size() < (size_t)nEffectiveQuorumSize) {
         std::set<CPubKey> mnPoolKeys, coinLockKeys, fundedPoWKeys, bootstrapKeys;
-        std::vector<CPubKey> pool = GetAdamMinerPool(nHeight - 1, pView, &mnPoolKeys, &coinLockKeys, nullptr, nullptr, &fundedPoWKeys, &bootstrapKeys);
+        std::map<CPubKey, CBLSPubKey> poolBlsKeys;
+        std::vector<CPubKey> pool = GetAdamMinerPool(nHeight - 1, pView, &mnPoolKeys, &coinLockKeys, nullptr, nullptr, &fundedPoWKeys, &bootstrapKeys, nullptr, &poolBlsKeys);
 
         std::vector<std::pair<uint256, CQuorumMember>> vCoinLockRanked;
         std::vector<std::pair<uint256, CQuorumMember>> vFundedPoWRanked;
@@ -353,8 +550,13 @@ std::vector<CQuorumMember> ElectQuorumMembers(int nHeight, int nQuorumSize, cons
         for (size_t i = 0; i < pool.size(); ++i) {
             const CPubKey& pk = pool[i];
             if (selectedPubKeys.count(pk) || mnPoolKeys.count(pk)) continue;
+            CBLSPubKey candBls;
+            auto itBls = poolBlsKeys.find(pk);
+            if (itBls != poolBlsKeys.end() && itBls->second.IsValid()) {
+                candBls = itBls->second;
+            }
             const COutPoint synthOut(Hash(pk.begin(), pk.end()), static_cast<uint32_t>(i));
-            const std::pair<uint256, CQuorumMember> item(scoreCandidate(synthOut, UINT256_ZERO), CQuorumMember(synthOut, pk));
+            const std::pair<uint256, CQuorumMember> item(scoreCandidate(synthOut, UINT256_ZERO), CQuorumMember(synthOut, pk, candBls));
             if (coinLockKeys.count(pk)) {
                 vCoinLockRanked.push_back(item);
             } else if (fundedPoWKeys.count(pk)) {
@@ -390,8 +592,11 @@ std::vector<CQuorumMember> ElectQuorumMembers(int nHeight, int nQuorumSize, cons
                 if (selectedPubKeys.count(candPk)) {
                     continue;
                 }
-                CBLSPubKey candBls;
-                if (GetPinnedBLSPubKey(candPk, candBls, MakeActiveChainPinPredicate(pindexPrev)) && candBls.IsValid() && !seenQuorumBlsKeys.insert(candBls).second) {
+                CBLSPubKey candBls = vec[i].second.blsPubKey;
+                if (!candBls.IsValid()) {
+                    GetPinnedBLSPubKey(candPk, candBls, MakeActiveChainPinPredicate(pindexPrev));
+                }
+                if (candBls.IsValid() && !seenQuorumBlsKeys.insert(candBls).second) {
                     continue;
                 }
                 if (selectedPubKeys.insert(candPk).second) {
@@ -413,7 +618,7 @@ std::vector<CQuorumMember> ElectQuorumMembers(int nHeight, int nQuorumSize, cons
     return members;
 }
 
-CQuorum RunDKG(int nHeight, const CBlockIndex* pindexPrev, const CCoinsViewCache* pView)
+CQuorum BuildDeterministicQuorum(int nHeight, const CBlockIndex* pindexPrev, const CCoinsViewCache* pView)
 {
     CQuorum quorum;
     quorum.nHeight = nHeight;
@@ -434,10 +639,6 @@ CQuorum RunDKG(int nHeight, const CBlockIndex* pindexPrev, const CCoinsViewCache
     }
     
     quorum.members = ElectQuorumMembers(nHeight, 0, pindexPrev, pView); // Dynamically scaled quorum size (5 -> 9 -> 11 -> 15)
-    if (!quorum.members.empty()) {
-        // Primary leader/representative key of the deterministically ranked BFT quorum
-        quorum.quorumPubKey = quorum.members[0].pubKeyMasternode;
-    }
     return quorum;
 }
 
@@ -502,7 +703,7 @@ CQuorum GetActiveQuorum(int nHeight, const CBlockIndex* pindexPrev, const CCoins
                 return it->second;
             }
         }
-        CQuorum q = RunDKG(nTargetHeight, pindexPrev, pView);
+        CQuorum q = BuildDeterministicQuorum(nTargetHeight, pindexPrev, pView);
         if (fCanPopulateCache && !q.members.empty()) {
             LOCK(cs_quorum_cache);
             const uint64_t stateGen = g_nAdamStateGen.load();
@@ -518,7 +719,7 @@ CQuorum GetActiveQuorum(int nHeight, const CBlockIndex* pindexPrev, const CCoins
         return q;
     }
 
-    return RunDKG(nTargetHeight, pindexPrev, pView);
+    return BuildDeterministicQuorum(nTargetHeight, pindexPrev, pView);
 }
 
 bool GetMasternodePrivKey(const CPubKey& pubKey, CKey& key)

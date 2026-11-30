@@ -17,8 +17,8 @@ This proposal specifies a comprehensive security and protocol modernization upgr
 
 ## Specification
 
-### 1. Consensus Enforcement: Taproot (`BIP-341`), CSV, `NULLFAIL` & BIP68 (`ConnectBlock` / `AcceptToMemoryPoolWorker`)
-* `ConnectBlock()` and `AcceptToMemoryPoolWorker()` (`src/main.cpp`) enforce `SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_DERSIG | SCRIPT_VERIFY_CHECKSEQUENCEVERIFY | SCRIPT_VERIFY_TAPROOT | SCRIPT_VERIFY_TAPROOT_BIP341` (plus `SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY` when BIP65 is active) on every non-coinbase/non-coinstake transaction.
+### 1. Consensus Enforcement: SegWit (`BIP-141`), Taproot (`BIP-341`), CSV, `NULLFAIL` & BIP68 (`ConnectBlock` / `AcceptToMemoryPoolWorker`)
+* `ConnectBlock()` and `AcceptToMemoryPoolWorker()` (`src/main.cpp`) enforce `SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_DERSIG | SCRIPT_VERIFY_CHECKSEQUENCEVERIFY | SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_TAPROOT | SCRIPT_VERIFY_TAPROOT_BIP341` (plus `SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY` when BIP65 is active) on every non-coinbase/non-coinstake transaction (`SCRIPT_VERIFY_WITNESS` active from Block `1` via `UPGRADE_SEGWIT = 1` in `v2.1.0.0` / `PROTOCOL_VERSION = 71002`).
 * **V4 BIP-341 Script & Signature Hardening (`UPGRADE_HARDENING_V4`, Height `1`)**:
   - **Lexicographical `ComputeTapBranchHash` (`src/script/interpreter.cpp`)**: Sorts Taproot branch child hashes using byte-wise `std::memcmp(left.begin(), right.begin(), 32) < 0` per BIP-341 (replacing pre-V4 little-endian `uint256::operator<`).
   - **ECDSA-in-Tapscript BIP-341 Sighash**: Under `SCRIPT_VERIFY_TAPROOT_BIP341`, 33/65-byte ECDSA keys inside `SIGVERSION_TAPSCRIPT` compute canonical `SignatureHashTaproot(..., SIGVERSION_TAPSCRIPT, ...)` committing `tapleaf_hash` and `codesep_pos` (replacing pre-V4 `SIGVERSION_BASE` DER fallback).
@@ -47,11 +47,11 @@ This proposal specifies a comprehensive security and protocol modernization upgr
 * Implemented `PartiallySignedTransaction`, `PSBTInput`, `PSBTOutput`, Base64/binary serialization (`psbt\xff`), `Merge`, `FinalizePSBT`, and `SignPSBTInput` in `src/psbt.h` / `src/psbt.cpp`:
   - **Resource & Field Bounds**: Rejects PSBTs exceeding **`4,096` inputs or `4,096` outputs** during deserialization and `IsSane()`, and bounds `PSBT_IN_PARTIAL_SIG` (`<= 73` bytes), `PSBT_IN_REDEEMSCRIPT` / `SCRIPTSIG` (`<= MAX_SCRIPT_SIZE`), and `PSBT_IN_TAP_KEY_SIG` (`64` or `65` bytes).
   - **UTXO & Metadata Merge Conflict Rejection**: `PSBTInput::Merge` returns `bool` and fails closed on mixing `non_witness_utxo` with `witness_utxo` or conflicting UTXO hashes/outputs, `redeem_script`, `sighash_type`, or `tap_internal_key`.
-  - **Taproot & P2SH Multisig Signing/Finalization**: `SignPSBTInput` and `BuildScriptSigFromPSBTInput` support BIP-341 `TX_WITNESS_V1_TAPROOT` key-path Schnorr signing/finalization (via `BuildSpentOutputsPrecom` + `ComputeTaprootSighash`) as well as `TX_SCRIPTHASH` (`P2SH`) and `TX_MULTISIG` signing and final `scriptSig` assembly.
+  - **SegWit, Taproot & P2SH Multisig Signing/Finalization**: `SignPSBTInput` and finalization (`BuildWitnessFromPSBTInput` / `BuildScriptSigFromPSBTInput` in `src/psbt.cpp`) support BIP-141/143 `P2WPKH` / `P2WSH` / `P2SH-P2WPKH`, BIP-341 `TX_WITNESS_V1_TAPROOT` Schnorr key-path signing/finalization (`witness_utxo`, `witness_script`, `final_scriptwitness`, `tap_key_sig`, `BuildSpentOutputsPrecom` + `ComputeTaprootSighash`), as well as `TX_SCRIPTHASH` (`P2SH`) and `TX_MULTISIG` signing and final `scriptSig` assembly.
 * Exposed RPCs: `createpsbt`, `converttopsbt`, `decodepsbt`, `combinepsbt`, `utxoupdatepsbt`, `analyzepsbt`, `finalizepsbt`, and `walletprocesspsbt`.
 
 ## Backward Compatibility
-* Activating `SCRIPT_VERIFY_TAPROOT`, `SCRIPT_VERIFY_TAPROOT_BIP341`, `SCRIPT_VERIFY_CHECKSEQUENCEVERIFY`, and `BIP68` in `ConnectBlock` (alongside `UPGRADE_HARDENING_V4` at height `1` across all networks in `v1.6.0.0`, `PROTOCOL_VERSION = 70984`, `MIN_PEER_PROTO_VERSION = 70984`) is enforced across all synchronized Seed nodes.
+* Activating `SCRIPT_VERIFY_WITNESS` (`UPGRADE_SEGWIT = 1` in `v2.1.0.0`, `PROTOCOL_VERSION = 71002`, `MIN_PEER_PROTO_VERSION = 71002`), `SCRIPT_VERIFY_TAPROOT`, `SCRIPT_VERIFY_TAPROOT_BIP341`, `SCRIPT_VERIFY_CHECKSEQUENCEVERIFY`, and `BIP68` in `ConnectBlock` (alongside `UPGRADE_HARDENING_V4` at height `1` across all networks) is enforced across all synchronized Seed nodes.
 * BIP324 v2 transport and BIP133 `FEEFILTER` are backward-compatible at the P2P layer via `NODE_P2P_V2` negotiation and v1 magic auto-detection.
 
 ## Reference Implementation

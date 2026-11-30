@@ -78,7 +78,7 @@ CScript ParseScript(std::string s)
     return result;
 }
 
-bool DecodeHexTx(CTransaction& tx, const std::string& strHexTx)
+bool DecodeHexTx(CTransaction& tx, const std::string& strHexTx, bool fTryNoWitness)
 {
     if (!IsHex(strHexTx))
         return false;
@@ -87,11 +87,24 @@ bool DecodeHexTx(CTransaction& tx, const std::string& strHexTx)
     CDataStream ssData(txData, SER_NETWORK, PROTOCOL_VERSION);
     try {
         ssData >> tx;
+        if (ssData.empty() || !fTryNoWitness) {
+            return true;
+        }
     } catch (const std::exception&) {
-        return false;
+        // Fall through to non-witness attempt if requested.
     }
 
-    return true;
+    if (fTryNoWitness) {
+        CDataStream ssDataNoWit(txData, SER_NETWORK, PROTOCOL_VERSION | SERIALIZE_TRANSACTION_NO_WITNESS);
+        try {
+            ssDataNoWit >> tx;
+            return ssDataNoWit.empty();
+        } catch (const std::exception&) {
+            return false;
+        }
+    }
+
+    return false;
 }
 
 bool DecodeHexBlk(CBlock& block, const std::string& strHexBlk)

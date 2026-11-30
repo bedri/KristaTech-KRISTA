@@ -8,6 +8,7 @@
 
 #include "script/standard.h"
 
+#include "crypto/sha256.h"
 #include "pubkey.h"
 #include "script/script.h"
 #include "script/mescal.h"
@@ -21,6 +22,11 @@ unsigned nMaxDatacarrierBytes = MAX_OP_RETURN_RELAY;
 
 CScriptID::CScriptID(const CScript& in) : uint160(Hash160(in.begin(), in.end())) {}
 
+WitnessV0ScriptHash::WitnessV0ScriptHash(const CScript& in)
+{
+    CSHA256().Write(in.data(), in.size()).Finalize(begin());
+}
+
 const char* GetTxnOutputType(txnouttype t)
 {
     switch (t)
@@ -31,7 +37,10 @@ const char* GetTxnOutputType(txnouttype t)
     case TX_SCRIPTHASH: return "scripthash";
     case TX_MULTISIG: return "multisig";
     case TX_NULL_DATA: return "nulldata";
+    case TX_WITNESS_V0_SCRIPTHASH: return "witness_v0_scripthash";
+    case TX_WITNESS_V0_KEYHASH: return "witness_v0_keyhash";
     case TX_WITNESS_V1_TAPROOT: return "witness_v1_taproot";
+    case TX_WITNESS_UNKNOWN: return "witness_unknown";
     case TX_CONTRACT_PUBLISH: return "contractpublish";
     case TX_CONTRACT_RUN: return "contractrun";
     case TX_CONTRACT_STATUS: return "contractstatus";
@@ -326,12 +335,32 @@ bool Solver(const CScript& scriptPubKey, txnouttype& typeRet, std::vector<std::v
         return true;
     }
 
-    // Check for Pay-to-Taproot (P2TR)
-    if (scriptPubKey.size() == 34 && scriptPubKey[0] == OP_1 && scriptPubKey[1] == 32) {
-        typeRet = TX_WITNESS_V1_TAPROOT;
-        std::vector<unsigned char> xonlyBytes(scriptPubKey.begin() + 2, scriptPubKey.end());
-        vSolutionsRet.push_back(std::move(xonlyBytes));
-        return true;
+    // Witness programs (P2WPKH, P2WSH, P2TR, future witness versions)
+    int witnessversion;
+    std::vector<unsigned char> witnessprogram;
+    if (scriptPubKey.IsWitnessProgram(witnessversion, witnessprogram)) {
+        if (witnessversion == 0 && witnessprogram.size() == WITNESS_V0_KEYHASH_SIZE) {
+            typeRet = TX_WITNESS_V0_KEYHASH;
+            vSolutionsRet.push_back(std::move(witnessprogram));
+            return true;
+        }
+        if (witnessversion == 0 && witnessprogram.size() == WITNESS_V0_SCRIPTHASH_SIZE) {
+            typeRet = TX_WITNESS_V0_SCRIPTHASH;
+            vSolutionsRet.push_back(std::move(witnessprogram));
+            return true;
+        }
+        if (witnessversion == 1 && witnessprogram.size() == WITNESS_V1_TAPROOT_SIZE) {
+            typeRet = TX_WITNESS_V1_TAPROOT;
+            vSolutionsRet.push_back(std::move(witnessprogram));
+            return true;
+        }
+        if (witnessversion != 0) {
+            typeRet = TX_WITNESS_UNKNOWN;
+            vSolutionsRet.push_back(std::vector<unsigned char>{(unsigned char)witnessversion});
+            vSolutionsRet.push_back(std::move(witnessprogram));
+            return true;
+        }
+        return false;
     }
 
     // Provably prunable, data-carrying output
@@ -439,8 +468,11 @@ int ScriptSigArgsExpected(txnouttype t, const std::vector<std::vector<unsigned c
         return vSolutions[0][0] + 1;
     case TX_SCRIPTHASH:
         return 1; // doesn't include args needed by the script
+    case TX_WITNESS_V0_KEYHASH:
+    case TX_WITNESS_V0_SCRIPTHASH:
     case TX_WITNESS_V1_TAPROOT:
-        return -1; // Key-path (1 arg) or script-path (>=2 args), validated in AreInputsStandard
+    case TX_WITNESS_UNKNOWN:
+        return 0;
     }
     return -1;
 }
@@ -468,8 +500,24 @@ bool ExtractDestination(const CScript& scriptPubKey, CTxDestination& addressRet)
         addressRet = CScriptID(uint160(vSolutions[0]));
         return true;
 
+    } else if (whichType == TX_WITNESS_V0_KEYHASH) {
+        addressRet = WitnessV0KeyHash(uint160(vSolutions[0]));
+        return true;
+
+    } else if (whichType == TX_WITNESS_V0_SCRIPTHASH) {
+        addressRet = WitnessV0ScriptHash(uint256(vSolutions[0]));
+        return true;
+
     } else if (whichType == TX_WITNESS_V1_TAPROOT) {
         addressRet = WitnessV1Taproot(CXOnlyPubKey(vSolutions[0].data(), vSolutions[0].size()));
+        return true;
+
+    } else if (whichType == TX_WITNESS_UNKNOWN) {
+        WitnessUnknown unk;
+        unk.version = vSolutions[0][0];
+        std::copy(vSolutions[1].begin(), vSolutions[1].end(), unk.program);
+        unk.length = vSolutions[1].size();
+        addressRet = unk;
         return true;
     }
     // Multisig txns have more than one address...
@@ -543,9 +591,27 @@ public:
         return true;
     }
 
+    bool operator()(const WitnessV0KeyHash &id) const {
+        script->clear();
+        *script << OP_0 << ToByteVector(id);
+        return true;
+    }
+
+    bool operator()(const WitnessV0ScriptHash &id) const {
+        script->clear();
+        *script << OP_0 << ToByteVector(id);
+        return true;
+    }
+
     bool operator()(const WitnessV1Taproot &dest) const {
         script->clear();
         *script << OP_1 << ToByteVector(dest);
+        return true;
+    }
+
+    bool operator()(const WitnessUnknown &id) const {
+        script->clear();
+        *script << CScript::EncodeOP_N(id.version) << std::vector<unsigned char>(id.program, id.program + id.length);
         return true;
     }
 };
@@ -573,6 +639,31 @@ CScript GetScriptForMultisig(int nRequired, const std::vector<CPubKey>& keys)
         script << ToByteVector(key);
     script << CScript::EncodeOP_N(keys.size()) << OP_CHECKMULTISIG;
     return script;
+}
+
+CScript GetScriptForWitness(const CScript& redeemscript)
+{
+    CScript ret;
+
+    txnouttype typ;
+    std::vector<std::vector<unsigned char> > vSolutions;
+    if (Solver(redeemscript, typ, vSolutions)) {
+        if (typ == TX_PUBKEY) {
+            CPubKey pubkey(vSolutions[0]);
+            if (pubkey.IsCompressed()) {
+                CKeyID h160 = pubkey.GetID();
+                ret << OP_0 << ToByteVector(h160);
+                return ret;
+            }
+        } else if (typ == TX_PUBKEYHASH) {
+            ret << OP_0 << vSolutions[0];
+            return ret;
+        }
+    }
+    uint256 hash;
+    CSHA256().Write(redeemscript.data(), redeemscript.size()).Finalize(hash.begin());
+    ret << OP_0 << ToByteVector(hash);
+    return ret;
 }
 
 bool IsValidDestination(const CTxDestination& dest) {

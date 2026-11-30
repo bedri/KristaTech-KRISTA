@@ -99,4 +99,4 @@ Blok hedefi $T_{\text{target}} = \text{SHA256D}(\text{Seed}_H \mathbin{\Vert} H)
 ## Referans Uygulama
 * Türetme, anahtar sabitleme (pinning) ve hibrit imza rutinleri: `src/crypto/bls.h` ve `src/crypto/bls.cpp`.
 * VRF kanıtı serileştirme, PoBLS bilet XOR sıralaması ve doğrulama (`VerifyAdamOrDip3Signature`): `src/adam.h` ve `src/adam.cpp`.
-* Dinamik BFT LLMQ (`5 -> 9 -> 11 -> 15` ölçekli, `UPGRADE_HARDENING_V4` [Yükseklik `1`] altında `llmq::GetQuorumThreshold(N, h) = floor(2N/3) + 1` ile `5'te 4`'ten `15'te 11`'e; V4 öncesi `5'te 3`'ten `15'te 8`'e) BLS12-381 imza birleştirme: `src/llmq.h` ve `src/llmq.cpp`.
+* Dinamik BFT LLMQ (`5 -> 9 -> 11 -> 15` ölçekli, `UPGRADE_HARDENING_V4` [Yükseklik `1`] altında `llmq::GetQuorumThreshold(N) = floor(2N/3) + 1` ile `5'te 4`'ten `15'te 11`'e; V4 öncesi `5'te 3`'ten `15'te 8`'e) BLS12-381 imza birleştirme: `src/llmq.h` ve `src/llmq.cpp`.

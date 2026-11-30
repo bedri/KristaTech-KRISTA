@@ -73,19 +73,18 @@ To prevent `chainstate` UTXO bloat and micro-dust outputs in Model D blocks:
 
 ## 4. Security Threat Model & Phased Prerequisites (Critical Engineering Disclosure)
 
-KristaTech's current script engine already supports **Taproot (`BIP340`/`BIP341`)**, **`OP_CHECKSIGADD`**, **`CSV (BIP68/112)`**, and **PSBT (`BIP174`)**, **but does NOT currently include `BIP327 MuSig2`, SegWit witness separation (`txid` non-malleability), or output-constraining covenants**.
+KristaTech's script engine supports **Full SegWit (`BIP-141`/`143`/`144`/`173`, `txid` non-malleability)** since `v2.1.0.0` (`71002`), **Native Taproot (`BIP340`/`BIP341`/`BIP350`)**, **`OP_CHECKSIGADD`**, **`CSV (BIP68/112)`**, and **PSBT (`BIP174`)**, **but does NOT currently include `BIP327 MuSig2` or output-constraining covenants (`OP_CHECKTEMPLATEVERIFY` / MESCAL covenants)**.
 
 Because of that distinction, KTIP-0013 defines two strict deployment stages:
 
 ### Stage A — Consortium / DAO / Known-Partner Pools *(Possible with Current Script Primitives)*
 * **What it solves**: Eliminates **single-operator custody** and **manual reward forwarding**. A team, family office, or DAO of up to `5` known partners uses a `Taproot M-of-N` (`OP_CHECKSIGADD` + optional `CSV` timeout leaf) to lock `4,200 KRISTA` while delegating uptime exclusively to a hot VPS operator.
-* **Explicit Limitation (Why Stage A is NOT anonymous-trustless)**: Without `txid` non-malleability or output-constraining covenants, an `M-of-N` recovery leaf does not restrict destination outputs; a colluding `M`-of-`N` majority could redirect the `4,200 KRISTA` principal during fallback recovery, while pure `N-of-N` without timeout faces a hostage/key-loss liveness deadlock. Stage A must therefore be clearly presented in wallets/UI as **Consortium / Trusted-Majority Co-Ownership** — not anonymous pool investing.
+* **Explicit Limitation (Why Stage A is NOT anonymous-trustless)**: Without output-constraining covenants (`OP_CTV`), a shared `M-of-N` recovery leaf cannot autonomously enforce destination outputs on-chain; a colluding `M`-of-`N` majority could redirect the `4,200 KRISTA` principal during fallback recovery unless pre-signed SegWit `CSV` refund exits are co-signed prior to broadcast, while pure `N-of-N` without timeout faces a hostage/key-loss liveness deadlock. Stage A must therefore be clearly presented in wallets/UI as **Consortium / Trusted-Majority Co-Ownership** — not anonymous pool investing.
 
 ### Stage B — Fully Trustless Anonymous Pools *(Mandatory Protocol Prerequisites)*
-Anonymous strangers co-funding a Masternode without trusting a majority require **both**:
-1. **Unilateral Principal Exit Guarantee**: Either
-   * **(a) SegWit / Non-Malleable `txid`**, allowing all co-owners to pre-sign proportional refund transactions (`CSV`-locked) *before* signing and broadcasting the funding transaction without third-party `txid` malleability invalidation, **OR**
-   * **(b) Output-Constraining Tapscript / MESCAL Covenants**, enforcing on-chain that fallback recovery splits outputs proportionally back to each co-owner's pre-committed `scriptPubKey`.
+Anonymous strangers co-funding a Masternode without trusting a majority require:
+1. **Unilateral Principal Exit Guarantee**: Built atop KristaTech's active **SegWit (`UPGRADE_SEGWIT = 1`) non-malleable `txid`** (allowing all co-owners to pre-sign proportional `CSV`-locked refund transactions *before* signing and broadcasting the funding transaction), **AND/OR**
+   * **Output-Constraining Tapscript / MESCAL Covenants**, enforcing on-chain that fallback recovery splits outputs proportionally back to each co-owner's pre-committed `scriptPubKey`.
 2. **Audited `BIP327 MuSig2` & Multi-Party PSBT Coordination**: A deterministic, nonce-safe `MuSig2` implementation and coordinator/P2P session layer for `N`-party funding and exit signing.
 
 ### Governance Decentralization ("Lido Effect") Mitigation

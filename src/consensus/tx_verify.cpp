@@ -49,26 +49,27 @@ unsigned int GetP2SHSigOpCount(const CTransaction& tx, const CCoinsViewCache& in
     unsigned int nSigOps = 0;
     for (unsigned int i = 0; i < tx.vin.size(); i++) {
         const CTxOut& prevout = inputs.AccessCoin(tx.vin[i].prevout).out;
-        if (prevout.scriptPubKey.IsPayToScriptHash()) {
+        if (prevout.scriptPubKey.IsPayToScriptHash())
             nSigOps += prevout.scriptPubKey.GetSigOpCount(tx.vin[i].scriptSig);
-        } else if (prevout.scriptPubKey.size() == 34 &&
-                   prevout.scriptPubKey[0] == OP_1 &&
-                   prevout.scriptPubKey[1] == 32 &&
-                   tx.vin[i].scriptSig.IsPushOnly()) {
-            std::vector<std::vector<unsigned char>> vStack;
-            CScript::const_iterator pc = tx.vin[i].scriptSig.begin();
-            opcodetype opcode;
-            std::vector<unsigned char> vch;
-            while (pc < tx.vin[i].scriptSig.end() && tx.vin[i].scriptSig.GetOp(pc, opcode, vch)) {
-                vStack.push_back(vch);
-            }
-            if (vStack.size() == 1) {
-                nSigOps += 1; // Key-path Schnorr signature
-            } else if (vStack.size() >= 2) {
-                const std::vector<unsigned char>& vchLeaf = vStack[vStack.size() - 2];
-                CScript leafScript(vchLeaf.begin(), vchLeaf.end());
-                nSigOps += leafScript.GetSigOpCount(true);
-            }
+    }
+    return nSigOps;
+}
+
+int64_t GetTransactionSigOpCost(const CTransaction& tx, const CCoinsViewCache& inputs, int flags)
+{
+    int64_t nSigOps = GetLegacySigOpCount(tx) * WITNESS_SCALE_FACTOR;
+
+    if (tx.IsCoinBase())
+        return nSigOps;
+
+    if (flags & SCRIPT_VERIFY_P2SH) {
+        nSigOps += GetP2SHSigOpCount(tx, inputs) * WITNESS_SCALE_FACTOR;
+    }
+
+    for (unsigned int i = 0; i < tx.vin.size(); i++) {
+        const Coin& coin = inputs.AccessCoin(tx.vin[i].prevout);
+        if (!coin.IsSpent()) {
+            nSigOps += CountWitnessSigOps(tx.vin[i].scriptSig, coin.out.scriptPubKey, &tx.vin[i].scriptWitness, flags);
         }
     }
     return nSigOps;
@@ -82,10 +83,9 @@ bool CheckTransaction(const CTransaction& tx, CValidationState& state)
     if (tx.vout.empty())
         return state.DoS(10, false, REJECT_INVALID, "bad-txns-vout-empty");
 
-    // Size limits
-    unsigned int nMaxSize = MAX_STANDARD_TX_SIZE;
-
-    if (::GetSerializeSize(tx, SER_NETWORK, PROTOCOL_VERSION) > nMaxSize)
+    // Size limits (this doesn't take the witness into account, as that hasn't been checked for malleability)
+    if (::GetSerializeSize(tx, SER_NETWORK, PROTOCOL_VERSION | SERIALIZE_TRANSACTION_NO_WITNESS) > MAX_STANDARD_TX_SIZE ||
+        GetTransactionWeight(tx) > MAX_BLOCK_WEIGHT)
         return state.DoS(100, false, REJECT_INVALID, "bad-txns-oversize");
 
     // Check for negative or overflow output values

@@ -301,6 +301,11 @@ bool IsTransactionInChain(const uint256& txId, int& nHeightTx, CTransaction& tx)
 bool IsTransactionInChain(const uint256& txId, int& nHeightTx);
 bool IsBlockHashInChain(const uint256& hashBlock);
 
+bool IsWitnessCommitmentScript(const CScript& script);
+int GetWitnessCommitmentIndex(const CBlock& block);
+std::vector<unsigned char> GenerateCoinbaseCommitment(CBlock& block, const CBlockIndex* pindexPrev, const Consensus::Params& consensusParams);
+unsigned int GetBlockScriptFlags(const CBlockIndex* pindex, const Consensus::Params& consensus);
+
 /**
  * Check if transaction will be final in the next block to be created.
  *

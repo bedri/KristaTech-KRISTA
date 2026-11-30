@@ -17,8 +17,8 @@ Bu öneri, KRISTA Core (`v1.6.0.0`, `PROTOCOL_VERSION = 70984`, `MIN_PEER_PROTO_
 
 ## Teknik Özellikler
 
-### 1. Konsensüs Zorunluluğu: Taproot (`BIP-341`), CSV, `NULLFAIL` ve BIP68 (`ConnectBlock` / `AcceptToMemoryPoolWorker`)
-* `ConnectBlock()` ve `AcceptToMemoryPoolWorker()` (`src/main.cpp`), tüm coinbase/coinstake dışı işlemlerde `SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_DERSIG | SCRIPT_VERIFY_CHECKSEQUENCEVERIFY | SCRIPT_VERIFY_TAPROOT | SCRIPT_VERIFY_TAPROOT_BIP341` (ve BIP65 aktifken `SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY`) bayraklarını zorunlu kılar.
+### 1. Konsensüs Zorunluluğu: SegWit (`BIP-141`), Taproot (`BIP-341`), CSV, `NULLFAIL` ve BIP68 (`ConnectBlock` / `AcceptToMemoryPoolWorker`)
+* `ConnectBlock()` ve `AcceptToMemoryPoolWorker()` (`src/main.cpp`), tüm coinbase/coinstake dışı işlemlerde `SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_DERSIG | SCRIPT_VERIFY_CHECKSEQUENCEVERIFY | SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_TAPROOT | SCRIPT_VERIFY_TAPROOT_BIP341` (ve BIP65 aktifken `SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY`) bayraklarını zorunlu kılar (`SCRIPT_VERIFY_WITNESS`, `v2.1.0.0` / `PROTOCOL_VERSION = 71002` ile `UPGRADE_SEGWIT = 1` üzerinden Blok `1` itibarıyla etkindir).
 * **V4 BIP-341 Betik ve İmza Sıkılaştırması (`UPGRADE_HARDENING_V4`, Yükseklik `1`)**:
   - **Sözlük Sıralı `ComputeTapBranchHash` (`src/script/interpreter.cpp`)**: Taproot dal alt özetlerini BIP-341 uyumlu bayt düzeyinde `std::memcmp(left.begin(), right.begin(), 32) < 0` ile sıralar (V4 öncesi little-endian `uint256::operator<` yerine).
   - **Tapscript İçinde ECDSA BIP-341 Sighash**: `SCRIPT_VERIFY_TAPROOT_BIP341` aktifken `SIGVERSION_TAPSCRIPT` içindeki 33/65 baytlık ECDSA anahtarları, `tapleaf_hash` ve `codesep_pos` değerlerini taahhüt eden kanonik `SignatureHashTaproot(..., SIGVERSION_TAPSCRIPT, ...)` özetini hesaplar (V4 öncesi `SIGVERSION_BASE` DER geri dönüşü yerine).
@@ -47,11 +47,11 @@ Bu öneri, KRISTA Core (`v1.6.0.0`, `PROTOCOL_VERSION = 70984`, `MIN_PEER_PROTO_
 * `src/psbt.h` ve `src/psbt.cpp` içinde `PartiallySignedTransaction`, `PSBTInput`, `PSBTOutput`, Base64/ikili serileştirme (`psbt\xff`), `Merge`, `FinalizePSBT` ve `SignPSBTInput` eklendi ve sıkılaştırıldı:
   - **Kaynak ve Alan Sınırları**: Deserialize ve `IsSane()` aşamalarında **`4.096` girdi veya `4.096` çıktı** sınırını aşan PSBT'leri reddeder; `PSBT_IN_PARTIAL_SIG` (`<= 73` bayt), `PSBT_IN_REDEEMSCRIPT` / `SCRIPTSIG` (`<= MAX_SCRIPT_SIZE`) ve `PSBT_IN_TAP_KEY_SIG` (`64` veya `65` bayt) boyutlarını denetler.
   - **UTXO ve Üst-Veri Birleştirme Çakışması Reddi**: `PSBTInput::Merge` artık `bool` döndürür; `non_witness_utxo` ile `witness_utxo` karıştırılmasını veya çelişkili UTXO özet/çıktı, `redeem_script`, `sighash_type` ya da `tap_internal_key` alanlarını reddeder.
-  - **Taproot ve P2SH Multisig İmzalama/Sonuçlandırma**: `SignPSBTInput` ve `BuildScriptSigFromPSBTInput`, `TX_WITNESS_V1_TAPROOT` anahtar-yolu Schnorr imzalama/sonuçlandırmasını (`BuildSpentOutputsPrecom` + `ComputeTaprootSighash`) ve `TX_SCRIPTHASH` (`P2SH`) / `TX_MULTISIG` imzalama ve `scriptSig` oluşturmayı destekler.
+  - **SegWit, Taproot ve P2SH Multisig İmzalama/Sonuçlandırma**: `SignPSBTInput` ve sonuçlandırma (`src/psbt.cpp` içinde `BuildWitnessFromPSBTInput` / `BuildScriptSigFromPSBTInput`), BIP-141/143 `P2WPKH` / `P2WSH` / `P2SH-P2WPKH` harcamalarını, BIP-341 `TX_WITNESS_V1_TAPROOT` anahtar-yolu Schnorr imzalama/sonuçlandırmasını (`witness_utxo`, `witness_script`, `final_scriptwitness`, `tap_key_sig`, `BuildSpentOutputsPrecom` + `ComputeTaprootSighash`) ve `TX_SCRIPTHASH` (`P2SH`) / `TX_MULTISIG` imzalama ile `scriptSig` oluşturmayı destekler.
 * RPC komutları: `createpsbt`, `converttopsbt`, `decodepsbt`, `combinepsbt`, `utxoupdatepsbt`, `analyzepsbt`, `finalizepsbt` ve `walletprocesspsbt`.
 
 ## Geriye Dönük Uyumluluk
-* `ConnectBlock` üzerinde `SCRIPT_VERIFY_TAPROOT`, `SCRIPT_VERIFY_TAPROOT_BIP341`, `SCRIPT_VERIFY_CHECKSEQUENCEVERIFY` ve `BIP68` zorunluluğu (`v1.6.0.0`, `PROTOCOL_VERSION = 70984`, `MIN_PEER_PROTO_VERSION = 70984` ile tüm ağlarda Yükseklik `1`'de devreye giren `UPGRADE_HARDENING_V4` dahil) tüm senkronize Seed düğümlerinde uygulanmaktadır.
+* `ConnectBlock` üzerinde `SCRIPT_VERIFY_WITNESS` (`v2.1.0.0`, `PROTOCOL_VERSION = 71002`, `MIN_PEER_PROTO_VERSION = 71002` ile `UPGRADE_SEGWIT = 1`), `SCRIPT_VERIFY_TAPROOT`, `SCRIPT_VERIFY_TAPROOT_BIP341`, `SCRIPT_VERIFY_CHECKSEQUENCEVERIFY` ve `BIP68` zorunluluğu (tüm ağlarda Yükseklik `1`'de devreye giren `UPGRADE_HARDENING_V4` ile birlikte) tüm senkronize Seed düğümlerinde uygulanmaktadır.
 * BIP324 v2 taşıma ve BIP133 `FEEFILTER` P2P katmanında `NODE_P2P_V2` ve v1 magic otomatik algılaması sayesinde geriye dönük uyumludur.
 
 ## Referans Uygulama

@@ -17,6 +17,7 @@
 
 class CScript;
 class CScriptID;
+class uint256;
 
 /** A virtual base class for key stores */
 class CKeyStore
@@ -39,8 +40,10 @@ public:
 
     //! Support for BIP 0013 : see https://github.com/bitcoin/bips/blob/master/bip-0013.mediawiki
     virtual bool AddCScript(const CScript& redeemScript) = 0;
+    virtual bool AddWitnessScript(const CScript& witnessScript) = 0;
     virtual bool HaveCScript(const CScriptID& hash) const = 0;
     virtual bool GetCScript(const CScriptID& hash, CScript& redeemScriptOut) const = 0;
+    virtual bool GetWitnessScript(const uint256& hash, CScript& witnessScriptOut) const = 0;
 
     //! Support for Watch-only addresses
     virtual bool AddWatchOnly(const CScript& dest) = 0;
@@ -52,6 +55,7 @@ public:
 typedef std::map<CKeyID, CKey> KeyMap;
 typedef std::map<CKeyID, CPubKey> WatchKeyMap;
 typedef std::map<CScriptID, CScript> ScriptMap;
+typedef std::map<uint256, CScript> WitnessScriptMap;
 typedef std::set<CScript> WatchOnlySet;
 
 /** Basic key store, that keeps keys in an address->secret map */
@@ -61,6 +65,7 @@ protected:
     KeyMap mapKeys;
     WatchKeyMap mapWatchKeys;
     ScriptMap mapScripts;
+    WitnessScriptMap mapWitnessScripts;
     WatchOnlySet setWatchOnly;
 
 public:
@@ -72,8 +77,10 @@ public:
     bool GetKey(const CKeyID& address, CKey& keyOut) const;
 
     virtual bool AddCScript(const CScript& redeemScript);
+    virtual bool AddWitnessScript(const CScript& witnessScript);
     virtual bool HaveCScript(const CScriptID& hash) const;
     virtual bool GetCScript(const CScriptID& hash, CScript& redeemScriptOut) const;
+    virtual bool GetWitnessScript(const uint256& hash, CScript& witnessScriptOut) const;
 
     virtual bool AddWatchOnly(const CScript& dest);
     virtual bool RemoveWatchOnly(const CScript& dest);

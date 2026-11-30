@@ -633,25 +633,25 @@ kristatech-cli compilemescaltotaproot '{"basic": {"MyDrop": {"role": "drop"}}, "
 To spend a UTXO locked at a Taproot address via the script-path (using the compiled MESCAL contract):
 
 1. **Create the raw spending transaction**:
-   Inputs must spend the funded P2TR output.
-2. **Inject the scriptSig witness parameters**:
-   In the spending input's `scriptSig`, construct the byte array:
-   `[witness_stack_items...] + [leafScript] + [controlBlock]`
-   
-   *Note: KristaTech implements **Non-SegWit Taproot** (`OP_1 <32-byte Q_x>` Bech32m `kt1p...` outputs; script-path witnesses and signatures are carried in `scriptSig` without BIP-141 witness segregation / `wtxid`). In `EvalScript`, the `scriptSig` for a Taproot script-path spend supplies execution arguments first (in reverse key order for `OP_CHECKSIGADD` multisig, e.g. `[sig_n, ..., sig_1]`), followed by the leaf script push and the control block push. Under `UPGRADE_HARDENING_V4` (Height `1`, enforcing `SCRIPT_VERIFY_TAPROOT_BIP341`), `ComputeTapBranchHash` lexicographically sorts Taproot Merkle branches via `std::memcmp`; inside `SIGVERSION_TAPSCRIPT`, `OP_CHECKMULTISIG` is disabled (use `"target": "tapscript"` / `compilemescaltotaproot`, which emits `OP_CHECKSIG` + `OP_CHECKSIGADD` + `OP_NUMEQUAL`), and `OP_CHECKSIG` / `OP_CHECKSIGVERIFY` / `OP_CHECKSIGADD` support both 32-byte x-only BIP-340 Schnorr public keys (`VerifySchnorrSignature` with `'S'`-domain sigcache) and 33/65-byte ECDSA public keys — both compute the **BIP-341 Tapscript sighash (`SignatureHashTaproot(..., SIGVERSION_TAPSCRIPT, ...)`)** requiring `m_spent_outputs_ready` (never falling back to `SIGVERSION_BASE`) with mandatory `SCRIPT_VERIFY_NULLFAIL`.*
+   Inputs must spend the funded P2TR output (`OP_1 <32-byte Q_x>`), with an **empty `scriptSig`** (BIP-141/341 Native Witness spend; transactions use SegWit BIP-144 `wtxid` serialization).
+2. **Inject the witness stack (`txinwitness` / `scriptWitness`) parameters**:
+   In the spending input's witness stack (`scriptWitness.stack`), provide:
+   `[witness_stack_items..., leafScript, controlBlock]`
 
-#### Spending ScriptSig Construction Example (Python)
+   *Note: Since `v2.1.0.0` (`PROTOCOL_VERSION = 71002`, `UPGRADE_SEGWIT = 1` across Mainnet, Testnet, and Regtest), KristaTech implements **Native SegWit Taproot** (`OP_1 <32-byte Q_x>` Bech32m `kt1p...` / `tk1p...` / `ktrt1p...` outputs; Non-SegWit `scriptSig` Taproot was completely removed — any non-empty `scriptSig` on a witness spend fails with `SCRIPT_ERR_WITNESS_MALLEATED`). Both key-path (`[64/65-byte BIP-340 Schnorr sig]`) and script-path (`[witness_args..., leafScript, controlBlock]`, with execution arguments ordered in reverse for `OP_CHECKSIGADD` multisig e.g. `[sig_n, ..., sig_1]`) travel in `scriptWitness` under BIP-141/144 `wtxid` segregation and BIP-342 `nValidationWeightBudget = 50 + serialized_witness_size`. `ComputeTapBranchHash` lexicographically sorts Taproot Merkle branches via `std::memcmp`; inside `SIGVERSION_TAPSCRIPT`, `OP_CHECKMULTISIG` is disabled (use `"target": "tapscript"` / `compilemescaltotaproot`, which emits `OP_CHECKSIG` + `OP_CHECKSIGADD` + `OP_NUMEQUAL`), and `OP_CHECKSIG` / `OP_CHECKSIGVERIFY` / `OP_CHECKSIGADD` support both 32-byte x-only BIP-340 Schnorr public keys (`VerifySchnorrSignature` with `'S'`-domain sigcache) and 33/65-byte ECDSA public keys — both compute the **BIP-341 Tapscript sighash (`SignatureHashTaproot(..., SIGVERSION_TAPSCRIPT, ...)`)** requiring `m_spent_outputs_ready` (never falling back to `SIGVERSION_BASE`) with mandatory `SCRIPT_VERIFY_NULLFAIL`.*
+
+#### Spending Witness Stack Construction Example (Python)
 ```python
-# witness_stack_items: two OP_1 items (0x5151) so MyDrop (OP_DROP) pops one and leaves OP_1 (true) on the stack
-witness_stack = bytes.fromhex("5151")
+# witness_stack_items: two CScript OP_1 bytes (0x01, 0x01) so MyDrop (OP_DROP) pops one and leaves 0x01 (true)
+witness_args = [b"\x01", b"\x01"]
 # leafScript: OP_DROP (0x75) compiled from the MyDrop action in Section 6.1
 leaf_script = bytes.fromhex("75")
 # controlBlock: e.g. 33-byte control block returned by RPC
 control_block = bytes.fromhex(control_block_hex)
 
-# Construct final scriptSig:
-# Pushes the witness parameters, leaf script, and control block
-script_sig = witness_stack + bytes([len(leaf_script)]) + leaf_script + bytes([len(control_block)]) + control_block
+# Input must keep scriptSig empty and place witness items in txin.scriptWitness.stack:
+txin.scriptSig = b""
+txin.scriptWitness.stack = witness_args + [leaf_script, control_block]
 ```
 
 ---

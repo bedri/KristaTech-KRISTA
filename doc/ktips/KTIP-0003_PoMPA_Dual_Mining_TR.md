@@ -60,7 +60,7 @@ Burada:
    $$\text{kernelHash} < \left\lfloor \frac{W_{\text{total}}}{100} \right\rfloor \times \text{Target}$$
 
 2. Blok başlığı, seçilen ADAM madencilerinden gelen geçerli, imzalanmış kısmi PoW çözümlerinin bir kuorumunu (quorum) içeriyorsa.
-3. PoS bloğu, stake edenin anahtarı (`vchBlockSig`) ve seçilen ADAM koordinatörünün anahtarı (`vAdamCoordinatorSig`, ayrıca `UPGRADE_MODELD` aktifleştiğinde `GetTargetQuorumSize` ile `5 -> 9 -> 11 -> 15` ölçeklenen ve `UPGRADE_HARDENING_V4` [Yükseklik `1`] altında `llmq::GetQuorumThreshold(N, h) = floor(2N/3) + 1` ile `5'te 4`..`15'te 11` [V4 öncesi `5'te 3`..`15'te 8`] eşiği aranan dinamik BFT LLMQ `vQuorumSig` imzası) ile imzalanmışsa.
+3. PoS bloğu, stake edenin anahtarı (`vchBlockSig`) ve seçilen ADAM koordinatörünün anahtarı (`vAdamCoordinatorSig`, ayrıca `UPGRADE_MODELD` aktifleştiğinde `GetTargetQuorumSize` ile `5 -> 9 -> 11 -> 15` ölçeklenen ve `UPGRADE_HARDENING_V4` [Yükseklik `1`] altında `llmq::GetQuorumThreshold(N) = floor(2N/3) + 1` ile `5'te 4`..`15'te 11` [V4 öncesi `5'te 3`..`15'te 8`] eşiği aranan dinamik BFT LLMQ `vQuorumSig` imzası) ile imzalanmışsa.
 
 ## Geriye Dönük Uyumluluk
 * PoMPA ağırlıkları ve Çift Madencilik, blok yüksekliğine bağlı olarak koşullu şekilde etkinleştirilir:

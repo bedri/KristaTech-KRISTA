@@ -770,7 +770,7 @@ BOOST_AUTO_TEST_CASE(wallet_create_transaction_spends_expired_cltv_test)
         BOOST_REQUIRE(voutIdx < wtx.vout.size());
         ScriptError serr = SCRIPT_ERR_OK;
         BOOST_CHECK(VerifyScript(wtxSpend.vin[i].scriptSig, wtx.vout[voutIdx].scriptPubKey,
-                                 STANDARD_SCRIPT_VERIFY_FLAGS,
+                                 &wtxSpend.vin[i].scriptWitness, STANDARD_SCRIPT_VERIFY_FLAGS,
                                  TransactionSignatureChecker(&wtxSpend, i, wtx.vout[voutIdx].nValue), &serr));
         BOOST_CHECK_EQUAL(serr, SCRIPT_ERR_OK);
     }

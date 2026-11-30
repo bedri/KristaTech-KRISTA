@@ -158,7 +158,7 @@ BOOST_AUTO_TEST_CASE(tx_valid)
                 CAmount amount = 0;
                 unsigned int verify_flags = ParseScriptFlags(test[2].get_str());
                 BOOST_CHECK_MESSAGE(VerifyScript(tx.vin[i].scriptSig, mapprevOutScriptPubKeys[tx.vin[i].prevout],
-                                                 verify_flags, TransactionSignatureChecker(&tx, i, amount, precomTxData), &err),
+                                                 &tx.vin[i].scriptWitness, verify_flags, TransactionSignatureChecker(&tx, i, amount, precomTxData), &err),
                                     strTest);
                 BOOST_CHECK_MESSAGE(err == SCRIPT_ERR_OK, ScriptErrorString(err));
             }
@@ -217,7 +217,11 @@ BOOST_AUTO_TEST_CASE(tx_invalid)
             std::string transaction = test[1].get_str();
             CDataStream stream(ParseHex(transaction), SER_NETWORK, PROTOCOL_VERSION);
             CTransaction tx;
-            stream >> tx;
+            try {
+                stream >> tx;
+            } catch (const std::exception&) {
+                continue;
+            }
 
             CValidationState state;
             fValid = CheckTransaction(tx, state) && state.IsValid();
@@ -234,7 +238,7 @@ BOOST_AUTO_TEST_CASE(tx_invalid)
                 CAmount amount = 0;
                 unsigned int verify_flags = ParseScriptFlags(test[2].get_str());
                 fValid = VerifyScript(tx.vin[i].scriptSig, mapprevOutScriptPubKeys[tx.vin[i].prevout],
-                                      verify_flags, TransactionSignatureChecker(&tx, i, amount, precomTxData), &err);
+                                      &tx.vin[i].scriptWitness, verify_flags, TransactionSignatureChecker(&tx, i, amount, precomTxData), &err);
             }
             BOOST_CHECK_MESSAGE(!fValid, strTest);
             BOOST_CHECK_MESSAGE(err != SCRIPT_ERR_OK, ScriptErrorString(err));

@@ -118,8 +118,8 @@ bool VerifyDeveloperFundInput(const CTransaction& tx,
     try {
         CDataStream ss(vPushes[2], SER_NETWORK, PROTOCOL_VERSION);
         ss >> qsig;
-        if (!ss.empty()) {
-            return state.DoS(100, error("VerifyDeveloperFundInput() : trailing bytes in quorum signature"),
+        if (!ss.empty() || !qsig.IsPopulated()) {
+            return state.DoS(100, error("VerifyDeveloperFundInput() : trailing bytes or malformed quorum signature"),
                 REJECT_INVALID, "bad-txns-malformed-quorum-sig");
         }
     } catch (const std::exception& e) {
@@ -150,8 +150,7 @@ bool VerifyDeveloperFundInput(const CTransaction& tx,
             txTmp.vin[idx].scriptSig = scriptSigTmp;
         }
     }
-    qsig.blockHash = txTmp.GetHash();
-    if (!qsig.Verify(quorum, pindexPrevSpend, BLSDomain::LLMQ_TREASURY, nSpendHeight)) {
+    if (!qsig.Verify(txTmp.GetHash(), quorum, pindexPrevSpend, BLSDomain::LLMQ_TREASURY, nSpendHeight)) {
         return state.DoS(100, error("VerifyDeveloperFundInput() : invalid quorum signature for developer fund spend"),
             REJECT_INVALID, "bad-txns-invalid-quorum-sig");
     }

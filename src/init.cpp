@@ -1180,8 +1180,8 @@ bool AppInit2()
     fIsBareMultisigStd = GetBoolArg("-permitbaremultisig", DEFAULT_PERMIT_BAREMULTISIG);
     nMaxDatacarrierBytes = GetArg("-datacarriersize", nMaxDatacarrierBytes);
 
-    ServiceFlags nLocalServices = NODE_NETWORK;
-    ServiceFlags nRelevantServices = NODE_NETWORK;
+    ServiceFlags nLocalServices = ServiceFlags(NODE_NETWORK | NODE_WITNESS);
+    ServiceFlags nRelevantServices = ServiceFlags(NODE_NETWORK | NODE_WITNESS);
 
     if (GetBoolArg("-peerbloomfilters", DEFAULT_PEERBLOOMFILTERS))
         nLocalServices = ServiceFlags(nLocalServices | NODE_BLOOM);

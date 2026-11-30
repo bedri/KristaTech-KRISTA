@@ -78,7 +78,7 @@ SendMultiRow::SendMultiRow(PWidget *parent) :
     lineEditAddress->setMinimumHeight(40);
     lineEditAddress->setMaximumHeight(40);
     lineEditAddress->setClearButtonEnabled(true);
-    lineEditAddress->setPlaceholderText(tr("Enter KRISTA address (KT... / kta1p...) or paste payment URI..."));
+    lineEditAddress->setPlaceholderText(tr("Enter KRISTA address (KT... / kt1q... / kt1p...) or paste payment URI..."));
     lineEditAddress->setAttribute(Qt::WA_MacShowFocusRect, false);
 
     btnPaste = new QPushButton(tr("Paste"), cardFrame);
@@ -364,6 +364,12 @@ void SendMultiRow::updateAddressBadge(const QString& trimmedStr, bool validAddre
             fg = light ? "#6D28D9" : "#C4B5FD";
             bg = "rgba(139, 92, 246, 0.15)";
             brd = "rgba(139, 92, 246, 0.45)";
+        } else if (boost::get<WitnessV0KeyHash>(&dest) != nullptr || boost::get<WitnessV0ScriptHash>(&dest) != nullptr) {
+            text = tr("\xE2\x9C\x93 Native SegWit (Bech32)");
+            if (!label.isEmpty()) text += QString(" \xE2\x80\xA2 %1").arg(label);
+            fg = light ? "#0F766E" : "#5EEAD4";
+            bg = "rgba(20, 184, 166, 0.15)";
+            brd = "rgba(20, 184, 166, 0.45)";
         } else if (boost::get<CScriptID>(&dest) != nullptr) {
             text = tr("\xE2\x9C\x93 P2SH Script Address");
             if (!label.isEmpty()) text += QString(" \xE2\x80\xA2 %1").arg(label);

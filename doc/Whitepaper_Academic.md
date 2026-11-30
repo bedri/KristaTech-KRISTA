@@ -1,16 +1,16 @@
 # KristaTech (KRISTA): A Formal Specification of Quorum-Resilient Cooperative Consensus, Ultrametric BLS Proposer Selection, and Declarative Taproot Smart Contracts
 
-**Protocol Baseline:** `v2.0.0.1` (`PROTOCOL_VERSION = 71001`)  
+**Protocol Baseline:** `v2.1.0.0` (`PROTOCOL_VERSION = 71002`, `UPGRADE_SEGWIT = 1`)  
 **Document Type:** Standalone Academic Whitepaper (`doc/Whitepaper_Academic.md`)  
-**Keywords:** Byzantine Fault Tolerance, Cooperative Hybrid Consensus, Verifiable Random Functions, BLS12-381 Threshold Signatures, Ultrametric Leader Election, Non-Turing-Complete Smart Contracts, Taproot (BIP341), Deflationary Tokenomics.
+**Keywords:** Byzantine Fault Tolerance, Cooperative Hybrid Consensus, Verifiable Random Functions, BLS12-381 Threshold Signatures, Ultrametric Leader Election, Native SegWit (BIP-141), Non-Turing-Complete Smart Contracts, Taproot (BIP341), Deflationary Tokenomics.
 
 ---
 
 ## Abstract
 
-Public blockchain protocols face persistent tension among decentralization, resistance to adaptive Denial-of-Service (DoS) and leader-targeting attacks, liveness under partial synchrony, and the verification complexity of general-purpose smart contract virtual machines. We present the formal architectural and security specification of **KristaTech (KRISTA)** (`v2.0.0.1`, `PROTOCOL_VERSION = 71001`), a UTXO-based hybrid Proof-of-Work / Proof-of-Stake (PoW/PoS) blockchain that decouples deterministic committee and coordinator election from unpredictable proposer fallback, non-malleable quorum finality, and declarative contract execution.
+Public blockchain protocols face persistent tension among decentralization, resistance to adaptive Denial-of-Service (DoS) and leader-targeting attacks, liveness under partial synchrony, and the verification complexity of general-purpose smart contract virtual machines. We present the formal architectural and security specification of **KristaTech (KRISTA)** (`v2.1.0.0`, `PROTOCOL_VERSION = 71002`), a UTXO-based hybrid Proof-of-Work / Proof-of-Stake (PoW/PoS) blockchain that decouples deterministic committee and coordinator election from unpredictable proposer fallback, non-malleable quorum finality, BIP-141/144 transaction witness segregation, and declarative contract execution.
 
-At the committee layer, **ADAM (A Decentralized Approach Model)** combines Verifiable Random Function (VRF) rolling seeds, deterministic **KTDIP3** masternode registry state, and BLS12-381 identity pinning with **Dual-Track Quota Election** over $N = 15$ seats (`8` collateralized masternodes, `2` Coin-Lock validators, `3` Funded PoW-Lock miners, and `2` Zero-Coin open-entry miners). Crucially, both the consensus quorum threshold ($T = 8$) and the relaxed emergency threshold floor ($T_{\min} = 8$) strictly exceed the maximum non-masternode seat allocation ($7$), establishing by construction that open mining entries alone cannot stall or capture consensus. At the proposer layer, **Proof of BLS (PoBLS)** induces an ultrametric lottery over XOR distance $D_i = |T_i \oplus T_{\text{target}}|$ in $(\{0,1\}^{256}, \oplus)$, paired with a stateless sequential hashing chain across $P(17,3) = 4,080$ three-algorithm permutations weighted by odd coprime multipliers over $\mathbb{Z}_{2^{256}}$. Block finality is certified by dynamic **Long-Living Masternode Quorums (LLMQs)** of size $N_Q \in \{5, 9, 11, 15\}$ implementing a **Deterministic Quorum BLS Multi-Signature** scheme ($\lfloor 2N_Q/3 \rfloor + 1$ individual BLS12-381 signature aggregation without interactive VSS/DKG) whose witness data (`vQuorumSig`) is cryptographically isolated from `CBlockHeader::GetHash()`, preventing post-hash signature malleability splits. Execution safety is achieved through **MESCAL**, a **stateless UTXO spending policy language** compiled from a loop-free JSON AST with strict depth ($32$) and step ($2,048$) bounds directly into **Non-SegWit Taproot** (`OP_1 <32B>`, BIP-340/341/342 script & Bech32m output layer with script-path witnesses in `scriptSig` and BIP-342 `OP_CHECKSIGADD` multisig support). Finally, KRISTA enforces an asymptotic **$210\text{M}$ hard cap** via Block-2 emissions ($17.0\text{ KRISTA}$) with a $2.15\%$ quarterly geometric decay ($S_{\max} \approx 204.95\text{M}$) and **Option A Model D**, guaranteeing zero-remainder equal-work validator payouts ($4.00\%$ per solved seat across $15$ seats) alongside automatic deflationary protocol burns for unclaimed shares.
+At the committee layer, **ADAM (A Decentralized Approach Model)** combines Verifiable Random Function (VRF) rolling seeds, deterministic **KTDIP3** masternode registry state, and BLS12-381 identity pinning with **Dual-Track Quota Election** over $N = 15$ seats (`8` collateralized masternodes, `2` Coin-Lock validators, `3` Funded PoW-Lock miners, and `2` Zero-Coin open-entry miners). Crucially, both the consensus quorum threshold ($T = 8$) and the relaxed emergency threshold floor ($T_{\min} = 8$) strictly exceed the maximum non-masternode seat allocation ($7$), establishing by construction that open mining entries alone cannot stall or capture consensus. At the proposer layer, **Proof of BLS (PoBLS)** induces an ultrametric lottery over XOR distance $D_i = |T_i \oplus T_{\text{target}}|$ in $(\{0,1\}^{256}, \oplus)$, paired with a stateless sequential hashing chain across $P(17,3) = 4,080$ three-algorithm permutations weighted by odd coprime multipliers over $\mathbb{Z}_{2^{256}}$. Block finality is certified by dynamic **Long-Living Masternode Quorums (LLMQs)** of size $N_Q \in \{5, 9, 11, 15\}$ built via `BuildDeterministicQuorum` and sealed by flat 99-byte O(1) compact aggregated BLS12-381 certificates (`FORMAT_COMPACT_AGG_BLS = 0x02`, or `FORMAT_HYBRID_BOOTSTRAP_BLS = 0x03` during P2PK fallback, enforcing $\lfloor 2N_Q/3 \rfloor + 1$ BFT supermajority without interactive VSS/DKG) whose witness data (`vQuorumSig`) is cryptographically isolated from `CBlockHeader::GetHash()`, preventing post-hash signature malleability splits. Execution safety is achieved through **MESCAL**, a **stateless UTXO spending policy language** compiled from a loop-free JSON AST with strict depth ($32$) and step ($2,048$) bounds directly into **Native SegWit Taproot** (`OP_1 <32B>`, BIP-141/144/340/341/342 witness segregation & Bech32m output layer with witnesses carried in `scriptWitness` and BIP-342 `OP_CHECKSIGADD` multisig support). Finally, KRISTA enforces an asymptotic **$210\text{M}$ hard cap** via Block-2 emissions ($17.0\text{ KRISTA}$) with a $2.15\%$ quarterly geometric decay ($S_{\max} \approx 204.95\text{M}$) and **Option A Model D**, guaranteeing zero-remainder equal-work validator payouts ($4.00\%$ per solved seat across $15$ seats) alongside automatic deflationary protocol burns for unclaimed shares.
 
 ---
 
@@ -25,9 +25,9 @@ Nakamoto consensus [1] demonstrated that open, permissionless networks can maint
 
 ### Contributions
 
-This paper formalizes the unified **KristaTech (`v2.0.0.1`)** protocol stack and makes five concrete contributions:
+This paper formalizes the unified **KristaTech (`v2.1.0.0`)** protocol stack and makes five concrete contributions:
 
-- **C1 (Bounded-Sybil Dual-Track Cooperative Consensus):** We specify ADAM (`v2.0.0.1`), proving that partitioning $N = 15$ committee seats into Track 1A (8 Masternodes), Track 1B (2 Coin-Lock), and Track 2 (3 Funded PoW-Lock + 2 Free Entry) with threshold $T = T_{\min} = 8 > 7$ yields unconditional Sybil safety against non-masternode collusion while preserving permissionless mining access and zero financial incentive to censor honest validators (*Theorems 3 and 6*).
+- **C1 (Bounded-Sybil Dual-Track Cooperative Consensus):** We specify ADAM (`v2.1.0.0`), proving that partitioning $N = 15$ committee seats into Track 1A (8 Masternodes), Track 1B (2 Coin-Lock), and Track 2 (3 Funded PoW-Lock + 2 Free Entry) with threshold $T = T_{\min} = 8 > 7$ yields unconditional Sybil safety against non-masternode collusion while preserving permissionless mining access and zero financial incentive to censor honest validators (*Theorems 3 and 6*).
 - **C2 (Ultrametric PoBLS Rotation & Non-Malleable BLS12-381 Quorum Finality):** We formalize PoBLS ticket distance ranking over $(\{0,1\}^{256}, \oplus)$ (*Theorem 1*), pair it with $P(17,3) = 4,080$ stateless puzzle chains over bijective odd coprime multipliers modulo $2^{256}$ (*Theorem 2*), and specify witness-isolated dynamic BFT LLMQs ($N_Q \in \{5, 9, 11, 15\}$, threshold $\lfloor 2N_Q/3 \rfloor + 1$) with domain-separated BLS12-381 signatures and equivocation guards (*Theorems 4 and 5*).
 - **C3 (Liveness-Preserving Graceful Degradation):** We specify an explicit real-time escalation protocol combining empty-vector placeholders, P2P grace windows (`3,000 ms` ADAM, `1,000 ms` LLMQ), deterministic same-track standby handover ($t \ge 60\text{s}$), and bounded threshold relaxation ($t \ge 120\text{s}$ down to $T_{\min} = 8$) (*Theorem 8*).
 - **C4 (Declarative Non-Turing-Complete Taproot Contracts):** We define the formal BNF grammar, compilation semantics, termination bounds ($E_{\max} = O(k)$, max AST steps $2,048$, max depth $32$), and mandatory strict BIP341 Taproot script-path integration of **MESCAL** (*Theorem 9*).
@@ -72,11 +72,11 @@ We consider a computationally bounded Probabilistic Polynomial-Time (PPT) Byzant
 
 We assume $\mathcal{A}$ does **not** simultaneously control $\ge \lceil 2N_Q/3 \rceil$ of active LLMQ masternodes and cannot invert the underlying cryptographic primitives except with negligible probability $\text{negl}(\lambda)$ in security parameter $\lambda = 128$ (`secp256k1`/`BLS12-381`).
 
-### 2.5. Authoritative Parameter Summary (`v2.0.0.1` / `71001`)
+### 2.5. Authoritative Parameter Summary (`v2.1.0.0` / `71002`)
 
 | Parameter | Symbol / Identifier | Mainnet Value | Testnet / Notes |
 | :--- | :--- | :--- | :--- |
-| Protocol Version | `PROTOCOL_VERSION` | `71001` | `MIN_PEER_PROTO_VERSION = 71001` |
+| Protocol Version | `PROTOCOL_VERSION` | `71002` | `MIN_PEER_PROTO_VERSION = 71002`, `UPGRADE_SEGWIT = 1` |
 | Block-1 Hardening & Fairness | `UPGRADE_HARDENING_V1..V4`, `DIP3`, `FAIRNESS` | Height `1` | Mandatory V4 BLS pinning, BIP341, Equal Pay |
 | Unified Hybrid Activation | `UPGRADE_ADAM`, `POMBL`, `MODELD`, `POS` | Height `200` | V12 3-perm blocks, PoS + Model D from `200` |
 | Block Spacing & Maturity | `nTargetSpacing`, `nStakeMinDepthV2` | `30 s`, `600 blks` | Testnet `nStakeMinDepthV2 = 30 blks` |
@@ -174,7 +174,7 @@ $$T_i = \text{SHA256D}(pk_{\text{bls},i} \mathbin{\Vert} \sigma_i \mathbin{\Vert
 Active quorum size scales dynamically via `GetTargetQuorumSize(nActiveMNs)`:
 $$N_Q = \begin{cases} 5 & n_{\text{MN}} < 25 \\ 9 & 25 \le n_{\text{MN}} < 50 \\ 11 & 50 \le n_{\text{MN}} < 100 \\ 15 & n_{\text{MN}} \ge 100 \end{cases}$$
 
-From $H \ge 1,400$ on Mainnet (`>= 1,000` Testnet, `>= 800` Regtest), `GetActiveQuorum` runs `RunDKG(nHeight)` per block against the epoch seed `seedHeight = ((nHeight / dkgInterval) * dkgInterval) - 1` (`dkgInterval = 100` Mainnet, `10` Testnet/Regtest) to assemble a Deterministic Quorum BLS Multi-Signature committee (via deterministic sorting and individual `CBLSSignature::Aggregate` verification rather than interactive Feldman/Pedersen VSS/DKG), intersecting active masternodes at `pindexPrev` with the `seedHeight - 1` `evodb` snapshot ordered by $\text{SHA256D}(\text{Seed} \mathbin{\Vert} \text{collateralOutpoint})$. If $n_{\text{MN}} < 5$, `ElectQuorumMembers` retains all verified active masternodes and deterministically backfills remaining quorum seats from `GetAdamMinerPool(nHeight - 1)`.
+From $H \ge 1,400$ on Mainnet (`>= 1,000` Testnet, `>= 800` Regtest), `GetActiveQuorum` runs `BuildDeterministicQuorum(nHeight)` per block against the epoch seed `seedHeight = ((nHeight / quorumEpochInterval) * quorumEpochInterval) - 1` (`quorumEpochInterval = 100` Mainnet, `10` Testnet/Regtest) to assemble a Deterministic Quorum BLS Multi-Signature committee (via deterministic sorting and compact O(1) 99-byte `FORMAT_COMPACT_AGG_BLS = 0x02` / `BuildCompactQuorumSignature` aggregation — or `FORMAT_HYBRID_BOOTSTRAP_BLS = 0x03` during P2PK bootstrap — rather than interactive Feldman/Pedersen VSS/DKG), intersecting active masternodes at `pindexPrev` with the `seedHeight - 1` `evodb` snapshot ordered by $\text{SHA256D}(\text{Seed} \mathbin{\Vert} \text{collateralOutpoint})$. If $n_{\text{MN}} < 5$, `ElectQuorumMembers` retains all verified active masternodes and deterministically backfills remaining quorum seats from `GetAdamMinerPool(nHeight - 1)`.
 
 Every quorum signature verification `llmq::GetQuorumThreshold(N_Q)` enforces strict BFT supermajority $\lfloor 2N_Q/3 \rfloor + 1$ (`4-of-5`, `7-of-9`, `8-of-11`, `11-of-15`), verifying pairing aggregation:
 
@@ -274,7 +274,7 @@ Each omitted seat $i$ does **not** redistribute to other solved validators or th
 
 ## 5. MESCAL: Declarative Stateless UTXO Spending Policy Language
 
-**MESCAL (Minimalistically Envisioned Smart Contract Assembling Language)** (`src/script/mescal.cpp`) is a declarative **stateless UTXO spending policy language** (Bitcoin Miniscript class, with zero global mutable storage) that compiles JSON policy templates directly to consensus-verified `CScript` bytecode and **Non-SegWit Taproot** (`OP_1 <32B>`, BIP-340/341/342, including `"target": "tapscript"` / `OP_CHECKSIGADD` multisig) leaves with witnesses carried in `scriptSig`.
+**MESCAL (Minimalistically Envisioned Smart Contract Assembling Language)** (`src/script/mescal.cpp`) is a declarative **stateless UTXO spending policy language** (Bitcoin Miniscript class, with zero global mutable storage) that compiles JSON policy templates directly to consensus-verified `CScript` bytecode and **Native SegWit Taproot** (`OP_1 <32B>`, BIP-141/144/340/341/342, including `"target": "tapscript"` / `OP_CHECKSIGADD` multisig) leaves with witnesses carried natively in `scriptWitness` (`empty scriptSig`).
 
 ### 5.1. Formal Grammar and Compilation Semantics
 
@@ -320,7 +320,7 @@ A MESCAL program $P$ is a JSON document containing declarations (`basic`, option
 
 Via `compilemescaltotaproot`, a MESCAL JSON contract is compiled into a Taproot leaf (`leafVersion = 0xc0`), hashed with BIP341 tagged hash $\text{TapLeaf} = H_{\text{TapLeaf}}(\text{0xc0} \mathbin{\Vert} \text{compact\_size}(S) \mathbin{\Vert} S)$ to tweak internal x-only public key $P$ into output key $Q = P + H_{\text{TapTweak}}(P \mathbin{\Vert} m) \cdot G$, yielding a Bech32m `P2TR` address alongside `(scriptPubKey, leafScript, controlBlock)`.
 
-Because `MANDATORY_SCRIPT_VERIFY_FLAGS` enforces `SCRIPT_VERIFY_TAPROOT_BIP341` on all transactions, both 32-byte Schnorr (`BIP340`) key-path/tapscript spends and 33/65-byte ECDSA tapscript spends compute strict BIP341 sighashes committing to spent output values, `scriptPubKey`, leaf hash, and `OP_CODESEPARATOR` index (eliminating legacy fee/amount omission and pre-BIP341 sighash confusion).
+Because `MANDATORY_SCRIPT_VERIFY_FLAGS` enforces `SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_TAPROOT_BIP341` (`UPGRADE_SEGWIT = 1`, `PROTOCOL_VERSION = 71002`), native witness Taproot (`v1` witness program `OP_1 <32-byte x-only key>`) spends execute cleanly via `txinwitness` (`scriptWitness.stack`) with an empty `scriptSig`. Both 32-byte Schnorr (`BIP340`) key-path/tapscript spends and 33/65-byte ECDSA tapscript spends compute strict BIP341 sighashes committing to spent output values, `scriptPubKey`, leaf hash, and `OP_CODESEPARATOR` index (eliminating legacy fee/amount omission, txid malleability, and pre-BIP341 sighash confusion).
 
 **Case Study — Non-Interactive Inheritance (*Dead Man's Switch*):** Binding `expressions = [Heir-Sig]`, `true = [Lock-Time]`, `false = [Owner-Sig]` compiles deterministically to:
 
@@ -372,15 +372,15 @@ Active Masternodes locking `4,200 KRISTA` participate simultaneously in the `10%
 
 ## 7. Comparative Related Work
 
-Table 4 positions KristaTech (`v2.0.0.1`) relative to representative Nakamoto, Masternode, Pure-PoS/BFT, and Declarative Script designs.
+Table 4 positions KristaTech (`v2.1.0.0`) relative to representative Nakamoto, Masternode, Pure-PoS/BFT, and Declarative Script designs.
 
-| Dimension | Bitcoin [1] | Dash [3] | Algorand [2] | Ouroboros [9] | HotStuff [10] | KristaTech (`v2.0.0.1`) |
+| Dimension | Bitcoin [1] | Dash [3] | Algorand [2] | Ouroboros [9] | HotStuff [10] | KristaTech (`v2.1.0.0`) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
 | **Consensus Family** | Nakamoto PoW | PoW + ChainLocks (LLMQ) | Pure PoS + BA$\star$ | Epoch PoS + VRF | Leader BFT (3-phase) | Hybrid PoW/PoS + ADAM + PoBLS + LLMQ |
 | **Leader / Proposer Predictability** | Unpredictable (PoW race) | Miners race; MNs passive/quorum | Private VRF sortition | Epoch VRF (grinding hardened) | Deterministic view rotation | VRF Coord + Unpredictable PoBLS XOR fallback |
 | **Sybil Protection** | Pure hash power | 1,000-coin MN collateral | Stake-weighted VRF | Stake-weighted VRF | Permissioned / Staked validator set | Dual-Track Quotas ($T_{\min}=8 > 7$ non-MN) + `4,200` MN |
-| **Witness Malleability Shield** | SegWit tx witness | LLMQ ChainLocks (msg-based) | Self-verifying certs | Per-slot VRF cert | QC hash binding | `vQuorumSig` excluded from `CBlockHeader::GetHash()` |
-| **Spending Policy / Contract Model** | Bitcoin Script / Miniscript [11] | Minimal Script / Evo | TEAL (bounded) | Plutus (eUTXO) | VM / EVM dependent | **MESCAL** (Stateless UTXO Policy DAG + Non-SegWit Taproot BIP-341/342) |
+| **Witness Malleability Shield** | SegWit tx witness | LLMQ ChainLocks (msg-based) | Self-verifying certs | Per-slot VRF cert | QC hash binding | **Native SegWit tx witness (`UPGRADE_SEGWIT = 1`)** + `vQuorumSig` outside `CBlockHeader::GetHash()` |
+| **Spending Policy / Contract Model** | Bitcoin Script / Miniscript [11] | Minimal Script / Evo | TEAL (bounded) | Plutus (eUTXO) | VM / EVM dependent | **MESCAL** (Stateless UTXO Policy DAG + Native SegWit Taproot BIP-341/342) |
 | **Supply Curve & Burn Mechanics** | $21\text{M}$, 4-yr 50% halving | $\approx 18.9\text{M}$, 7.14%/yr decay | $10\text{B}$ fixed cap | Fixed / Inflationary | App-dependent | $210\text{M}$ cap, $2.15\%$/90d decay + $50\%$ unclaimed burn |
 
 ---
@@ -398,7 +398,7 @@ In common with partially synchronous BFT and hybrid protocols [7, 10], KristaTec
 
 ## 9. Conclusion
 
-KristaTech (`v2.0.0.1`, `PROTOCOL_VERSION = 71001`) integrates deterministic identity-pinned **ADAM** committee selection, ultrametric **PoBLS** proposer rotation, stateless **4,080-permutation** coprime hashing chains, witness-isolated **BLS12-381 BFT LLMQs**, and bounded-depth **MESCAL** Taproot smart contracts under a unified UTXO architecture. Through structural seat isolation ($T = T_{\min} = 8 > 7$ non-masternode seats), cross-context BLS domain separation, Equal-Work-Equal-Pay Model D incentives, and an asymptotically bounded $210\text{M}$ supply curve, the protocol establishes formal safety against Sybil capture, seed grinding, witness malleability, and miner censorship while maintaining liveness under crash and omission faults.
+KristaTech (`v2.1.0.0`, `PROTOCOL_VERSION = 71002`) integrates deterministic identity-pinned **ADAM** committee selection, ultrametric **PoBLS** proposer rotation, stateless **4,080-permutation** coprime hashing chains, compact **`0x02`/`0x03`** **BLS12-381 BFT LLMQs**, and Native SegWit (**`UPGRADE_SEGWIT = 1`**) bounded-depth **MESCAL** Taproot smart contracts under a unified UTXO architecture. Through structural seat isolation ($T = T_{\min} = 8 > 7$ non-masternode seats), cross-context BLS domain separation, Equal-Work-Equal-Pay Model D incentives, and an asymptotically bounded $210\text{M}$ supply curve, the protocol establishes formal safety against Sybil capture, seed grinding, witness malleability, and miner censorship while maintaining liveness under crash and omission faults.
 
 ---
 
@@ -432,4 +432,4 @@ KristaTech (`v2.0.0.1`, `PROTOCOL_VERSION = 71001`) integrates deterministic ide
 
 [14] G. Sanders, J. Rubin, and KristaTech Core Developers, "KRISTA Improvement Proposals (KTIP-0002 to KTIP-0014): ADAM, PoBLS, Model D, MESCAL, and KTDIP3 Specifications," `/doc/ktips/`, KristaTech Repository, 2026.
 
-[15] KristaTech Core Developers, "KristaTech (`v2.0.0.1`, `PROTOCOL_VERSION = 71001`) Consensus Reference Implementation (`src/adam.cpp`, `src/llmq.cpp`, `src/kernel.cpp`, `src/script/mescal.cpp`, `src/masternode-payments.cpp`)," 2026.
+[15] KristaTech Core Developers, "KristaTech (`v2.1.0.0`, `PROTOCOL_VERSION = 71002`) Consensus Reference Implementation (`src/adam.cpp`, `src/llmq.cpp`, `src/kernel.cpp`, `src/script/mescal.cpp`, `src/masternode-payments.cpp`)," 2026.

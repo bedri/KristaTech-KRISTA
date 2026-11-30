@@ -118,7 +118,9 @@ UniValue blockToJSON(const CBlock& block, const CBlockIndex* blockindex, bool tx
     if (chainActive.Contains(blockindex))
         confirmations = chainActive.Height() - blockindex->nHeight + 1;
     result.push_back(Pair("confirmations", confirmations));
+    result.push_back(Pair("strippedsize", (int)::GetSerializeSize(block, SER_NETWORK, PROTOCOL_VERSION | SERIALIZE_TRANSACTION_NO_WITNESS)));
     result.push_back(Pair("size", (int)::GetSerializeSize(block, SER_NETWORK, PROTOCOL_VERSION)));
+    result.push_back(Pair("weight", (int)::GetBlockWeight(block)));
     result.push_back(Pair("height", blockindex->nHeight));
     result.push_back(Pair("version", block.nVersion));
     result.push_back(Pair("merkleroot", block.hashMerkleRoot.GetHex()));
@@ -239,27 +241,28 @@ UniValue blockToJSON(const CBlock& block, const CBlockIndex* blockindex, bool tx
                 int nThreshold = 0;
                 bool fQuorumVerified = false;
                 UniValue signersArr(UniValue::VARR);
+                std::string strFormat = "unknown";
                 try {
                     CDataStream ssQ(block.vQuorumSig, SER_NETWORK, PROTOCOL_VERSION);
                     llmq::CQuorumSignature qsig;
                     ssQ >> qsig;
-                    nSignedCount = static_cast<int>(qsig.signatures.size());
+                    nSignedCount = static_cast<int>(qsig.GetSignerCount());
+                    strFormat = (qsig.nFormat == llmq::CQuorumSignature::FORMAT_COMPACT_AGG_BLS) ? "compact_bls_v2" : "hybrid_bootstrap_v3";
                     const llmq::CQuorum quorum = llmq::GetActiveQuorum(blockindex->nHeight, blockindex->pprev);
                     if (!quorum.members.empty()) {
                         nQuorumSize = static_cast<int>(quorum.members.size());
                         nThreshold = static_cast<int>(llmq::GetQuorumThreshold(quorum.members.size()));
-                        fQuorumVerified = qsig.Verify(quorum, blockindex->pprev, BLSDomain::LLMQ_BLOCK, blockindex->nHeight);
-                        for (const auto& sigPair : qsig.signatures) {
-                            for (const auto& m : quorum.members) {
-                                if (m.collateralOutpoint == sigPair.first && m.pubKeyMasternode.IsValid()) {
-                                    signersArr.push_back(EncodeDestination(m.pubKeyMasternode.GetID()));
-                                    break;
-                                }
+                        fQuorumVerified = qsig.Verify(blockindex->GetBlockHash(), quorum, blockindex->pprev, BLSDomain::LLMQ_BLOCK, blockindex->nHeight);
+                        for (size_t idx : qsig.GetSignerIndices(quorum.members.size())) {
+                            if (quorum.members[idx].pubKeyMasternode.IsValid()) {
+                                signersArr.push_back(EncodeDestination(quorum.members[idx].pubKeyMasternode.GetID()));
                             }
                         }
                     }
                 } catch (...) {
                 }
+                quorumObj.pushKV("format", strFormat);
+                quorumObj.pushKV("bytes", (int)block.vQuorumSig.size());
                 quorumObj.pushKV("signedCount", nSignedCount);
                 quorumObj.pushKV("quorumSize", nQuorumSize);
                 quorumObj.pushKV("threshold", nThreshold);
@@ -477,6 +480,9 @@ UniValue mempoolToJSON(bool fVerbose = false)
             const uint256& hash = e.GetTx().GetHash();
             UniValue info(UniValue::VOBJ);
             info.push_back(Pair("size", (int)e.GetTxSize()));
+            info.push_back(Pair("vsize", (int)e.GetTxSize()));
+            info.push_back(Pair("weight", (int)GetTransactionWeight(e.GetTx())));
+            info.push_back(Pair("wtxid", e.GetTx().GetWitnessHash().ToString()));
             info.push_back(Pair("fee", ValueFromAmount(e.GetFee())));
             info.push_back(Pair("modifiedfee", ValueFromAmount(e.GetModifiedFee())));
             info.push_back(Pair("time", e.GetTime()));
@@ -591,19 +597,22 @@ UniValue getblock(const JSONRPCRequest& request)
 {
     if (request.fHelp || request.params.size() < 1 || request.params.size() > 2)
         throw std::runtime_error(
-            "getblock \"hash\" ( verbose )\n"
-            "\nIf verbose is false, returns a string that is serialized, hex-encoded data for block 'hash'.\n"
-            "If verbose is true, returns an Object with information about block <hash>.\n"
+            "getblock \"hash\" ( verbosity )\n"
+            "\nIf verbosity is 0 (or false), returns a string that is serialized, hex-encoded data for block 'hash'.\n"
+            "If verbosity is 1 (or true), returns an Object with information about block <hash>.\n"
+            "If verbosity is 2, returns an Object with information about block <hash> and information about each transaction.\n"
 
             "\nArguments:\n"
             "1. \"hash\"          (string, required) The block hash\n"
-            "2. verbose           (boolean, optional, default=true) true for a json object, false for the hex encoded data\n"
+            "2. verbosity         (numeric or boolean, optional, default=1) 0 for hex-encoded data, 1 for a json object, and 2 for json object with transaction data\n"
 
-            "\nResult (for verbose = true):\n"
+            "\nResult (for verbosity = 1):\n"
             "{\n"
             "  \"hash\" : \"hash\",     (string) the block hash (same as provided)\n"
             "  \"confirmations\" : n,   (numeric) The number of confirmations, or -1 if the block is not on the main chain\n"
+            "  \"strippedsize\" : n,    (numeric) The block size excluding witness data\n"
             "  \"size\" : n,            (numeric) The block size\n"
+            "  \"weight\" : n,          (numeric) The block weight as defined in BIP 141\n"
             "  \"height\" : n,          (numeric) The block height or index\n"
             "  \"version\" : n,         (numeric) The block version\n"
             "  \"merkleroot\" : \"xxxx\", (string) The merkle root\n"
@@ -635,11 +644,16 @@ UniValue getblock(const JSONRPCRequest& request)
     std::string strHash = request.params[0].get_str();
     uint256 hash(uint256S(strHash));
 
-    bool fVerbose = true;
-    if (request.params.size() > 1)
-        fVerbose = request.params[1].get_bool();
+    int verbosity = 1;
+    if (request.params.size() > 1 && !request.params[1].isNull()) {
+        if (request.params[1].isBool())
+            verbosity = request.params[1].get_bool() ? 1 : 0;
+        else
+            verbosity = request.params[1].get_int();
+    }
 
-    LOCK(cs_main);
+    if (verbosity < 0 || verbosity > 2)
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Verbosity must be 0, 1, or 2");
 
     if (mapBlockIndex.count(hash) == 0)
         throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Block not found");
@@ -650,14 +664,14 @@ UniValue getblock(const JSONRPCRequest& request)
     if (!ReadBlockFromDisk(block, pblockindex))
         throw JSONRPCError(RPC_INTERNAL_ERROR, "Can't read block from disk");
 
-    if (!fVerbose) {
+    if (verbosity == 0) {
         CDataStream ssBlock(SER_NETWORK, PROTOCOL_VERSION);
         ssBlock << block;
         std::string strHex = HexStr(ssBlock.begin(), ssBlock.end());
         return strHex;
     }
 
-    return blockToJSON(block, pblockindex);
+    return blockToJSON(block, pblockindex, verbosity >= 2);
 }
 
 UniValue getblockheader(const JSONRPCRequest& request)

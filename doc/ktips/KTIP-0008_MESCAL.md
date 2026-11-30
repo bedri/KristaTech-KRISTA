@@ -8,7 +8,7 @@ Created: 2026-07-10
 ```
 
 ## Abstract
-This proposal specifies **MESCAL (Minimalistically Envisioned Smart Contract Assembling Language)**, a **stateless UTXO spending policy language** (declarative JSON AST, Bitcoin Miniscript class) that compiles deterministically into loop-free stack-based `CScript` bytecode and **Non-SegWit Taproot** (`OP_1 <32-byte Q_x>`, BIP-340/341/342 script layer & BIP-350 Bech32m output encoding, with script-path witnesses carried in `scriptSig` rather than BIP-141 witness segregation) spending leaves. To eliminate global state corruption and unauthenticated storage vulnerabilities, legacy stateful opcodes (`OP_MLOAD`, `OP_MSTORE`, `OP_SLOAD`, `OP_SSTORE`, `OP_PUBLISH`, `OP_RUN`, `OP_UPDATE_STATUS`) are permanently disabled at the script interpreter layer (`SCRIPT_ERR_DISABLED_OPCODE`).
+This proposal specifies **MESCAL (Minimalistically Envisioned Smart Contract Assembling Language)**, a **stateless UTXO spending policy language** (declarative JSON AST, Bitcoin Miniscript class) that compiles deterministically into loop-free stack-based `CScript` bytecode and **Native SegWit Taproot** (`OP_1 <32-byte Q_x>`, BIP-141/144/340/341/342 witness segregation with BIP-350 Bech32m output encoding, carrying key-path and script-path witnesses natively in `scriptWitness` / `txinwitness`) spending leaves. To eliminate global state corruption and unauthenticated storage vulnerabilities, legacy stateful opcodes (`OP_MLOAD`, `OP_MSTORE`, `OP_SLOAD`, `OP_SSTORE`, `OP_PUBLISH`, `OP_RUN`, `OP_UPDATE_STATUS`) are permanently disabled at the script interpreter layer (`SCRIPT_ERR_DISABLED_OPCODE`).
 
 ## Motivation
 Traditional virtual-machine smart contract platforms introduce unbounded execution loops, re-entrancy vectors, complex gas metering, and mutable global storage trees that cannot be safely rolled back during chain reorganizations without heavy state snapshots.
@@ -42,7 +42,7 @@ Supported `condition` role:
 ---
 
 ### 2. Taproot (`P2TR`) Compilation & BIP-350 Bech32m Encoding
-The `compilemescaltotaproot` RPC (`src/rpc/rawtransaction.cpp`, invoking `CMescal::Compile(..., MescalCompileTarget::TAPSCRIPT)`) compiles a MESCAL JSON policy definition together with a 32-byte x-only `internal_pubkey` $P$ into a **Non-SegWit Taproot** (`TX_WITNESS_V1_TAPROOT`, `OP_1 <Q_x>`) output (whose script-path spending proof and signatures are supplied in `scriptSig`):
+The `compilemescaltotaproot` RPC (`src/rpc/rawtransaction.cpp`, invoking `CMescal::Compile(..., MescalCompileTarget::TAPSCRIPT)`) compiles a MESCAL JSON policy definition together with a 32-byte x-only `internal_pubkey` $P$ into a **Native SegWit Taproot** (`TX_WITNESS_V1_TAPROOT`, `OP_1 <Q_x>`) output (whose key-path signature or script-path proof `[args..., leafScript, controlBlock]` is supplied exclusively in `scriptWitness` with empty `scriptSig` since `v2.1.0.0` / `71002`, `UPGRADE_SEGWIT = 1`):
 
 1. **Tagged Leaf Hash**:
 
@@ -67,7 +67,7 @@ The `compilemescaltotaproot` RPC (`src/rpc/rawtransaction.cpp`, invoking `CMesca
    $$
 
 4. **BIP-350 Bech32m Address Encoding (`SEC-11`)**:
-   Witness v1 addresses (`kt1p...` on Mainnet, `tk1p...` on Testnet, `ert1p...` on Regtest) use the standard BIP-350 Bech32m polymod checksum constant **`0x2bc830a3`** (`src/bech32.cpp`).
+   Witness v1 addresses (`kt1p...` on Mainnet, `tk1p...` on Testnet, `ktrt1p...` on Regtest; similarly SegWit v0 uses Bech32 `kt1q...`, `tk1q...`, `ktrt1q...`) use the standard BIP-350 Bech32m polymod checksum constant **`0x2bc830a3`** (`src/bech32.cpp`).
 5. **BIP-341 TapBranch, Tapscript ECDSA Sighash, Schnorr SigCache & `NULLFAIL` (`UPGRADE_HARDENING_V4`)**:
    * **Lexicographical `ComputeTapBranchHash`**: Multi-leaf Taproot branch nodes sort child hashes via byte-wise `std::memcmp(left.begin(), right.begin(), 32) < 0` in accordance with BIP-341 (fixing pre-V4 little-endian `uint256::operator<`).
    * **`OP_CHECKSIGADD` & ECDSA inside `SIGVERSION_TAPSCRIPT`**: Inside `SIGVERSION_TAPSCRIPT`, `OP_CHECKMULTISIG` is disabled in favor of `OP_CHECKSIGADD` (automatically emitted by `CMescal::Compile(..., MescalCompileTarget::TAPSCRIPT)` and `compilemescaltotaproot`), and both 32-byte x-only Schnorr and 33/65-byte ECDSA public keys compute the canonical BIP-341 Tapscript sighash (`SignatureHashTaproot(..., SIGVERSION_TAPSCRIPT, ...)` committing `tapleaf_hash` and `codesep_pos`) without falling back to `SIGVERSION_BASE`.
@@ -86,7 +86,7 @@ In `IsMine` (`src/script/ismine.cpp`), `TX_WITNESS_V1_TAPROOT` and general `TX_M
 In `EvalScript` (`src/script/interpreter.cpp`), the opcodes `OP_MLOAD`, `OP_MSTORE`, `OP_SLOAD`, `OP_SSTORE`, `OP_PUBLISH`, `OP_RUN`, and `OP_UPDATE_STATUS` immediately fail script execution with `SCRIPT_ERR_DISABLED_OPCODE`. All `CScriptContract` helper methods in `src/script/script.cpp` return `false` without accessing `pScriptDB`.
 
 ## Backward Compatibility
-* MESCAL contracts compile to standard `CScript` (`P2SH` or `P2TR`) compatible with existing script validation rules.
+* MESCAL contracts compile to standard `CScript` (`P2SH` or Native SegWit `P2TR`, with `P2TR` script-path proofs carried in `scriptWitness` and empty `scriptSig` since `71002` / `UPGRADE_SEGWIT = 1`).
 * Disabling legacy stateful SWMP opcodes (`SEC-10`) is a consensus-hardening measure; no valid KRISTA chain blocks use legacy stateful opcodes.
 
 ## Reference Implementation

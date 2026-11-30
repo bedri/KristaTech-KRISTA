@@ -230,18 +230,18 @@ BOOST_AUTO_TEST_CASE(llmq_quorum_election_and_signature_verify_test)
 {
     ScopedMpaChainParams regtestParams(CBaseChainParams::REGTEST);
 
-    // 1. Deterministic 5-member DKG quorum election on Regtest
-    llmq::CQuorum dkgQuorum1 = llmq::RunDKG(500);
-    llmq::CQuorum dkgQuorum2 = llmq::RunDKG(500);
-    BOOST_CHECK_EQUAL(dkgQuorum1.nHeight, 500);
-    BOOST_CHECK_EQUAL(dkgQuorum1.members.size(), 5U);
-    BOOST_REQUIRE_EQUAL(dkgQuorum2.members.size(), 5U);
+    // 1. Deterministic 5-member quorum election on Regtest
+    llmq::CQuorum quorum1 = llmq::BuildDeterministicQuorum(500);
+    llmq::CQuorum quorum2 = llmq::BuildDeterministicQuorum(500);
+    BOOST_CHECK_EQUAL(quorum1.nHeight, 500);
+    BOOST_CHECK_EQUAL(quorum1.members.size(), 5U);
+    BOOST_REQUIRE_EQUAL(quorum2.members.size(), 5U);
     for (size_t i = 0; i < 5; ++i) {
-        BOOST_CHECK(dkgQuorum1.members[i].collateralOutpoint == dkgQuorum2.members[i].collateralOutpoint);
-        BOOST_CHECK(dkgQuorum1.members[i].pubKeyMasternode == dkgQuorum2.members[i].pubKeyMasternode);
+        BOOST_CHECK(quorum1.members[i].collateralOutpoint == quorum2.members[i].collateralOutpoint);
+        BOOST_CHECK(quorum1.members[i].pubKeyMasternode == quorum2.members[i].pubKeyMasternode);
     }
 
-    // 2. Test CQuorumSignature::Verify 3-of-5 BFT majority threshold
+    // 2. Test CQuorumSignature::Verify 4-of-5 BFT majority threshold (bootstrap 0x03 path)
     llmq::CQuorum customQuorum;
     customQuorum.nHeight = 500;
     customQuorum.quorumHash = uint256S("3333333333333333333333333333333333333333333333333333333333333333");
@@ -254,64 +254,84 @@ BOOST_AUTO_TEST_CASE(llmq_quorum_election_and_signature_verify_test)
     }
 
     uint256 blockHash = uint256S("5555555555555555555555555555555555555555555555555555555555555555");
-    llmq::CQuorumSignature qsig;
-    qsig.blockHash = blockHash;
-
     const std::string& llmqDst = GetBLSDomainTag(BLSDomain::LLMQ_BLOCK);
 
-    // Sign with only 2 members (below 3/5 threshold) -> must fail
+    std::vector<std::pair<COutPoint, std::vector<unsigned char>>> vShares;
     for (int i = 0; i < 2; ++i) {
         std::vector<unsigned char> sig;
         CBLSSecretKey blsSk = DeriveEphemeralBLSFromCKey(memberKeys[i], blockHash);
         BOOST_CHECK(SignBLSWithECDSAFallback(blockHash, memberKeys[i], blsSk, sig, llmqDst));
-        qsig.signatures.emplace_back(customQuorum.members[i].collateralOutpoint, sig);
+        vShares.emplace_back(customQuorum.members[i].collateralOutpoint, sig);
     }
-    BOOST_CHECK(!qsig.Verify(customQuorum));
+    llmq::CQuorumSignature qsigFail;
+    BOOST_CHECK(!llmq::BuildCompactQuorumSignature(blockHash, customQuorum, vShares, qsigFail));
 
-    // Duplicate signature from member 0 must be rejected
-    qsig.signatures.push_back(qsig.signatures[0]);
-    BOOST_CHECK(!qsig.Verify(customQuorum));
-    qsig.signatures.pop_back();
+    // Manual 2-of-5 hybrid payload must fail Verify()
+    {
+        llmq::CQuorumSignature qsig2;
+        qsig2.nFormat = llmq::CQuorumSignature::FORMAT_HYBRID_BOOTSTRAP_BLS;
+        qsig2.nSignerMask = 0x0003u;
+        qsig2.nAggMask = 0u;
+        qsig2.vFallbackSigs.emplace_back(0, vShares[0].second);
+        qsig2.vFallbackSigs.emplace_back(1, vShares[1].second);
+        BOOST_CHECK(qsig2.IsPopulated());
+        BOOST_CHECK(!qsig2.Verify(blockHash, customQuorum));
+    }
 
-    // Signature from a non-member must be rejected
+    // Outsider and plain ECDSA shares are rejected by BuildCompactQuorumSignature
     CKey outsiderKey;
     outsiderKey.MakeNewKey(true);
     std::vector<unsigned char> outsiderSig;
     CBLSSecretKey outsiderBlsSk = DeriveEphemeralBLSFromCKey(outsiderKey, blockHash);
     BOOST_CHECK(SignBLSWithECDSAFallback(blockHash, outsiderKey, outsiderBlsSk, outsiderSig, llmqDst));
-    qsig.signatures.emplace_back(COutPoint(uint256S("9999"), 0), outsiderSig);
-    BOOST_CHECK(!qsig.Verify(customQuorum));
-    qsig.signatures.pop_back();
-
-    // Plain ECDSA signature without BLS12-381 component must be rejected even for a valid member
     std::vector<unsigned char> plainEcdsaSig;
     BOOST_CHECK(memberKeys[2].Sign(blockHash, plainEcdsaSig));
-    qsig.signatures.emplace_back(customQuorum.members[2].collateralOutpoint, plainEcdsaSig);
-    BOOST_CHECK(!qsig.Verify(customQuorum));
-    qsig.signatures.pop_back();
 
-    // Add 3rd valid sig (still below V4 4/5 threshold = 4) -> must still fail
+    std::vector<std::pair<COutPoint, std::vector<unsigned char>>> vSharesWithBad = vShares;
+    vSharesWithBad.emplace_back(COutPoint(uint256S("9999"), 0), outsiderSig);
+    vSharesWithBad.emplace_back(customQuorum.members[2].collateralOutpoint, plainEcdsaSig);
+    BOOST_CHECK(!llmq::BuildCompactQuorumSignature(blockHash, customQuorum, vSharesWithBad, qsigFail));
+
+    // 3rd valid share (below 4/5 V4 threshold) still fails
     std::vector<unsigned char> sig2;
     CBLSSecretKey blsSk2 = DeriveEphemeralBLSFromCKey(memberKeys[2], blockHash);
     BOOST_CHECK(SignBLSWithECDSAFallback(blockHash, memberKeys[2], blsSk2, sig2, llmqDst));
-    qsig.signatures.emplace_back(customQuorum.members[2].collateralOutpoint, sig2);
-    BOOST_CHECK(!qsig.Verify(customQuorum));
+    vShares.emplace_back(customQuorum.members[2].collateralOutpoint, sig2);
+    BOOST_CHECK(!llmq::BuildCompactQuorumSignature(blockHash, customQuorum, vShares, qsigFail));
 
-    // Add 4th valid quorum member hybrid BLS12-381 signature -> reaches 4/5 V4 majority threshold -> must pass!
+    // 4th valid share reaches 4/5 V4 majority threshold -> passes in 0x03 hybrid bootstrap format
     std::vector<unsigned char> sig3;
     CBLSSecretKey blsSk3 = DeriveEphemeralBLSFromCKey(memberKeys[3], blockHash);
     BOOST_CHECK(SignBLSWithECDSAFallback(blockHash, memberKeys[3], blsSk3, sig3, llmqDst));
-    qsig.signatures.emplace_back(customQuorum.members[3].collateralOutpoint, sig3);
-    BOOST_CHECK(qsig.Verify(customQuorum));
+    vShares.emplace_back(customQuorum.members[3].collateralOutpoint, sig3);
 
-    // Tampering with blockHash must invalidate quorum signature verification
-    qsig.blockHash = uint256S("6666666666666666666666666666666666666666666666666666666666666666");
-    BOOST_CHECK(!qsig.Verify(customQuorum));
+    llmq::CQuorumSignature qsig;
+    BOOST_REQUIRE(llmq::BuildCompactQuorumSignature(blockHash, customQuorum, vShares, qsig));
+    BOOST_CHECK_EQUAL(qsig.nFormat, llmq::CQuorumSignature::FORMAT_HYBRID_BOOTSTRAP_BLS);
+    BOOST_CHECK_EQUAL(qsig.nAggMask, 0U);
+    BOOST_CHECK_EQUAL(qsig.GetSignerCount(), 4U);
+    BOOST_CHECK(qsig.Verify(blockHash, customQuorum));
+
+    // Round-trip serialization check for 0x03
+    {
+        CDataStream ss(SER_NETWORK, PROTOCOL_VERSION);
+        ss << qsig;
+        llmq::CQuorumSignature qsigRt;
+        ss >> qsigRt;
+        BOOST_CHECK(ss.empty());
+        BOOST_CHECK(qsigRt.Verify(blockHash, customQuorum));
+    }
+
+    // Tampered message hash must invalidate quorum signature verification
+    const uint256 wrongHash = uint256S("6666666666666666666666666666666666666666666666666666666666666666");
+    BOOST_CHECK(!qsig.Verify(wrongHash, customQuorum));
 
     // H-06: Two distinct quorum members reusing the same CBLSPubKey in a single CQuorumSignature must fail
     {
         llmq::CQuorumSignature qsigDupBls;
-        qsigDupBls.blockHash = blockHash;
+        qsigDupBls.nFormat = llmq::CQuorumSignature::FORMAT_HYBRID_BOOTSTRAP_BLS;
+        qsigDupBls.nSignerMask = 0x000Fu;
+        qsigDupBls.nAggMask = 0u;
         CBLSSecretKey sharedBls;
         sharedBls.MakeNewKey();
         std::vector<unsigned char> dupSig0, dupSig1, uniqSig2, uniqSig3;
@@ -322,11 +342,182 @@ BOOST_AUTO_TEST_CASE(llmq_quorum_election_and_signature_verify_test)
         distinctBls3.MakeNewKey();
         BOOST_CHECK(SignBLSWithECDSAFallback(blockHash, memberKeys[2], distinctBls2, uniqSig2, llmqDst));
         BOOST_CHECK(SignBLSWithECDSAFallback(blockHash, memberKeys[3], distinctBls3, uniqSig3, llmqDst));
-        qsigDupBls.signatures.emplace_back(customQuorum.members[0].collateralOutpoint, dupSig0);
-        qsigDupBls.signatures.emplace_back(customQuorum.members[1].collateralOutpoint, dupSig1);
-        qsigDupBls.signatures.emplace_back(customQuorum.members[2].collateralOutpoint, uniqSig2);
-        qsigDupBls.signatures.emplace_back(customQuorum.members[3].collateralOutpoint, uniqSig3);
-        BOOST_CHECK(!qsigDupBls.Verify(customQuorum));
+        qsigDupBls.vFallbackSigs.emplace_back(0, dupSig0);
+        qsigDupBls.vFallbackSigs.emplace_back(1, dupSig1);
+        qsigDupBls.vFallbackSigs.emplace_back(2, uniqSig2);
+        qsigDupBls.vFallbackSigs.emplace_back(3, uniqSig3);
+        BOOST_CHECK(!qsigDupBls.Verify(blockHash, customQuorum));
+    }
+
+    // 3. 2.1-A2 Compact O(1) Aggregated BLS (0x02) — flat 99 bytes across sizes 5, 9, 11, 15
+    for (size_t qSize : {size_t(5), size_t(9), size_t(11), size_t(15)}) {
+        llmq::CQuorum popQuorum;
+        popQuorum.nHeight = 2500;
+        popQuorum.quorumHash = uint256S("7777777777777777777777777777777777777777777777777777777777777777");
+        std::vector<CKey> keys(qSize);
+        std::vector<CBLSSecretKey> blsSks(qSize);
+        std::vector<std::pair<COutPoint, std::vector<unsigned char>>> vPopShares;
+        for (size_t i = 0; i < qSize; ++i) {
+            keys[i].MakeNewKey(true);
+            blsSks[i].MakeNewKey();
+            COutPoint out(uint256S("8888888888888888888888888888888888888888888888888888888888888888"), (uint32_t)i);
+            popQuorum.members.emplace_back(out, keys[i].GetPubKey(), CBLSPubKey(blsSks[i]));
+            if (vPopShares.size() < llmq::GetQuorumThreshold(qSize)) {
+                std::vector<unsigned char> vchShare;
+                BOOST_REQUIRE(SignBLSWithECDSAFallback(blockHash, keys[i], blsSks[i], vchShare, llmqDst));
+                vPopShares.emplace_back(out, std::move(vchShare));
+            }
+        }
+
+        const size_t threshold = llmq::GetQuorumThreshold(qSize);
+        // Directly construct compact 0x02 with threshold - 1 signers -> fails Verify
+        {
+            llmq::CQuorumSignature qBelow;
+            qBelow.nFormat = llmq::CQuorumSignature::FORMAT_COMPACT_AGG_BLS;
+            std::vector<CBLSSignature> vSigs;
+            for (size_t i = 0; i < threshold - 1; ++i) {
+                CBLSSignature s;
+                BOOST_REQUIRE(s.Sign(blsSks[i], blockHash, llmqDst));
+                vSigs.push_back(s);
+                qBelow.nSignerMask |= static_cast<uint16_t>(1u << i);
+            }
+            qBelow.nAggMask = qBelow.nSignerMask;
+            qBelow.aggSig = CBLSSignature::Aggregate(vSigs);
+            BOOST_CHECK(!qBelow.Verify(blockHash, popQuorum));
+        }
+
+        // Assemble exact threshold via BuildCompactQuorumSignature -> must emit exact 99B 0x02 compact agg sig
+        {
+            llmq::CQuorumSignature qCompact;
+            BOOST_REQUIRE(llmq::BuildCompactQuorumSignature(blockHash, popQuorum, vPopShares, qCompact));
+            BOOST_CHECK_EQUAL(qCompact.nFormat, llmq::CQuorumSignature::FORMAT_COMPACT_AGG_BLS);
+            BOOST_CHECK_EQUAL(qCompact.GetSignerCount(), threshold);
+
+            CDataStream ssCompact(SER_NETWORK, PROTOCOL_VERSION);
+            ssCompact << qCompact;
+            BOOST_CHECK_EQUAL(ssCompact.size(), 99U);
+
+            llmq::CQuorumSignature qCompactRt;
+            ssCompact >> qCompactRt;
+            BOOST_CHECK(ssCompact.empty());
+            std::vector<std::pair<CPubKey, CBLSPubKey>> vResolved;
+            BOOST_CHECK(qCompactRt.Verify(blockHash, popQuorum, nullptr, BLSDomain::LLMQ_BLOCK, -1, &vResolved));
+            BOOST_CHECK_EQUAL(vResolved.size(), threshold);
+            BOOST_CHECK(!qCompactRt.Verify(wrongHash, popQuorum));
+            BOOST_CHECK(!qCompactRt.Verify(blockHash, popQuorum, nullptr, BLSDomain::LLMQ_TREASURY));
+
+            // Out-of-range mask bit and reserved bit 15 rejection
+            if (qSize < 15) {
+                llmq::CQuorumSignature qBadBit = qCompactRt;
+                qBadBit.nSignerMask |= static_cast<uint16_t>(1u << qSize);
+                qBadBit.nAggMask = qBadBit.nSignerMask;
+                BOOST_CHECK(!qBadBit.Verify(blockHash, popQuorum));
+            }
+            {
+                llmq::CQuorumSignature qBit15 = qCompactRt;
+                qBit15.nSignerMask |= 0x8000u;
+                qBit15.nAggMask = qBit15.nSignerMask;
+                CDataStream ssBad(SER_NETWORK, PROTOCOL_VERSION);
+                ssBad << qBit15;
+                llmq::CQuorumSignature qParsed;
+                BOOST_CHECK_THROW(ssBad >> qParsed, std::ios_base::failure);
+            }
+
+            // Canonical non-malleability: encoding 0x03 when all signers have on-chain blsPubKey MUST fail Verify()
+            {
+                llmq::CQuorumSignature qNonCanonical;
+                qNonCanonical.nFormat = llmq::CQuorumSignature::FORMAT_HYBRID_BOOTSTRAP_BLS;
+                qNonCanonical.nSignerMask = qCompactRt.nSignerMask;
+                qNonCanonical.nAggMask = 0u;
+                for (size_t i = 0; i < threshold; ++i) {
+                    std::vector<unsigned char> vchFallback;
+                    BOOST_REQUIRE(SignBLSWithECDSAFallback(blockHash, keys[i], blsSks[i], vchFallback, llmqDst));
+                    qNonCanonical.vFallbackSigs.emplace_back(static_cast<uint8_t>(i), std::move(vchFallback));
+                }
+                BOOST_CHECK(qNonCanonical.IsPopulated());
+                BOOST_CHECK(!qNonCanonical.Verify(blockHash, popQuorum));
+            }
+        }
+
+        // All N signers (up to 15/15) must ALSO serialize in exact flat 99 bytes!
+        {
+            llmq::CQuorumSignature qAll;
+            qAll.nFormat = llmq::CQuorumSignature::FORMAT_COMPACT_AGG_BLS;
+            std::vector<CBLSSignature> vSigs;
+            for (size_t i = 0; i < qSize; ++i) {
+                CBLSSignature s;
+                BOOST_REQUIRE(s.Sign(blsSks[i], blockHash, llmqDst));
+                vSigs.push_back(s);
+                qAll.nSignerMask |= static_cast<uint16_t>(1u << i);
+            }
+            qAll.nAggMask = qAll.nSignerMask;
+            qAll.aggSig = CBLSSignature::Aggregate(vSigs);
+            CDataStream ssAll(SER_NETWORK, PROTOCOL_VERSION);
+            ssAll << qAll;
+            BOOST_CHECK_EQUAL(ssAll.size(), 99U);
+            BOOST_CHECK(qAll.Verify(blockHash, popQuorum));
+        }
+
+        // Duplicate blsPubKey across quorum members in 0x02 must fail
+        {
+            llmq::CQuorum dupPopQuorum = popQuorum;
+            dupPopQuorum.members[1].blsPubKey = dupPopQuorum.members[0].blsPubKey;
+            llmq::CQuorumSignature qDup;
+            qDup.nFormat = llmq::CQuorumSignature::FORMAT_COMPACT_AGG_BLS;
+            std::vector<CBLSSignature> vSigs;
+            for (size_t i = 0; i < threshold; ++i) {
+                CBLSSignature s;
+                BOOST_REQUIRE(s.Sign(blsSks[i == 1 ? 0 : i], blockHash, llmqDst));
+                vSigs.push_back(s);
+                qDup.nSignerMask |= static_cast<uint16_t>(1u << i);
+            }
+            qDup.nAggMask = qDup.nSignerMask;
+            qDup.aggSig = CBLSSignature::Aggregate(vSigs);
+            BOOST_CHECK(!qDup.Verify(blockHash, dupPopQuorum));
+        }
+    }
+
+    // 4. Mixed hybrid 0x03 test: 2 PoP-registered members + 2 bootstrap members without blsPubKey
+    {
+        llmq::CQuorum mixedQuorum;
+        mixedQuorum.nHeight = 500;
+        mixedQuorum.quorumHash = uint256S("9999999999999999999999999999999999999999999999999999999999999999");
+        std::vector<CKey> mKeys(5);
+        std::vector<CBLSSecretKey> mBls(5);
+        for (int i = 0; i < 5; ++i) {
+            mKeys[i].MakeNewKey(true);
+            mBls[i].MakeNewKey();
+            COutPoint out(uint256S("abababababababababababababababababababababababababababababababab"), (uint32_t)i);
+            // First 2 members have on-chain PoP-verified blsPubKey; last 3 represent P2PK bootstrap members
+            CBLSPubKey onChainPk = (i < 2) ? CBLSPubKey(mBls[i]) : CBLSPubKey();
+            mixedQuorum.members.emplace_back(out, mKeys[i].GetPubKey(), onChainPk);
+        }
+        std::vector<std::pair<COutPoint, std::vector<unsigned char>>> vMixedShares;
+        for (int i = 0; i < 4; ++i) {
+            std::vector<unsigned char> vchShare;
+            BOOST_REQUIRE(SignBLSWithECDSAFallback(blockHash, mKeys[i], mBls[i], vchShare, llmqDst));
+            vMixedShares.emplace_back(mixedQuorum.members[i].collateralOutpoint, std::move(vchShare));
+        }
+        llmq::CQuorumSignature qMixed;
+        BOOST_REQUIRE(llmq::BuildCompactQuorumSignature(blockHash, mixedQuorum, vMixedShares, qMixed));
+        BOOST_CHECK_EQUAL(qMixed.nFormat, llmq::CQuorumSignature::FORMAT_HYBRID_BOOTSTRAP_BLS);
+        BOOST_CHECK_EQUAL(qMixed.nSignerMask, 0x000Fu);
+        BOOST_CHECK_EQUAL(qMixed.nAggMask, 0x0003u);
+        BOOST_CHECK_EQUAL(qMixed.vFallbackSigs.size(), 2U);
+
+        CDataStream ssMixed(SER_NETWORK, PROTOCOL_VERSION);
+        ssMixed << qMixed;
+        llmq::CQuorumSignature qMixedRt;
+        ssMixed >> qMixedRt;
+        BOOST_CHECK(ssMixed.empty());
+
+        std::vector<std::pair<CPubKey, CBLSPubKey>> vResolvedMixed;
+        BOOST_CHECK(qMixedRt.Verify(blockHash, mixedQuorum, nullptr, BLSDomain::LLMQ_BLOCK, -1, &vResolvedMixed));
+        BOOST_CHECK_EQUAL(vResolvedMixed.size(), 4U);
+        CBLSPubKey totalAggPk;
+        CBLSSignature totalAggSig;
+        BOOST_CHECK(qMixedRt.AggregateBLSSignatures(blockHash, mixedQuorum, totalAggPk, totalAggSig));
+        BOOST_CHECK(totalAggSig.Verify(totalAggPk, blockHash, llmqDst));
     }
 }
 
@@ -605,7 +796,7 @@ BOOST_AUTO_TEST_CASE(mescal_decompile_roundtrip_and_execution_test)
 
     ScriptError serror;
     CTransaction txTrueConst(txTrue);
-    BOOST_CHECK(VerifyScript(txTrue.vin[0].scriptSig, htlcScript, SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY,
+    BOOST_CHECK(VerifyScript(txTrue.vin[0].scriptSig, htlcScript, &txTrueConst.vin[0].scriptWitness, SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY,
                              TransactionSignatureChecker(&txTrueConst, 0, 10 * COIN), &serror));
 
     // Execute HTLC FALSE branch (1 == 0 -> OP_ELSE refund branch after lock-time 500 + key2 signature)
@@ -623,7 +814,7 @@ BOOST_AUTO_TEST_CASE(mescal_decompile_roundtrip_and_execution_test)
     txFalse.vin[0].scriptSig = CScript() << OP_1 << sigFalse << OP_1 << OP_0;
 
     CTransaction txFalseConst(txFalse);
-    BOOST_CHECK(VerifyScript(txFalse.vin[0].scriptSig, htlcScript, SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY,
+    BOOST_CHECK(VerifyScript(txFalse.vin[0].scriptSig, htlcScript, &txFalseConst.vin[0].scriptWitness, SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY,
                              TransactionSignatureChecker(&txFalseConst, 0, 10 * COIN), &serror));
 
     // 3. equalverify-checksig & number (-1, 0, 16, 1000) round-trip and execution
@@ -675,7 +866,7 @@ BOOST_AUTO_TEST_CASE(mescal_decompile_roundtrip_and_execution_test)
     sigPkh.push_back((unsigned char)SIGHASH_ALL);
     txPkh.vin[0].scriptSig = CScript() << sigPkh << ToByteVector(key1.GetPubKey());
     CTransaction txPkhConst(txPkh);
-    BOOST_CHECK(VerifyScript(txPkh.vin[0].scriptSig, pkhScript, SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY,
+    BOOST_CHECK(VerifyScript(txPkh.vin[0].scriptSig, pkhScript, &txPkhConst.vin[0].scriptWitness, SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY,
                              TransactionSignatureChecker(&txPkhConst, 0, 5 * COIN), &serror));
 
     // 4. Exception-safe error handling on mismatched JSON value types
@@ -872,26 +1063,28 @@ BOOST_AUTO_TEST_CASE(mescal_and_core_security_hardening_test)
             quorum.members.push_back(llmq::CQuorumMember(out, memberKeys[i].GetPubKey()));
         }
 
-        llmq::CQuorumSignature qsig;
-        qsig.blockHash = Hash(std::string("llmq_bls_block_1000").begin(), std::string("llmq_bls_block_1000").end());
+        const uint256 blkHash = Hash(std::string("llmq_bls_block_1000").begin(), std::string("llmq_bls_block_1000").end());
 
         // Sign with 4 out of 5 members (V4 floor(2*5/3)+1 = 4) using ephemeral BLS12-381 + secp256k1 authorization
         const std::string& llmqDst = GetBLSDomainTag(BLSDomain::LLMQ_BLOCK);
         const size_t threshold = llmq::GetQuorumThreshold(quorum.members.size());
+        std::vector<std::pair<COutPoint, std::vector<unsigned char>>> vShares;
         for (size_t i = 0; i < threshold; ++i) {
-            CBLSSecretKey blsSk = DeriveEphemeralBLSFromCKey(memberKeys[i], qsig.blockHash);
+            CBLSSecretKey blsSk = DeriveEphemeralBLSFromCKey(memberKeys[i], blkHash);
             std::vector<unsigned char> vchMemberSig;
-            BOOST_CHECK(SignBLSWithECDSAFallback(qsig.blockHash, memberKeys[i], blsSk, vchMemberSig, llmqDst));
-            qsig.signatures.push_back({quorum.members[i].collateralOutpoint, vchMemberSig});
+            BOOST_CHECK(SignBLSWithECDSAFallback(blkHash, memberKeys[i], blsSk, vchMemberSig, llmqDst));
+            vShares.push_back({quorum.members[i].collateralOutpoint, vchMemberSig});
         }
 
-        BOOST_CHECK(qsig.Verify(quorum));
+        llmq::CQuorumSignature qsig;
+        BOOST_REQUIRE(llmq::BuildCompactQuorumSignature(blkHash, quorum, vShares, qsig));
+        BOOST_CHECK(qsig.Verify(blkHash, quorum));
         CBLSPubKey aggPubKey;
         CBLSSignature aggSig;
-        BOOST_CHECK(qsig.AggregateBLSSignatures(quorum, aggPubKey, aggSig));
+        BOOST_CHECK(qsig.AggregateBLSSignatures(blkHash, quorum, aggPubKey, aggSig));
         BOOST_CHECK(aggPubKey.IsValid());
         BOOST_CHECK(aggSig.IsValid());
-        BOOST_CHECK(aggSig.Verify(aggPubKey, qsig.blockHash, llmqDst));
+        BOOST_CHECK(aggSig.Verify(aggPubKey, blkHash, llmqDst));
     }
 
     // 10. Verify LevelDB Persistence of Pinned BLS Keys (adampinstate_v4) and Model D Option A passive MN payout
@@ -1027,8 +1220,8 @@ BOOST_AUTO_TEST_CASE(llmq_quorum_anti_equivocation_guard_test)
 
 BOOST_AUTO_TEST_CASE(treasury_portal_quorum_signature_interop_test)
 {
-    // Verify that a 3-of-5 CQuorumSignature (containing CBLSSignedData: 48B blsPubKey + 96B blsSig + DER ecdsaSig)
-    // produced by KristaTech-Treasury-Portal (@noble/curves/bls12-381 + elliptic) deserializes and passes CQuorumSignature::Verify
+    // Verify 2.1-A2 compact 99-byte 0x02 CQuorumSignature under BLSDomain::LLMQ_TREASURY
+    // and ensure legacy raw per-signer wire bytes are cleanly rejected.
     llmq::CQuorum quorum;
     quorum.nHeight = 1500;
     const std::vector<std::string> memberPubKeys = {
@@ -1045,40 +1238,72 @@ BOOST_AUTO_TEST_CASE(treasury_portal_quorum_signature_interop_test)
         "1313131313131313131313131313131313131313131313131313131313131313",
         "1414141414141414141414141414141414141414141414141414141414141414"
     };
+    std::vector<CBLSSecretKey> memberBlsKeys(5);
     for (uint32_t i = 0; i < 5; ++i) {
         std::vector<unsigned char> pkBytes = ParseHex(memberPubKeys[i]);
         CPubKey pk(pkBytes.begin(), pkBytes.end());
         BOOST_CHECK(pk.IsValid());
-        quorum.members.emplace_back(COutPoint(uint256S(memberTxHashes[i]), i), pk);
+        memberBlsKeys[i].MakeNewKey();
+        quorum.members.emplace_back(COutPoint(uint256S(memberTxHashes[i]), i), pk, CBLSPubKey(memberBlsKeys[i]));
     }
 
-    const std::string qsigHex =
+    const uint256 treasuryTxHash = uint256S("11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff");
+    const std::string& treasuryDst = GetBLSDomainTag(BLSDomain::LLMQ_TREASURY);
+
+    // 1. Compact 0x02 3-of-5 signature serializes to 99 bytes but MUST be rejected under 2/3+1 BFT threshold (4-of-5)
+    {
+        llmq::CQuorumSignature qsig3;
+        qsig3.nFormat = llmq::CQuorumSignature::FORMAT_COMPACT_AGG_BLS;
+        std::vector<CBLSSignature> vSigs3;
+        for (size_t i = 0; i < 3; ++i) {
+            CBLSSignature s;
+            BOOST_REQUIRE(s.Sign(memberBlsKeys[i], treasuryTxHash, treasuryDst));
+            vSigs3.push_back(s);
+            qsig3.nSignerMask |= static_cast<uint16_t>(1u << i);
+        }
+        qsig3.nAggMask = qsig3.nSignerMask;
+        qsig3.aggSig = CBLSSignature::Aggregate(vSigs3);
+        CDataStream ss3(SER_NETWORK, PROTOCOL_VERSION);
+        ss3 << qsig3;
+        BOOST_CHECK_EQUAL(ss3.size(), 99U);
+        llmq::CQuorumSignature qsig3Rt;
+        ss3 >> qsig3Rt;
+        BOOST_CHECK_EQUAL(qsig3Rt.GetSignerCount(), 3U);
+        BOOST_CHECK(!qsig3Rt.Verify(treasuryTxHash, quorum, nullptr, BLSDomain::LLMQ_TREASURY));
+    }
+
+    // 2. Compact 0x02 4-of-5 signature serializes to 99 bytes and passes BLSDomain::LLMQ_TREASURY
+    {
+        llmq::CQuorumSignature qsig4;
+        qsig4.nFormat = llmq::CQuorumSignature::FORMAT_COMPACT_AGG_BLS;
+        std::vector<CBLSSignature> vSigs4;
+        for (size_t i = 0; i < 4; ++i) {
+            CBLSSignature s;
+            BOOST_REQUIRE(s.Sign(memberBlsKeys[i], treasuryTxHash, treasuryDst));
+            vSigs4.push_back(s);
+            qsig4.nSignerMask |= static_cast<uint16_t>(1u << i);
+        }
+        qsig4.nAggMask = qsig4.nSignerMask;
+        qsig4.aggSig = CBLSSignature::Aggregate(vSigs4);
+        CDataStream ss4(SER_NETWORK, PROTOCOL_VERSION);
+        ss4 << qsig4;
+        BOOST_CHECK_EQUAL(ss4.size(), 99U);
+        llmq::CQuorumSignature qsig4Rt;
+        ss4 >> qsig4Rt;
+        BOOST_CHECK(ss4.empty());
+        BOOST_CHECK_EQUAL(qsig4Rt.GetSignerCount(), 4U);
+        BOOST_CHECK(qsig4Rt.Verify(treasuryTxHash, quorum, nullptr, BLSDomain::LLMQ_TREASURY));
+        BOOST_CHECK(!qsig4Rt.Verify(treasuryTxHash, quorum, nullptr, BLSDomain::LLMQ_BLOCK));
+    }
+
+    // 3. Legacy raw per-signer serialization (first byte 0xff) must be rejected cleanly
+    const std::string legacyHex =
         "ffeeddccbbaa00998877665544332211ffeeddccbbaa0099887766554433221103"
-        "101010101010101010101010101010101010101010101010101010101010101000000000"
-        "d7b91d567a877453e54dced4404472d2c7383e3c269ea6f9fd9e43b3876d4d46bcccd16554067ecf3daef4744178e0c5"
-        "5d93b3ba17663e2f4ef790cefc7cb08244723b790aebec628f3a3c7e92aa4bcb9c7aaa930501b5e67641afc024ea9f72"
-        "261637f51385d742edf7a982a8fbae9da33e0232d86ae5cdea2c2243a276451c2b5d935c7deed483d80d73a7ec468c34"
-        "7046304402203b4bb599ab0672a7d68661be4a3e7199b29f926a8177ebbe53614434c03bf317022042ce6fd3761bbc83453b49f948f5141f9b4d9d2e19d751759f892adfdf568bde"
-        "111111111111111111111111111111111111111111111111111111111111111101000000"
-        "d8aa81a474ed4588b5b07b2a7c02195bbc9eb5bf40db54bb9053e15f0aa6aff5939cca84778c95f2910cf1cf9cccd4f5"
-        "6487d8666d38942aa0cb9a48a63bf58869f15c918f9c5b3f32d42fe635992e800dcb0af576879032c20493e52201c81d"
-        "ce0b38ecc90e99d7ef305784fb1cc234ed6859c71596b917b89e72051ea1845bc00b7843b3f96039d4f88b305b8269d6"
-        "1c473045022100abe4e7b52432739bc2c24c905ab87a6c2a7df67fa64b5936d26eca4923a2753d02206d82a08c54632a652c0ffb79406268d9fed9b3fd66d50ec9694940d69d2bfdbe"
-        "121212121212121212121212121212121212121212121212121212121212121202000000"
-        "d7b4bf1219c607c8c87c4d815cee515afc77fa1375692d4582e2c01df5f81710d9ec990a8cbea941d2c48224177d9376"
-        "0fa5ffc35dc6040a838edf734ffbdaf12a91df808fbcbdb6a564eee24755c256f14d8117d5ab62e1f36298506d750cd6"
-        "ba0853f797b7fec8fdbe935191adfd66e16cb0bb9a11c8e64a6886171bed1b70dbc3839f85ba311473e0d6a62db12e43"
-        "81463044022017f0e12092e6975d5345dad4b5f3202c1ce635cbbcec4161653b4b4962177c410220025fef86dfa6389edbd899037c89ed7fa5f41248d23ac4b091e1e61c6e214d39";
-
-    std::vector<unsigned char> qsigBytes = ParseHex(qsigHex);
-    CDataStream ss(qsigBytes, SER_NETWORK, PROTOCOL_VERSION);
-    llmq::CQuorumSignature qsig;
-    ss >> qsig;
-
-    BOOST_CHECK_EQUAL(qsig.blockHash.ToString(), "11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff");
-    BOOST_CHECK_EQUAL(qsig.signatures.size(), 3U);
-    // 3-of-5 signature is always rejected under mandatory 2/3+1 BFT threshold (4-of-5)
-    BOOST_CHECK(!qsig.Verify(quorum));
+        "101010101010101010101010101010101010101010101010101010101010101000000000";
+    std::vector<unsigned char> legacyBytes = ParseHex(legacyHex);
+    CDataStream ssLegacy(legacyBytes, SER_NETWORK, PROTOCOL_VERSION);
+    llmq::CQuorumSignature qLegacy;
+    BOOST_CHECK_THROW(ssLegacy >> qLegacy, std::ios_base::failure);
 }
 
 BOOST_AUTO_TEST_CASE(mpa_security_hardening_test)
@@ -2037,10 +2262,10 @@ BOOST_AUTO_TEST_CASE(pol_self_renewal_coinstake_test)
     precom.Init(txCs, std::vector<CTxOut>{txFunding.vout[0]});
     ScriptError serror = SCRIPT_ERR_OK;
     // Passes without CLTV/DISCOURAGE_UPGRADABLE_NOPS (self-renewal exemption), fails with CLTV (lock not expired yet)
-    BOOST_CHECK(VerifyScript(txCs.vin[0].scriptSig, polScript,
+    BOOST_CHECK(VerifyScript(txCs.vin[0].scriptSig, polScript, &txCs.vin[0].scriptWitness,
         STANDARD_SCRIPT_VERIFY_FLAGS & ~(SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY | SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_NOPS),
         TransactionSignatureChecker(&txCs, 0, nPrincipal, precom), &serror));
-    BOOST_CHECK(!VerifyScript(txCs.vin[0].scriptSig, polScript,
+    BOOST_CHECK(!VerifyScript(txCs.vin[0].scriptSig, polScript, &txCs.vin[0].scriptWitness,
         STANDARD_SCRIPT_VERIFY_FLAGS,
         TransactionSignatureChecker(&txCs, 0, nPrincipal, precom), &serror));
 
@@ -2227,8 +2452,9 @@ BOOST_AUTO_TEST_CASE(llmq_signer_only_payout_and_pose_test)
 
     auto makeQsigBytes = [&](const uint256& blockHash, const llmq::CQuorum& q, const std::vector<size_t>& signerIndices) -> std::vector<unsigned char> {
         llmq::CQuorumSignature qsig;
-        qsig.blockHash = blockHash;
+        qsig.nFormat = llmq::CQuorumSignature::FORMAT_COMPACT_AGG_BLS;
         const std::string& dst = GetBLSDomainTag(BLSDomain::LLMQ_BLOCK);
+        std::vector<CBLSSignature> vSigs;
         for (size_t idx : signerIndices) {
             const COutPoint& col = q.members[idx].collateralOutpoint;
             CBLSSecretKey opSk;
@@ -2239,12 +2465,16 @@ BOOST_AUTO_TEST_CASE(llmq_signer_only_payout_and_pose_test)
                 }
             }
             BOOST_REQUIRE(opSk.IsValid());
-            std::vector<unsigned char> vchSig;
-            BOOST_REQUIRE(SignBLSOperatorOnly(blockHash, opSk, vchSig, dst));
-            qsig.signatures.emplace_back(col, vchSig);
+            CBLSSignature sig;
+            BOOST_REQUIRE(sig.Sign(opSk, blockHash, dst));
+            vSigs.push_back(sig);
+            qsig.nSignerMask |= static_cast<uint16_t>(1u << idx);
         }
+        qsig.nAggMask = qsig.nSignerMask;
+        qsig.aggSig = CBLSSignature::Aggregate(vSigs);
         CDataStream ss(SER_NETWORK, PROTOCOL_VERSION);
         ss << qsig;
+        BOOST_REQUIRE_EQUAL(ss.size(), 99U);
         return std::vector<unsigned char>(ss.begin(), ss.end());
     };
 

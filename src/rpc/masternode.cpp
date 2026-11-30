@@ -353,10 +353,10 @@ UniValue getactivequorum(const JSONRPCRequest& request)
     } else {
         fRotationActive = (quorum.nHeight >= 800);
     }
-    int dkgInterval = (Params().NetworkID() == CBaseChainParams::MAIN) ? 100 : 10;
+    int quorumEpochInterval = (Params().NetworkID() == CBaseChainParams::MAIN) ? 100 : 10;
     int seedHeight = quorum.nHeight - 1;
     if (fRotationActive) {
-        seedHeight = (quorum.nHeight / dkgInterval) * dkgInterval - 1;
+        seedHeight = (quorum.nHeight / quorumEpochInterval) * quorumEpochInterval - 1;
     }
     if (seedHeight < 0) seedHeight = 0;
 
@@ -401,6 +401,10 @@ UniValue getactivequorum(const JSONRPCRequest& request)
             strIp = dmn->state.addr.ToString();
         }
         mObj.push_back(Pair("ip", strIp));
+        mObj.push_back(Pair("hasOnChainBls", m.blsPubKey.IsValid()));
+        if (m.blsPubKey.IsValid()) {
+            mObj.push_back(Pair("blsPubKey", HexStr(m.blsPubKey.begin(), m.blsPubKey.end())));
+        }
         membersArr.push_back(mObj);
     }
 
@@ -408,6 +412,7 @@ UniValue getactivequorum(const JSONRPCRequest& request)
     ret.push_back(Pair("chain", Params().NetworkIDString()));
     ret.push_back(Pair("currentHeight", nCurrentHeight));
     ret.push_back(Pair("targetHeight", nTargetHeight));
+    ret.push_back(Pair("quorumHeight", quorum.nHeight));
     ret.push_back(Pair("dkgHeight", quorum.nHeight));
     ret.push_back(Pair("quorumHash", quorum.quorumHash.ToString()));
     ret.push_back(Pair("seedHeight", seedHeight));

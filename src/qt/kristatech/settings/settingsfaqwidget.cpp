@@ -445,8 +445,10 @@ void SettingsFaqWidget::buildFaqContent()
                 {
                     {QStringLiteral("<code>KT...</code> / <code>k...</code>"), tr("Standard P2PKH"),
                      tr("Everyday transfers, exchanges, PoS staking, Miner Hub seats, and Masternode collateral/payouts.")},
+                    {QString("<code>%1" "1q...</code>").arg(hrp), tr("Native SegWit (Bech32)"),
+                     tr("Low-weight segregated witness transfers with non-malleable txid and P2WSH scripts.")},
                     {QStringLiteral("<code>7...</code> / <code>S...</code>"), tr("Script Hash P2SH"),
-                     tr("Legacy multi-signature and script-wrapped outputs.")},
+                     tr("Multi-signature and P2SH-wrapped SegWit script outputs.")},
                     {QString("<code>%1" "1p...</code>").arg(hrp), tr("MESCAL v2 Taproot (Bech32m)"),
                      tr("Compact on-chain Time-Locks, M-of-N Multi-Sig Vaults, Hash-Lock swaps, and programmable rules.")}
                 });

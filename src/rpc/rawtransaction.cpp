@@ -311,18 +311,23 @@ UniValue createrawtransaction(const JSONRPCRequest& request)
 
 UniValue decoderawtransaction(const JSONRPCRequest& request)
 {
-    if (request.fHelp || request.params.size() != 1)
+    if (request.fHelp || request.params.size() < 1 || request.params.size() > 2)
         throw std::runtime_error(
-            "decoderawtransaction \"hexstring\"\n"
+            "decoderawtransaction \"hexstring\" ( iswitness )\n"
             "\nReturn a JSON object representing the serialized, hex-encoded transaction.\n"
 
             "\nArguments:\n"
-            "1. \"hex\"      (string, required) The transaction hex string\n"
+            "1. \"hexstring\" (string, required) The transaction hex string\n"
+            "2. iswitness     (boolean, optional) Whether the transaction hex is a serialized witness transaction.\n"
+            "                 If iswitness is not present, heuristic tests will be used in decoding.\n"
 
             "\nResult:\n"
             "{\n"
             "  \"txid\" : \"id\",        (string) The transaction id\n"
+            "  \"hash\" : \"id\",        (string) The transaction hash (differs from txid for witness transactions)\n"
             "  \"size\" : n,             (numeric) The transaction size\n"
+            "  \"vsize\" : n,            (numeric) The virtual transaction size (differs from size for witness transactions)\n"
+            "  \"weight\" : n,           (numeric) The transaction's weight (between vsize*4 - 3 and vsize*4)\n"
             "  \"version\" : n,          (numeric) The version\n"
             "  \"locktime\" : ttt,       (numeric) The lock time\n"
             "  \"vin\" : [               (array of json objects)\n"
@@ -333,6 +338,7 @@ UniValue decoderawtransaction(const JSONRPCRequest& request)
             "         \"asm\": \"asm\",  (string) asm\n"
             "         \"hex\": \"hex\"   (string) hex\n"
             "       },\n"
+            "       \"txinwitness\": [\"hex\", ...] (array of string) hex-encoded witness data (if any)\n"
             "       \"sequence\": n     (numeric) The script sequence number\n"
             "     }\n"
             "     ,...\n"
@@ -360,12 +366,34 @@ UniValue decoderawtransaction(const JSONRPCRequest& request)
             HelpExampleCli("decoderawtransaction", "\"hexstring\"") + HelpExampleRpc("decoderawtransaction", "\"hexstring\""));
 
     LOCK(cs_main);
-    RPCTypeCheck(request.params, boost::assign::list_of(UniValue::VSTR));
+    RPCTypeCheck(request.params, boost::assign::list_of(UniValue::VSTR)(UniValue::VBOOL), true);
 
     CTransaction tx;
-
-    if (!DecodeHexTx(tx, request.params[0].get_str()))
+    const std::string& hexTx = request.params[0].get_str();
+    if (request.params.size() > 1 && !request.params[1].isNull()) {
+        const bool isWitness = request.params[1].get_bool();
+        if (isWitness) {
+            if (!DecodeHexTx(tx, hexTx, false)) {
+                throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "TX decode failed");
+            }
+        } else {
+            if (!IsHex(hexTx)) {
+                throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "TX decode failed");
+            }
+            const std::vector<unsigned char> txData(ParseHex(hexTx));
+            CDataStream ssData(txData, SER_NETWORK, PROTOCOL_VERSION | SERIALIZE_TRANSACTION_NO_WITNESS);
+            try {
+                ssData >> tx;
+                if (!ssData.empty()) {
+                    throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "TX decode failed");
+                }
+            } catch (const std::exception&) {
+                throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "TX decode failed");
+            }
+        }
+    } else if (!DecodeHexTx(tx, hexTx, true)) {
         throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "TX decode failed");
+    }
 
     UniValue result(UniValue::VOBJ);
     TxToJSON(tx, UINT256_ZERO, result);
@@ -393,7 +421,18 @@ UniValue decodescript(const JSONRPCRequest& request)
             "     \"address\"     (string) KRISTA address\n"
             "     ,...\n"
             "  ],\n"
-            "  \"p2sh\",\"address\" (string) script address\n"
+            "  \"p2sh\",\"address\" (string) address of P2SH script wrapping this redeem script (not returned if the script is already a P2SH).\n"
+            "  \"segwit\": {        (json object) Result of a witness script public key wrapping this redeem script (not returned if the script is a P2SH or witness).\n"
+            "    \"asm\":\"asm\",   (string) String representation of the script public key\n"
+            "    \"hex\":\"hex\",   (string) Hex string of the script public key\n"
+            "    \"type\":\"type\", (string) The type of the script public key\n"
+            "    \"reqSigs\": n,    (numeric) The required signatures\n"
+            "    \"addresses\": [   (json array of string)\n"
+            "      \"address\"      (string) KRISTA address\n"
+            "      ,...\n"
+            "    ],\n"
+            "    \"p2sh-segwit\":\"address\" (string) address of the P2SH script wrapping this witness redeem script\n"
+            "  }\n"
             "}\n"
 
             "\nExamples:\n" +
@@ -412,7 +451,18 @@ UniValue decodescript(const JSONRPCRequest& request)
     }
     ScriptPubKeyToJSON(script, r, false);
 
-    r.push_back(Pair("p2sh", EncodeDestination(CScriptID(script))));
+    if (!script.IsPayToScriptHash()) {
+        r.push_back(Pair("p2sh", EncodeDestination(CScriptID(script))));
+        int witVer = 0;
+        std::vector<unsigned char> witProg;
+        if (!script.IsWitnessProgram(witVer, witProg)) {
+            CScript witnessScript = GetScriptForWitness(script);
+            UniValue segwit(UniValue::VOBJ);
+            ScriptPubKeyToJSON(witnessScript, segwit, true);
+            segwit.push_back(Pair("p2sh-segwit", EncodeDestination(CScriptID(witnessScript))));
+            r.push_back(Pair("segwit", segwit));
+        }
+    }
     return r;
 }
 
@@ -579,6 +629,11 @@ static void TxInErrorToJSON(const CTxIn& txin, UniValue& vErrorsRet, const std::
     UniValue entry(UniValue::VOBJ);
     entry.push_back(Pair("txid", txin.prevout.hash.ToString()));
     entry.push_back(Pair("vout", (uint64_t)txin.prevout.n));
+    UniValue witness(UniValue::VARR);
+    for (unsigned int i = 0; i < txin.scriptWitness.stack.size(); i++) {
+        witness.push_back(HexStr(txin.scriptWitness.stack[i].begin(), txin.scriptWitness.stack[i].end()));
+    }
+    entry.push_back(Pair("witness", witness));
     entry.push_back(Pair("scriptSig", HexStr(txin.scriptSig.begin(), txin.scriptSig.end())));
     entry.push_back(Pair("sequence", (uint64_t)txin.nSequence));
     entry.push_back(Pair("error", strMessage));
@@ -606,9 +661,10 @@ UniValue fundrawtransaction(const JSONRPCRequest& request)
             "   {\n"
             "     \"changeAddress\"     (string, optional, default pool address) The KRISTA address to receive the change\n"
             "     \"changePosition\"    (numeric, optional, default random) The index of the change output\n"
+            "     \"change_type\"       (string, optional, default=\"legacy\") The output type to use. Options are \"legacy\", \"p2sh-segwit\", and \"bech32\".\n"
             "     \"includeWatching\"   (boolean, optional, default false) Also select inputs which are watch only\n"
             "     \"lockUnspents\"      (boolean, optional, default false) Lock selected unspent outputs\n"
-                " \"feeRate\"           (numeric, optional, default 0=estimate) Set a specific feerate (KRISTA per KB)\n"
+            "     \"feeRate\"           (numeric, optional, default 0=estimate) Set a specific feerate (KRISTA per KB)\n"
             "   }\n"
             "\nResult:\n"
             "{\n"
@@ -635,6 +691,7 @@ UniValue fundrawtransaction(const JSONRPCRequest& request)
 
     CTxDestination changeAddress = CNoDestination();
     int changePosition = -1;
+    std::string changeType;
     bool includeWatching = false;
     bool lockUnspents = false;
     CFeeRate feeRate = CFeeRate(0);
@@ -643,7 +700,7 @@ UniValue fundrawtransaction(const JSONRPCRequest& request)
     if (request.params.size() > 1) {
         RPCTypeCheck(request.params, boost::assign::list_of(UniValue::VSTR)(UniValue::VOBJ));
         UniValue options = request.params[1];
-        RPCTypeCheckObj(options, boost::assign::map_list_of("changeAddress", UniValue::VSTR)("changePosition", UniValue::VNUM)("includeWatching", UniValue::VBOOL)("lockUnspents", UniValue::VBOOL)("feeRate", UniValue::VNUM), true, true);
+        RPCTypeCheckObj(options, boost::assign::map_list_of("changeAddress", UniValue::VSTR)("changePosition", UniValue::VNUM)("change_type", UniValue::VSTR)("includeWatching", UniValue::VBOOL)("lockUnspents", UniValue::VBOOL)("feeRate", UniValue::VNUM), true, true);
 
         if (options.exists("changeAddress")) {
             changeAddress = DecodeDestination(options["changeAddress"].get_str());
@@ -654,6 +711,13 @@ UniValue fundrawtransaction(const JSONRPCRequest& request)
 
         if (options.exists("changePosition"))
             changePosition = options["changePosition"].get_int();
+
+        if (options.exists("change_type")) {
+            changeType = options["change_type"].get_str();
+            if (changeType != "legacy" && changeType != "p2sh-segwit" && changeType != "bech32") {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Unknown change type '%s'", changeType));
+            }
+        }
 
         if (options.exists("includeWatching"))
             includeWatching = options["includeWatching"].get_bool();
@@ -669,7 +733,7 @@ UniValue fundrawtransaction(const JSONRPCRequest& request)
 
     // parse hex string from parameter
     CTransaction origTx;
-    if (!DecodeHexTx(origTx, request.params[0].get_str()))
+    if (!DecodeHexTx(origTx, request.params[0].get_str(), true))
         throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "TX decode failed");
 
     if (origTx.vout.size() == 0)
@@ -681,7 +745,7 @@ UniValue fundrawtransaction(const JSONRPCRequest& request)
     CMutableTransaction tx(origTx);
     CAmount nFeeOut;
     std::string strFailReason;
-    if(!pwalletMain->FundTransaction(tx, nFeeOut, overrideEstimatedFeerate, feeRate, changePosition, strFailReason, includeWatching, lockUnspents, changeAddress))
+    if(!pwalletMain->FundTransaction(tx, nFeeOut, overrideEstimatedFeerate, feeRate, changePosition, strFailReason, includeWatching, lockUnspents, changeAddress, changeType))
         throw JSONRPCError(RPC_INTERNAL_ERROR, strFailReason);
 
     UniValue result(UniValue::VOBJ);
@@ -691,6 +755,35 @@ UniValue fundrawtransaction(const JSONRPCRequest& request)
 
     return result;
 }
+
+class CMergedKeyStore final : public CKeyStore
+{
+private:
+    const CKeyStore& first;
+    const CKeyStore& second;
+
+public:
+    CMergedKeyStore(const CKeyStore& firstIn, const CKeyStore& secondIn) : first(firstIn), second(secondIn) {}
+    bool AddKeyPubKey(const CKey&, const CPubKey&) override { return false; }
+    bool AddCScript(const CScript&) override { return false; }
+    bool AddWitnessScript(const CScript&) override { return false; }
+    bool AddWatchOnly(const CScript&) override { return false; }
+    bool RemoveWatchOnly(const CScript&) override { return false; }
+    bool HaveKey(const CKeyID& address) const override { return first.HaveKey(address) || second.HaveKey(address); }
+    bool GetKey(const CKeyID& address, CKey& keyOut) const override { return first.GetKey(address, keyOut) || second.GetKey(address, keyOut); }
+    void GetKeys(std::set<CKeyID>& setAddress) const override {
+        first.GetKeys(setAddress);
+        std::set<CKeyID> extra;
+        second.GetKeys(extra);
+        setAddress.insert(extra.begin(), extra.end());
+    }
+    bool GetPubKey(const CKeyID& address, CPubKey& vchPubKeyOut) const override { return first.GetPubKey(address, vchPubKeyOut) || second.GetPubKey(address, vchPubKeyOut); }
+    bool HaveCScript(const CScriptID& hash) const override { return first.HaveCScript(hash) || second.HaveCScript(hash); }
+    bool GetCScript(const CScriptID& hash, CScript& redeemScriptOut) const override { return first.GetCScript(hash, redeemScriptOut) || second.GetCScript(hash, redeemScriptOut); }
+    bool GetWitnessScript(const uint256& hash, CScript& witnessScriptOut) const override { return first.GetWitnessScript(hash, witnessScriptOut) || second.GetWitnessScript(hash, witnessScriptOut); }
+    bool HaveWatchOnly(const CScript& dest) const override { return first.HaveWatchOnly(dest) || second.HaveWatchOnly(dest); }
+    bool HaveWatchOnly() const override { return first.HaveWatchOnly() || second.HaveWatchOnly(); }
+};
 
 UniValue signrawtransaction(const JSONRPCRequest& request)
 {
@@ -843,6 +936,7 @@ UniValue signrawtransaction(const JSONRPCRequest& request)
             UniValue prevOut = p.get_obj();
 
             RPCTypeCheckObj(prevOut, boost::assign::map_list_of("txid", UniValue::VSTR)("vout", UniValue::VNUM)("scriptPubKey", UniValue::VSTR));
+            RPCTypeCheckObj(prevOut, boost::assign::map_list_of("redeemScript", UniValue::VSTR)("witnessScript", UniValue::VSTR)("amount", UniValue::VNUM), true, false);
 
             uint256 txid = ParseHashO(prevOut, "txid");
 
@@ -854,41 +948,68 @@ UniValue signrawtransaction(const JSONRPCRequest& request)
             std::vector<unsigned char> pkData(ParseHexO(prevOut, "scriptPubKey"));
             CScript scriptPubKey(pkData.begin(), pkData.end());
 
-            {
-                const Coin& coin = view.AccessCoin(out);
-                if (!coin.IsSpent() && coin.out.scriptPubKey != scriptPubKey) {
-                    std::string err("Previous output scriptPubKey mismatch:\n");
-                    err = err + ScriptToAsmStr(coin.out.scriptPubKey) + "\nvs:\n"+
-                        ScriptToAsmStr(scriptPubKey);
-                    throw JSONRPCError(RPC_DESERIALIZATION_ERROR, err);
-                }
-
-                Coin newcoin;
-                newcoin.out.scriptPubKey = scriptPubKey;
-                newcoin.out.nValue = 0;
-                newcoin.nHeight = 1;
-                if (prevOut.exists("amount")) {
-                    newcoin.out.nValue = AmountFromValue(find_value(prevOut, "amount"));
-                }
-                view.AddCoin(out, std::move(newcoin), true);
-            }
-
-            // if redeemScript given and not using the local wallet (private keys
-            // given), add redeemScript to the tempKeystore so it can be signed:
-            if (fGivenKeys && scriptPubKey.IsPayToScriptHash()) {
-                RPCTypeCheckObj(prevOut, boost::assign::map_list_of("txid", UniValue::VSTR)("vout", UniValue::VNUM)("scriptPubKey", UniValue::VSTR)("redeemScript",UniValue::VSTR));
+            CScript redeemScript;
+            if (scriptPubKey.IsPayToScriptHash()) {
                 UniValue v = find_value(prevOut, "redeemScript");
                 if (!v.isNull()) {
                     std::vector<unsigned char> rsData(ParseHexV(v, "redeemScript"));
-                    CScript redeemScript(rsData.begin(), rsData.end());
+                    redeemScript = CScript(rsData.begin(), rsData.end());
                     tempKeystore.AddCScript(redeemScript);
+                }
+            }
+            if (prevOut.exists("witnessScript")) {
+                UniValue v = find_value(prevOut, "witnessScript");
+                if (!v.isNull()) {
+                    std::vector<unsigned char> wsData(ParseHexV(v, "witnessScript"));
+                    CScript witnessScript(wsData.begin(), wsData.end());
+                    tempKeystore.AddWitnessScript(witnessScript);
+                }
+            }
+
+            {
+                const Coin& coin = view.AccessCoin(out);
+                if (!coin.IsSpent()) {
+                    if (coin.out.scriptPubKey != scriptPubKey) {
+                        std::string err("Previous output scriptPubKey mismatch:\n");
+                        err = err + ScriptToAsmStr(coin.out.scriptPubKey) + "\nvs:\n"+
+                            ScriptToAsmStr(scriptPubKey);
+                        throw JSONRPCError(RPC_DESERIALIZATION_ERROR, err);
+                    }
+                    if (prevOut.exists("amount") && !find_value(prevOut, "amount").isNull()) {
+                        const CAmount amountParam = AmountFromValue(find_value(prevOut, "amount"));
+                        if (amountParam != coin.out.nValue) {
+                            throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "Previous output value mismatch");
+                        }
+                    }
+                } else {
+                    Coin newcoin;
+                    newcoin.out.scriptPubKey = scriptPubKey;
+                    newcoin.nHeight = 1;
+                    if (prevOut.exists("amount") && !find_value(prevOut, "amount").isNull()) {
+                        newcoin.out.nValue = AmountFromValue(find_value(prevOut, "amount"));
+                    } else {
+                        int witVer = 0;
+                        std::vector<unsigned char> witProg;
+                        if (scriptPubKey.IsWitnessProgram(witVer, witProg) ||
+                            (scriptPubKey.IsPayToScriptHash() && redeemScript.IsWitnessProgram(witVer, witProg))) {
+                            throw JSONRPCError(RPC_INVALID_PARAMETER, "Missing amount");
+                        }
+                        newcoin.out.nValue = 0;
+                    }
+                    view.AddCoin(out, std::move(newcoin), true);
                 }
             }
         }
     }
 
 #ifdef ENABLE_WALLET
-    const CKeyStore& keystore = ((fGivenKeys || !pwalletMain) ? tempKeystore : *pwalletMain);
+    std::unique_ptr<CMergedKeyStore> mergedKeystore;
+    const CKeyStore* pKeystore = &tempKeystore;
+    if (!fGivenKeys && pwalletMain) {
+        mergedKeystore.reset(new CMergedKeyStore(tempKeystore, *pwalletMain));
+        pKeystore = mergedKeystore.get();
+    }
+    const CKeyStore& keystore = *pKeystore;
 #else
     const CKeyStore& keystore = tempKeystore;
 #endif
@@ -897,6 +1018,7 @@ UniValue signrawtransaction(const JSONRPCRequest& request)
     if (request.params.size() > 3 && !request.params[3].isNull()) {
         static std::map<std::string, int> mapSigHashValues =
             boost::assign::map_list_of
+            (std::string("DEFAULT"), int(0))
             (std::string("ALL"), int(SIGHASH_ALL))
             (std::string("ALL|ANYONECANPAY"), int(SIGHASH_ALL|SIGHASH_ANYONECANPAY))
             (std::string("NONE"), int(SIGHASH_NONE))
@@ -959,6 +1081,7 @@ UniValue signrawtransaction(const JSONRPCRequest& request)
         const CAmount& amount = (Params().IsRegTestNet() && mapPrevOut.count(txin.prevout) != 0 ? mapPrevOut[txin.prevout].second : coin.out.nValue);
 
         txin.scriptSig.clear();
+        txin.scriptWitness.SetNull();
 
         SignatureData sigdata;
         if (fHaveAllUtxos) {
@@ -974,7 +1097,7 @@ UniValue signrawtransaction(const JSONRPCRequest& request)
             }
             UpdateTransaction(mergedTx, i, sigdata);
             ScriptError serror = SCRIPT_ERR_OK;
-            if (!VerifyScript(txin.scriptSig, prevPubKey, STANDARD_SCRIPT_VERIFY_FLAGS, checker, &serror)) {
+            if (!VerifyScript(txin.scriptSig, prevPubKey, &txin.scriptWitness, STANDARD_SCRIPT_VERIFY_FLAGS, checker, &serror)) {
                 TxInErrorToJSON(txin, vErrors, ScriptErrorString(serror));
             }
         } else {
@@ -990,7 +1113,7 @@ UniValue signrawtransaction(const JSONRPCRequest& request)
             }
             UpdateTransaction(mergedTx, i, sigdata);
             ScriptError serror = SCRIPT_ERR_OK;
-            if (!VerifyScript(txin.scriptSig, prevPubKey, STANDARD_SCRIPT_VERIFY_FLAGS, checker, &serror)) {
+            if (!VerifyScript(txin.scriptSig, prevPubKey, &txin.scriptWitness, STANDARD_SCRIPT_VERIFY_FLAGS, checker, &serror)) {
                 TxInErrorToJSON(txin, vErrors, ScriptErrorString(serror));
             }
         }
@@ -1123,7 +1246,7 @@ UniValue decodepsbt(const JSONRPCRequest& request)
             UniValue wit(UniValue::VOBJ);
             wit.pushKV("amount", ValueFromAmount(in.witness_utxo.nValue));
             UniValue spk(UniValue::VOBJ);
-            ScriptPubKeyToJSON(in.witness_utxo.scriptPubKey, spk, false);
+            ScriptPubKeyToJSON(in.witness_utxo.scriptPubKey, spk, true);
             wit.pushKV("scriptPubKey", spk);
             in_obj.pushKV("witness_utxo", wit);
         }
@@ -1162,6 +1285,11 @@ UniValue decodepsbt(const JSONRPCRequest& request)
             ScriptPubKeyToJSON(in.redeem_script, rs, false);
             in_obj.pushKV("redeem_script", rs);
         }
+        if (!in.witness_script.empty()) {
+            UniValue ws(UniValue::VOBJ);
+            ScriptPubKeyToJSON(in.witness_script, ws, false);
+            in_obj.pushKV("witness_script", ws);
+        }
         if (!in.hd_keypaths.empty()) {
             UniValue paths(UniValue::VARR);
             for (const auto& kv : in.hd_keypaths) {
@@ -1178,6 +1306,13 @@ UniValue decodepsbt(const JSONRPCRequest& request)
             fs.pushKV("asm", ScriptToAsmStr(in.final_script_sig));
             fs.pushKV("hex", HexStr(in.final_script_sig));
             in_obj.pushKV("final_scriptSig", fs);
+        }
+        if (!in.final_script_witness.IsNull()) {
+            UniValue fsw(UniValue::VARR);
+            for (const auto& item : in.final_script_witness.stack) {
+                fsw.push_back(HexStr(item.begin(), item.end()));
+            }
+            in_obj.pushKV("final_scriptwitness", fsw);
         }
         if (!in.tap_key_sig.empty()) {
             in_obj.pushKV("taproot_key_path_sig", HexStr(in.tap_key_sig));
@@ -1204,6 +1339,11 @@ UniValue decodepsbt(const JSONRPCRequest& request)
             UniValue rs(UniValue::VOBJ);
             ScriptPubKeyToJSON(out.redeem_script, rs, false);
             out_obj.pushKV("redeem_script", rs);
+        }
+        if (!out.witness_script.empty()) {
+            UniValue ws(UniValue::VOBJ);
+            ScriptPubKeyToJSON(out.witness_script, ws, false);
+            out_obj.pushKV("witness_script", ws);
         }
         if (!out.hd_keypaths.empty()) {
             UniValue paths(UniValue::VARR);
@@ -1238,7 +1378,7 @@ UniValue createpsbt(const JSONRPCRequest& request)
     JSONRPCRequest subReq = request;
     UniValue rawHexVal = createrawtransaction(subReq);
     CTransaction txDec;
-    if (!DecodeHexTx(txDec, rawHexVal.get_str())) {
+    if (!DecodeHexTx(txDec, rawHexVal.get_str(), true)) {
         throw JSONRPCError(RPC_INTERNAL_ERROR, "Failed to decode created raw transaction");
     }
     CMutableTransaction mtx(txDec);
@@ -1254,17 +1394,18 @@ UniValue converttopsbt(const JSONRPCRequest& request)
             "\nConverts a network serialized transaction to a PSBT.\n");
 
     CTransaction txDec;
-    if (!DecodeHexTx(txDec, request.params[0].get_str())) {
+    if (!DecodeHexTx(txDec, request.params[0].get_str(), true)) {
         throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "TX decode failed");
     }
     CMutableTransaction mtx(txDec);
     bool permitsig = (request.params.size() > 1 && request.params[1].get_bool());
     for (CTxIn& txin : mtx.vin) {
-        if (!txin.scriptSig.empty()) {
+        if (!txin.scriptSig.empty() || !txin.scriptWitness.IsNull()) {
             if (!permitsig) {
-                throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "Inputs must not have scriptSigs");
+                throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "Inputs must not have scriptSigs or witness data");
             }
             txin.scriptSig.clear();
+            txin.scriptWitness.SetNull();
         }
     }
     PartiallySignedTransaction psbt(mtx);
@@ -1333,6 +1474,7 @@ UniValue finalizepsbt(const JSONRPCRequest& request)
         mtx = psbt.tx;
         for (size_t i = 0; i < mtx.vin.size(); ++i) {
             mtx.vin[i].scriptSig = psbt.inputs[i].final_script_sig;
+            mtx.vin[i].scriptWitness = psbt.inputs[i].final_script_witness;
         }
         result.pushKV("hex", EncodeHexTx(mtx));
     } else {
@@ -1357,19 +1499,22 @@ UniValue utxoupdatepsbt(const JSONRPCRequest& request)
     if (psbt.inputs.size() > 4096 || psbt.outputs.size() > 4096) {
         throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "PSBT input/output count exceeds maximum (4096)");
     }
-    LOCK(cs_main);
+    LOCK2(cs_main, mempool.cs);
     if (!pcoinsTip) {
         throw JSONRPCError(RPC_INTERNAL_ERROR, "UTXO set not available");
     }
+    CCoinsViewMemPool viewMempool(pcoinsTip, mempool);
+    CCoinsViewCache view(&viewMempool);
     for (size_t i = 0; i < psbt.inputs.size(); ++i) {
         if (psbt.inputs[i].has_non_witness_utxo || !psbt.inputs[i].witness_utxo.IsNull()) {
             continue;
         }
-        const Coin& coin = pcoinsTip->AccessCoin(psbt.tx.vin[i].prevout);
+        const Coin& coin = view.AccessCoin(psbt.tx.vin[i].prevout);
         if (!coin.IsSpent()) {
             const CScript& spk = coin.out.scriptPubKey;
-            const bool fIsTaproot = (spk.size() == 34 && spk[0] == OP_1 && spk[1] == 32);
-            if (fIsTaproot) {
+            int witVer = 0;
+            std::vector<unsigned char> witProg;
+            if (spk.IsWitnessProgram(witVer, witProg)) {
                 psbt.inputs[i].witness_utxo = coin.out;
             } else {
                 CTransaction txPrev;
@@ -1410,7 +1555,7 @@ UniValue analyzepsbt(const JSONRPCRequest& request)
         UniValue in_obj(UniValue::VOBJ);
         CTxOut utxo;
         const bool has_utxo = psbt.GetInputUTXO(utxo, static_cast<int>(i));
-        const bool is_final = !psbt.inputs[i].final_script_sig.empty();
+        const bool is_final = !psbt.inputs[i].final_script_sig.empty() || !psbt.inputs[i].final_script_witness.IsNull();
         in_obj.pushKV("has_utxo", has_utxo);
         in_obj.pushKV("is_final", is_final);
         if (!has_utxo) {

@@ -90,9 +90,21 @@ public:
     {
         return (exp_addrType == "script");
     }
+    bool operator()(const WitnessV0KeyHash &id) const
+    {
+        return (exp_addrType == "witness_v0_keyhash");
+    }
+    bool operator()(const WitnessV0ScriptHash &id) const
+    {
+        return (exp_addrType == "witness_v0_scripthash");
+    }
     bool operator()(const WitnessV1Taproot &id) const
     {
         return (exp_addrType == "witness_v1_taproot");
+    }
+    bool operator()(const WitnessUnknown &id) const
+    {
+        return (exp_addrType == "witness_unknown");
     }
     bool operator()(const CNoDestination &no) const
     {
@@ -117,10 +129,26 @@ public:
         uint160 exp_key(exp_payload);
         return exp_key == id;
     }
+    bool operator()(const WitnessV0KeyHash &id) const
+    {
+        if (exp_payload.size() != 20) return false;
+        uint160 exp_key(exp_payload);
+        return exp_key == id;
+    }
+    bool operator()(const WitnessV0ScriptHash &id) const
+    {
+        if (exp_payload.size() != 32) return false;
+        uint256 exp_key(exp_payload);
+        return exp_key == id;
+    }
     bool operator()(const WitnessV1Taproot &id) const
     {
         if (exp_payload.size() != 32) return false;
         return memcmp(id.begin(), exp_payload.data(), 32) == 0;
+    }
+    bool operator()(const WitnessUnknown &id) const
+    {
+        return exp_payload.size() == id.length && memcmp(id.program, exp_payload.data(), id.length) == 0;
     }
     bool operator()(const CNoDestination &no) const
     {

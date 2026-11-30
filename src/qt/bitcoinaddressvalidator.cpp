@@ -13,10 +13,9 @@
 /* Base58 characters are:
      "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 
-  This is:
-  - All numbers except for '0'
-  - All upper-case letters except for 'I' and 'O'
-  - All lower-case letters except for 'l'
+  Bech32/Bech32m addresses also use '0' and 'l' and start with lowercase/uppercase HRP+1.
+  Allow all ASCII alphanumeric characters here and let BitcoinAddressCheckValidator
+  enforce exact Base58Check / Bech32 / Bech32m checksums.
 */
 
 BitcoinAddressEntryValidator::BitcoinAddressEntryValidator(QObject* parent) : QValidator(parent)
@@ -64,11 +63,10 @@ QValidator::State BitcoinAddressEntryValidator::validate(QString& input, int& po
     for (int idx = 0; idx < input.size(); ++idx) {
         int ch = input.at(idx).unicode();
 
-        if (((ch >= '0' && ch <= '9') ||
-                (ch >= 'a' && ch <= 'z') ||
-                (ch >= 'A' && ch <= 'Z')) &&
-            ch != 'l' && ch != 'I' && ch != '0' && ch != 'O') {
-            // Alphanumeric and not a 'forbidden' character
+        if ((ch >= '0' && ch <= '9') ||
+            (ch >= 'a' && ch <= 'z') ||
+            (ch >= 'A' && ch <= 'Z')) {
+            // Alphanumeric (Base58 or Bech32/Bech32m)
         } else {
             state = QValidator::Invalid;
         }

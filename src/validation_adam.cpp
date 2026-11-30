@@ -55,20 +55,17 @@ bool CheckAdamBlockLlmqRules(
             try {
                 CDataStream ss(block.vQuorumSig, SER_NETWORK, PROTOCOL_VERSION);
                 ss >> qsigCheck;
-                if (!ss.empty()) {
-                    return state.DoS(100, false, REJECT_INVALID, "bad-quorum-sig-format", false, "trailing bytes in LLMQ quorum signature");
+                if (!ss.empty() || !qsigCheck.IsPopulated()) {
+                    return state.DoS(100, false, REJECT_INVALID, "bad-quorum-sig-format", false, "malformed or trailing bytes in LLMQ quorum signature");
                 }
             } catch (...) {
                 return state.DoS(100, false, REJECT_INVALID, "bad-quorum-sig-format", false, "failed to deserialize LLMQ quorum signature");
-            }
-            if (qsigCheck.blockHash != hashBlock) {
-                return state.DoS(0, false, REJECT_INVALID, "bad-quorum-sig-hash", false, "LLMQ quorum signature block hash mismatch");
             }
         }
 
         if (fCheckSig && !fBlockOfflineSync) {
             // Validate LLMQ Quorum Signature for Version 12 blocks
-                if (IsModelDActive(nHeight)) {
+            if (IsModelDActive(nHeight)) {
                 llmq::CQuorum quorum = llmq::GetActiveQuorum(nHeight, pindexPrev, pView);
                 if (!quorum.members.empty()) {
                     if (block.vQuorumSig.empty()) {
@@ -78,28 +75,22 @@ bool CheckAdamBlockLlmqRules(
                     try {
                         CDataStream ss(block.vQuorumSig, SER_NETWORK, PROTOCOL_VERSION);
                         ss >> qsig;
+                        if (!ss.empty() || !qsig.IsPopulated()) {
+                            return state.DoS(100, false, REJECT_INVALID, "bad-quorum-sig-format", false, "malformed or trailing bytes in LLMQ quorum signature");
+                        }
                     } catch (...) {
                         return state.DoS(100, false, REJECT_INVALID, "bad-quorum-sig-format", false, "failed to deserialize LLMQ quorum signature");
                     }
 
-                    if (qsig.blockHash != hashBlock) {
-                        return state.DoS(0, false, REJECT_INVALID, "bad-quorum-sig-hash", false, "LLMQ quorum signature block hash mismatch");
-                    }
-
-                    if (!qsig.Verify(quorum, pindexPrev, BLSDomain::LLMQ_BLOCK, nHeight)) {
+                    std::vector<std::pair<CPubKey, CBLSPubKey>> vVerifiedSigners;
+                    if (!qsig.Verify(hashBlock, quorum, pindexPrev, BLSDomain::LLMQ_BLOCK, nHeight, &vVerifiedSigners)) {
                         const int nQuorumRejectDoS = (fHasDip3List && !fBlockOfflineSync) ? 100 : 0;
                         return state.DoS(nQuorumRejectDoS, false, REJECT_INVALID, "bad-quorum-sig-verify", false, "LLMQ quorum signature verification failed");
                     }
-                    for (const auto& sigPair : qsig.signatures) {
-                        for (const auto& member : quorum.members) {
-                            if (member.collateralOutpoint == sigPair.first && member.pubKeyMasternode.IsValid()) {
-                                CBLSPubKey qBlsPk;
-                                if (ExtractBLSPubKeyFromSignedData(sigPair.second, qBlsPk) &&
-                                    !checkIntraBlockBlsConsistency(member.pubKeyMasternode, qBlsPk)) {
-                                    return state.DoS(100, false, REJECT_INVALID, "bad-intra-block-bls-key", false, "conflicting BLS public keys for same secp256k1 identity within block");
-                                }
-                                break;
-                            }
+                    for (const auto& signerEntry : vVerifiedSigners) {
+                        if (signerEntry.first.IsValid() && signerEntry.second.IsValid() &&
+                            !checkIntraBlockBlsConsistency(signerEntry.first, signerEntry.second)) {
+                            return state.DoS(100, false, REJECT_INVALID, "bad-intra-block-bls-key", false, "conflicting BLS public keys for same secp256k1 identity within block");
                         }
                     }
                 } else {
@@ -485,7 +476,7 @@ bool ContextualCheckAdamBlockHeader(
                 try {
                     CDataStream ssQ(block.vQuorumSig, SER_NETWORK, PROTOCOL_VERSION);
                     ssQ >> qsigHdr;
-                    if (!ssQ.empty() || qsigHdr.blockHash != hash || qsigHdr.signatures.empty()) {
+                    if (!ssQ.empty() || !qsigHdr.IsPopulated()) {
                         return state.DoS(100, error("%s : malformed Model D LLMQ quorum signature at height %d", __func__, nHeight), REJECT_INVALID, "bad-quorum-sig-format");
                     }
                 } catch (...) {
@@ -493,7 +484,7 @@ bool ContextualCheckAdamBlockHeader(
                 }
                 if (fCheckQuorumSig && !fOfflineHeaderSync && fHasDip3HeaderList && !adamSeed.IsNull()) {
                     llmq::CQuorum quorum = llmq::GetActiveQuorum(nHeight, pindexPrev);
-                    if (!quorum.members.empty() && !qsigHdr.Verify(quorum, pindexPrev, BLSDomain::LLMQ_BLOCK, nHeight)) {
+                    if (!quorum.members.empty() && !qsigHdr.Verify(hash, quorum, pindexPrev, BLSDomain::LLMQ_BLOCK, nHeight)) {
                         return state.DoS(100, error("%s : invalid Model D LLMQ quorum signature at height %d", __func__, nHeight), REJECT_INVALID, "bad-quorum-sig-verify");
                     }
                 }

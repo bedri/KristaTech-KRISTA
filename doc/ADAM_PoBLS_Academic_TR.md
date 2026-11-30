@@ -1,6 +1,6 @@
 # ADAM + PoBLS: Sybil-Sınırlı Çift Hatlı Konsensüs, Ultrametrik BLS Önerici Devri ve Tanık-İzole BFT Quorum Kesinliği
 
-**Protokol Temeli:** `v2.0.0.1` (`PROTOCOL_VERSION = 71001`)  
+**Protokol Temeli:** `v2.1.0.0` (`PROTOCOL_VERSION = 71002`, `UPGRADE_SEGWIT = 1`)  
 **Belge Türü:** Bağımsız Konsensüs & Güvenlik Araştırma Makalesi (`doc/ADAM_PoBLS_Academic_TR.md`)  
 **Anahtar Kelimeler:** Bizans Hata Toleransı (BFT), Kooperatif Hibrit Konsensüs, Çift Hatlı Quorum Seçimi, Proof-of-BLS, Ultrametrik Uzaklık, BLS12-381 Toplu İmzalar, Tanık İzolasyonu, Eşzamanlı İmza Koruması (Anti-Equivocation), Kısmi Eşzamanlılık.
 
@@ -8,9 +8,9 @@
 
 ## Özet
 
-Hibrit Emek Kanıtı / Hisse Kanıtı (PoW/PoS) blokzincirleri, PoW'un dışsal termodinamik güvenlik tabanını hızlı deterministik kesinlik ve hisse uyumuyla birleştirmeyi hedefler; ancak çoğu zaman havuz merkezileşmesine, uyarlanabilir lider Hizmet Engelleme (DoS) saldırılarına, entropi öğütmeye (grinding), tanık şekillendirilebilirliğine (malleability) ve kısmi eşzamanlılık altında kilitlenmelere (livelock) açık kalır. Bu çalışmada, **KristaTech (`v2.0.0.1`, `PROTOCOL_VERSION = 71001`)** üzerinde konuşlandırılan bütünleşik **ADAM (A Decentralized Approach Model)** ve **PoBLS (Proof of BLS)** konsensüs mimarisinin kapsamlı biçimsel spesifikasyonu ve güvenlik ispat çerçevesi sunulmaktadır.
+Hibrit Emek Kanıtı / Hisse Kanıtı (PoW/PoS) blokzincirleri, PoW'un dışsal termodinamik güvenlik tabanını hızlı deterministik kesinlik ve hisse uyumuyla birleştirmeyi hedefler; ancak çoğu zaman havuz merkezileşmesine, uyarlanabilir lider Hizmet Engelleme (DoS) saldırılarına, entropi öğütmeye (grinding), tanık şekillendirilebilirliğine (malleability) ve kısmi eşzamanlılık altında kilitlenmelere (livelock) açık kalır. Bu çalışmada, **KristaTech (`v2.1.0.0`, `PROTOCOL_VERSION = 71002`)** üzerinde konuşlandırılan bütünleşik **ADAM (A Decentralized Approach Model)** ve **PoBLS (Proof of BLS)** konsensüs mimarisinin kapsamlı biçimsel spesifikasyonu ve güvenlik ispat çerçevesi sunulmaktadır.
 
-Protokolümüz konsensüs sorumluluğunu üç bağlantılı kriptografik alt sistem arasında ayrıştırır: (i) **Kimlik-Sabitli Çift Hatlı Komite Seçimi (ADAM)**; deterministik `KTDIP3` teminatlı masternode'ları (`4.200 KRISTA`), `Coin-Lock` (`250 KRISTA`), `Teminatlı PoW-Lock` (`10 KRISTA`) ve eşitlik zorluğundaki `15`-bit `HashX11KVS` `Zero-Coin` madencilerini zorunlu `<blsPubKey(48B)> <blsPoP(96B)> OP_2DROP` anahtar sabitlemesi, `100`-blok VRF anahtar olgunluğu ve derleme zamanı kanıtlı koltuk kotaları ($N = 15$, eşik $T = T_{\min} = 8 > 7$ masternode dışı koltuk) artı $\ge \%55$ masternode Koordinatör VRF tabanı altında birleştirir; (ii) **Durumsuz 4.080-Permütasyonlu Çok-Algoritmalı Emek & Ultrametrik PoBLS Yedek Devri**; $\mathbb{Z}_{2^{256}}$ üzerinde biyektif tek eş-asal çarpanlarla ağırlıklandırılmış $17$ tek geçişli özet fonksiyonunun 3-permütasyon zincirlerini değerlendirirken duraksayan blok kurtarmasını $(\{0,1\}^{256}, \oplus)$ XOR bilet uzaklıklarına göre sıralar; ve (iii) **Tanık-İzole BFT Uzun Ömürlü Masternode Quorumları (LLMQ)** ($N_Q \in \{5, 9, 11, 15\}$, eşik $\lfloor 2N_Q/3 \rfloor + 1$); `10`-bağlamlı BLS12-381 etki alanı ayrımı, `25sn` anti-equivocation koruması, `15sn` slot oturma penceresi, `90sn` kazılmamış kilit zaman aşımı (`QUORUM_UNMINED_LOCK_EXPIRY_SECS = 90`) ve `vQuorumSig` alanının `CBlockHeader::GetHash()` hesabından kesin dışlanmasını zorunlu kılar. Sınırlı-Sybil güvenliğini, şekillendirilemezliği, kilitlenme (livelock) yokluğunu, Option A Model D (`%10/%10/%20/%60`) altında sansürün sıfır kârlılığını ve en fazla $7$ komite ihmali ile $\le \lfloor (N_Q - 1)/3 \rfloor$ Bizans quorum hatası altında sınırlı-zamanlı blok kesinliğini kanıtlayan on adet güvenlik ve canlılık teoremi biçimselleştiriyoruz.
+Protokolümüz konsensüs sorumluluğunu üç bağlantılı kriptografik alt sistem arasında ayrıştırır: (i) **Kimlik-Sabitli Çift Hatlı Komite Seçimi (ADAM)**; deterministik `KTDIP3` teminatlı masternode'ları (`4.200 KRISTA`), `Coin-Lock` (`250 KRISTA`), `Teminatlı PoW-Lock` (`10 KRISTA`) ve eşitlik zorluğundaki `15`-bit `HashX11KVS` `Zero-Coin` madencilerini zorunlu `<blsPubKey(48B)> <blsPoP(96B)> OP_2DROP` anahtar sabitlemesi, `100`-blok VRF anahtar olgunluğu ve derleme zamanı kanıtlı koltuk kotaları ($N = 15$, eşik $T = T_{\min} = 8 > 7$ masternode dışı koltuk) artı $\ge \%55$ masternode Koordinatör VRF tabanı altında birleştirir; (ii) **Durumsuz 4.080-Permütasyonlu Çok-Algoritmalı Emek & Ultrametrik PoBLS Yedek Devri**; $\mathbb{Z}_{2^{256}}$ üzerinde biyektif tek eş-asal çarpanlarla ağırlıklandırılmış $17$ tek geçişli özet fonksiyonunun 3-permütasyon zincirlerini değerlendirirken duraksayan blok kurtarmasını $(\{0,1\}^{256}, \oplus)$ XOR bilet uzaklıklarına göre sıralar; ve (iii) `BuildDeterministicQuorum` ile kurulup flat 99 baytlık O(1) kompakt BLS12-381 sertifikaları (`FORMAT_COMPACT_AGG_BLS = 0x02` veya P2PK başlangıç yedeğinde `FORMAT_HYBRID_BOOTSTRAP_BLS = 0x03`) üreten **Tanık-İzole BFT Uzun Ömürlü Masternode Quorumları (LLMQ)** ($N_Q \in \{5, 9, 11, 15\}$, eşik $\lfloor 2N_Q/3 \rfloor + 1$); `10`-bağlamlı BLS12-381 etki alanı ayrımı, `25sn` anti-equivocation koruması, `15sn` slot oturma penceresi, `90sn` kazılmamış kilit zaman aşımı (`QUORUM_UNMINED_LOCK_EXPIRY_SECS = 90`) ve `vQuorumSig` alanının `CBlockHeader::GetHash()` hesabından kesin dışlanmasını zorunlu kılar. Sınırlı-Sybil güvenliğini, şekillendirilemezliği, kilitlenme (livelock) yokluğunu, Option A Model D (`%10/%10/%20/%60`) altında sansürün sıfır kârlılığını ve en fazla $7$ komite ihmali ile $\le \lfloor (N_Q - 1)/3 \rfloor$ Bizans quorum hatası altında sınırlı-zamanlı blok kesinliğini kanıtlayan on adet güvenlik ve canlılık teoremi biçimselleştiriyoruz.
 
 ---
 
@@ -22,7 +22,7 @@ Tek paradigmalı mimariler bu dört özelliği birlikte zorladıklarında yapıs
 
 ### Katkılar
 
-Bu çalışma **ADAM + PoBLS (`v2.0.0.1`, `71001`)** konsensüs ve güvenlik mimarisini altı temel katkı ekseninde kurar:
+Bu çalışma **ADAM + PoBLS (`v2.1.0.0`, `71002`)** konsensüs ve güvenlik mimarisini altı temel katkı ekseninde kurar:
 
 - **K1 (Sybil-Dirençli Çift Hatlı Komite & Sermaye-Ağırlıklı VRF İzolasyonu):** `SelectAdamNodes` ve `ElectDualTrackValidators` işlevlerini $N = 15$ koltuk (`8 MN + 2 Coin-Lock + 3 Teminatlı PoW + 2 Ücretsiz Giriş`) üzerinde `ADAM_FAIR_COORD_V5` (`4200:250:10:0`, $\ge \%55$ Aktif MN VRF tabanı) ve `ADAM_VRF_KEY_MATURITY = 100` ile biçimselleştirerek, tüm $7$ masternode dışı koltuğun ele geçirilmesinin dahi $\mathcal{A}$'yı hem $T = 8$ hem de $T_{\min} = 8$ altında bıraktığını derleme-zamanı değişmezleriyle kanıtlıyoruz (*Teorem 3*).
 - **K2 (10-Etki Alanlı BLS12-381 Anahtar Sabitleme & `vQuorumSig` Tanık İzolasyonu):** Soğuk/sıcak `KTDIP3` (`evodb`) ayrımı ile MN-dışı `<blsPubKey(48B)> <blsPoP(96B)> OP_2DROP` V4 kayıt taahhütlerini (`"POWLKv4"`/`"SYBILV4"`) inceleyerek; rogue-key bağışıklığını, bağlamlar arası tekrar-oynatılamazlığı, tohum öğütülemezliğini ve `nLlmqWitnessIsolationHeight = 1` ile özetleme sonrası başlık şekillendirilebilirliğine karşı bağışıklığı kanıtlıyoruz (*Teorem 4 ve Teorem 5*).
@@ -60,11 +60,11 @@ Düşman $\mathcal{A}$ Olasılıksal Polinom Zamanlıdır (PPT); Hat 1B/Hat 2 d�
 
 $\mathcal{A}$'nın $\ge \lceil 2N_Q/3 \rceil$ LLMQ masternode çoğunluğunu ele geçirmediği ve $\text{negl}(\lambda)$ olasılığı dışında ROM/co-CDH varsayımlarını kıramadığı varsayılır.
 
-### 2.4. Yetkili Konsensüs & Zamanlama Parametreleri (`v2.0.0.1` / `71001`)
+### 2.4. Yetkili Konsensüs & Zamanlama Parametreleri (`v2.1.0.0` / `71002`)
 
 | Kategori | Parametre / Sabit | Mainnet Değeri | Konsensüs / Güvenlik Rolü |
 | :--- | :--- | :--- | :--- |
-| **Sürüm & Çatallar** | `PROTOCOL_VERSION`, `UPGRADE_MODELD`, `POMBL`, `ADAM` | `71001`, Yükseklik `200` | Birleşik V12 / Model D / PoS / Çift-Hat sınırı (`H1`: V1–V4, DIP3, Fairness) |
+| **Sürüm & Çatallar** | `PROTOCOL_VERSION`, `UPGRADE_SEGWIT`, `MODELD`, `POMBL`, `ADAM` | `71002`, `H1` / `H200` | Birleşik V12 / Model D / PoS (`200`) + SegWit / V1–V4 / DIP3 / Fairness (`H1`) |
 | **Başlangıç Zorluğu** | `powLimit`, `nAdamDifficultyShiftV1 / V2` | `(~0) >> 20`, `10` / `6` | `0x1e0ffff0` (`~30sn` erken bloklar); $\text{scaledTarget} = \min(\text{Target} \ll \text{shift}, \text{powLimit})$ |
 | **Komite Kotaları** | `ADAM_MODELD_MINERS_COUNT`, Hat `(MN, CL, FP, ZC)` | `15`, `(8, 2, 3, 2)` | Derleme-kanıtlı `8 >= 8`, `T_min = 8 > 7` MN-dışı koltuk |
 | **ADAM Eşikleri** | `nAdamThresholdModelD`, `T_bootstrap`, `nAdamThresholdBootstrapLimit` | `8`, `5` (MN`<8` ise `3` min), `50.000` | Aktif MN $\ge 8$ olur olmaz anında `8` (`Testnet`: `3`) zorunlu |
@@ -230,7 +230,7 @@ Algoritma 2: Yedek Slot Ataması & Dağıtık POSCOORDREQ / POSCOORDSIG Eş-İmz
 
 $H \ge 200$ (`UPGRADE_MODELD`) yüksekliğinde aktif quorum boyutu `evodb` KTDIP3 aktif masternode sayısından `GetTargetQuorumSize` ile ölçeklenir:
 $$N_Q = 5 \; (n_{\text{MN}} < 25), \quad 9 \; (25 \le n_{\text{MN}} < 50), \quad 11 \; (50 \le n_{\text{MN}} < 100), \quad 15 \; (n_{\text{MN}} \ge 100)$$
-Mainnet'te $H \ge 1.400$ (`>= 1.000` Testnet, `>= 800` Regtest) itibarıyla `GetActiveQuorum`, etkileşimli Feldman/Pedersen VSS/DKG olmaksızın **Deterministik Kurul BLS Çoklu İmzası** komitesi kurmak için **her blokta** epok tohumu `seedHeight = ((H / dkgInterval) * dkgInterval) - 1` (`dkgInterval = 100` Mainnet, `10` Testnet/Regtest) üzerinde `RunDKG(H)` yürütür; `pindexPrev` aktif masternode'larını **`seedHeight - 1`** `evodb` anlık görüntüsüyle kesiştirerek $\text{SHA256D}(\text{Seed}_{\text{seedHeight}} \mathbin{\Vert} \text{collateralOutpoint})$ ile deterministik sıraya koyar. Doğrulama `BLSDomain::LLMQ_BLOCK` altında katı $\lfloor 2N_Q/3 \rfloor + 1$ bireysel BLS12-381 imza birleştirmesini (`CBLSSignature::Aggregate`: `4-of-5`, `7-of-9`, `8-of-11`, `11-of-15`) zorlar.
+Mainnet'te $H \ge 1.400$ (`>= 1.000` Testnet, `>= 800` Regtest) itibarıyla `GetActiveQuorum`, etkileşimli Feldman/Pedersen VSS/DKG olmaksızın **Deterministik Kurul BLS Çoklu İmzası** komitesi kurmak için **her blokta** epok tohumu `seedHeight = ((H / quorumEpochInterval) * quorumEpochInterval) - 1` (`quorumEpochInterval = 100` Mainnet, `10` Testnet/Regtest) üzerinde `BuildDeterministicQuorum(H)` yürütür; `pindexPrev` aktif masternode'larını **`seedHeight - 1`** `evodb` anlık görüntüsüyle kesiştirerek $\text{SHA256D}(\text{Seed}_{\text{seedHeight}} \mathbin{\Vert} \text{collateralOutpoint})$ ile deterministik sıraya koyar. Doğrulama `BLSDomain::LLMQ_BLOCK` altında `llmq::GetQuorumThreshold(N_Q)` ile katı $\lfloor 2N_Q/3 \rfloor + 1$ eşiğini (`4-of-5`, `7-of-9`, `8-of-11`, `11-of-15`) flat 99 baytlık O(1) kompakt BLS12-381 sertifikalarıyla (`BuildCompactQuorumSignature` ile `FORMAT_COMPACT_AGG_BLS = 0x02` veya P2PK başlangıç yedeğinde `FORMAT_HYBRID_BOOTSTRAP_BLS = 0x03`) zorlar.
 
 | Aktif MN (`evodb`) | Quorum Boyutu ($N_Q$) | BFT Eşiği ($T_Q = \lfloor 2N_Q/3 \rfloor + 1$) | Tolere Edilen Maks. Bizans Hata ($f$) | Equivocation Kilit Durum Geçişleri (`AllowQuorumSignature`) |
 | :---: | :---: | :---: | :---: | :--- |
@@ -316,12 +316,12 @@ Birincil doğrulayıcı haklarını korurken tek-düğüm çökmelerinin blok ü
 
 ### 8.3. Bütünleşik Tehdit-Karşı Önlem Matrisi (Tablo 4)
 
-| Saldırı Vektörü | Hedeflenen Yüzey | Zorunlu Karşı Önlem (`v2.0.0.1` / `71001`) | Biçimsel Garanti |
+| Saldırı Vektörü | Hedeflenen Yüzey | Zorunlu Karşı Önlem (`v2.1.0.0` / `71002`) | Biçimsel Garanti |
 | :--- | :--- | :--- | :--- |
 | **Sybil Komite Ele Geçirme** | Ucuz `0 KRISTA` madenci kayıtları | Çift-Hat `8+2+3+2`, $T_{\min}=8 > 7$, `15`-bit `HashX11KVS`, `10`-blok pencere, `240` tavan | *Teorem 3* |
 | **Rogue-Key / Çapraz Tekrar** | Doğrusal BLS birleştirme & çok-rollü iletiler | Zorunlu `PROTX_POP` / `OP_2DROP` PoP + `10` ayrık BLS12-381 DST + katı DER | *Teorem 4* |
 | **VRF Öğütme & Hızlı Rotasyon** | Değiştirilebilir VRF nonce veya anahtar değişimi | Tekil `blst` VRF, `100`-blok VRF olgunluğu, `100`-blok `ProUpReg` bekleme, çatal-duyarlı pin | *Teorem 5* |
-| **Özet Sonrası Şekillendirme** | `vQuorumSig` alanını blok özetine katma | Tanık İzolasyonu (`nLlmqWitnessIsolationHeight = 1`), deterministik hash çatal kırıcı | *Teorem 5* |
+| **Özet Sonrası Şekillendirme** | `vQuorumSig` alanını blok özetine katma | Tanık İzolasyonu (`nLlmqWitnessIsolationHeight = 1`), kompakt `0x02`/`0x03`, hash çatal kırıcı | *Teorem 5* |
 | **Kazılmamış Quorum Kilidi** | Sertifikalı bloğu yayımlamayan kötü koordinatör | `AllowQuorumSignature` `25sn` koruma + `15sn` oturma + **`90sn` kilit zaman aşımı** | *Teorem 7* |
 | **Doğrulayıcı Çözüm Sansürü** | Koordinatörün eş PoW kanıtlarını dışlaması | Sabit `%4,00`/koltuk, `%50/%50` yakım/hazine, R35-1 `5sn` + `60sn` LLMQ vetosu | *Teorem 8* |
 | **Çift-Dal PoW+PoS Çifte İmza** | Aynı ebeveynde hem PoW hem PoS üretimi | `ActiveProposalGuard`, zorunlu `vAdamCoordinatorSig` + `vchBlockSig`, `bad-cs-in-pow` | *Teorem 6 & 9* |
@@ -333,7 +333,7 @@ Birincil doğrulayıcı haklarını korurken tek-düğüm çökmelerinin blok ü
 
 ### 9.1. Protokol Karşılaştırma Matrisi (Tablo 5)
 
-| Özellik | Dash (`DIP3 + ChainLocks`) [3] | Algorand (`BA*`) [2] | Ouroboros Praos [9] | HotStuff [10] | KristaTech (`v2.0.0.1`) |
+| Özellik | Dash (`DIP3 + ChainLocks`) [3] | Algorand (`BA*`) [2] | Ouroboros Praos [9] | HotStuff [10] | KristaTech (`v2.1.0.0`) |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | **Yürütme Zemini** | PoW Madencilik + MN LLMQ | Saf PoS Kurası | Saf PoS Epok VRF | İzinli/Staked BFT | Hibrit PoW+PoS + 15-Koltuklu Kooperatif Emek |
 | **Önerici Gizliliği / Yedek** | Açık PoW yarışı (ilk özet kazanır) | Kriptografik kura | Özel epok VRF | Deterministik görünüm lideri | VRF Birincil + Önbelleksiz PoBLS XOR Slot Devri |
@@ -343,11 +343,11 @@ Birincil doğrulayıcı haklarını korurken tek-düğüm çökmelerinin blok ü
 
 ### 9.2. Eşzamanlılık Sınırları ve Mühendislik Notları
 
-Kısmi eşzamanlılık altında `v2.0.0.1`, $\text{GST}$ sonrası eşler-arası dedikodu yayılımının $\Delta < 15\text{sn}$ (`QUORUM_MIN_SLOT_SETTLE_SECS`) içinde tamamlandığını varsayar ve bunu `3.000 ms` ADAM ile `1.000 ms` LLMQ müsamaha pencereleri ve `5sn` PoBLS slot-sınır toleransıyla pekiştirir. Aşırı asenkron bölünmeler $\Delta$'yı geçici olarak ihlal ettiğinde blok ilerleyişi `T_min = 8` ve BFT süper-çoğunluk kilitleri altında güvenle duraklar; bağlantı iyileştiğinde ise `CBlockIndexWorkComparator` eşit-iş uçlarını saniye-altında yakınsatır. Başlık-odaklı doğrulama (`ContextualCheckBlockHeader`), başlık-önce senkronizasyon veya reorg sırasında sahte DoS yasaklarını önlemek amacıyla UTXO görünümü bağlanmadan önce `nActiveMasternodes` için bilinçli olarak `0` geçirir ve kesin `GetActiveMasternodePoolCount` denetimini tam `CCoinsViewCache` ile `CheckFormsOfWork` aşamasına bırakır. Ayrıca `v2.0.0.1` içinde emekliye ayrılan mekanizmalar (merkezi Spork'lar, gönüllü PoB `6x`/PoM `1.25x` çarpanları, eski MN kalp atışları ve spekülatif `mapFutureBlocks` kuyrukları) tamamen temizlendiği için konsensüs doğrulaması miras yüzey borcu olmaksızın bu biçimsel modelle birebir örtüşür.
+Kısmi eşzamanlılık altında `v2.1.0.0`, $\text{GST}$ sonrası eşler-arası dedikodu yayılımının $\Delta < 15\text{sn}$ (`QUORUM_MIN_SLOT_SETTLE_SECS`) içinde tamamlandığını varsayar ve bunu `3.000 ms` ADAM ile `1.000 ms` LLMQ müsamaha pencereleri ve `5sn` PoBLS slot-sınır toleransıyla pekiştirir. Aşırı asenkron bölünmeler $\Delta$'yı geçici olarak ihlal ettiğinde blok ilerleyişi `T_min = 8` ve BFT süper-çoğunluk kilitleri altında güvenle duraklar; bağlantı iyileştiğinde ise `CBlockIndexWorkComparator` eşit-iş uçlarını saniye-altında yakınsatır. Başlık-odaklı doğrulama (`ContextualCheckBlockHeader`), başlık-önce senkronizasyon veya reorg sırasında sahte DoS yasaklarını önlemek amacıyla UTXO görünümü bağlanmadan önce `nActiveMasternodes` için bilinçli olarak `0` geçirir ve kesin `GetActiveMasternodePoolCount` denetimini tam `CCoinsViewCache` ile `CheckFormsOfWork` aşamasına bırakır. Ayrıca `v2.1.0.0` içinde daha önce emekliye ayrılan mekanizmalar (merkezi Spork'lar, gönüllü PoB `6x`/PoM `1.25x` çarpanları, eski MN kalp atışları, spekülatif `mapFutureBlocks` kuyrukları ve eski SegWit'siz Taproot yolu) tamamen temizlendiği için konsensüs doğrulaması miras yüzey borcu olmaksızın bu biçimsel modelle birebir örtüşür.
 
 ### 9.3. Sonuç
 
-**ADAM** Çift Hatlı kota izolasyonu ($T = T_{\min} = 8 > 7$ masternode dışı koltuk), **10-etki alanlı BLS12-381 anahtar sabitlemesi**, durumsuz **4.080-permütasyonlu** eş-asal özetleme zincirleri, ultrametrik **PoBLS** önerici devri, `90sn` kazılmamış kilit kurtarmalı tanık-izole **BFT LLMQ** yapısı ve **Model D** eşit-emek teşvikleri aracılığıyla KristaTech (`v2.0.0.1`, `PROTOCOL_VERSION = 71001`); çökme, ihmal, Sybil ve öğütme tehditleri altında açık merkezsiz madencilik erişimi ile Bizans kesinliği arasında matematiksel olarak doğrulanabilir bir denge kurmaktadır.
+**ADAM** Çift Hatlı kota izolasyonu ($T = T_{\min} = 8 > 7$ masternode dışı koltuk), **10-etki alanlı BLS12-381 anahtar sabitlemesi**, durumsuz **4.080-permütasyonlu** eş-asal özetleme zincirleri, ultrametrik **PoBLS** önerici devri, `90sn` kazılmamış kilit kurtarmalı tanık-izole O(1) kompakt **BFT LLMQ** (`0x02`/`0x03`) yapısı, BIP-141/144 SegWit tanık ayrımı ve **Model D** eşit-emek teşvikleri aracılığıyla KristaTech (`v2.1.0.0`, `PROTOCOL_VERSION = 71002`); çökme, ihmal, Sybil ve öğütme tehditleri altında açık merkezsiz madencilik erişimi ile Bizans kesinliği arasında matematiksel olarak doğrulanabilir bir denge kurmaktadır.
 
 ---
 
@@ -381,6 +381,6 @@ Kısmi eşzamanlılık altında `v2.0.0.1`, $\text{GST}$ sonrası eşler-arası 
 
 [14] KristaTech Core Developers, "KRISTA Improvement Proposals (`KTIP-0002`, `0003`, `0004`, `0005`, `0006`, `0009`, `0010`, `0014`)," `/doc/ktips/`, 2026.
 
-[15] KristaTech Core Developers, "KristaTech (`v2.0.0.1`, `PROTOCOL_VERSION = 71001`) Consensus & Quorum Implementation (`src/adam.cpp`, `src/llmq.cpp`, `src/crypto/bls.cpp`, `src/evo/deterministicmns.cpp`, `src/miner.cpp`)," 2026.
+[15] KristaTech Core Developers, "KristaTech (`v2.1.0.0`, `PROTOCOL_VERSION = 71002`) Consensus & Quorum Implementation (`src/adam.cpp`, `src/llmq.cpp`, `src/crypto/bls.cpp`, `src/evo/deterministicmns.cpp`, `src/miner.cpp`)," 2026.
 
-[16] KristaTech Core Developers, "KristaTech (`v2.0.0.1`) Formal System Whitepaper," `/doc/Whitepaper_Academic_TR.md`, 2026.
+[16] KristaTech Core Developers, "KristaTech (`v2.1.0.0`) Formal System Whitepaper," `/doc/Whitepaper_Academic_TR.md`, 2026.

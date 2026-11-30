@@ -24,10 +24,10 @@ To resolve these issues, we implement a balanced approach:
 
 ## Specification
 
-### 1. Block Size & Message Limits
-* **Maximum Block Size (`MAX_BLOCK_SIZE_CURRENT`)**: Increased from 2 MB (`2,000,000` bytes) to **8 MB** (`8,000,000` bytes) in `src/consensus/consensus.h`.
+### 1. Block Size, Weight & Message Limits
+* **Maximum Block Size & Weight (`MAX_BLOCK_SIZE_CURRENT`, `MAX_BLOCK_WEIGHT`)**: Increased serialized block cap from 2 MB (`2,000,000` bytes) to **8 MB** (`MAX_BLOCK_SIZE_CURRENT = 8,000,000`, `MAX_BLOCK_SERIALIZED_SIZE = 8,000,000`), and under `UPGRADE_SEGWIT = 1` (`v2.1.0.0`, `71002`), enforced BIP-141 block weight accounting with **`MAX_BLOCK_WEIGHT = 8,000,000`**, **`WITNESS_SCALE_FACTOR = 4`**, and **`MAX_BLOCK_SIGOPS_COST = 160,000`** in `src/consensus/consensus.h`.
 * **Maximum Protocol Message Length (`MAX_PROTOCOL_MESSAGE_LENGTH`)**: Increased from 2 MB to **10 MB** (`10 * 1024 * 1024` bytes) in `src/net.h` to permit transmission of full blocks (when reconstruction fails) without triggering peer size limit disconnects.
-* **Default Maximum Block Creation Size (`DEFAULT_BLOCK_MAX_SIZE`)**: Increased from 750 KB to **6 MB** (`6,000,000` bytes) in `src/policy/policy.h`.
+* **Default Maximum Block Creation Size (`DEFAULT_BLOCK_MAX_SIZE`)**: Increased from 750 KB to **6 MB** (`6,000,000` bytes) in `src/policy/policy.h` (`DEFAULT_BLOCK_MAX_WEIGHT`, `MAX_STANDARD_TX_WEIGHT = 600,000`).
 
 ### 2. Spacing & Time Slots
 * **Target Block Spacing (`nTargetSpacing`)**: Configured to **30 seconds** in `src/chainparams.cpp` for both Mainnet and Testnet (**10 seconds** on Regtest).
@@ -51,7 +51,7 @@ The SipHash keys ($k_0, k_1$) are derived by hashing the serialized block header
 1. Serialize the block header and connection nonce.
 2. Calculate the SHA256 hash.
 3. Use the first 8 bytes of the hash as $k_0$, and the next 8 bytes as $k_1$.
-4. For each transaction $TX$, compute `SipHash-2-4(txhash, k0, k1)` and mask with `0x0000ffffffffffff`.
+4. For each transaction $TX$, compute `SipHash-2-4(hash, k0, k1)` and mask with `0x0000ffffffffffff` (using `GetWitnessHash()` / `wtxid` under SegWit BIP-152 version `2` since `71002` / `UPGRADE_SEGWIT = 1`, or `GetHash()` / `txid` under version `1`).
 
 #### C. Reconstruction and Fallback
 Upon receiving a `cmpctblock` message:

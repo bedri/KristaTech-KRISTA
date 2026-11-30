@@ -2777,6 +2777,7 @@ CNode::CNode(NodeId idIn, ServiceFlags nLocalServicesIn, int nMyStartingHeightIn
     fSupportsCompactBlocks = false;
     fHighBandwidthCompactBlocks = false;
     fSentCmpct = false;
+    nCmpctBlockVersion = 0;
     fSentInitialAdamSolSync = false;
     nLastMempoolReq = 0;
     v2ConsecutiveDecoys = 0;

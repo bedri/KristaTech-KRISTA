@@ -275,11 +275,14 @@ bool CheckProofOfStake(const CBlock& block, std::string& strError, const CBlockI
     if (Params().GetConsensus().NetworkUpgradeActive(pindexPrev->nHeight, Consensus::UPGRADE_BIP65)) {
         verifyFlags |= SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY;
     }
+    if (Params().GetConsensus().NetworkUpgradeActive(nNextHeight, Consensus::UPGRADE_SEGWIT)) {
+        verifyFlags |= SCRIPT_VERIFY_WITNESS;
+    }
     if (IsValidPoLSelfRenewal(tx, 0, stakePrevout, nNextHeight)) {
         verifyFlags &= ~(SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY | SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_NOPS);
     }
     ScriptError serror;
-    if (!VerifyScript(txin.scriptSig, stakePrevout.scriptPubKey, verifyFlags,
+    if (!VerifyScript(txin.scriptSig, stakePrevout.scriptPubKey, &txin.scriptWitness, verifyFlags,
              TransactionSignatureChecker(&tx, 0, stakePrevout.nValue, precomTxData), &serror)) {
         strError = strprintf("signature fails: %s", serror ? ScriptErrorString(serror) : "");
         return false;

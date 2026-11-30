@@ -91,6 +91,15 @@ enum
     // See BIP112 for details
     SCRIPT_VERIFY_CHECKSEQUENCEVERIFY = (1U << 10),
 
+    // Support segregated witness
+    SCRIPT_VERIFY_WITNESS = (1U << 11),
+
+    // Making v1-v16 witness program non-standard
+    SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM = (1U << 12),
+
+    // Segwit script only: Require the argument of OP_IF/NOTIF to be exactly 0x01 or empty vector
+    SCRIPT_VERIFY_MINIMALIF = (1U << 13),
+
     // Signature(s) must be empty vector if an CHECK(MULTI)SIG operation failed
     //
     SCRIPT_VERIFY_NULLFAIL = (1U << 14),
@@ -99,7 +108,22 @@ enum
     SCRIPT_VERIFY_TAPROOT = (1U << 15),
 
     // Strict BIP 341 Taproot sighash rules (raw hash_type, conditional input_index, fail-closed errors)
-    SCRIPT_VERIFY_TAPROOT_BIP341 = (1U << 16)
+    SCRIPT_VERIFY_TAPROOT_BIP341 = (1U << 16),
+
+    // Public keys in SegWit scripts must be compressed
+    SCRIPT_VERIFY_WITNESS_PUBKEYTYPE = (1U << 17),
+
+    // Reject OP_CODESEPARATOR in non-witness scripts and FindAndDelete matches
+    SCRIPT_VERIFY_CONST_SCRIPTCODE = (1U << 18),
+
+    // Making unknown Taproot leaf versions non-standard
+    SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_TAPROOT_VERSION = (1U << 19),
+
+    // Making OP_SUCCESSx non-standard
+    SCRIPT_VERIFY_DISCOURAGE_OP_SUCCESS = (1U << 20),
+
+    // Making unknown Tapscript public key types non-standard
+    SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_PUBKEYTYPE = (1U << 21)
 };
 
 bool CheckSignatureEncoding(const std::vector<unsigned char> &vchSig, unsigned int flags, ScriptError* serror);
@@ -126,7 +150,7 @@ enum SigVersion
 };
 
 uint256 SignatureHash(const CScript &scriptCode, const CTransaction& txTo, unsigned int nIn, int nHashType, const CAmount& amount, SigVersion sigversion, const PrecomputedTransactionData* cache = nullptr);
-bool ComputeTaprootSighash(const CTransaction& txTo, unsigned int nIn, int nHashType, SigVersion sigversion, const PrecomputedTransactionData& cache, uint256& hashOut, const uint256* tapleaf_hash = nullptr, uint32_t codesep_pos = 0xffffffff);
+bool ComputeTaprootSighash(const CTransaction& txTo, unsigned int nIn, int nHashType, SigVersion sigversion, const PrecomputedTransactionData& cache, uint256& hashOut, const uint256* tapleaf_hash = nullptr, uint32_t codesep_pos = 0xffffffff, const uint256* annex_hash = nullptr);
 
 class TapscriptSignatureChecker;
 
@@ -159,6 +183,7 @@ public:
     virtual CAmount GetAmount() const { return 0; }
     virtual const PrecomputedTransactionData* GetPrecomputedData() const { return nullptr; }
     virtual const uint256* GetTapleafHash() const { return nullptr; }
+    virtual const uint256* GetAnnexHash() const { return nullptr; }
     virtual uint32_t GetCodesepPos() const { return 0xffffffff; }
     virtual void SetCodesepPos(uint32_t) const {}
 
@@ -207,20 +232,30 @@ class TapscriptSignatureChecker : public TransactionSignatureChecker
 private:
     uint256 tapleaf_hash;
     mutable uint32_t codesep_pos;
+    bool have_annex{false};
+    uint256 annex_hash;
     const TransactionSignatureChecker* parentChecker;
 protected:
     bool VerifySignature(const std::vector<unsigned char>& vchSig, const CPubKey& vchPubKey, const uint256& sighash) const override;
     bool VerifySchnorrSignature(const std::vector<unsigned char>& vchSig, const CXOnlyPubKey& pubkey, const uint256& sighash) const override;
 public:
-    TapscriptSignatureChecker(const CTransaction* txToIn, unsigned int nInIn, const CAmount& amountIn, const PrecomputedTransactionData& cachedHashesIn, const uint256& tapleaf_hash_in, uint32_t codesep_pos_in, const TransactionSignatureChecker* parentCheckerIn = nullptr)
-        : TransactionSignatureChecker(txToIn, nInIn, amountIn, cachedHashesIn), tapleaf_hash(tapleaf_hash_in), codesep_pos(codesep_pos_in), parentChecker(parentCheckerIn) {}
-        
+    TapscriptSignatureChecker(const CTransaction* txToIn, unsigned int nInIn, const CAmount& amountIn, const PrecomputedTransactionData& cachedHashesIn, const uint256& tapleaf_hash_in, uint32_t codesep_pos_in, const TransactionSignatureChecker* parentCheckerIn = nullptr, const uint256* annex_hash_in = nullptr)
+        : TransactionSignatureChecker(txToIn, nInIn, amountIn, cachedHashesIn), tapleaf_hash(tapleaf_hash_in), codesep_pos(codesep_pos_in), parentChecker(parentCheckerIn) {
+        if (annex_hash_in != nullptr) {
+            have_annex = true;
+            annex_hash = *annex_hash_in;
+        }
+    }
+
     const uint256* GetTapleafHash() const override { return &tapleaf_hash; }
+    const uint256* GetAnnexHash() const override { return have_annex ? &annex_hash : nullptr; }
     uint32_t GetCodesepPos() const override { return codesep_pos; }
     void SetCodesepPos(uint32_t pos) const override { codesep_pos = pos; }
 };
 
 bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& script, unsigned int flags, const BaseSignatureChecker& checker, SigVersion sigversion, ScriptError* error = NULL, int64_t nValidationWeightBudget = -1);
-bool VerifyScript(const CScript& scriptSig, const CScript& scriptPubKey, unsigned int flags, const BaseSignatureChecker& checker, ScriptError* serror = NULL);
+bool VerifyScript(const CScript& scriptSig, const CScript& scriptPubKey, const CScriptWitness* witness, unsigned int flags, const BaseSignatureChecker& checker, ScriptError* serror = NULL);
+
+size_t CountWitnessSigOps(const CScript& scriptSig, const CScript& scriptPubKey, const CScriptWitness* witness, unsigned int flags);
 
 #endif // BITCOIN_SCRIPT_INTERPRETER_H

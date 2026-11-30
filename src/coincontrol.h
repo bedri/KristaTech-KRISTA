@@ -17,6 +17,7 @@ class CCoinControl
 {
 public:
     CTxDestination destChange = CNoDestination();
+    std::string strChangeType;
     bool fSplitBlock;
     int nSplitBlock;
     //! If false, allows unselected inputs, but requires all selected inputs be used
@@ -38,6 +39,7 @@ public:
     void SetNull()
     {
         destChange = CNoDestination();
+        strChangeType.clear();
         setSelected.clear();
         fAllowOtherInputs = false;
         fAllowWatchOnly = false;

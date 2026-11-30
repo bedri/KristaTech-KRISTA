@@ -49,7 +49,7 @@ public:
     std::vector<unsigned char> vchBlockSig; // Block signature for Proof of Stake
 
     CBlockHeaderAndShortTxIDs();
-    CBlockHeaderAndShortTxIDs(const CBlock& block);
+    CBlockHeaderAndShortTxIDs(const CBlock& block, bool fUseWTXID = false);
 
     uint64_t GetShortID(const uint256& txhash) const;
 

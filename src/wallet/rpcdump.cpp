@@ -135,6 +135,8 @@ UniValue importprivkey(const JSONRPCRequest& request)
         if (!pwalletMain->AddKeyPubKey(key, pubkey))
             throw JSONRPCError(RPC_WALLET_ERROR, "Error adding key to wallet");
 
+        pwalletMain->LearnRelatedScripts(pubkey);
+
         // whenever a key is imported, we need to scan the whole chain
         pwalletMain->nTimeFirstKey = 1; // 0 would be considered 'no value'
 
@@ -266,6 +268,12 @@ UniValue importpubkey(const JSONRPCRequest& request)
 
     ImportAddress(pubKey.GetID(), strLabel, "receive");
     ImportScript(GetScriptForRawPubKey(pubKey), strLabel, false);
+    if (pubKey.IsCompressed()) {
+        ImportAddress(WitnessV0KeyHash(pubKey.GetID()), strLabel, "receive");
+        CScript witnessScript = GetScriptForDestination(WitnessV0KeyHash(pubKey.GetID()));
+        pwalletMain->AddCScript(witnessScript);
+        ImportAddress(CScriptID(witnessScript), strLabel, "receive");
+    }
 
     if (fRescan) {
         pwalletMain->ScanForWalletTransactions(chainActive.Genesis(), true);
@@ -381,6 +389,7 @@ UniValue importwallet(const JSONRPCRequest& request)
             fGood = false;
             continue;
         }
+        pwalletMain->LearnRelatedScripts(pubkey);
         pwalletMain->mapKeyMetadata[keyid].nCreateTime = nTime;
         CWalletDB(pwalletMain->strWalletFile).WriteKeyMetadata(pubkey, pwalletMain->mapKeyMetadata[keyid]);
         if (fLabel) // TODO: This is not entirely true.. needs to be reviewed properly.
@@ -438,11 +447,24 @@ UniValue dumpprivkey(const JSONRPCRequest& request)
     CTxDestination dest = DecodeDestination(strAddress);
     if (!IsValidDestination(dest))
         throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid KristaTech address");
-    CKeyID* keyID = boost::get<CKeyID>(&dest);
-    if (!keyID)
+    CKeyID keyID;
+    if (const CKeyID* k = boost::get<CKeyID>(&dest)) {
+        keyID = *k;
+    } else if (const WitnessV0KeyHash* wk = boost::get<WitnessV0KeyHash>(&dest)) {
+        keyID = CKeyID(*wk);
+    } else if (const CScriptID* sid = boost::get<CScriptID>(&dest)) {
+        CScript subscript;
+        txnouttype whichType;
+        std::vector<std::vector<unsigned char>> vSolutions;
+        if (pwalletMain->GetCScript(*sid, subscript) && Solver(subscript, whichType, vSolutions) &&
+            whichType == TX_WITNESS_V0_KEYHASH && vSolutions.size() == 1 && vSolutions[0].size() == 20) {
+            keyID = CKeyID(uint160(vSolutions[0]));
+        }
+    }
+    if (keyID.IsNull())
         throw JSONRPCError(RPC_TYPE_ERROR, "Address does not refer to a key");
     CKey vchSecret;
-    if (!pwalletMain->GetKey(*keyID, vchSecret))
+    if (!pwalletMain->GetKey(keyID, vchSecret))
         throw JSONRPCError(RPC_WALLET_ERROR, "Private key for address " + strAddress + " is not known");
     return EncodeSecret(vchSecret);
 }
@@ -688,11 +710,24 @@ UniValue bip38encrypt(const JSONRPCRequest& request)
     CTxDestination address = DecodeDestination(strAddress);
     if (!IsValidDestination(address))
         throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid KristaTech address");
-    CKeyID* keyID = boost::get<CKeyID>(&address);
-    if (!keyID)
+    CKeyID keyID;
+    if (const CKeyID* k = boost::get<CKeyID>(&address)) {
+        keyID = *k;
+    } else if (const WitnessV0KeyHash* wk = boost::get<WitnessV0KeyHash>(&address)) {
+        keyID = CKeyID(*wk);
+    } else if (const CScriptID* sid = boost::get<CScriptID>(&address)) {
+        CScript subscript;
+        txnouttype whichType;
+        std::vector<std::vector<unsigned char>> vSolutions;
+        if (pwalletMain->GetCScript(*sid, subscript) && Solver(subscript, whichType, vSolutions) &&
+            whichType == TX_WITNESS_V0_KEYHASH && vSolutions.size() == 1 && vSolutions[0].size() == 20) {
+            keyID = CKeyID(uint160(vSolutions[0]));
+        }
+    }
+    if (keyID.IsNull())
         throw JSONRPCError(RPC_TYPE_ERROR, "Address does not refer to a key");
     CKey vchSecret;
-    if (!pwalletMain->GetKey(*keyID, vchSecret))
+    if (!pwalletMain->GetKey(keyID, vchSecret))
         throw JSONRPCError(RPC_WALLET_ERROR, "Private key for address " + strAddress + " is not known");
 
     uint256 privKey = vchSecret.GetPrivKey_256();
@@ -766,6 +801,8 @@ UniValue bip38decrypt(const JSONRPCRequest& request)
 
         if (!pwalletMain->AddKeyPubKey(key, pubkey))
             throw JSONRPCError(RPC_WALLET_ERROR, "Error adding key to wallet");
+
+        pwalletMain->LearnRelatedScripts(pubkey);
 
         // whenever a key is imported, we need to scan the whole chain
         pwalletMain->nTimeFirstKey = 1; // 0 would be considered 'no value'

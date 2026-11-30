@@ -1,6 +1,6 @@
 ```
 KTIP: 0006
-Title: Model D Network Upgrade (LLMQ topologies, DKG session timing, and verification thresholds)
+Title: Model D Network Upgrade (LLMQ topologies, Deterministic Quorum epoch timing, and verification thresholds)
 Author: KristaTech Core Developers
 Status: Active
 Type: Standard Track (Consensus)
@@ -8,7 +8,7 @@ Created: 2026-06-16
 ```
 
 ## Abstract
-This proposal specifies the **Model D Network Upgrade**, which marks the transition of the KRISTA network from the initial bootstrap phase to its mature, long-term consensus and economic design. Model D activates Long-Living Masternode Quorums (LLMQs) using Distributed Key Generation (DKG) sessions, enforces hybrid PoBLS quorum signature validation, reduces the active miner registration period to prevent stale/abandoned slots, and enables the final economic block reward split.
+This proposal specifies the **Model D Network Upgrade**, which marks the transition of the KRISTA network from the initial bootstrap phase to its mature, long-term consensus and economic design. Model D activates Long-Living Masternode Quorums (LLMQs) using deterministic epoch-seed committee selection (`BuildDeterministicQuorum`), enforces compact O(1) BLS12-381 quorum signature validation (`FORMAT_COMPACT_AGG_BLS = 0x02` / `FORMAT_HYBRID_BOOTSTRAP_BLS = 0x03`), reduces the active miner registration period to prevent stale/abandoned slots, and enables the final economic block reward split.
 
 ## Motivation
 During the short PoW bootstrap phase (blocks `1..199` prior to block `200` on Mainnet and Testnet), the KRISTA network initializes coinbase keys and foundational UTXOs without risking network deadlocks due to immature validator pools. 
@@ -30,29 +30,29 @@ The Model D upgrade (`Consensus::UPGRADE_MODELD`) is activated cleanly alongside
 
 ---
 
-### 2. Long-Living Masternode Quorums (LLMQs) & DKG Sessions
-Under Model D, the network organizes active, registered masternodes into Long-Living Masternode Quorums (LLMQs) using a simulated Distributed Key Generation (DKG) session.
+### 2. Long-Living Masternode Quorums (LLMQs) & Deterministic Epoch Selection
+Under Model D, the network organizes active, registered masternodes into Long-Living Masternode Quorums (LLMQs) using deterministic epoch-seed committee construction (`BuildDeterministicQuorum` / `quorumEpochInterval` in `src/llmq.cpp`).
 
 * **Quorum Size ($N$)**: Dynamic BFT sizing (`UPGRADE_HARDENING_V1` / `GetTargetQuorumSize` in `src/llmq.cpp`) scales with verified active on-chain Masternodes (`<25` $\rightarrow$ `5`, `25–49` $\rightarrow$ `9`, `50–99` $\rightarrow$ `11`, `>=100` $\rightarrow$ `15`). When `< N` Active Masternodes exist, deficit seats are filled with quota-capped standby candidates (`max 1 Coin-Lock + max 3 Funded PoW-Locks`).
-* **DKG Rotation Interval (`GetActiveQuorum`)**:
-  * **Mainnet & Testnet**: Once activated at Block `200` (`nHeight >= 200`), a fresh quorum is elected **every block** (`H_{\text{DKG}} = H`, so there is no separate delayed rotation boundary).
+* **Epoch Rotation Interval (`GetActiveQuorum`)**:
+  * **Mainnet & Testnet**: Once activated at Block `200` (`nHeight >= 200`), a fresh quorum is computed **every block** (`H_{\text{epoch}} = H`, so there is no separate delayed rotation boundary).
   * **Regtest**: Prior to block `800`, anchored every **10 blocks** (clamped to `UPGRADE_POMBL = 300`), and **every block** from block `800` onwards:
 
     $$
-    H_{\text{DKG}} = \begin{cases}
+    H_{\text{epoch}} = \begin{cases}
     \max\left(\lfloor H / 10 \rfloor \times 10,\; H_{\text{PoMBL}}\right) & \text{if } H < 800 \text{ (Regtest only)} \\
     H & \text{if } H \ge H_{\text{rot}}
     \end{cases}
     $$
   
-  Where $H$ is the current block height (`nHeight`), $H_{\text{PoMBL}}$ is `UPGRADE_POMBL` (`200` on Mainnet/Testnet, `300` on Regtest), $H_{\text{rot}} = 200$ on Mainnet/Testnet ($800$ on Regtest), and $H_{\text{DKG}}$ is the rotation height for which the active quorum is elected.
+  Where $H$ is the current block height (`nHeight`), $H_{\text{PoMBL}}$ is `UPGRADE_POMBL` (`200` on Mainnet/Testnet, `300` on Regtest), $H_{\text{rot}} = 200$ on Mainnet/Testnet ($800$ on Regtest), and $H_{\text{epoch}}$ is the height for which the deterministic quorum is built.
 
-* **Quorum Election**: Elected members are determined deterministically by sorting all active masternodes using a score derived from the rolling entropy seed of the preceding block and the masternode's collateral outpoint. When fewer than $N$ verified Active Masternodes exist on-chain (`nVerifiedOnChainMNs < N`), all available real Active Masternodes are strictly guaranteed inclusion first, preserving genuine Masternode operator quorum seats. The remaining deficit slots to complete the $N$-member quorum are filled from fallback candidate pools (top Coin-Lock validators, followed by top PoW-Lock validators), with each candidate strictly quota-capped (max 1 Coin-Lock + max 3 Funded PoW-Locks) to maintain Byzantine isolation and prevent any single entity or multi-lock cluster from capturing LLMQ signing.
+* **Quorum Election**: Elected members are determined deterministically by sorting all active masternodes using a score derived from the rolling entropy seed of the preceding epoch seed boundary (`seedHeight - 1` `evodb` pre-seed snapshot) and the masternode's collateral outpoint. When fewer than $N$ verified Active Masternodes exist on-chain (`nVerifiedOnChainMNs < N`), all available real Active Masternodes are strictly guaranteed inclusion first, preserving genuine Masternode operator quorum seats. The remaining deficit slots to complete the $N$-member quorum are filled from fallback candidate pools (top Coin-Lock validators, followed by top PoW-Lock validators), with each candidate strictly quota-capped (max 1 Coin-Lock + max 3 Funded PoW-Locks) to maintain Byzantine isolation and prevent any single entity or multi-lock cluster from capturing LLMQ signing.
 
 ---
 
 ### 3. Quorum Signature Verification Thresholds
-Blocks of Version 12 and above contain a quorum signature payload `vQuorumSig` validating the block header hash. The verification threshold ($T$) in `CQuorumSignature::Verify()` via `llmq::GetQuorumThreshold(N, nHeight)` (`src/llmq.cpp`) is calculated as follows:
+Blocks of Version 12 and above contain a compact quorum signature payload `vQuorumSig` (`FORMAT_COMPACT_AGG_BLS = 0x02`, flat 99-byte O(1) aggregated BLS12-381 signature + 15-bit signer mask, or `FORMAT_HYBRID_BOOTSTRAP_BLS = 0x03` during P2PK fallback) validating the block header hash (`header.GetHash()`). The verification threshold ($T$) in `CQuorumSignature::Verify(msgHash, quorum, ...)` via `llmq::GetQuorumThreshold(N)` (`src/llmq.cpp`) is calculated as follows:
 
 * **Prior to Model D Activation (`!NetworkUpgradeActive(nHeight, UPGRADE_MODELD)` on Mainnet / Testnet)**:
   Quorum signature verification is bypassed ($T = 0$) to allow bootstrapping before active LLMQ quorums are required.
@@ -101,7 +101,7 @@ Miners must regularly renew their registration on the blockchain by submitting a
 
 ## Reference Implementation
 * Upgrade activation flags and heights: `src/chainparams.cpp`.
-* Quorum signature threshold logic: `Verify` in `src/llmq.cpp`.
-* DKG session scheduling: `GetActiveQuorum` in `src/llmq.cpp`.
+* Quorum signature threshold logic: `Verify` & `BuildCompactQuorumSignature` in `src/llmq.cpp`.
+* Deterministic quorum epoch scheduling: `BuildDeterministicQuorum` & `GetActiveQuorum` in `src/llmq.cpp`.
 * Reward splitting logic: `FillBlockPayee`, `IsBlockPayeeValid`, and `ComputeModelDValidatorSeatPayments` in `src/masternode-payments.cpp`, `GetMasternodePayment` in `src/masternode.cpp`, and `src/miner.cpp`.
 * Miner registration expiration check: `GetAdamMinerPool` in `src/adam.cpp`.

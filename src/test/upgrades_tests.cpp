@@ -235,7 +235,7 @@ BOOST_AUTO_TEST_CASE(OutOfOrderEpochProgressionTest)
     const Consensus::Params& mainParams = Params(CBaseChainParams::MAIN).GetConsensus();
     BOOST_CHECK_EQUAL(CurrentEpoch(0, mainParams), (int)Consensus::BASE_NETWORK);
     BOOST_CHECK(NextActivationHeight(0, mainParams) == Optional<int>(1));
-    BOOST_CHECK_EQUAL(CurrentEpoch(1, mainParams), (int)Consensus::UPGRADE_HARDENING_V4);
+    BOOST_CHECK_EQUAL(CurrentEpoch(1, mainParams), (int)Consensus::UPGRADE_SEGWIT);
     BOOST_CHECK_EQUAL(mainParams.nAdamBootstrapLimit, 2500);
     BOOST_CHECK_EQUAL(mainParams.nAdamOpenEntryHeight, 1);
     BOOST_CHECK_EQUAL(mainParams.nTreasuryGovernanceStartHeight, 200);

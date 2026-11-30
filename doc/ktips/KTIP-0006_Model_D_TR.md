@@ -1,6 +1,6 @@
 ```
 KTIP: 0006
-Başlık: Model D Ağ Güncellemesi (LLMQ topolojileri, DKG oturum zamanlaması ve doğrulama eşikleri)
+Başlık: Model D Ağ Güncellemesi (LLMQ topolojileri, deterministik kurul epok zamanlaması ve doğrulama eşikleri)
 Yazar: KristaTech Core Developers
 Durum: Active
 Tür: Standard Track (Consensus)
@@ -8,7 +8,7 @@ Oluşturulma Tarihi: 2026-06-16
 ```
 
 ## Özet
-Bu teklif, KRISTA ağının ilk bootstrap (başlangıç) aşamasından olgun, uzun vadeli konsensüs ve ekonomik tasarımına geçişini belirleyen **Model D Ağ Güncellemesini** tanımlar. Model D güncellemesi; Dağıtılmış Anahtar Üretimi (DKG) oturumlarını kullanan Uzun Ömürlü Masternode Kurullarını (LLMQ) aktif hale getirir, hibrit PoBLS kurul imzası doğrulamasını zorunlu kılar, eski/terk edilmiş kayıtları önlemek için aktif madenci kayıt süresini kısaltır ve nihai ekonomik blok ödülü dağılımını devreye sokar.
+Bu teklif, KRISTA ağının ilk bootstrap (başlangıç) aşamasından olgun, uzun vadeli konsensüs ve ekonomik tasarımına geçişini belirleyen **Model D Ağ Güncellemesini** tanımlar. Model D güncellemesi; deterministik epok-tohum komite seçimi (`BuildDeterministicQuorum`) kullanan Uzun Ömürlü Masternode Kurullarını (LLMQ) aktif hale getirir, kompakt O(1) BLS12-381 kurul imzası doğrulamasını (`FORMAT_COMPACT_AGG_BLS = 0x02` / `FORMAT_HYBRID_BOOTSTRAP_BLS = 0x03`) zorunlu kılar, eski/terk edilmiş kayıtları önlemek için aktif madenci kayıt süresini kısaltır ve nihai ekonomik blok ödülü dağılımını devreye sokar.
 
 ## Motivasyon
 Kısa PoW bootstrap aşamasında (Mainnet ve Testnet'te `200`. blok öncesi `1..199` arası), ağ olgunlaşmamış doğrulayıcı havuzları yüzünden kilitlenme (deadlock) yaşamadan coinbase anahtarlarını ve ilk UTXO'ları oluşturur.
@@ -30,29 +30,29 @@ Model D güncellemesi (`Consensus::UPGRADE_MODELD`), `UPGRADE_POMBL`, `UPGRADE_A
 
 ---
 
-### 2. Uzun Ömürlü Masternode Kurulları (LLMQ) ve DKG Oturumları
-Model D altında ağ, aktif ve kayıtlı masternode'ları simüle edilmiş bir Dağıtılmış Anahtar Üretimi (DKG) oturumu kullanarak Uzun Ömürlü Masternode Kurulları (LLMQ) şeklinde organize eder.
+### 2. Uzun Ömürlü Masternode Kurulları (LLMQ) ve Deterministik Epok Seçimi
+Model D altında ağ, aktif ve kayıtlı masternode'ları deterministik epok-tohum komite seçimi (`src/llmq.cpp` içinde `BuildDeterministicQuorum` / `quorumEpochInterval`) kullanarak Uzun Ömürlü Masternode Kurulları (LLMQ) şeklinde organize eder.
 
 * **Kurul Boyutu ($N$)**: Dinamik BFT ölçeklendirme (`UPGRADE_HARDENING_V1` / `src/llmq.cpp` içindeki `GetTargetQuorumSize`), doğrulanmış aktif zincir üstü Masternode sayısına göre ölçeklenir (`<25` $\rightarrow$ `5`, `25–49` $\rightarrow$ `9`, `50–99` $\rightarrow$ `11`, `>=100` $\rightarrow$ `15`). Aktif Masternode sayısı $< N$ ise eksik koltuklar kota sınırlı yedeklerle (`en fazla 1 Coin-Lock + en fazla 3 Fonlu PoW-Lock`) tamamlanır.
-* **DKG Rotasyon Aralığı (`GetActiveQuorum`)**:
-  * **Mainnet & Testnet**: Blok `200` (`nHeight >= 200`) itibarıyla aktifleştiği andan başlayarak her blokta (`H_{\text{DKG}} = H`) taze kurul seçilir; arada ikincil bir rotasyon geçişi yoktur.
+* **Epok Rotasyon Aralığı (`GetActiveQuorum`)**:
+  * **Mainnet & Testnet**: Blok `200` (`nHeight >= 200`) itibarıyla aktifleştiği andan başlayarak her blokta (`H_{\text{epoch}} = H`) taze kurul hesaplanır; arada ikincil bir rotasyon geçişi yoktur.
   * **Regtest**: 800. bloktan önce aktif kurul rotasyon yüksekliği her **10 blokta** bir (`UPGRADE_POMBL = 300` alt sınırıyla), 800 ve sonrasında ise **her blokta** yeniden belirlenir:
 
     $$
-    H_{\text{DKG}} = \begin{cases}
+    H_{\text{epoch}} = \begin{cases}
     \max\left(\lfloor H / 10 \rfloor \times 10,\; H_{\text{PoMBL}}\right) & H < 800 \text{ ise (yalnızca Regtest)} \\
     H & H \ge H_{\text{rot}} \text{ ise}
     \end{cases}
     $$
   
-  Burada $H$ mevcut blok yüksekliğini (`nHeight`), $H_{\text{PoMBL}}$ `UPGRADE_POMBL` yüksekliğini (Mainnet/Testnet `200`, Regtest `300`), $H_{\text{rot}}$ Mainnet/Testnet'te $200$ (Regtest'te $800$) değerini ve $H_{\text{DKG}}$ ise aktif kurulun seçildiği rotasyon yüksekliğini temsil eder.
+  Burada $H$ mevcut blok yüksekliğini (`nHeight`), $H_{\text{PoMBL}}$ `UPGRADE_POMBL` yüksekliğini (Mainnet/Testnet `200`, Regtest `300`), $H_{\text{rot}}$ Mainnet/Testnet'te $200$ (Regtest'te $800$) değerini ve $H_{\text{epoch}}$ ise deterministik kurulun kurulduğu yüksekliği temsil eder.
 
-* **Kurul Seçimi**: Kurul üyeleri, bir önceki bloğun dönen entropi seed (tohum) değeri ve masternode teminat outpoint verisine dayalı bir puanlama sistemi kullanılarak tüm aktif masternode'ların deterministik olarak sıralanmasıyla seçilir. Zincir üzerinde $N$'den az doğrulanmış Aktif Masternode bulunduğunda (`nVerifiedOnChainMNs < N`), mevcut tüm gerçek Aktif Masternode'lar kurula doğrudan dahil edilerek gerçek Masternode operatörlerinin koltukları korunur. $N$ üyeli kurulu tamamlamak için eksik kalan koltuklar, kota izolasyonlu yedek aday havuzlarından (en yüksek puanlı Coin-Lock ve ardından Fonlu PoW-Lock doğrulayıcıları) doldurulur; her bir aday strictly kota limitlidir (en fazla 1 Coin-Lock + en fazla 3 Fonlu PoW-Lock). Böylece Bizans izolasyonu korunur ve tek bir tarafın veya çoklu kilit kümesinin LLMQ imzalama gücünü ele geçirmesi engellenir.
+* **Kurul Seçimi**: Kurul üyeleri, önceki epok tohum sınırından (`seedHeight - 1` `evodb` ön-tohum anlık görüntüsü) elde edilen entropi seed (tohum) değeri ve masternode teminat outpoint verisine dayalı bir puanlama sistemi kullanılarak tüm aktif masternode'ların deterministik olarak sıralanmasıyla seçilir. Zincir üzerinde $N$'den az doğrulanmış Aktif Masternode bulunduğunda (`nVerifiedOnChainMNs < N`), mevcut tüm gerçek Aktif Masternode'lar kurula doğrudan dahil edilerek gerçek Masternode operatörlerinin koltukları korunur. $N$ üyeli kurulu tamamlamak için eksik kalan koltuklar, kota izolasyonlu yedek aday havuzlarından (en yüksek puanlı Coin-Lock ve ardından Fonlu PoW-Lock doğrulayıcıları) doldurulur; her bir aday strictly kota limitlidir (en fazla 1 Coin-Lock + en fazla 3 Fonlu PoW-Lock). Böylece Bizans izolasyonu korunur ve tek bir tarafın veya çoklu kilit kümesinin LLMQ imzalama gücünü ele geçirmesi engellenir.
 
 ---
 
 ### 3. Kurul İmzası Doğrulama Eşikleri
-Sürüm 12 ve üzeri bloklar, blok başlığı hash'ini doğrulayan bir kurul imzası yükü `vQuorumSig` içerir. `CQuorumSignature::Verify()` içinde `llmq::GetQuorumThreshold(N, nHeight)` (`src/llmq.cpp`) ile kurul imzası doğrulama eşiği ($T$) şu şekilde hesaplanır:
+Sürüm 12 ve üzeri bloklar, blok başlığı hash'ini (`header.GetHash()`) doğrulayan kompakt bir kurul imzası yükü `vQuorumSig` (`FORMAT_COMPACT_AGG_BLS = 0x02` flat 99 baytlık O(1) birleşik BLS12-381 imza + 15-bit imzacı maskesi veya P2PK başlangıç yedeklerinde `FORMAT_HYBRID_BOOTSTRAP_BLS = 0x03`) içerir. `CQuorumSignature::Verify(msgHash, quorum, ...)` içinde `llmq::GetQuorumThreshold(N)` (`src/llmq.cpp`) ile kurul imzası doğrulama eşiği ($T$) şu şekilde hesaplanır:
 
 * **Model D Aktivasyonundan Önce (Mainnet / Testnet üzerinde `!NetworkUpgradeActive(nHeight, UPGRADE_MODELD)`)**:
   Aktif LLMQ kurulları zorunlu hale gelmeden önce bootstrap sürecini kolaylaştırmak için kurul imzası doğrulaması atlanır ($T = 0$).
@@ -101,7 +101,7 @@ Madenciler, blokzinciri üzerinde düzenli olarak madenci kayıt işlemi (miner 
 
 ## Referans Uygulama
 * Güncelleme aktivasyon bayrakları ve yükseklikleri: `src/chainparams.cpp`.
-* Kurul imzası eşik mantığı: `src/llmq.cpp` içindeki `Verify` fonksiyonu.
-* DKG oturum planlaması: `src/llmq.cpp` içindeki `GetActiveQuorum` fonksiyonu.
+* Kurul imzası eşik mantığı: `src/llmq.cpp` içindeki `Verify` ve `BuildCompactQuorumSignature` fonksiyonları.
+* Deterministik kurul epok planlaması: `src/llmq.cpp` içindeki `BuildDeterministicQuorum` ve `GetActiveQuorum` fonksiyonları.
 * Ödül dağılım mantığı: `src/masternode-payments.cpp` içindeki `FillBlockPayee`, `IsBlockPayeeValid` ve `ComputeModelDValidatorSeatPayments`, `src/masternode.cpp` içindeki `GetMasternodePayment` ve `src/miner.cpp`.
 * Madenci kayıt geçerliliği kontrolü: `src/adam.cpp` içindeki `GetAdamMinerPool` fonksiyonu.

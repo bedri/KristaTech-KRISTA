@@ -830,18 +830,20 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, const C
         if (!Params().IsRegTestNet() && !fZeroCoinPoW && !AreInputsStandard(tx, view))
             return state.Invalid(false, REJECT_NONSTANDARD, "bad-txns-nonstandard-inputs");
 
+        // Check that witness stacks conform to standardness rules
+        if (!Params().IsRegTestNet() && !fZeroCoinPoW && !IsWitnessStandard(tx, view))
+            return state.Invalid(false, REJECT_NONSTANDARD, "bad-witness-nonstandard");
+
         // Check that the transaction doesn't have an excessive number of
         // sigops, making it impossible to mine. Since the coinbase transaction
         // itself can contain sigops MAX_TX_SIGOPS is less than
         // MAX_BLOCK_SIGOPS; we still consider this an invalid rather than
         // merely non-standard transaction.
-        unsigned int nSigOps = 0;
-        nSigOps = GetLegacySigOpCount(tx);
-        unsigned int nMaxSigOps = MAX_TX_SIGOPS_LEGACY;
-        nSigOps += fZeroCoinPoW ? 0 : GetP2SHSigOpCount(tx, view);
-        if(nSigOps > nMaxSigOps)
+        int64_t nSigOpsCost = fZeroCoinPoW ? static_cast<int64_t>(GetLegacySigOpCount(tx)) * WITNESS_SCALE_FACTOR
+                                           : GetTransactionSigOpCost(tx, view, STANDARD_SCRIPT_VERIFY_FLAGS);
+        if (nSigOpsCost > MAX_TX_SIGOPS_COST)
             return state.DoS(0, false, REJECT_NONSTANDARD, "bad-txns-too-many-sigops", false,
-                strprintf("%d > %d", nSigOps, nMaxSigOps));
+                strprintf("%lld > %lld", (long long)nSigOpsCost, (long long)MAX_TX_SIGOPS_COST));
 
         CAmount nValueOut = tx.GetValueOut();
         CAmount nFees = nValueIn - nValueOut;
@@ -861,7 +863,7 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, const C
             }
         }
 
-        CTxMemPoolEntry entry(tx, nFees, GetTime(), dPriority, chainHeight, pool.HasNoInputsOf(tx), inChainInputValue, fSpendsCoinbaseOrCoinstake, nSigOps);
+        CTxMemPoolEntry entry(tx, nFees, GetTime(), dPriority, chainHeight, pool.HasNoInputsOf(tx), inChainInputValue, fSpendsCoinbaseOrCoinstake, nSigOpsCost);
         unsigned int nSize = entry.GetTxSize();
 
         // Don't accept it if it can't get into a block
@@ -1623,7 +1625,7 @@ void UpdateCoins(const CTransaction& tx, CCoinsViewCache &inputs, int nHeight)
 bool CScriptCheck::operator()()
 {
     const CScript& scriptSig = scriptSigOverride.empty() ? ptxTo->vin[nIn].scriptSig : scriptSigOverride;
-    return VerifyScript(scriptSig, scriptPubKey, nFlags, CachingTransactionSignatureChecker(ptxTo, nIn, amount, cacheStore, *precomTxData), &error);
+    return VerifyScript(scriptSig, scriptPubKey, &ptxTo->vin[nIn].scriptWitness, nFlags, CachingTransactionSignatureChecker(ptxTo, nIn, amount, cacheStore, *precomTxData), &error);
 }
 
 int GetSpendHeight(const CCoinsViewCache& inputs)
@@ -2160,19 +2162,14 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
             REJECT_INVALID, "legacy-pow-ended");
 
     bool fScriptChecks = pindex->nHeight >= Checkpoints::GetTotalBlocksEstimate();
-
-    // If scripts won't be checked anyways, don't bother seeing if CLTV is activated
-    bool fCLTVIsActivated = false;
-    if (fScriptChecks && pindex->pprev) {
-        fCLTVIsActivated = consensus.NetworkUpgradeActive(pindex->pprev->nHeight, Consensus::UPGRADE_BIP65);
-    }
+    const unsigned int blockScriptFlags = GetBlockScriptFlags(pindex, consensus);
 
     CCheckQueueControl<CScriptCheck> control(fScriptChecks && nScriptCheckThreads ? &scriptcheckqueue : nullptr);
 
     int64_t nTimeStart = GetTimeMicros();
     __int128 nFees128 = 0;
     int nInputs = 0;
-    unsigned int nSigOps = 0;
+    int64_t nSigOpsCost = 0;
     CDiskTxPos pos(pindex->GetBlockPos(), GetSizeOfCompactSize(block.vtx.size()));
     std::vector<std::pair<uint256, CDiskTxPos> > vPos;
     vPos.reserve(block.vtx.size());
@@ -2182,7 +2179,6 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
     __int128 nSpendableValueOut128 = 0;
     __int128 nValueIn128 = 0;
     __int128 nBurnedInBlock128 = 0;
-    unsigned int nMaxBlockSigOps = MAX_BLOCK_SIGOPS_CURRENT;
     std::vector<uint256> vSpendsInBlock;
     uint256 hashBlock = block.GetHash();
 
@@ -2254,9 +2250,11 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
         const bool fZeroCoinPoW = IsZeroCoinPoWTransaction(tx);
 
         nInputs += tx.vin.size();
-        nSigOps += GetLegacySigOpCount(tx);
-        if (nSigOps > nMaxBlockSigOps)
-            return state.DoS(100, error("ConnectBlock() : too many sigops"), REJECT_INVALID, "bad-blk-sigops");
+        if (tx.IsCoinBase() || fZeroCoinPoW) {
+            nSigOpsCost += static_cast<int64_t>(GetLegacySigOpCount(tx)) * WITNESS_SCALE_FACTOR;
+            if (nSigOpsCost > MAX_BLOCK_SIGOPS_COST)
+                return state.DoS(100, error("ConnectBlock() : too many sigops"), REJECT_INVALID, "bad-blk-sigops");
+        }
 
         if (fZeroCoinPoW && !tx.vout.empty()) {
             std::vector<unsigned char> zNonce;
@@ -2385,11 +2383,11 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
                 }
             }
 
-            // Add in sigops done by pay-to-script-hash inputs;
+            // Add in sigops cost (legacy + P2SH + witness);
             // this is to prevent a "rogue miner" from creating
             // an incredibly-expensive-to-validate block.
-            nSigOps += GetP2SHSigOpCount(tx, view);
-            if (nSigOps > nMaxBlockSigOps)
+            nSigOpsCost += GetTransactionSigOpCost(tx, view, blockScriptFlags);
+            if (nSigOpsCost > MAX_BLOCK_SIGOPS_COST)
                 return state.DoS(100, error("ConnectBlock() : too many sigops"), REJECT_INVALID, "bad-blk-sigops");
 
         }
@@ -2410,13 +2408,9 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
             }
 
             std::vector<CScriptCheck> vChecks;
-            unsigned int flags = SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_DERSIG | SCRIPT_VERIFY_CHECKSEQUENCEVERIFY | SCRIPT_VERIFY_TAPROOT | SCRIPT_VERIFY_TAPROOT_BIP341;
-            if (fCLTVIsActivated)
-                flags |= SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY;
-
             const bool fAllowCoinStake = block.IsProofOfStake() && i == 1;
             bool fCacheResults = fJustCheck; /* Don't cache results if we're actually connecting blocks (still consult the cache, though) */
-            if (!CheckInputs(tx, state, view, fScriptChecks, flags, fCacheResults, precomTxData[i], nScriptCheckThreads ? &vChecks : NULL, fAllowCoinStake))
+            if (!CheckInputs(tx, state, view, fScriptChecks, blockScriptFlags, fCacheResults, precomTxData[i], nScriptCheckThreads ? &vChecks : NULL, fAllowCoinStake))
                 return error("%s: Check inputs on %s failed with %s", __func__, tx.GetHash().ToString(), FormatStateMessage(state));
             control.Add(vChecks);
         }
@@ -3609,8 +3603,8 @@ bool CheckBlock(const CBlock& block, CValidationState& state, bool fCheckPOW, bo
     }
 
     // Size limits
-    unsigned int nMaxBlockSize = MAX_BLOCK_SIZE_CURRENT;
-    if (block.vtx.empty() || block.vtx.size() > nMaxBlockSize || ::GetSerializeSize(block, SER_NETWORK, PROTOCOL_VERSION) > nMaxBlockSize)
+    if (block.vtx.empty() || block.vtx.size() * WITNESS_SCALE_FACTOR > MAX_BLOCK_WEIGHT ||
+        ::GetSerializeSize(block, SER_NETWORK, PROTOCOL_VERSION | SERIALIZE_TRANSACTION_NO_WITNESS) * WITNESS_SCALE_FACTOR > MAX_BLOCK_WEIGHT)
         return state.DoS(100, false, REJECT_INVALID, "bad-blk-length", false, "size limits failed");
 
     // First transaction must be coinbase, the rest must not be
@@ -3666,8 +3660,11 @@ bool CheckBlock(const CBlock& block, CValidationState& state, bool fCheckPOW, bo
     }
 
     if (IsPoS) {
-        // Coinbase output should be empty if proof-of-stake block
-        if (block.vtx[0].vout.size() != 1 || !block.vtx[0].vout[0].IsEmpty())
+        // Coinbase output should be empty if proof-of-stake block (optionally followed by BIP-141 witness commitment)
+        const bool fSingleEmpty = (block.vtx[0].vout.size() == 1 && block.vtx[0].vout[0].IsEmpty());
+        const bool fEmptyPlusCommitment = (block.vtx[0].vout.size() == 2 && block.vtx[0].vout[0].IsEmpty() &&
+                                           block.vtx[0].vout[1].nValue == 0 && IsWitnessCommitmentScript(block.vtx[0].vout[1].scriptPubKey));
+        if (!fSingleEmpty && !fEmptyPlusCommitment)
             return state.DoS(100, false, REJECT_INVALID, "bad-cb-pos", false, "coinbase output not empty for proof-of-stake block");
 
         // Second transaction must be coinstake, the rest must not be
@@ -3816,12 +3813,11 @@ bool CheckBlock(const CBlock& block, CValidationState& state, bool fCheckPOW, bo
         }
     }
 
-    unsigned int nSigOps = 0;
+    int64_t nSigOps = 0;
     for (const CTransaction& tx : block.vtx) {
         nSigOps += GetLegacySigOpCount(tx);
     }
-    unsigned int nMaxBlockSigOps = MAX_BLOCK_SIGOPS_LEGACY;
-    if (nSigOps > nMaxBlockSigOps)
+    if (nSigOps * WITNESS_SCALE_FACTOR > MAX_BLOCK_SIGOPS_COST)
         return state.DoS(100, error("%s : out-of-bounds SigOpCount", __func__),
             REJECT_INVALID, "bad-blk-sigops", true);
 
@@ -3970,6 +3966,76 @@ bool IsTransactionInChain(const uint256& txId, int& nHeightTx)
     return IsTransactionInChain(txId, nHeightTx, tx);
 }
 
+bool IsWitnessCommitmentScript(const CScript& script)
+{
+    return script.size() >= 38 && script[0] == OP_RETURN &&
+           script[1] == 0x24 && script[2] == 0xaa &&
+           script[3] == 0x21 && script[4] == 0xa9 &&
+           script[5] == 0xed;
+}
+
+int GetWitnessCommitmentIndex(const CBlock& block)
+{
+    int commitpos = -1;
+    if (!block.vtx.empty()) {
+        for (size_t o = 0; o < block.vtx[0].vout.size(); o++) {
+            if (IsWitnessCommitmentScript(block.vtx[0].vout[o].scriptPubKey)) {
+                commitpos = o;
+            }
+        }
+    }
+    return commitpos;
+}
+
+std::vector<unsigned char> GenerateCoinbaseCommitment(CBlock& block, const CBlockIndex* pindexPrev, const Consensus::Params& consensusParams)
+{
+    std::vector<unsigned char> commitment;
+    int commitpos = GetWitnessCommitmentIndex(block);
+    std::vector<unsigned char> ret(32, 0x00);
+    if (commitpos != -1 && !block.vtx[0].vin[0].scriptWitness.stack.empty()) {
+        ret = block.vtx[0].vin[0].scriptWitness.stack[0];
+    }
+
+    int nHeight = pindexPrev ? pindexPrev->nHeight + 1 : 0;
+    if (consensusParams.NetworkUpgradeActive(nHeight, Consensus::UPGRADE_SEGWIT)) {
+        if (commitpos == -1) {
+            CMutableTransaction txCoinbase(block.vtx[0]);
+            txCoinbase.vin[0].scriptWitness.stack.clear();
+            txCoinbase.vin[0].scriptWitness.stack.push_back(ret);
+
+            uint256 hashWitness = BlockWitnessMerkleRoot(block);
+            CHash256().Write(hashWitness.begin(), 32).Write(ret.data(), 32).Finalize(hashWitness.begin());
+
+            std::vector<unsigned char> vchCommitment;
+            vchCommitment.reserve(36);
+            vchCommitment.push_back(0xaa);
+            vchCommitment.push_back(0x21);
+            vchCommitment.push_back(0xa9);
+            vchCommitment.push_back(0xed);
+            vchCommitment.insert(vchCommitment.end(), hashWitness.begin(), hashWitness.end());
+
+            CScript scriptCommitment = CScript() << OP_RETURN << vchCommitment;
+            txCoinbase.vout.emplace_back(0, scriptCommitment);
+            block.vtx[0] = CTransaction(txCoinbase);
+            block.hashMerkleRoot = BlockMerkleRoot(block);
+            commitment.assign(scriptCommitment.begin(), scriptCommitment.end());
+        }
+    }
+    return commitment;
+}
+
+unsigned int GetBlockScriptFlags(const CBlockIndex* pindex, const Consensus::Params& consensus)
+{
+    unsigned int flags = SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_DERSIG | SCRIPT_VERIFY_CHECKSEQUENCEVERIFY | SCRIPT_VERIFY_TAPROOT | SCRIPT_VERIFY_TAPROOT_BIP341;
+    if (pindex && pindex->pprev && consensus.NetworkUpgradeActive(pindex->pprev->nHeight, Consensus::UPGRADE_BIP65)) {
+        flags |= SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY;
+    }
+    if (pindex && consensus.NetworkUpgradeActive(pindex->nHeight, Consensus::UPGRADE_SEGWIT)) {
+        flags |= SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_NULLDUMMY;
+    }
+    return flags;
+}
+
 bool ContextualCheckBlock(const CBlock& block, CValidationState& state, CBlockIndex* const pindexPrev)
 {
     const int nHeight = pindexPrev == nullptr ? 0 : pindexPrev->nHeight + 1;
@@ -3987,19 +4053,36 @@ bool ContextualCheckBlock(const CBlock& block, CValidationState& state, CBlockIn
         return false;
     }
 
-    // // Enforce block.nVersion=2 rule that the coinbase starts with serialized block height
-    // if (pindexPrev) { // pindexPrev is only null on the first block which is a version 1 block.
-    //     CScript expect = CScript() << nHeight;
-    //     if (block.vtx[0].vin[0].scriptSig.size() < expect.size() ||
-    //         !std::equal(expect.begin(), expect.end(), block.vtx[0].vin[0].scriptSig.begin())) {
-    //         return state.DoS(100, false, REJECT_INVALID, "bad-cb-height", false, "block height mismatch in coinbase");
-    //     }
-    // }
+    // Block weight limits (BIP 141)
+    if (nHeight != 0 && GetBlockWeight(block) > MAX_BLOCK_WEIGHT) {
+        return state.DoS(100, error("%s : weight limits failed", __func__), REJECT_INVALID, "bad-blk-weight");
+    }
 
-    // Size limits
-    if (nHeight != 0 && !IsInitialBlockDownload()) {
-        if (::GetSerializeSize(block, SER_NETWORK, PROTOCOL_VERSION) > MAX_BLOCK_SIZE_CURRENT) {
-            return state.Invalid(error("%s : size limits failed", __func__), REJECT_INVALID, "bad-blk-length");
+    // Validate witness commitment (BIP 141)
+    bool fHaveWitness = false;
+    if (consensus.NetworkUpgradeActive(nHeight, Consensus::UPGRADE_SEGWIT)) {
+        int commitpos = GetWitnessCommitmentIndex(block);
+        if (commitpos != -1) {
+            bool mutated = false;
+            uint256 hashWitness = BlockWitnessMerkleRoot(block, &mutated);
+            const CScriptWitness& coinbaseWitness = block.vtx[0].vin[0].scriptWitness;
+            if (coinbaseWitness.stack.size() != 1 || coinbaseWitness.stack[0].size() != 32) {
+                return state.DoS(100, error("%s : wrong witness nonce size", __func__), REJECT_INVALID, "bad-witness-nonce-size", true);
+            }
+            CHash256().Write(hashWitness.begin(), 32).Write(coinbaseWitness.stack[0].data(), 32).Finalize(hashWitness.begin());
+            if (memcmp(hashWitness.begin(), &block.vtx[0].vout[commitpos].scriptPubKey[6], 32) != 0) {
+                return state.DoS(100, error("%s : witness merkle root mismatch", __func__), REJECT_INVALID, "bad-witness-merkle-match", true);
+            }
+            fHaveWitness = true;
+        }
+    }
+
+    // No witness data is allowed in blocks that don't commit to witness data
+    if (!fHaveWitness) {
+        for (const auto& tx : block.vtx) {
+            if (tx.HasWitness()) {
+                return state.DoS(100, error("%s : unexpected witness data found", __func__), REJECT_INVALID, "unexpected-witness", true);
+            }
         }
     }
 

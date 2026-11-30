@@ -9,7 +9,9 @@
 #include "keystore.h"
 
 #include "crypter.h"
+#include "crypto/sha256.h"
 #include "key.h"
+#include "policy/policy.h"
 #include "script/script.h"
 #include "script/standard.h"
 #include "util.h"
@@ -47,8 +49,25 @@ bool CBasicKeyStore::AddCScript(const CScript& redeemScript)
     if (redeemScript.size() > MAX_SCRIPT_ELEMENT_SIZE)
         return error("CBasicKeyStore::AddCScript() : redeemScripts > %i bytes are invalid", MAX_SCRIPT_ELEMENT_SIZE);
 
+    uint256 witnessHash;
+    CSHA256().Write(redeemScript.data(), redeemScript.size()).Finalize(witnessHash.begin());
+
     LOCK(cs_KeyStore);
     mapScripts[CScriptID(redeemScript)] = redeemScript;
+    mapWitnessScripts[witnessHash] = redeemScript;
+    return true;
+}
+
+bool CBasicKeyStore::AddWitnessScript(const CScript& witnessScript)
+{
+    if (witnessScript.size() > MAX_STANDARD_P2WSH_SCRIPT_SIZE)
+        return error("CBasicKeyStore::AddWitnessScript() : witnessScripts > %i bytes are invalid", MAX_STANDARD_P2WSH_SCRIPT_SIZE);
+
+    uint256 witnessHash;
+    CSHA256().Write(witnessScript.data(), witnessScript.size()).Finalize(witnessHash.begin());
+
+    LOCK(cs_KeyStore);
+    mapWitnessScripts[witnessHash] = witnessScript;
     return true;
 }
 
@@ -64,6 +83,17 @@ bool CBasicKeyStore::GetCScript(const CScriptID& hash, CScript& redeemScriptOut)
     ScriptMap::const_iterator mi = mapScripts.find(hash);
     if (mi != mapScripts.end()) {
         redeemScriptOut = (*mi).second;
+        return true;
+    }
+    return false;
+}
+
+bool CBasicKeyStore::GetWitnessScript(const uint256& hash, CScript& witnessScriptOut) const
+{
+    LOCK(cs_KeyStore);
+    WitnessScriptMap::const_iterator mi = mapWitnessScripts.find(hash);
+    if (mi != mapWitnessScripts.end()) {
+        witnessScriptOut = mi->second;
         return true;
     }
     return false;

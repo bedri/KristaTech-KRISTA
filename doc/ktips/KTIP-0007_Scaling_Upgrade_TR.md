@@ -24,10 +24,10 @@ Bu sorunları çözmek için dengeli bir yaklaşım uyguluyoruz:
 
 ## Teknik Özellikler (Specification)
 
-### 1. Blok Boyutu ve Mesaj Sınırları
-* **Maksimum Blok Boyutu (`MAX_BLOCK_SIZE_CURRENT`)**: `src/consensus/consensus.h` dosyasında 2 MB'tan (`2.000.000` bayt) **8 MB**'a (`8.000.000` bayt) çıkarılmıştır.
+### 1. Blok Boyutu, Ağırlık (Weight) ve Mesaj Sınırları
+* **Maksimum Blok Boyutu ve Ağırlığı (`MAX_BLOCK_SIZE_CURRENT`, `MAX_BLOCK_WEIGHT`)**: `src/consensus/consensus.h` dosyasında serileştirilmiş blok tavanı 2 MB'tan (`2.000.000` bayt) **8 MB**'a (`MAX_BLOCK_SIZE_CURRENT = 8.000.000`, `MAX_BLOCK_SERIALIZED_SIZE = 8.000.000`) çıkarılmış, `UPGRADE_SEGWIT = 1` (`v2.1.0.0`, `71002`) ile birlikte **`MAX_BLOCK_WEIGHT = 8.000.000`**, **`WITNESS_SCALE_FACTOR = 4`** ve **`MAX_BLOCK_SIGOPS_COST = 160.000`** BIP-141 ağırlık muhasebesi devreye alınmıştır.
 * **Maksimum Protokol Mesaj Uzunluğu (`MAX_PROTOCOL_MESSAGE_LENGTH`)**: Yeniden oluşturma başarısız olduğunda tam blokların iletimine izin vermek ve mesaj boyutu sınırı nedeniyle düğüm bağlantılarının kesilmesini önlemek için `src/net.h` dosyasında 2 MB'tan **10 MB**'a (`10 * 1024 * 1024` bayt) çıkarılmıştır.
-* **Varsayılan Maksimum Blok Oluşturma Boyutu (`DEFAULT_BLOCK_MAX_SIZE`)**: Madencilerin varsayılan olarak 6 MB'a kadar bloklar oluşturabilmesini sağlamak amacıyla `src/policy/policy.h` dosyasında 750 KB'tan **6 MB**'a (`6.000.000` bayt) çıkarılmıştır.
+* **Varsayılan Maksimum Blok Oluşturma Boyutu (`DEFAULT_BLOCK_MAX_SIZE`)**: Madencilerin varsayılan olarak 6 MB'a kadar bloklar oluşturabilmesini sağlamak amacıyla `src/policy/policy.h` dosyasında 750 KB'tan **6 MB**'a (`6.000.000` bayt; `MAX_STANDARD_TX_WEIGHT = 600.000`) çıkarılmıştır.
 
 ### 2. Süreler ve Zaman Dilimleri
 * **Hedef Blok Süresi (`nTargetSpacing`)**: `src/chainparams.cpp` dosyasında hem Mainnet hem de Testnet için **30 saniye** (Regtest üzerinde **10 saniye**) olarak yapılandırılmıştır.
@@ -51,7 +51,7 @@ SipHash anahtarları ($k_0, k_1$), serileştirilmiş blok başlığının bağla
 1. Blok başlığını ve bağlantı nonce değerini serileştirin.
 2. SHA256 hash değerini hesaplayın.
 3. Hash değerinin ilk 8 baytını $k_0$, sonraki 8 baytını ise $k_1$ olarak kullanın.
-4. Her işlem ($TX$) için `SipHash-2-4(txhash, k0, k1)` değerini hesaplayın ve `0x0000ffffffffffff` ile maskeleyin.
+4. Her işlem ($TX$) için `SipHash-2-4(hash, k0, k1)` değerini hesaplayın ve `0x0000ffffffffffff` ile maskeleyin (`71002` / `UPGRADE_SEGWIT = 1` itibarıyla SegWit BIP-152 sürüm `2` altında `GetWitnessHash()` / `wtxid`; sürüm `1` altında `GetHash()` / `txid` kullanılır).
 
 #### C. Yeniden Oluşturma (Reconstruction) ve Geri Çekilme (Fallback)
 Bir `cmpctblock` mesajı alındığında:

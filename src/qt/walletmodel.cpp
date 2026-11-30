@@ -275,7 +275,6 @@ void WalletModel::updateWatchOnlyFlag(bool fHaveWatchonly)
 
 bool WalletModel::validateAddress(const QString& address)
 {
-    // Only regular base58 addresses accepted here
     return IsValidDestinationString(address.toStdString());
 }
 
@@ -846,10 +845,9 @@ PairResult WalletModel::getNewAddress(Destination& ret, std::string label) const
 bool WalletModel::updateAddressBookPurpose(const QString &addressStr, const std::string& purpose)
 {
     CTxDestination address = DecodeDestination(addressStr.toStdString());
-    CKeyID keyID;
-    if (!getKeyId(address, keyID))
-        return false;
-    return pwalletMain->SetAddressBook(keyID, getLabelForAddress(address), purpose);
+    if (!IsValidDestination(address))
+        return error("Invalid KRISTA address");
+    return pwalletMain->SetAddressBook(address, getLabelForAddress(address), purpose);
 }
 
 bool WalletModel::getKeyId(const CTxDestination& address, CKeyID& keyID)
@@ -857,12 +855,15 @@ bool WalletModel::getKeyId(const CTxDestination& address, CKeyID& keyID)
     if (!IsValidDestination(address))
         return error("Invalid KRISTA address");
 
-    const CKeyID* inKeyID = boost::get<CKeyID>(&address);
-    if (!inKeyID)
-        return error("Unable to get KeyID from KRISTA address");
-
-    keyID = *inKeyID;
-    return true;
+    if (const CKeyID* inKeyID = boost::get<CKeyID>(&address)) {
+        keyID = *inKeyID;
+        return true;
+    }
+    if (const WitnessV0KeyHash* witKeyID = boost::get<WitnessV0KeyHash>(&address)) {
+        keyID = CKeyID(*witKeyID);
+        return true;
+    }
+    return error("Unable to get KeyID from KRISTA address");
 }
 
 std::string WalletModel::getLabelForAddress(const CTxDestination& address)

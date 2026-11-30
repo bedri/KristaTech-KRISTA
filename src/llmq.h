@@ -22,9 +22,11 @@ class CQuorumMember {
 public:
     COutPoint collateralOutpoint;
     CPubKey pubKeyMasternode;
+    CBLSPubKey blsPubKey; // RAM-only on-chain PoP-verified BLS pubkey (invalid for P2PK bootstrap keys)
 
     CQuorumMember() = default;
-    CQuorumMember(const COutPoint& out, const CPubKey& pub) : collateralOutpoint(out), pubKeyMasternode(pub) {}
+    CQuorumMember(const COutPoint& out, const CPubKey& pub, const CBLSPubKey& blsPk = CBLSPubKey())
+        : collateralOutpoint(out), pubKeyMasternode(pub), blsPubKey(blsPk) {}
 
     ADD_SERIALIZE_METHODS;
     template <typename Stream, typename Operation>
@@ -39,7 +41,6 @@ public:
     int nHeight{0};
     uint256 quorumHash;
     std::vector<CQuorumMember> members;
-    CPubKey quorumPubKey;
 
     CQuorum() = default;
 
@@ -49,27 +50,123 @@ public:
         READWRITE(nHeight);
         READWRITE(quorumHash);
         READWRITE(members);
-        READWRITE(quorumPubKey);
     }
 };
 
 class CQuorumSignature {
 public:
-    uint256 blockHash;
-    std::vector<std::pair<COutPoint, std::vector<unsigned char>>> signatures; // member outpoint -> signature bytes
+    static constexpr uint8_t FORMAT_COMPACT_AGG_BLS = 0x02;
+    static constexpr uint8_t FORMAT_HYBRID_BOOTSTRAP_BLS = 0x03;
+    static constexpr size_t MAX_QUORUM_MEMBERS = 15;
+
+    uint8_t nFormat{FORMAT_COMPACT_AGG_BLS};
+    uint16_t nSignerMask{0};
+    uint16_t nAggMask{0};
+    CBLSSignature aggSig;
+    std::vector<std::pair<uint8_t, std::vector<unsigned char>>> vFallbackSigs; // sorted ascending memberIdx -> CBLSSignedData
 
     CQuorumSignature() = default;
 
-    ADD_SERIALIZE_METHODS;
-    template <typename Stream, typename Operation>
-    inline void SerializationOp(Stream& s, Operation ser_action) {
-        READWRITE(blockHash);
-        READWRITE(signatures);
+    template <typename Stream>
+    inline void Serialize(Stream& s) const {
+        ::Serialize(s, nFormat);
+        ::Serialize(s, nSignerMask);
+        if (nFormat == FORMAT_COMPACT_AGG_BLS) {
+            ::Serialize(s, aggSig);
+        } else if (nFormat == FORMAT_HYBRID_BOOTSTRAP_BLS) {
+            ::Serialize(s, nAggMask);
+            if (nAggMask != 0) {
+                ::Serialize(s, aggSig);
+            }
+            ::WriteCompactSize(s, vFallbackSigs.size());
+            for (const auto& entry : vFallbackSigs) {
+                ::Serialize(s, entry.first);
+                ::WriteCompactSize(s, entry.second.size());
+                if (!entry.second.empty()) {
+                    s.write((const char*)entry.second.data(), entry.second.size());
+                }
+            }
+        } else {
+            throw std::ios_base::failure("invalid CQuorumSignature format");
+        }
     }
 
-    bool Verify(const CQuorum& quorum, const CBlockIndex* pindexPrev = nullptr, BLSDomain domain = BLSDomain::LLMQ_BLOCK, int nVerifyHeight = -1) const;
-    bool AggregateBLSSignatures(const CQuorum& quorum, CBLSPubKey& aggPubKeyOut, CBLSSignature& aggSigOut, const CBlockIndex* pindexPrev = nullptr, BLSDomain domain = BLSDomain::LLMQ_BLOCK, int nVerifyHeight = -1) const;
+    template <typename Stream>
+    inline void Unserialize(Stream& s) {
+        ::Unserialize(s, nFormat);
+        ::Unserialize(s, nSignerMask);
+        if (nSignerMask == 0 || (nSignerMask & 0x8000u) != 0) {
+            throw std::ios_base::failure("invalid CQuorumSignature signer mask");
+        }
+        if (nFormat == FORMAT_COMPACT_AGG_BLS) {
+            ::Unserialize(s, aggSig);
+            if (!aggSig.IsValid()) {
+                throw std::ios_base::failure("invalid aggregated BLS signature");
+            }
+            nAggMask = nSignerMask;
+            vFallbackSigs.clear();
+        } else if (nFormat == FORMAT_HYBRID_BOOTSTRAP_BLS) {
+            ::Unserialize(s, nAggMask);
+            if ((nAggMask & ~nSignerMask) != 0 || nAggMask == nSignerMask) {
+                throw std::ios_base::failure("invalid hybrid quorum aggregation mask");
+            }
+            if (nAggMask != 0) {
+                ::Unserialize(s, aggSig);
+                if (!aggSig.IsValid()) {
+                    throw std::ios_base::failure("invalid hybrid aggregated BLS signature");
+                }
+            } else {
+                aggSig.Reset();
+            }
+            const uint64_t nCount = ::ReadCompactSize(s);
+            if (nCount == 0 || nCount > MAX_QUORUM_MEMBERS) {
+                throw std::ios_base::failure("invalid hybrid fallback signature count");
+            }
+            vFallbackSigs.clear();
+            vFallbackSigs.reserve(nCount);
+            int prevIdx = -1;
+            uint16_t fallbackMask = 0;
+            for (uint64_t i = 0; i < nCount; ++i) {
+                uint8_t idx = 0;
+                ::Unserialize(s, idx);
+                if (idx >= MAX_QUORUM_MEMBERS || static_cast<int>(idx) <= prevIdx) {
+                    throw std::ios_base::failure("non-canonical fallback member index");
+                }
+                prevIdx = static_cast<int>(idx);
+                fallbackMask |= static_cast<uint16_t>(1u << idx);
+                const uint64_t sigLen = ::ReadCompactSize(s);
+                if (sigLen == 0 || sigLen > 512) {
+                    throw std::ios_base::failure("invalid fallback signature length");
+                }
+                std::vector<unsigned char> sig(sigLen);
+                s.read((char*)sig.data(), sigLen);
+                vFallbackSigs.emplace_back(idx, std::move(sig));
+            }
+            if (fallbackMask != static_cast<uint16_t>(nSignerMask & ~nAggMask)) {
+                throw std::ios_base::failure("hybrid fallback mask mismatch");
+            }
+        } else {
+            throw std::ios_base::failure("unknown CQuorumSignature format");
+        }
+    }
+
+    size_t GetSignerCount() const;
+    bool IsPopulated() const;
+    std::vector<size_t> GetSignerIndices(size_t nMaxMembers = MAX_QUORUM_MEMBERS) const;
+
+    bool Verify(const uint256& msgHash, const CQuorum& quorum, const CBlockIndex* pindexPrev = nullptr, BLSDomain domain = BLSDomain::LLMQ_BLOCK, int nVerifyHeight = -1, std::vector<std::pair<CPubKey, CBLSPubKey>>* pVerifiedSignersOut = nullptr) const;
+    bool AggregateBLSSignatures(const uint256& msgHash, const CQuorum& quorum, CBLSPubKey& aggPubKeyOut, CBLSSignature& aggSigOut, const CBlockIndex* pindexPrev = nullptr, BLSDomain domain = BLSDomain::LLMQ_BLOCK, int nVerifyHeight = -1) const;
 };
+
+/** Assemble a canonical compact O(1) (0x02) or hybrid bootstrap (0x03) quorum signature from raw member shares. */
+bool BuildCompactQuorumSignature(
+    const uint256& msgHash,
+    const CQuorum& quorum,
+    const std::vector<std::pair<COutPoint, std::vector<unsigned char>>>& vShares,
+    CQuorumSignature& qsigOut,
+    const CBlockIndex* pindexPrev = nullptr,
+    BLSDomain domain = BLSDomain::LLMQ_BLOCK,
+    int nVerifyHeight = -1);
 
 // Compute target LLMQ quorum size from verified on-chain active Masternode count (5 -> 9 -> 11 -> 15)
 int GetTargetQuorumSize(int nHeight, size_t nActiveOnChainMNs);
@@ -77,8 +174,8 @@ int GetTargetQuorumSize(int nHeight, size_t nActiveOnChainMNs);
 // Select M members deterministically based on seed (if nQuorumSize <= 0, scales dynamically via GetTargetQuorumSize)
 std::vector<CQuorumMember> ElectQuorumMembers(int nHeight, int nQuorumSize = 0, const CBlockIndex* pindexPrev = nullptr, const CCoinsViewCache* pView = nullptr);
 
-// DKG session simulation: create a new quorum at height
-CQuorum RunDKG(int nHeight, const CBlockIndex* pindexPrev = nullptr, const CCoinsViewCache* pView = nullptr);
+// Build the deterministic BLS multi-signature quorum committee for nHeight
+CQuorum BuildDeterministicQuorum(int nHeight, const CBlockIndex* pindexPrev = nullptr, const CCoinsViewCache* pView = nullptr);
 
 // Get BFT signature threshold for a quorum of nQuorumSize (floor(2N/3)+1)
 size_t GetQuorumThreshold(size_t nQuorumSize);

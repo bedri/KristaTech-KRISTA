@@ -8,6 +8,7 @@
 
 #include "primitives/block.h"
 
+#include "consensus/consensus.h"
 #include "hash.h"
 #include "script/standard.h"
 #include "script/sign.h"
@@ -138,6 +139,12 @@ std::string CBlock::ToString() const
 void CBlock::print() const
 {
     LogPrintf("%s", ToString());
+}
+
+int64_t GetBlockWeight(const CBlock& block)
+{
+    return ::GetSerializeSize(block, SER_NETWORK, PROTOCOL_VERSION | SERIALIZE_TRANSACTION_NO_WITNESS) * (WITNESS_SCALE_FACTOR - 1) +
+           ::GetSerializeSize(block, SER_NETWORK, PROTOCOL_VERSION);
 }
 
 void GetAdam3PermutationAlgos(const uint256& hashPrevBlock, const CPubKey& minerKey, int& algo1, int& algo2, int& algo3) {

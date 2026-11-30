@@ -72,6 +72,7 @@ void WalletTxToJSON(const CWalletTx& wtx, UniValue& entry)
     }
     uint256 hash = wtx.GetHash();
     entry.push_back(Pair("txid", hash.GetHex()));
+    entry.push_back(Pair("wtxid", wtx.GetWitnessHash().GetHex()));
     UniValue conflicts(UniValue::VARR);
     for (const uint256& conflict : wtx.GetConflicts())
         conflicts.push_back(conflict.GetHex());
@@ -135,7 +136,7 @@ UniValue getaddressinfo(const JSONRPCRequest& request)
 
     const std::string example_address = "\"DMJRSsuU9zfyrvxVaAEFQqK4MxZg6vgeS6\"";
 
-    if (request.fHelp || request.params.size() > 1)
+    if (request.fHelp || request.params.size() != 1)
         throw std::runtime_error(
                 "getaddressinfo ( \"address\" )\n"
                 "\nReturn information about the given KRISTA address.\n"
@@ -201,6 +202,7 @@ UniValue getaddressinfo(const JSONRPCRequest& request)
     isminetype mine = IsMine(*pwallet, dest);
     ret.pushKV("ismine", bool(mine & ISMINE_SPENDABLE_ALL));
     ret.pushKV("iswatchonly", bool(mine & ISMINE_WATCH_ONLY));
+    ret.pushKVs(DescribeAddress(dest, static_cast<unsigned int>(mine)));
 
     // Return label field if existing. Currently only one label can be
     // associated with an address, so the label should be equivalent to the
@@ -217,9 +219,22 @@ UniValue getaddressinfo(const JSONRPCRequest& request)
 
     ScriptPubKeyMan* spk_man = pwallet->GetScriptPubKeyMan();
     if (spk_man) {
-        CKeyID* keyID = boost::get<CKeyID>(&dest);
-        if (keyID) {
-            std::map<CKeyID, CKeyMetadata>::iterator it = pwallet->mapKeyMetadata.find(*keyID);
+        CKeyID keyID;
+        if (const CKeyID* k = boost::get<CKeyID>(&dest)) {
+            keyID = *k;
+        } else if (const WitnessV0KeyHash* wk = boost::get<WitnessV0KeyHash>(&dest)) {
+            keyID = CKeyID(*wk);
+        } else if (const CScriptID* sid = boost::get<CScriptID>(&dest)) {
+            CScript subscript;
+            txnouttype whichType;
+            std::vector<std::vector<unsigned char>> vSolutions;
+            if (pwallet->GetCScript(*sid, subscript) && Solver(subscript, whichType, vSolutions) &&
+                whichType == TX_WITNESS_V0_KEYHASH && vSolutions.size() == 1 && vSolutions[0].size() == 20) {
+                keyID = CKeyID(uint160(vSolutions[0]));
+            }
+        }
+        if (!keyID.IsNull()) {
+            std::map<CKeyID, CKeyMetadata>::iterator it = pwallet->mapKeyMetadata.find(keyID);
             if(it != pwallet->mapKeyMetadata.end()) {
                 const CKeyMetadata& meta = it->second;
                 ret.pushKV("timestamp", meta.nCreateTime);
@@ -455,15 +470,16 @@ UniValue sethdseed(const JSONRPCRequest& request)
 
 UniValue getnewaddress(const JSONRPCRequest& request)
 {
-    if (request.fHelp || request.params.size() > 1)
+    if (request.fHelp || request.params.size() > 2)
         throw std::runtime_error(
-            "getnewaddress ( \"label\" )\n"
+            "getnewaddress ( \"label\" \"address_type\" )\n"
             "\nReturns a new KRISTA address for receiving payments.\n"
             "If 'label' is specified, it is added to the address book \n"
             "so payments received with the address will be associated with 'label'.\n"
 
             "\nArguments:\n"
             "1. \"label\"        (string, optional) The label name for the address to be linked to. if not provided, the default label \"\" is used. It can also be set to the empty string \"\" to represent the default label. The label does not need to exist, it will be created if there is no label by the given name.\n"
+            "2. \"address_type\" (string, optional, default=\"legacy\") The address type to use. Options are \"legacy\", \"p2sh-segwit\", and \"bech32\".\n"
 
             "\nResult:\n"
             "\"KRISTAaddress\"    (string) The new KRISTA address\n"
@@ -471,7 +487,55 @@ UniValue getnewaddress(const JSONRPCRequest& request)
             "\nExamples:\n" +
             HelpExampleCli("getnewaddress", "") + HelpExampleRpc("getnewaddress", ""));
 
-    return EncodeDestination(GetNewAddressFromLabel(AddressBook::AddressBookPurpose::RECEIVE, request.params));
+    EnsureWallet();
+
+    std::string addressType = "legacy";
+    if (request.params.size() > 1 && !request.params[1].isNull()) {
+        addressType = request.params[1].get_str();
+    }
+    if (addressType != "legacy" && addressType != "p2sh-segwit" && addressType != "bech32") {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Unknown address type '%s'", addressType));
+    }
+
+    if (addressType == "legacy") {
+        return EncodeDestination(GetNewAddressFromLabel(AddressBook::AddressBookPurpose::RECEIVE, request.params));
+    }
+
+    LOCK2(cs_main, pwalletMain->cs_wallet);
+    std::string label;
+    if (request.params.size() > 0 && !request.params[0].isNull()) {
+        label = LabelFromValue(request.params[0]);
+    }
+
+    if (!pwalletMain->IsLocked()) {
+        pwalletMain->TopUpKeyPool();
+    }
+
+    CPubKey newKey;
+    if (!pwalletMain->GetKeyFromPool(newKey, HDChain::ChangeType::EXTERNAL)) {
+        throw JSONRPCError(RPC_WALLET_KEYPOOL_RAN_OUT, "Error: Keypool ran out, please call keypoolrefill first, or unlock the wallet.");
+    }
+    if (!newKey.IsCompressed()) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "SegWit addresses require compressed public keys");
+    }
+
+    const CKeyID keyID = newKey.GetID();
+    pwalletMain->mapKeyMetadata[keyID].nCreateTime = GetTime();
+    if (pwalletMain->fFileBacked) {
+        CWalletDB(pwalletMain->strWalletFile).WriteKeyMetadata(newKey, pwalletMain->mapKeyMetadata[keyID]);
+    }
+
+    CTxDestination dest;
+    if (addressType == "bech32") {
+        dest = WitnessV0KeyHash(keyID);
+    } else {
+        pwalletMain->LearnRelatedScripts(newKey);
+        dest = CScriptID(GetScriptForDestination(WitnessV0KeyHash(keyID)));
+    }
+    if (!pwalletMain->SetAddressBook(dest, label, AddressBook::AddressBookPurpose::RECEIVE)) {
+        throw std::runtime_error("getnewaddress: SetAddressBook failed");
+    }
+    return EncodeDestination(dest);
 }
 
 UniValue ListaddressesForPurpose(const std::string strPurpose)
@@ -541,15 +605,28 @@ UniValue getrawchangeaddress(const JSONRPCRequest& request)
 {
     if (request.fHelp || request.params.size() > 1)
         throw std::runtime_error(
-            "getrawchangeaddress\n"
+            "getrawchangeaddress ( \"address_type\" )\n"
             "\nReturns a new KRISTA address, for receiving change.\n"
             "This is for use with raw transactions, NOT normal use.\n"
+
+            "\nArguments:\n"
+            "1. \"address_type\"  (string, optional, default=\"legacy\") The address type to use. Options are \"legacy\", \"p2sh-segwit\", and \"bech32\".\n"
 
             "\nResult:\n"
             "\"address\"    (string) The address\n"
 
             "\nExamples:\n" +
             HelpExampleCli("getrawchangeaddress", "") + HelpExampleRpc("getrawchangeaddress", ""));
+
+    EnsureWallet();
+
+    std::string addressType = "legacy";
+    if (request.params.size() > 0 && !request.params[0].isNull()) {
+        addressType = request.params[0].get_str();
+    }
+    if (addressType != "legacy" && addressType != "p2sh-segwit" && addressType != "bech32") {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Unknown address type '%s'", addressType));
+    }
 
     LOCK2(cs_main, pwalletMain->cs_wallet);
 
@@ -561,11 +638,106 @@ UniValue getrawchangeaddress(const JSONRPCRequest& request)
     if (!reservekey.GetReservedKey(vchPubKey, true))
         throw JSONRPCError(RPC_WALLET_KEYPOOL_RAN_OUT, "Error: Keypool ran out, please call keypoolrefill first");
 
+    if (addressType != "legacy" && !vchPubKey.IsCompressed()) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "SegWit addresses require compressed public keys");
+    }
+
     reservekey.KeepKey();
 
     CKeyID keyID = vchPubKey.GetID();
+    if (addressType == "bech32") {
+        return EncodeDestination(WitnessV0KeyHash(keyID));
+    }
+    if (addressType == "p2sh-segwit") {
+        pwalletMain->LearnRelatedScripts(vchPubKey);
+        return EncodeDestination(CScriptID(GetScriptForDestination(WitnessV0KeyHash(keyID))));
+    }
 
     return EncodeDestination(keyID);
+}
+
+UniValue addwitnessaddress(const JSONRPCRequest& request)
+{
+    if (request.fHelp || request.params.size() != 1)
+        throw std::runtime_error(
+            "addwitnessaddress \"address\"\n"
+            "\nAdd a witness address for a script (with pubkey or redeemscript known).\n"
+            "Returns the witness address (P2SH-SegWit).\n"
+
+            "\nArguments:\n"
+            "1. \"address\"       (string, required) A KRISTA P2PKH or P2SH address whose key or redeemScript is in the wallet.\n"
+
+            "\nResult:\n"
+            "\"witnessaddress\"   (string) The P2SH-SegWit KRISTA address.\n"
+
+            "\nExamples:\n" +
+            HelpExampleCli("addwitnessaddress", "\"DMJRSsuU9zfyrvxVaAEFQqK4MxZg6vgeS6\"") +
+            HelpExampleRpc("addwitnessaddress", "\"DMJRSsuU9zfyrvxVaAEFQqK4MxZg6vgeS6\""));
+
+    EnsureWallet();
+    LOCK2(cs_main, pwalletMain->cs_wallet);
+
+    const CTxDestination dest = DecodeDestination(request.params[0].get_str());
+    if (!IsValidDestination(dest)) {
+        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid KRISTA address");
+    }
+
+    CScript witprog;
+    if (const CKeyID* keyID = boost::get<CKeyID>(&dest)) {
+        CPubKey vchPubKey;
+        if (!pwalletMain->GetPubKey(*keyID, vchPubKey)) {
+            throw JSONRPCError(RPC_WALLET_ERROR, "Public key not found in wallet");
+        }
+        if (!vchPubKey.IsCompressed()) {
+            throw JSONRPCError(RPC_WALLET_ERROR, "Witness address requires a compressed public key");
+        }
+        witprog = GetScriptForDestination(WitnessV0KeyHash(*keyID));
+    } else if (const CScriptID* scriptID = boost::get<CScriptID>(&dest)) {
+        CScript subscript;
+        if (!pwalletMain->GetCScript(*scriptID, subscript)) {
+            throw JSONRPCError(RPC_WALLET_ERROR, "No redeemScript known for P2SH address");
+        }
+        int witVer = 0;
+        std::vector<unsigned char> witProg;
+        if (subscript.IsWitnessProgram(witVer, witProg)) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "Address is already a witness script");
+        }
+        txnouttype whichType;
+        std::vector<std::vector<unsigned char>> vSolutions;
+        if (Solver(subscript, whichType, vSolutions)) {
+            if (whichType == TX_PUBKEY && !CPubKey(vSolutions[0]).IsCompressed()) {
+                throw JSONRPCError(RPC_WALLET_ERROR, "Witness address requires compressed public keys");
+            }
+            if (whichType == TX_MULTISIG) {
+                for (size_t i = 1; i + 1 < vSolutions.size(); ++i) {
+                    if (!CPubKey(vSolutions[i]).IsCompressed()) {
+                        throw JSONRPCError(RPC_WALLET_ERROR, "Witness multisig requires compressed public keys");
+                    }
+                }
+            }
+        }
+        if (!pwalletMain->AddWitnessScript(subscript)) {
+            throw JSONRPCError(RPC_WALLET_ERROR, "Failed to store witnessScript");
+        }
+        witprog = GetScriptForWitness(subscript);
+    } else {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Address must be P2PKH or P2SH");
+    }
+
+    if (!pwalletMain->AddCScript(witprog)) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "Error adding witness program redeemScript to wallet");
+    }
+
+    std::string label;
+    std::string purpose = AddressBook::AddressBookPurpose::RECEIVE;
+    const auto itBook = pwalletMain->mapAddressBook.find(dest);
+    if (itBook != pwalletMain->mapAddressBook.end()) {
+        label = itBook->second.name;
+        purpose = itBook->second.purpose;
+    }
+    const CScriptID witID(witprog);
+    pwalletMain->SetAddressBook(witID, label, purpose);
+    return EncodeDestination(witID);
 }
 
 
@@ -1364,13 +1536,13 @@ UniValue sendmany(const JSONRPCRequest& request)
 }
 
 // Defined in rpc/misc.cpp
-extern CScript _createmultisig_redeemScript(const UniValue& params);
+extern CScript _createmultisig_redeemScript(const UniValue& params, bool fSegWit);
 
 UniValue addmultisigaddress(const JSONRPCRequest& request)
 {
-    if (request.fHelp || request.params.size() < 2 || request.params.size() > 3)
+    if (request.fHelp || request.params.size() < 2 || request.params.size() > 4)
         throw std::runtime_error(
-            "addmultisigaddress nrequired [\"key\",...] ( \"label\" )\n"
+            "addmultisigaddress nrequired [\"key\",...] ( \"label\" \"address_type\" )\n"
             "\nAdd a nrequired-to-sign multisignature address to the wallet.\n"
             "Each key is a KRISTA address or hex-encoded public key.\n"
             "If 'label' is specified, assign address to that label.\n"
@@ -1382,7 +1554,8 @@ UniValue addmultisigaddress(const JSONRPCRequest& request)
             "       \"address\"  (string) KRISTA address or hex-encoded public key\n"
             "       ...,\n"
             "     ]\n"
-            "3. \"label\"      (string, optional) A label to assign the addresses to.\n"
+            "3. \"label\"        (string, optional) A label to assign the addresses to.\n"
+            "4. \"address_type\" (string, optional, default=\"legacy\") The address type to use. Options are \"legacy\", \"p2sh-segwit\", and \"bech32\".\n"
 
             "\nResult:\n"
             "\"KRISTAaddress\"  (string) A KRISTA address associated with the keys.\n"
@@ -1396,16 +1569,35 @@ UniValue addmultisigaddress(const JSONRPCRequest& request)
     LOCK2(cs_main, pwalletMain->cs_wallet);
 
     std::string label;
-    if (request.params.size() > 2)
+    if (request.params.size() > 2 && !request.params[2].isNull())
         label = LabelFromValue(request.params[2]);
 
-    // Construct using pay-to-script-hash:
-    CScript inner = _createmultisig_redeemScript(request.params);
-    CScriptID innerID(inner);
-    pwalletMain->AddCScript(inner);
+    std::string addressType = "legacy";
+    if (request.params.size() > 3 && !request.params[3].isNull()) {
+        addressType = request.params[3].get_str();
+    }
+    if (addressType != "legacy" && addressType != "p2sh-segwit" && addressType != "bech32") {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Unknown address type '%s'", addressType));
+    }
 
-    pwalletMain->SetAddressBook(innerID, label, AddressBook::AddressBookPurpose::SEND);
-    return EncodeDestination(innerID);
+    const bool fSegWit = (addressType != "legacy");
+    CScript inner = _createmultisig_redeemScript(request.params, fSegWit);
+    CTxDestination dest;
+    if (addressType == "legacy") {
+        pwalletMain->AddCScript(inner);
+        dest = CScriptID(inner);
+    } else if (addressType == "p2sh-segwit") {
+        pwalletMain->AddWitnessScript(inner);
+        CScript witprog = GetScriptForDestination(WitnessV0ScriptHash(inner));
+        pwalletMain->AddCScript(witprog);
+        dest = CScriptID(witprog);
+    } else {
+        pwalletMain->AddWitnessScript(inner);
+        dest = WitnessV0ScriptHash(inner);
+    }
+
+    pwalletMain->SetAddressBook(dest, label, AddressBook::AddressBookPurpose::SEND);
+    return EncodeDestination(dest);
 }
 
 
@@ -2593,8 +2785,26 @@ UniValue listunspent(const JSONRPCRequest& request)
             if (ExtractDestination(pk, address)) {
                 const CScriptID& hash = boost::get<CScriptID>(address);
                 CScript redeemScript;
-                if (pwalletMain->GetCScript(hash, redeemScript))
+                if (pwalletMain->GetCScript(hash, redeemScript)) {
                     entry.push_back(Pair("redeemScript", HexStr(redeemScript.begin(), redeemScript.end())));
+                    txnouttype rsType;
+                    std::vector<std::vector<unsigned char>> rsSol;
+                    if (Solver(redeemScript, rsType, rsSol) && rsType == TX_WITNESS_V0_SCRIPTHASH && rsSol.size() == 1 && rsSol[0].size() == 32) {
+                        CScript witnessScript;
+                        if (pwalletMain->GetWitnessScript(uint256(rsSol[0]), witnessScript)) {
+                            entry.push_back(Pair("witnessScript", HexStr(witnessScript.begin(), witnessScript.end())));
+                        }
+                    }
+                }
+            }
+        } else {
+            int witVer = 0;
+            std::vector<unsigned char> witProg;
+            if (pk.IsWitnessProgram(witVer, witProg) && witVer == 0 && witProg.size() == 32) {
+                CScript witnessScript;
+                if (pwalletMain->GetWitnessScript(uint256(witProg), witnessScript)) {
+                    entry.push_back(Pair("witnessScript", HexStr(witnessScript.begin(), witnessScript.end())));
+                }
             }
         }
         entry.push_back(Pair("amount", ValueFromAmount(nValue)));
@@ -3011,11 +3221,15 @@ UniValue walletprocesspsbt(const JSONRPCRequest& request)
                 psbt.inputs[i].non_witness_utxo = it->second;
                 psbt.inputs[i].has_non_witness_utxo = true;
             } else if (pcoinsTip) {
-                const Coin& coin = pcoinsTip->AccessCoin(psbt.tx.vin[i].prevout);
+                LOCK(mempool.cs);
+                CCoinsViewMemPool viewMemPool(pcoinsTip, mempool);
+                CCoinsViewCache view(&viewMemPool);
+                const Coin& coin = view.AccessCoin(psbt.tx.vin[i].prevout);
                 if (!coin.IsSpent()) {
                     const CScript& spk = coin.out.scriptPubKey;
-                    const bool fIsTaproot = (spk.size() == 34 && spk[0] == OP_1 && spk[1] == 32);
-                    if (fIsTaproot) {
+                    int witVer = 0;
+                    std::vector<unsigned char> witProg;
+                    if (spk.IsWitnessProgram(witVer, witProg)) {
                         psbt.inputs[i].witness_utxo = coin.out;
                     } else {
                         CTransaction txPrev;
@@ -3030,16 +3244,31 @@ UniValue walletprocesspsbt(const JSONRPCRequest& request)
                 }
             }
         }
-        // Populate redeem_script for P2SH inputs if known by the wallet
-        if (psbt.inputs[i].redeem_script.empty()) {
+        // Populate redeem_script / witness_script if known by the wallet
+        {
             CTxOut utxo;
             if (psbt.GetInputUTXO(utxo, static_cast<int>(i))) {
                 txnouttype utxoType = TX_NONSTANDARD;
                 std::vector<std::vector<unsigned char>> vSolutions;
-                if (Solver(utxo.scriptPubKey, utxoType, vSolutions) && utxoType == TX_SCRIPTHASH && vSolutions.size() == 1) {
-                    CScript redeemScript;
-                    if (pwalletMain->GetCScript(CScriptID(uint160(vSolutions[0])), redeemScript)) {
-                        psbt.inputs[i].redeem_script = redeemScript;
+                if (Solver(utxo.scriptPubKey, utxoType, vSolutions)) {
+                    if (utxoType == TX_SCRIPTHASH && vSolutions.size() == 1 && psbt.inputs[i].redeem_script.empty()) {
+                        CScript redeemScript;
+                        if (pwalletMain->GetCScript(CScriptID(uint160(vSolutions[0])), redeemScript)) {
+                            psbt.inputs[i].redeem_script = redeemScript;
+                        }
+                    }
+                    if (psbt.inputs[i].witness_script.empty()) {
+                        txnouttype innerType = utxoType;
+                        std::vector<std::vector<unsigned char>> innerSol = vSolutions;
+                        if (utxoType == TX_SCRIPTHASH && !psbt.inputs[i].redeem_script.empty()) {
+                            Solver(psbt.inputs[i].redeem_script, innerType, innerSol);
+                        }
+                        if (innerType == TX_WITNESS_V0_SCRIPTHASH && innerSol.size() == 1 && innerSol[0].size() == 32) {
+                            CScript witnessScript;
+                            if (pwalletMain->GetWitnessScript(uint256(innerSol[0]), witnessScript)) {
+                                psbt.inputs[i].witness_script = witnessScript;
+                            }
+                        }
                     }
                 }
             }
@@ -3048,7 +3277,7 @@ UniValue walletprocesspsbt(const JSONRPCRequest& request)
             if (!SignPSBTInput(*pwalletMain, psbt, i, nHashType)) {
                 complete = false;
             }
-        } else if (psbt.inputs[i].final_script_sig.empty()) {
+        } else if (psbt.inputs[i].final_script_sig.empty() && psbt.inputs[i].final_script_witness.IsNull()) {
             complete = false;
         }
     }
@@ -3073,6 +3302,7 @@ const CRPCCommand vWalletRPCCommands[] =
         {"wallet",              "autocombinerewards",       &autocombinerewards,       false },
         {"wallet",              "abandontransaction",       &abandontransaction,       false },
         { "wallet",             "addmultisigaddress",       &addmultisigaddress,       true  },
+        { "wallet",             "addwitnessaddress",        &addwitnessaddress,        true  },
         { "wallet",             "backupwallet",             &backupwallet,             true  },
         { "wallet",             "dumpprivkey",              &dumpprivkey,              true  },
         { "wallet",             "dumpwallet",               &dumpwallet,               true  },

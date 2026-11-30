@@ -1041,7 +1041,7 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
             if (fMissingInputs) continue;
 
             // Priority is sum(valuein * age) / modified_txsize
-            unsigned int nTxSize = ::GetSerializeSize(tx, SER_NETWORK, PROTOCOL_VERSION);
+            unsigned int nTxSize = ::GetVirtualTransactionSize(tx);
             dPriority = tx.ComputePriority(dPriority, nTxSize);
 
             uint256 hash = tx.GetHash();
@@ -1057,14 +1057,12 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
         }
 
         // Collect transactions into block
-        uint64_t nBlockSize = 1000;
+        const uint64_t nBlockMaxWeight = std::min<uint64_t>(static_cast<uint64_t>(nBlockMaxSize) * WITNESS_SCALE_FACTOR, MAX_BLOCK_WEIGHT);
+        uint64_t nBlockWeight = 4000;
         uint64_t nBlockTx = 0;
-        unsigned int nBlockSigOps = 0;
+        int64_t nBlockSigOpsCost = 400;
         for (const CTransaction& existingTx : pblock->vtx) {
-            nBlockSigOps += GetLegacySigOpCount(existingTx);
-        }
-        if (nBlockSigOps < 100) {
-            nBlockSigOps = 100;
+            nBlockSigOpsCost += static_cast<int64_t>(GetLegacySigOpCount(existingTx)) * WITNESS_SCALE_FACTOR;
         }
         int nZeroCoinTxInBlock = 0;
         const bool fDualTrackBlock = IsAdamDualTrackActive(nHeight);
@@ -1115,14 +1113,13 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
             vecPriority.pop_back();
 
             // Size limits
-            unsigned int nTxSize = ::GetSerializeSize(tx, SER_NETWORK, PROTOCOL_VERSION);
-            if (nBlockSize + nTxSize >= nBlockMaxSize)
+            int64_t nTxWeight = GetTransactionWeight(tx);
+            if (nBlockWeight + nTxWeight >= nBlockMaxWeight)
                 continue;
 
-            // Legacy limits on sigOps (must stay <= CheckBlock MAX_BLOCK_SIGOPS_LEGACY = 20,000):
-            unsigned int nMaxBlockSigOps = MAX_BLOCK_SIGOPS_LEGACY;
-            unsigned int nTxSigOps = GetLegacySigOpCount(tx);
-            if (nBlockSigOps + nTxSigOps > nMaxBlockSigOps)
+            // Legacy limits on sigOps:
+            int64_t nTxSigOpsCost = static_cast<int64_t>(GetLegacySigOpCount(tx)) * WITNESS_SCALE_FACTOR;
+            if (nBlockSigOpsCost + nTxSigOpsCost > MAX_BLOCK_SIGOPS_COST)
                 continue;
 
             const bool fZeroCoinPoW = IsZeroCoinPoWTransaction(tx);
@@ -1224,13 +1221,13 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
             double dPriorityDelta = 0;
             CAmount nFeeDelta = 0;
             mempool.ApplyDeltas(hash, dPriorityDelta, nFeeDelta);
-            if (!fZeroCoinPoW && fSortedByFee && (dPriorityDelta <= 0) && (nFeeDelta <= 0) && (feeRate < ::minRelayTxFee) && (nBlockSize + nTxSize >= nBlockMinSize))
+            if (!fZeroCoinPoW && fSortedByFee && (dPriorityDelta <= 0) && (nFeeDelta <= 0) && (feeRate < ::minRelayTxFee) && (nBlockWeight + nTxWeight >= static_cast<uint64_t>(nBlockMinSize) * WITNESS_SCALE_FACTOR))
                 continue;
 
             // Prioritise by fee once past the priority size or we run out of high-priority
             // transactions:
             if (!fSortedByFee && !fZeroCoinPoW &&
-                ((nBlockSize + nTxSize >= nBlockPrioritySize) || !AllowFree(dPriority))) {
+                ((nBlockWeight + nTxWeight >= static_cast<uint64_t>(nBlockPrioritySize) * WITNESS_SCALE_FACTOR) || !AllowFree(dPriority))) {
                 fSortedByFee = true;
                 comparer = TxPriorityCompare(fSortedByFee);
                 std::make_heap(vecPriority.begin(), vecPriority.end(), comparer);
@@ -1260,10 +1257,6 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
 
             CAmount nTxFees = fZeroCoinPoW ? 0 : (view.GetValueIn(tx) - tx.GetValueOut());
 
-            nTxSigOps += fZeroCoinPoW ? 0 : GetP2SHSigOpCount(tx, view);
-            if (nBlockSigOps + nTxSigOps > nMaxBlockSigOps)
-                continue;
-
             // Note that flags: we don't want to set mempool/IsStandard()
             // policy here, but we still have to ensure that the block we
             // create only contains transactions that are valid in new blocks.
@@ -1273,6 +1266,15 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
             unsigned int blockScriptFlags = SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_DERSIG | SCRIPT_VERIFY_CHECKSEQUENCEVERIFY | SCRIPT_VERIFY_TAPROOT | SCRIPT_VERIFY_TAPROOT_BIP341;
             if (Params().GetConsensus().NetworkUpgradeActive(nHeight, Consensus::UPGRADE_BIP65))
                 blockScriptFlags |= SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY;
+            if (Params().GetConsensus().NetworkUpgradeActive(nHeight, Consensus::UPGRADE_SEGWIT))
+                blockScriptFlags |= SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_NULLDUMMY;
+
+            if (!fZeroCoinPoW) {
+                nTxSigOpsCost = GetTransactionSigOpCost(tx, view, blockScriptFlags);
+                if (nBlockSigOpsCost + nTxSigOpsCost > MAX_BLOCK_SIGOPS_COST)
+                    continue;
+            }
+
             if (!CheckInputs(tx, state, view, true, blockScriptFlags, true, precomTxData))
                 continue;
 
@@ -1352,10 +1354,10 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
             // Added
             pblock->vtx.push_back(tx);
             pblocktemplate->vTxFees.push_back(nTxFees);
-            pblocktemplate->vTxSigOps.push_back(nTxSigOps);
-            nBlockSize += nTxSize;
+            pblocktemplate->vTxSigOps.push_back(nTxSigOpsCost);
+            nBlockWeight += nTxWeight;
             ++nBlockTx;
-            nBlockSigOps += nTxSigOps;
+            nBlockSigOpsCost += nTxSigOpsCost;
             nFees += nTxFees;
 
             if (fPrintPriority) {
@@ -1386,8 +1388,8 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
         }
 
         nLastBlockTx = nBlockTx;
-        nLastBlockSize = nBlockSize;
-        LogPrintf("%s : total size %u\n", __func__, nBlockSize);
+        nLastBlockSize = nBlockWeight / WITNESS_SCALE_FACTOR;
+        LogPrintf("%s : total weight %u\n", __func__, (unsigned int)nBlockWeight);
 
         // Fill in header
         pblock->hashPrevBlock = pindexPrev->GetBlockHash();
@@ -1396,7 +1398,7 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
         pblock->nBits = GetNextWorkRequired(pindexPrev, pblock);
         pblock->nNonce = 0;
 
-        pblocktemplate->vTxSigOps[0] = GetLegacySigOpCount(pblock->vtx[0]);
+        pblocktemplate->vTxSigOps[0] = static_cast<int64_t>(GetLegacySigOpCount(pblock->vtx[0])) * WITNESS_SCALE_FACTOR;
 
         if (fProofOfStake || pblock->nVersion >= 12) {
             pblock->hashMerkleRoot = BlockMerkleRoot(*pblock);
@@ -1425,6 +1427,8 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
         pblock->hashMerkleRoot = BlockMerkleRoot(*pblock);
     }
 #endif
+
+    pblocktemplate->vchCoinbaseCommitment = GenerateCoinbaseCommitment(*pblock, pindexPrev, Params().GetConsensus());
 
     if (pblock->nVersion >= 12) {
         bool fSignedLocally = false;
@@ -1598,27 +1602,28 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
     if (pblock->nVersion >= 12 && IsModelDActive(nHeight)) {
         llmq::CQuorum quorum = llmq::GetActiveQuorum(nHeight, pindexPrev);
         if (!quorum.members.empty()) {
-            llmq::CQuorumSignature qsig;
-            qsig.blockHash = pblock->GetHash();
+            const uint256 blockHash = pblock->GetHash();
+            std::vector<std::pair<COutPoint, std::vector<unsigned char>>> vCollectedShares;
+            std::set<COutPoint> seenShareOutpoints;
             std::set<CBLSPubKey> seenQuorumBlsKeys;
-            auto tryAddShare = [&](const COutPoint& colOut, const CPubKey& memberPubKey, const std::vector<unsigned char>& sig) -> bool {
-                if (qsig.signatures.size() >= 32 || sig.empty() || sig.size() > 512 ||
+            auto tryAddShare = [&](const llmq::CQuorumMember& member, const std::vector<unsigned char>& sig) -> bool {
+                if (vCollectedShares.size() >= llmq::CQuorumSignature::MAX_QUORUM_MEMBERS || sig.empty() || sig.size() > 512 ||
                     !HasExactBLSSignedDataEncoding(sig)) {
                     return false;
                 }
-                for (const auto& existing : qsig.signatures) {
-                    if (existing.first == colOut) {
-                        return false;
-                    }
+                if (seenShareOutpoints.count(member.collateralOutpoint) > 0) {
+                    return false;
                 }
                 CBLSPubKey blsPk;
                 CBLSSignature blsSig;
-                if (!VerifyAdamOrDip3Signature(qsig.blockHash, memberPubKey, sig, nHeight, pindexPrev, &blsPk, &blsSig, BLSDomain::LLMQ_BLOCK) ||
+                if (!VerifyAdamOrDip3Signature(blockHash, member.pubKeyMasternode, sig, nHeight, pindexPrev, &blsPk, &blsSig, BLSDomain::LLMQ_BLOCK) ||
                     !blsPk.IsValid() || !blsSig.IsValid() ||
+                    (member.blsPubKey.IsValid() && blsPk != member.blsPubKey) ||
                     !seenQuorumBlsKeys.insert(blsPk).second) {
                     return false;
                 }
-                qsig.signatures.push_back({colOut, sig});
+                seenShareOutpoints.insert(member.collateralOutpoint);
+                vCollectedShares.emplace_back(member.collateralOutpoint, sig);
                 return true;
             };
 
@@ -1632,25 +1637,25 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
                 CBLSSecretKey quorumBlsKey;
                 bool fOpOnly = false;
                 if (ResolveLocalSigningKey(member.pubKeyMasternode, pwallet, nHeight, key, quorumBlsKey, fOpOnly, pindexPrev)) {
-                    if (fLocalSignAllowed && !llmq::AllowQuorumSignature(pblock->hashPrevBlock, expectedCoordinator, qsig.blockHash, nProposalSlot)) {
+                    if (fLocalSignAllowed && !llmq::AllowQuorumSignature(pblock->hashPrevBlock, expectedCoordinator, blockHash, nProposalSlot)) {
                         fLocalSignAllowed = false;
                     }
                     if (!fLocalSignAllowed) break;
                     std::vector<unsigned char> sig;
                     const std::string& quorumDst = GetBLSDomainTag(BLSDomain::LLMQ_BLOCK);
-                    if (quorumBlsKey.IsValid() && SignAdamOrDip3(qsig.blockHash, key, quorumBlsKey, fOpOnly, sig, quorumDst) &&
-                        tryAddShare(member.collateralOutpoint, member.pubKeyMasternode, sig)) {
+                    if (quorumBlsKey.IsValid() && SignAdamOrDip3(blockHash, key, quorumBlsKey, fOpOnly, sig, quorumDst) &&
+                        tryAddShare(member, sig)) {
                         LOCK(cs_quorum_sigs);
-                        if (mapQuorumBlockSigs.size() > 1000 && !mapQuorumBlockSigs.count(qsig.blockHash)) {
+                        if (mapQuorumBlockSigs.size() > 1000 && !mapQuorumBlockSigs.count(blockHash)) {
                             auto itEvict = mapQuorumBlockSigs.begin();
-                            if (itEvict != mapQuorumBlockSigs.end() && itEvict->first == qsig.blockHash) {
+                            if (itEvict != mapQuorumBlockSigs.end() && itEvict->first == blockHash) {
                                 ++itEvict;
                             }
                             if (itEvict != mapQuorumBlockSigs.end()) {
                                 mapQuorumBlockSigs.erase(itEvict);
                             }
                         }
-                        mapQuorumBlockSigs[qsig.blockHash][member.collateralOutpoint] = sig;
+                        mapQuorumBlockSigs[blockHash][member.collateralOutpoint] = sig;
                     }
                 }
             }
@@ -1658,17 +1663,17 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
             const size_t nThreshold = llmq::GetQuorumThreshold(quorum.members.size());
 
             // 2. If local signatures are insufficient, request via P2P
-            if (qsig.signatures.size() < nThreshold) {
+            if (vCollectedShares.size() < nThreshold) {
                 LogPrintf("CreateNewBlock: Local signatures (%u/%u) not enough. Broadcasting proposed block template to peers...\n",
-                           qsig.signatures.size(), nThreshold);
+                           vCollectedShares.size(), nThreshold);
 
                 {
                     LOCK(cs_seen_prop);
-                    setSeenProposedBlocks.insert(qsig.blockHash);
-                    mapProposedBlockPrev[qsig.blockHash] = pblock->hashPrevBlock;
+                    setSeenProposedBlocks.insert(blockHash);
+                    mapProposedBlockPrev[blockHash] = pblock->hashPrevBlock;
                     if (setSeenProposedBlocks.size() > 1000) {
                         auto itEvict = setSeenProposedBlocks.begin();
-                        if (itEvict != setSeenProposedBlocks.end() && *itEvict == qsig.blockHash) {
+                        if (itEvict != setSeenProposedBlocks.end() && *itEvict == blockHash) {
                             ++itEvict;
                         }
                         if (itEvict != setSeenProposedBlocks.end()) {
@@ -1676,11 +1681,11 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
                             setSeenProposedBlocks.erase(itEvict);
                         }
                     }
-                    mapProposedBlocks[qsig.blockHash] = std::make_pair(std::make_shared<CBlock>(*pblock), GetTime());
+                    mapProposedBlocks[blockHash] = std::make_pair(std::make_shared<CBlock>(*pblock), GetTime());
                     while (mapProposedBlocks.size() > 32) {
                         auto itOldest = mapProposedBlocks.end();
                         for (auto it = mapProposedBlocks.begin(); it != mapProposedBlocks.end(); ++it) {
-                            if (it->first == qsig.blockHash) continue;
+                            if (it->first == blockHash) continue;
                             if (itOldest == mapProposedBlocks.end() || it->second.second < itOldest->second.second) {
                                 itOldest = it;
                             }
@@ -1712,31 +1717,25 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
                     std::vector<std::pair<COutPoint, std::vector<unsigned char>>> vQuorumSharesSnapshot;
                     {
                         LOCK(cs_quorum_sigs);
-                        auto itQ = mapQuorumBlockSigs.find(qsig.blockHash);
+                        auto itQ = mapQuorumBlockSigs.find(blockHash);
                         if (itQ != mapQuorumBlockSigs.end()) {
                             vQuorumSharesSnapshot.assign(itQ->second.begin(), itQ->second.end());
                         }
                     }
                     for (const auto& pair : vQuorumSharesSnapshot) {
-                        CPubKey memberPubKey;
-                        bool isActiveMember = false;
                         for (const auto& member : quorum.members) {
                             if (member.collateralOutpoint == pair.first) {
-                                memberPubKey = member.pubKeyMasternode;
-                                isActiveMember = true;
+                                tryAddShare(member, pair.second);
                                 break;
                             }
                         }
-                        if (isActiveMember) {
-                            tryAddShare(pair.first, memberPubKey, pair.second);
-                        }
                     }
 
-                    if (qsig.signatures.size() >= nThreshold) {
+                    if (vCollectedShares.size() >= nThreshold) {
                         const bool fUseLlmqGrace = !Params().IsRegTestNet();
-                        if (!fUseLlmqGrace || qsig.signatures.size() >= quorum.members.size()) {
+                        if (!fUseLlmqGrace || vCollectedShares.size() >= quorum.members.size()) {
                             LogPrintf("CreateNewBlock: Quorum threshold met! Collected %u/%u signatures after waiting %d ms\n",
-                                      qsig.signatures.size(), (unsigned)quorum.members.size(), nWaitCount * 25);
+                                      vCollectedShares.size(), (unsigned)quorum.members.size(), nWaitCount * 25);
                             break;
                         }
                         if (nThresholdMetWaitCount < 0) {
@@ -1744,7 +1743,7 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
                         }
                         if ((nWaitCount - nThresholdMetWaitCount) >= 40) {
                             LogPrintf("CreateNewBlock: Quorum grace window elapsed (%u/%u signatures collected after %d ms)\n",
-                                      qsig.signatures.size(), (unsigned)quorum.members.size(), nWaitCount * 25);
+                                      vCollectedShares.size(), (unsigned)quorum.members.size(), nWaitCount * 25);
                             break;
                         }
                     }
@@ -1761,25 +1760,26 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
                 }
             }
 
-            if (qsig.signatures.size() < nThreshold) {
+            if (vCollectedShares.size() < nThreshold) {
                 proposalGuard.MarkBroadcastAttempted();
                 LogPrintf("CreateNewBlock ERROR: Failed to collect enough quorum signatures (%u/%u) for block %s\n",
-                           qsig.signatures.size(), nThreshold, qsig.blockHash.ToString());
+                           vCollectedShares.size(), nThreshold, blockHash.ToString());
                 return nullptr;
             }
 
-            if (!qsig.Verify(quorum, pindexPrev, BLSDomain::LLMQ_BLOCK, nHeight)) {
+            llmq::CQuorumSignature qsig;
+            if (!llmq::BuildCompactQuorumSignature(blockHash, quorum, vCollectedShares, qsig, pindexPrev, BLSDomain::LLMQ_BLOCK, nHeight)) {
                 proposalGuard.MarkBroadcastAttempted();
-                LogPrintf("CreateNewBlock ERROR: Assembled quorum signature failed Verify() (%u/%u shares) for block %s\n",
-                          static_cast<unsigned int>(qsig.signatures.size()), static_cast<unsigned int>(nThreshold), qsig.blockHash.ToString());
+                LogPrintf("CreateNewBlock ERROR: Assembled quorum signature failed BuildCompactQuorumSignature() (%u/%u shares) for block %s\n",
+                          static_cast<unsigned int>(vCollectedShares.size()), static_cast<unsigned int>(nThreshold), blockHash.ToString());
                 return nullptr;
             }
 
             CDataStream ss(SER_NETWORK, PROTOCOL_VERSION);
             ss << qsig;
             pblock->vQuorumSig = std::vector<unsigned char>(ss.begin(), ss.end());
-            LogPrintf("CreateNewBlock: Successfully generated decentralized LLMQ block signature with %u signatures\n",
-                      qsig.signatures.size());
+            LogPrintf("CreateNewBlock: Successfully generated LLMQ block signature (format=0x%02x, signers=%u, bytes=%u)\n",
+                      (unsigned)qsig.nFormat, (unsigned)qsig.GetSignerCount(), (unsigned)pblock->vQuorumSig.size());
         }
     }
 

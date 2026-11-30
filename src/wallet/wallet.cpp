@@ -162,10 +162,23 @@ int64_t CWallet::GetKeyCreationTime(CPubKey pubkey)
 
 int64_t CWallet::GetKeyCreationTime(const CTxDestination& address)
 {
-    const CKeyID* keyID = boost::get<CKeyID>(&address);
-    if (keyID) {
+    CKeyID keyID;
+    if (const CKeyID* k = boost::get<CKeyID>(&address)) {
+        keyID = *k;
+    } else if (const WitnessV0KeyHash* wk = boost::get<WitnessV0KeyHash>(&address)) {
+        keyID = CKeyID(*wk);
+    } else if (const CScriptID* sid = boost::get<CScriptID>(&address)) {
+        CScript subscript;
+        txnouttype whichType;
+        std::vector<std::vector<unsigned char>> vSolutions;
+        if (GetCScript(*sid, subscript) && Solver(subscript, whichType, vSolutions) &&
+            whichType == TX_WITNESS_V0_KEYHASH && vSolutions.size() == 1 && vSolutions[0].size() == 20) {
+            keyID = CKeyID(uint160(vSolutions[0]));
+        }
+    }
+    if (!keyID.IsNull()) {
         CPubKey keyRet;
-        if (GetPubKey(*keyID, keyRet)) {
+        if (GetPubKey(keyID, keyRet)) {
             return GetKeyCreationTime(keyRet);
         }
     }
@@ -310,6 +323,17 @@ bool CWallet::AddKeyPubKey(const CKey& secret, const CPubKey& pubkey)
         RemoveWatchOnly(script);
     }
 
+    if (pubkey.IsCompressed()) {
+        CScript witnessScript = GetScriptForDestination(WitnessV0KeyHash(pubkey.GetID()));
+        if (HaveWatchOnly(witnessScript)) {
+            RemoveWatchOnly(witnessScript);
+        }
+        CScript p2shWitnessScript = GetScriptForDestination(CScriptID(witnessScript));
+        if (HaveWatchOnly(p2shWitnessScript)) {
+            RemoveWatchOnly(p2shWitnessScript);
+        }
+    }
+
     if (!fFileBacked)
         return true;
     if (!IsCrypted()) {
@@ -364,12 +388,34 @@ bool CWallet::AddCScript(const CScript& redeemScript)
     return CWalletDB(strWalletFile).WriteCScript(Hash160(redeemScript), redeemScript);
 }
 
+bool CWallet::AddWitnessScript(const CScript& witnessScript)
+{
+    if (!CCryptoKeyStore::AddWitnessScript(witnessScript))
+        return false;
+    if (!fFileBacked)
+        return true;
+    return CWalletDB(strWalletFile).WriteCScript(Hash160(witnessScript), witnessScript);
+}
+
+void CWallet::LearnRelatedScripts(const CPubKey& key)
+{
+    if (key.IsCompressed()) {
+        CScript witnessScript = GetScriptForDestination(WitnessV0KeyHash(key.GetID()));
+        if (!HaveCScript(CScriptID(witnessScript))) {
+            AddCScript(witnessScript);
+        }
+    }
+}
+
 bool CWallet::LoadCScript(const CScript& redeemScript)
 {
     /* A sanity check was added in pull #3843 to avoid adding redeemScripts
      * that never can be redeemed. However, old wallets may still contain
      * these. Do not add them to the wallet and warn. */
     if (redeemScript.size() > MAX_SCRIPT_ELEMENT_SIZE) {
+        if (redeemScript.size() <= MAX_STANDARD_P2WSH_SCRIPT_SIZE) {
+            return CCryptoKeyStore::AddWitnessScript(redeemScript);
+        }
         std::string strAddr = EncodeDestination(CScriptID(redeemScript));
         LogPrintf("%s: Warning: This wallet contains a redeemScript of size %i which exceeds maximum size %i thus can never be redeemed. Do not use address %s.\n",
             __func__, redeemScript.size(), MAX_SCRIPT_ELEMENT_SIZE, strAddr);
@@ -991,13 +1037,21 @@ int64_t CWallet::IncOrderPosNext(CWalletDB* pwalletdb)
 bool CWallet::IsKeyUsed(const CPubKey& vchPubKey) {
     if (vchPubKey.IsValid()) {
         CScript scriptPubKey = GetScriptForDestination(vchPubKey.GetID());
+        CScript witnessPubKey;
+        CScript p2shWitnessPubKey;
+        if (vchPubKey.IsCompressed()) {
+            witnessPubKey = GetScriptForDestination(WitnessV0KeyHash(vchPubKey.GetID()));
+            p2shWitnessPubKey = GetScriptForDestination(CScriptID(witnessPubKey));
+        }
         for (std::map<uint256, CWalletTx>::iterator it = mapWallet.begin();
              it != mapWallet.end() && vchPubKey.IsValid();
              ++it) {
             const CWalletTx& wtx = (*it).second;
-            for (const CTxOut& txout : wtx.vout)
-                if (txout.scriptPubKey == scriptPubKey)
+            for (const CTxOut& txout : wtx.vout) {
+                if (txout.scriptPubKey == scriptPubKey ||
+                    (!witnessPubKey.empty() && (txout.scriptPubKey == witnessPubKey || txout.scriptPubKey == p2shWitnessPubKey)))
                     return true;
+            }
         }
     }
     return false;
@@ -2102,13 +2156,50 @@ CAmount CWallet::GetStakingBalance() const
     LOCK2(cs_main, cs_wallet);
     const int nMinStakeDepth = Params().GetConsensus().NetworkUpgradeActive(std::max(0, chainActive.Height() + 1), Consensus::UPGRADE_STAKE_MIN_DEPTH_V2) ?
             Params().GetConsensus().nStakeMinDepthV2 : Params().GetConsensus().nStakeMinDepth;
+    const CAmount collateralAmount = fMasterNode ? CMasternode::GetMasternodeNodeCollateral(chainActive.Height()) : 0;
     return std::max(CAmount(0), loopTxsBalance(
-            [nMinStakeDepth](const uint256& id, const CWalletTx& pcoin, CAmount& nTotal) {
+            [this, nMinStakeDepth, collateralAmount](const uint256& id, const CWalletTx& pcoin, CAmount& nTotal) {
         bool fConflicted = false;
         int depth = 0;
-        if (pcoin.IsTrusted(depth, fConflicted) && depth >= nMinStakeDepth) {
-            nTotal += pcoin.GetAvailableCredit();       // available coins
-            nTotal -= pcoin.GetLockedCredit();          // minus locked coins, if any
+        if (!pcoin.IsTrusted(depth, fConflicted) || depth < nMinStakeDepth || pcoin.GetBlocksToMaturity() > 0)
+            return;
+        const uint256& hashTx = pcoin.GetHash();
+        for (unsigned int i = 0; i < pcoin.vout.size(); ++i) {
+            if (IsSpent(hashTx, i))
+                continue;
+            if (pcoinsTip && depth > 0 && !pcoinsTip->HaveCoin(COutPoint(hashTx, i)))
+                continue;
+            const CTxOut& txout = pcoin.vout[i];
+            if (!(IsMine(txout) & ISMINE_SPENDABLE))
+                continue;
+            txnouttype whichType;
+            std::vector<std::vector<unsigned char>> vSolutions;
+            if (!Solver(txout.scriptPubKey, whichType, vSolutions))
+                continue;
+            if (whichType != TX_PUBKEY && whichType != TX_PUBKEYHASH && whichType != TX_CLTV_TIMELOCK)
+                continue;
+            if (!setLockedCoins.empty() && IsLockedCoin(hashTx, i))
+                continue;
+            if (fMasterNode && txout.nValue == collateralAmount)
+                continue;
+            if (txout.scriptPubKey.size() >= 60) {
+                CPubKey pubkey;
+                int64_t lockTime = 0;
+                CKeyID pubkeyHash;
+                std::vector<unsigned char> nonce;
+                uint256 challenge;
+                if (MatchCoinLockRegistration(txout.scriptPubKey, pubkey, lockTime, pubkeyHash) ||
+                    MatchPoWLockRegistration(txout.scriptPubKey, nonce, challenge, pubkey, lockTime, pubkeyHash)) {
+                    const bool isLocked = (lockTime < 500000000) ?
+                        (chainActive.Height() < lockTime) :
+                        ((chainActive.Tip() ? chainActive.Tip()->GetMedianTimePast() : GetAdjustedTime()) < lockTime);
+                    if (isLocked)
+                        continue;
+                }
+            }
+            nTotal += txout.nValue;
+            if (!Params().GetConsensus().MoneyRange(nTotal))
+                throw std::runtime_error(std::string(__func__) + " : value out of range");
         }
     }));
 }
@@ -2814,7 +2905,7 @@ static bool ExtractRequiredCLTVLockTime(const CScript& scriptPubKey, int64_t& lo
     return false;
 }
 
-bool CWallet::FundTransaction(CMutableTransaction& tx, CAmount& nFeeRet, bool overrideEstimatedFeeRate, const CFeeRate& specificFeeRate, int& nChangePosInOut, std::string& strFailReason, bool includeWatching, bool lockUnspents, const CTxDestination& destChange)
+bool CWallet::FundTransaction(CMutableTransaction& tx, CAmount& nFeeRet, bool overrideEstimatedFeeRate, const CFeeRate& specificFeeRate, int& nChangePosInOut, std::string& strFailReason, bool includeWatching, bool lockUnspents, const CTxDestination& destChange, const std::string& changeType)
 {
     std::vector<CRecipient> vecSend;
 
@@ -2826,6 +2917,7 @@ bool CWallet::FundTransaction(CMutableTransaction& tx, CAmount& nFeeRet, bool ov
 
     CCoinControl coinControl;
     coinControl.destChange = destChange;
+    coinControl.strChangeType = changeType;
     coinControl.fAllowOtherInputs = true;
     coinControl.fAllowWatchOnly = includeWatching;
     coinControl.fOverrideFeeRate = overrideEstimatedFeeRate;
@@ -3020,7 +3112,15 @@ bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend,
                             strFailReason = _("Can't generate a change-address key. Please call keypoolrefill first.");
                             scriptChange = CScript();
                         } else {
-                            scriptChange = GetScriptForDestination(vchPubKey.GetID());
+                            const std::string changeType = coinControl ? coinControl->strChangeType : "";
+                            if (changeType == "bech32" && vchPubKey.IsCompressed()) {
+                                scriptChange = GetScriptForDestination(WitnessV0KeyHash(vchPubKey.GetID()));
+                            } else if (changeType == "p2sh-segwit" && vchPubKey.IsCompressed()) {
+                                LearnRelatedScripts(vchPubKey);
+                                scriptChange = GetScriptForDestination(CScriptID(GetScriptForDestination(WitnessV0KeyHash(vchPubKey.GetID()))));
+                            } else {
+                                scriptChange = GetScriptForDestination(vchPubKey.GetID());
+                            }
                         }
                     }
 
@@ -3087,13 +3187,22 @@ bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend,
                 // Sign
                 int nIn = 0;
                 CTransaction txNewConst(txNew);
+                PrecomputedTransactionData precom(txNewConst);
+                if (sign) {
+                    std::vector<CTxOut> spentOutputs;
+                    spentOutputs.reserve(setCoins.size());
+                    for (const PAIRTYPE(const CWalletTx*, unsigned int) & coin : setCoins) {
+                        spentOutputs.push_back(coin.first->vout[coin.second]);
+                    }
+                    precom.Init(txNewConst, std::move(spentOutputs));
+                }
                 for (const PAIRTYPE(const CWalletTx*, unsigned int) & coin : setCoins) {
                     bool signSuccess;
                     const CScript& scriptPubKey = coin.first->vout[coin.second].scriptPubKey;
                     SignatureData sigdata;
                     if (sign) {
                         signSuccess = ProduceSignature(
-                                TransactionSignatureCreator(this, &txNewConst, nIn, coin.first->vout[coin.second].nValue, SIGHASH_ALL),
+                                TransactionSignatureCreator(this, &txNewConst, nIn, coin.first->vout[coin.second].nValue, precom, SIGHASH_ALL),
                                 scriptPubKey,
                                 sigdata
                         );
@@ -3111,19 +3220,24 @@ bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend,
                     nIn++;
                 }
 
-                unsigned int nBytes = ::GetSerializeSize(txNew, SER_NETWORK, PROTOCOL_VERSION);
+                const CTransaction txNewSigned(txNew);
+                unsigned int nBytes = static_cast<unsigned int>(GetVirtualTransactionSize(txNewSigned));
+                const int64_t nWeight = GetTransactionWeight(txNewSigned);
+                const unsigned int nStrippedBytes = ::GetSerializeSize(txNewSigned, SER_NETWORK, PROTOCOL_VERSION | SERIALIZE_TRANSACTION_NO_WITNESS);
 
-                // Remove scriptSigs if we used dummy signatures for fee calculation
+                // Remove scriptSigs and scriptWitness if we used dummy signatures for fee calculation
                 if (!sign) {
-                    for (CTxIn& vin : txNew.vin)
+                    for (CTxIn& vin : txNew.vin) {
                         vin.scriptSig = CScript();
+                        vin.scriptWitness.SetNull();
+                    }
                 }
 
                 // Embed the constructed transaction data in wtxNew.
                 *static_cast<CTransaction*>(&wtxNew) = CTransaction(txNew);
 
-                // Limit size
-                if (nBytes >= MAX_STANDARD_TX_SIZE) {
+                // Limit size and weight
+                if (nWeight > MAX_STANDARD_TX_WEIGHT || nStrippedBytes >= MAX_STANDARD_TX_SIZE) {
                     strFailReason = _("Transaction too large");
                     return false;
                 }
@@ -3911,6 +4025,20 @@ public:
             Process(script);
     }
 
+    void operator()(const WitnessV0KeyHash& id)
+    {
+        CKeyID keyId(id);
+        if (keystore.HaveKey(keyId))
+            vKeys.push_back(keyId);
+    }
+
+    void operator()(const WitnessV0ScriptHash& id)
+    {
+        CScript subscript;
+        if (keystore.GetWitnessScript(uint256(id), subscript))
+            Process(subscript);
+    }
+
     void operator()(const WitnessV1Taproot& taproot)
     {
         std::set<CKeyID> setAddress;
@@ -3926,6 +4054,8 @@ public:
             }
         }
     }
+
+    void operator()(const WitnessUnknown& id) {}
 
     void operator()(const CNoDestination& none) {}
 };

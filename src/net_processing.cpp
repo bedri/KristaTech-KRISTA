@@ -212,47 +212,51 @@ static void TryFinalizeProposedBlockIfReady(const uint256& blockHash, CConnman& 
         return;
     }
 
-    llmq::CQuorumSignature qsig;
-    qsig.blockHash = blockHash;
+    std::vector<std::pair<COutPoint, std::vector<unsigned char>>> vCollectedShares;
+    std::set<COutPoint> seenShareOutpoints;
     std::set<CBLSPubKey> seenBlsKeys;
     for (const auto& pair : vShares) {
-        if (qsig.signatures.size() >= quorum.members.size() ||
+        if (vCollectedShares.size() >= quorum.members.size() ||
             pair.second.empty() || pair.second.size() > 512 ||
             !HasExactBLSSignedDataEncoding(pair.second)) {
             continue;
         }
-        CPubKey memberPubKey;
-        bool isActiveMember = false;
+        if (seenShareOutpoints.count(pair.first) > 0) {
+            continue;
+        }
+        const llmq::CQuorumMember* pMember = nullptr;
         for (const auto& member : quorum.members) {
             if (member.collateralOutpoint == pair.first) {
-                memberPubKey = member.pubKeyMasternode;
-                isActiveMember = true;
+                pMember = &member;
                 break;
             }
         }
-        if (!isActiveMember) {
+        if (!pMember) {
             continue;
         }
         CBLSPubKey blsPk;
         CBLSSignature blsSig;
-        if (!VerifyAdamOrDip3Signature(qsig.blockHash, memberPubKey, pair.second, nHeight, pindexPrev, &blsPk, &blsSig, BLSDomain::LLMQ_BLOCK) ||
+        if (!VerifyAdamOrDip3Signature(blockHash, pMember->pubKeyMasternode, pair.second, nHeight, pindexPrev, &blsPk, &blsSig, BLSDomain::LLMQ_BLOCK) ||
             !blsPk.IsValid() || !blsSig.IsValid() ||
+            (pMember->blsPubKey.IsValid() && blsPk != pMember->blsPubKey) ||
             !seenBlsKeys.insert(blsPk).second) {
             continue;
         }
-        qsig.signatures.push_back(pair);
+        seenShareOutpoints.insert(pair.first);
+        vCollectedShares.push_back(pair);
     }
 
-    if (qsig.signatures.size() < nThreshold) {
+    if (vCollectedShares.size() < nThreshold) {
         return;
     }
 
     // Preserve the proposer's grace window to include remaining signers before stepping in
-    if (qsig.signatures.size() < quorum.members.size() && (GetTime() - nFirstSeen) < 5) {
+    if (vCollectedShares.size() < quorum.members.size() && (GetTime() - nFirstSeen) < 5) {
         return;
     }
 
-    if (!qsig.Verify(quorum, pindexPrev, BLSDomain::LLMQ_BLOCK, nHeight)) {
+    llmq::CQuorumSignature qsig;
+    if (!llmq::BuildCompactQuorumSignature(blockHash, quorum, vCollectedShares, qsig, pindexPrev, BLSDomain::LLMQ_BLOCK, nHeight)) {
         return;
     }
 
@@ -268,10 +272,12 @@ static void TryFinalizeProposedBlockIfReady(const uint256& blockHash, CConnman& 
     ss << qsig;
     finalizedBlock.vQuorumSig = std::vector<unsigned char>(ss.begin(), ss.end());
 
-    LogPrintf("TryFinalizeProposedBlockIfReady: Auto-finalizing block %s at height %d with %u/%u quorum signatures\n",
+    LogPrintf("TryFinalizeProposedBlockIfReady: Auto-finalizing block %s at height %d with %u/%u quorum signatures (format=0x%02x, bytes=%u)\n",
         blockHash.ToString(), nHeight,
-        static_cast<unsigned int>(qsig.signatures.size()),
-        static_cast<unsigned int>(quorum.members.size()));
+        static_cast<unsigned int>(qsig.GetSignerCount()),
+        static_cast<unsigned int>(quorum.members.size()),
+        static_cast<unsigned int>(qsig.nFormat),
+        static_cast<unsigned int>(finalizedBlock.vQuorumSig.size()));
 
     CValidationState state;
     ProcessNewBlock(state, nullptr, &finalizedBlock, nullptr, &connman);
@@ -887,7 +893,7 @@ void ResetRecentRejects()
 
 bool static AlreadyHave(const CInv& inv) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
 {
-    switch (inv.type) {
+    switch (inv.type & MSG_TYPE_MASK) {
     case MSG_TX: {
         assert(recentRejects);
         if (chainActive.Tip()->GetBlockHash() != hashRecentRejectsChainTip) {
@@ -970,7 +976,7 @@ void static ProcessGetData(CNode* pfrom, CConnman& connman, std::atomic<bool>& i
                 return;
             it++;
 
-            if (inv.type == MSG_BLOCK || inv.type == MSG_FILTERED_BLOCK || inv.type == MSG_CMPCT_BLOCK) {
+            if (inv.type == MSG_BLOCK || inv.type == MSG_WITNESS_BLOCK || inv.type == MSG_FILTERED_BLOCK || inv.type == MSG_FILTERED_WITNESS_BLOCK || inv.type == MSG_CMPCT_BLOCK) {
                 bool send = false;
                 BlockMap::iterator mi = mapBlockIndex.find(inv.hash);
                 if (mi != mapBlockIndex.end()) {
@@ -993,14 +999,16 @@ void static ProcessGetData(CNode* pfrom, CConnman& connman, std::atomic<bool>& i
                     CBlock block;
                     if (!ReadBlockFromDisk(block, (*mi).second))
                         assert(!"cannot load block from disk");
-                    if (inv.type == MSG_BLOCK)
-                        connman.PushMessage(pfrom, msgMaker.Make(NetMsgType::BLOCK, block));
+                    const int nSendFlags = (inv.type & MSG_WITNESS_FLAG) ? 0 : SERIALIZE_TRANSACTION_NO_WITNESS;
+                    if (inv.type == MSG_BLOCK || inv.type == MSG_WITNESS_BLOCK)
+                        connman.PushMessage(pfrom, msgMaker.Make(nSendFlags, NetMsgType::BLOCK, block));
                     else if (inv.type == MSG_CMPCT_BLOCK)
                     {
-                        CBlockHeaderAndShortTxIDs cmpct(block);
-                        connman.PushMessage(pfrom, msgMaker.Make(NetMsgType::CMPCTBLOCK, cmpct));
+                        bool fUseWTXID = (pfrom->nCmpctBlockVersion == 2);
+                        CBlockHeaderAndShortTxIDs cmpct(block, fUseWTXID);
+                        connman.PushMessage(pfrom, msgMaker.Make(fUseWTXID ? 0 : SERIALIZE_TRANSACTION_NO_WITNESS, NetMsgType::CMPCTBLOCK, cmpct));
                     }
-                    else // MSG_FILTERED_BLOCK)
+                    else // MSG_FILTERED_BLOCK / MSG_FILTERED_WITNESS_BLOCK
                     {
                         bool send = false;
                         CMerkleBlock merkleBlock;
@@ -1021,7 +1029,7 @@ void static ProcessGetData(CNode* pfrom, CConnman& connman, std::atomic<bool>& i
                             // however we MUST always provide at least what the remote peer needs
                             typedef std::pair<unsigned int, uint256> PairType;
                             for (PairType& pair : merkleBlock.vMatchedTxn)
-                                connman.PushMessage(pfrom, msgMaker.Make(NetMsgType::TX, block.vtx[pair.first]));
+                                connman.PushMessage(pfrom, msgMaker.Make(nSendFlags, NetMsgType::TX, block.vtx[pair.first]));
                         }
                         // else
                         // no response
@@ -1041,22 +1049,28 @@ void static ProcessGetData(CNode* pfrom, CConnman& connman, std::atomic<bool>& i
             } else if (inv.IsKnownType()) {
                 // Send stream from relay memory
                 bool pushed = false;
-                {
-                    LOCK(cs_mapRelay);
-                    std::map<CInv, CDataStream>::iterator mi = mapRelay.find(inv);
-                    if (mi != mapRelay.end()) {
-                        connman.PushMessage(pfrom, msgMaker.Make(inv.GetCommand(), (*mi).second));
+                if (inv.type == MSG_TX || inv.type == MSG_WITNESS_TX) {
+                    CTransaction tx;
+                    if (mempool.lookup(inv.hash, tx)) {
+                        const int nTxSendFlags = (inv.type & MSG_WITNESS_FLAG) ? 0 : SERIALIZE_TRANSACTION_NO_WITNESS;
+                        connman.PushMessage(pfrom, msgMaker.Make(nTxSendFlags, NetMsgType::TX, tx));
                         pushed = true;
                     }
                 }
 
-                if (!pushed && inv.type == MSG_TX) {
-                    CTransaction tx;
-                    if (mempool.lookup(inv.hash, tx)) {
-                        CDataStream ss(SER_NETWORK, PROTOCOL_VERSION);
-                        ss.reserve(1000);
-                        ss << tx;
-                        connman.PushMessage(pfrom, msgMaker.Make(NetMsgType::TX, ss));
+                if (!pushed) {
+                    const CInv lookupInv((inv.type == MSG_WITNESS_TX) ? MSG_TX : inv.type, inv.hash);
+                    LOCK(cs_mapRelay);
+                    std::map<CInv, CDataStream>::iterator mi = mapRelay.find(lookupInv);
+                    if (mi != mapRelay.end()) {
+                        if (inv.type == MSG_TX) {
+                            CTransaction txRelay;
+                            CDataStream ssCopy((*mi).second);
+                            ssCopy >> txRelay;
+                            connman.PushMessage(pfrom, msgMaker.Make(SERIALIZE_TRANSACTION_NO_WITNESS, NetMsgType::TX, txRelay));
+                        } else {
+                            connman.PushMessage(pfrom, msgMaker.Make(inv.GetCommand(), (*mi).second));
+                        }
                         pushed = true;
                     }
                 }
@@ -1066,7 +1080,7 @@ void static ProcessGetData(CNode* pfrom, CConnman& connman, std::atomic<bool>& i
                 }
             }
 
-            if (inv.type == MSG_BLOCK || inv.type == MSG_FILTERED_BLOCK || inv.type == MSG_CMPCT_BLOCK)
+            if (inv.type == MSG_BLOCK || inv.type == MSG_WITNESS_BLOCK || inv.type == MSG_FILTERED_BLOCK || inv.type == MSG_FILTERED_WITNESS_BLOCK || inv.type == MSG_CMPCT_BLOCK)
                 break;
         }
     }
@@ -1560,18 +1574,19 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             LogPrint(BCLog::NET, "got inv: %s  %s peer=%d\n", inv.ToString(), fAlreadyHave ? "have" : "new", pfrom->id);
 
             bool fBlocksOnly = GetBoolArg("-blocksonly", false);
-            if (fBlocksOnly && inv.type == MSG_TX) {
+            const bool fIsBlock = ((inv.type & MSG_TYPE_MASK) == MSG_BLOCK);
+            if (fBlocksOnly && (inv.type & MSG_TYPE_MASK) == MSG_TX) {
                 continue;
             }
-            if (!fAlreadyHave && !fImporting && !fReindex && inv.type != MSG_BLOCK)
-                pfrom->AskFor(inv);
+            if (!fAlreadyHave && !fImporting && !fReindex && !fIsBlock)
+                pfrom->AskFor(CInv(inv.type & MSG_TYPE_MASK, inv.hash));
 
 
-            if (inv.type == MSG_BLOCK) {
+            if (fIsBlock) {
                 UpdateBlockAvailability(pfrom->GetId(), inv.hash);
                 if (!fAlreadyHave && !fImporting && !fReindex && !mapBlocksInFlight.count(inv.hash)) {
                     // Add this to the list of blocks to request
-                    vToFetch.push_back(inv);
+                    vToFetch.push_back(CInv((pfrom->nServices & NODE_WITNESS) ? MSG_WITNESS_BLOCK : MSG_BLOCK, inv.hash));
                     LogPrint(BCLog::NET, "getblocks (%d) %s to peer=%d\n", pindexBestHeader->nHeight, inv.hash.ToString(), pfrom->id);
                 }
             }
@@ -1736,8 +1751,10 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
                         // Probably non-standard or insufficient fee/priority
                         LogPrint(BCLog::MEMPOOL, "   removed orphan tx %s\n", orphanHash.ToString());
                         vEraseQueue.push_back(orphanHash);
-                        assert(recentRejects);
-                        recentRejects->insert(orphanHash);
+                        if (!orphanTx.HasWitness()) {
+                            assert(recentRejects);
+                            recentRejects->insert(orphanHash);
+                        }
                     }
                     mempool.check(pcoinsTip);
                 }
@@ -1757,7 +1774,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             // AcceptToMemoryPool() returned false, possibly because the tx is
             // already in the mempool; if the tx isn't in the mempool that
             // means it was rejected and we shouldn't ask for it again.
-            if (!mempool.exists(tx.GetHash())) {
+            if (!mempool.exists(tx.GetHash()) && !tx.HasWitness()) {
                 assert(recentRejects);
                 recentRejects->insert(tx.GetHash());
             }
@@ -1857,10 +1874,13 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         bool fHighBandwidth = false;
         uint64_t nVersion = 0;
         vRecv >> fHighBandwidth >> nVersion;
-        if (nVersion == 1) {
+        if (nVersion == 1 || nVersion == 2) {
+            if (pfrom->nCmpctBlockVersion == 0 || nVersion > pfrom->nCmpctBlockVersion) {
+                pfrom->nCmpctBlockVersion = nVersion;
+            }
             pfrom->fSupportsCompactBlocks = true;
             pfrom->fHighBandwidthCompactBlocks = fHighBandwidth;
-            LogPrint(BCLog::CMPCTBLOCK, "sendcmpct: peer=%d, version=1, high_bandwidth=%d\n", pfrom->id, fHighBandwidth);
+            LogPrint(BCLog::CMPCTBLOCK, "sendcmpct: peer=%d, version=%llu, high_bandwidth=%d\n", pfrom->id, (unsigned long long)nVersion, fHighBandwidth);
         }
         return true;
     }
@@ -1959,7 +1979,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             LOCK(mempool.cs);
             for (CTxMemPool::indexed_transaction_set::const_iterator mi = mempool.mapTx.begin(); mi != mempool.mapTx.end(); ++mi) {
                 const CTransaction& tx = mi->GetTx();
-                uint64_t sid = cmpct.GetShortID(tx.GetHash());
+                uint64_t sid = cmpct.GetShortID((pfrom->nServices & NODE_WITNESS) ? tx.GetWitnessHash() : tx.GetHash());
                 if (neededShortIds.count(sid) == 0) {
                     continue;
                 }
@@ -2074,7 +2094,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             resp.txn.push_back(block.vtx[idx]);
         }
         
-        connman.PushMessage(pfrom, msgMaker.Make(NetMsgType::BLOCKTXN, resp));
+        connman.PushMessage(pfrom, msgMaker.Make((pfrom->nCmpctBlockVersion == 2 || (pfrom->nServices & NODE_WITNESS)) ? 0 : SERIALIZE_TRANSACTION_NO_WITNESS, NetMsgType::BLOCKTXN, resp));
         LogPrint(BCLog::CMPCTBLOCK, "getblocktxn: sent %d requested transactions for block %s\n", resp.txn.size(), req.blockhash.ToString());
         return true;
     }
@@ -3091,7 +3111,8 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         {
             CValidationState stateHdr;
             if (!CheckBlockHeader(msg.block, stateHdr, false) ||
-                ::GetSerializeSize(msg.block, SER_NETWORK, PROTOCOL_VERSION) > MAX_BLOCK_SIZE_CURRENT) {
+                GetBlockWeight(msg.block) > MAX_BLOCK_WEIGHT ||
+                ::GetSerializeSize(msg.block, SER_NETWORK, PROTOCOL_VERSION) > MAX_BLOCK_SERIALIZED_SIZE) {
                 LOCK(cs_main);
                 Misbehaving(pfrom->GetId(), 20);
                 return true;
@@ -3615,7 +3636,7 @@ bool SendMessages(CNode* pto, CConnman& connman, std::atomic<bool>& interruptMsg
 
         if (!pto->fSentCmpct) {
             bool fHighBandwidth = true;
-            uint64_t nVersion = 1;
+            uint64_t nVersion = 2;
             connman.PushMessage(pto, msgMaker.Make(NetMsgType::SENDCMPCT, fHighBandwidth, nVersion));
             pto->fSentCmpct = true;
         }
@@ -3833,7 +3854,7 @@ bool SendMessages(CNode* pto, CConnman& connman, std::atomic<bool>& interruptMsg
             NodeId staller = -1;
             FindNextBlocksToDownload(pto->GetId(), MAX_BLOCKS_IN_TRANSIT_PER_PEER - state.nBlocksInFlight, vToDownload, staller);
             for (CBlockIndex* pindex : vToDownload) {
-                vGetData.push_back(CInv(MSG_BLOCK, pindex->GetBlockHash()));
+                vGetData.push_back(CInv((pto->nServices & NODE_WITNESS) ? MSG_WITNESS_BLOCK : MSG_BLOCK, pindex->GetBlockHash()));
                 MarkBlockAsInFlight(pto->GetId(), pindex->GetBlockHash(), pindex);
                 LogPrintf("Requesting block %s (%d) peer=%d\n", pindex->GetBlockHash().ToString(),
                     pindex->nHeight, pto->id);
@@ -3853,7 +3874,11 @@ bool SendMessages(CNode* pto, CConnman& connman, std::atomic<bool>& interruptMsg
             const CInv& inv = (*pto->mapAskFor.begin()).second;
             if (!AlreadyHave(inv)) {
                 LogPrint(BCLog::NET, "Requesting %s peer=%d\n", inv.ToString(), pto->id);
-                vGetData.push_back(inv);
+                CInv sendInv = inv;
+                if (sendInv.type == MSG_TX && (pto->nServices & NODE_WITNESS)) {
+                    sendInv.type = MSG_WITNESS_TX;
+                }
+                vGetData.push_back(sendInv);
                 if (vGetData.size() >= 1000) {
                     connman.PushMessage(pto, msgMaker.Make(NetMsgType::GETDATA, vGetData));
                     vGetData.clear();

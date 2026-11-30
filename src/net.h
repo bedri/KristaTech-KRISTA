@@ -673,6 +673,7 @@ public:
     bool fSupportsCompactBlocks = false;
     bool fHighBandwidthCompactBlocks = false;
     bool fSentCmpct = false;
+    uint64_t nCmpctBlockVersion = 0;
     std::atomic<bool> fSentInitialAdamSolSync{false};
     std::atomic<int64_t> nLastMempoolReq{0};
     double nAddrTokenBucket = 1.0;

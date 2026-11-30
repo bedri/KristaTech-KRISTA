@@ -633,25 +633,25 @@ kristatech-cli compilemescaltotaproot '{"basic": {"MyDrop": {"role": "drop"}}, "
 Bir Taproot adresinde kilitli olan bir UTXO'yu script-path aracılığıyla (derlenmiş MESCAL sözleşmesini kullanarak) harcamak için:
 
 1. **Ham harcama işlemini (raw spending transaction) oluşturun**:
-   Girdiler (inputs), fonlanmış P2TR çıktısını harcamalıdır.
-2. **scriptSig witness parametrelerini enjekte edin**:
-   Harcama girdisinin `scriptSig` alanında şu bayt dizisini oluşturun:
-   `[witness_stack_items...] + [leafScript] + [controlBlock]`
-   
-   *Not: KristaTech, **SegWit'siz Taproot** (`OP_1 <32-byte Q_x>` Bech32m `kt1p...` çıktıları; betik-yolu tanıkları ve imzalar BIP-141 tanık ayrımı / `wtxid` olmaksızın `scriptSig` içinde taşınır) uygular. `EvalScript` içinde bir Taproot script-path harcamasında `scriptSig` önce yürütme argümanlarını (`OP_CHECKSIGADD` çoklu imzasında anahtarların ters sırasıyla `[sig_n, ..., sig_1]`), ardından leaf script ve kontrol bloğu itmelerini içerir. `UPGRADE_HARDENING_V4` (Blok `1`, `SCRIPT_VERIFY_TAPROOT_BIP341` zorunlu) kapsamında `ComputeTapBranchHash`, Taproot Merkle dallarını BIP341'e uygun biçimde `std::memcmp` ile sıralar; `SIGVERSION_TAPSCRIPT` içinde `OP_CHECKMULTISIG` devre dışıdır (bunun yerine `"target": "tapscript"` / `compilemescaltotaproot` ile üretilen `OP_CHECKSIG` + `OP_CHECKSIGADD` + `OP_NUMEQUAL` kullanılır), `OP_CHECKSIG` / `OP_CHECKSIGVERIFY` / `OP_CHECKSIGADD` ise hem 32 bayt x-only BIP-340 Schnorr (`'S'` etki alanlı `sigcache` ile) hem 33/65 bayt ECDSA anahtarlarını destekler — her iki anahtar türü de `m_spent_outputs_ready` gerektiren **BIP341 Tapscript sighash (`SignatureHashTaproot(..., SIGVERSION_TAPSCRIPT, ...)`)** hesaplar ve `SCRIPT_VERIFY_NULLFAIL` dayatır.*
+   Girdiler (inputs), fonlanmış P2TR çıktısını (`OP_1 <32-bayt Q_x>`) harcamalı ve **`scriptSig` alanı boş (`""`) bırakılmalıdır** (BIP-141/341 Yerel Tanık harcaması; işlemler SegWit BIP-144 `wtxid` serileştirmesi kullanır).
+2. **Tanık yığını (`txinwitness` / `scriptWitness`) parametrelerini enjekte edin**:
+   Harcama girdisinin tanık yığınında (`scriptWitness.stack`) şu elemanları sağlayın:
+   `[witness_stack_items..., leafScript, controlBlock]`
 
-#### scriptSig Harcama Yapısı Örneği (Python)
+   *Not: `v2.1.0.0` (`PROTOCOL_VERSION = 71002`, Mainnet, Testnet ve Regtest üzerinde `UPGRADE_SEGWIT = 1`) itibarıyla KristaTech **Yerel SegWit Taproot** (`OP_1 <32-bayt Q_x>` Bech32m `kt1p...` / `tk1p...` / `ktrt1p...` çıktıları; `scriptSig` üzerinden çalışan eski Taproot yolu tamamen kaldırılmıştır — bir tanık harcamasında `scriptSig` boş değilse işlem `SCRIPT_ERR_WITNESS_MALLEATED` ile reddedilir) uygular. Hem key-path (`[64/65-bayt BIP-340 Schnorr imzası]`) hem de script-path (`[witness_args..., leafScript, controlBlock]`, `OP_CHECKSIGADD` çoklu imzasında yürütme argümanları anahtarların ters sırasıyla `[sig_n, ..., sig_1]`) BIP-141/144 `wtxid` tanık ayrımı ve BIP-342 `nValidationWeightBudget = 50 + serialized_witness_size` kuralı altında `scriptWitness` içinde taşınır. `ComputeTapBranchHash`, Taproot Merkle dallarını BIP-341'e uygun biçimde `std::memcmp` ile sıralar; `SIGVERSION_TAPSCRIPT` içinde `OP_CHECKMULTISIG` devre dışıdır (bunun yerine `"target": "tapscript"` / `compilemescaltotaproot` ile üretilen `OP_CHECKSIG` + `OP_CHECKSIGADD` + `OP_NUMEQUAL` kullanılır), `OP_CHECKSIG` / `OP_CHECKSIGVERIFY` / `OP_CHECKSIGADD` ise hem 32 bayt x-only BIP-340 Schnorr (`'S'` etki alanlı `sigcache` ile) hem 33/65 bayt ECDSA anahtarlarını destekler — her iki anahtar türü de `m_spent_outputs_ready` gerektiren **BIP-341 Tapscript sighash (`SignatureHashTaproot(..., SIGVERSION_TAPSCRIPT, ...)`)** hesaplar ve `SCRIPT_VERIFY_NULLFAIL` dayatır.*
+
+#### Tanık Yığını (Witness Stack) Oluşturma Örneği (Python)
 ```python
-# witness_stack_items: MyDrop (OP_DROP) üstteki elemanı attığında yığında OP_1 (true) kalması için iki adet OP_1 (0x5151)
-witness_stack = bytes.fromhex("5151")
+# witness_stack_items: MyDrop (OP_DROP) üstteki elemanı attığında yığında true (0x01) kalması için iki adet 0x01 öğesi
+witness_args = [b"\x01", b"\x01"]
 # leafScript: Bölüm 6.1'deki MyDrop eyleminden derlenen OP_DROP (0x75)
 leaf_script = bytes.fromhex("75")
 # controlBlock: RPC tarafından döndürülen 33 baytlık kontrol bloğu
 control_block = bytes.fromhex(control_block_hex)
 
-# Nihai scriptSig oluşturma:
-# Witness parametrelerini, leaf script'i ve kontrol bloğunu yığına iter
-script_sig = witness_stack + bytes([len(leaf_script)]) + leaf_script + bytes([len(control_block)]) + control_block
+# Girdi scriptSig'i boş bırakılmalı ve tanık öğeleri txin.scriptWitness.stack içine konulmalıdır:
+txin.scriptSig = b""
+txin.scriptWitness.stack = witness_args + [leaf_script, control_block]
 ```
 
 ---

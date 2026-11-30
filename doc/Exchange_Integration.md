@@ -1,6 +1,6 @@
 # KristaTech (KRISTA) — Exchange & Atomic Swap Integration Guide
 
-**Target Node Version:** `v1.6.0.0` (`PROTOCOL_VERSION = 70984`, `MIN_PEER_PROTO_VERSION = 70984`; including `UPGRADE_HARDENING_V4` / `"Hardening_v4"`, active at Block `1` across Mainnet, Testnet, and Regtest, plus Spork removal & slot-aligned LLMQ view-change fix)  
+**Target Node Version:** `PROTOCOL_VERSION = 71002` (`MIN_PEER_PROTO_VERSION = 71002`, `NODE_WITNESS = (1 << 3)`; including `UPGRADE_SEGWIT = 1`, `UPGRADE_HARDENING_V4`, native witness Taproot with Non-SegWit `scriptSig` Taproot removed, BIP-152 v2 `wtxid` compact blocks, and O(1) 99-byte LLMQ BLS quorums across Mainnet, Testnet, and Regtest)
 **Scope:** Centralized Exchange (CEX) Custody/Daemon Integration & Non-Custodial Atomic Swap / DEX Integration (`Komodo DeFi Framework` & `BasicSwap DEX`)
 
 ---
@@ -22,15 +22,15 @@
 | **Coinbase / Coinstake Maturity** | `100` blocks (`101` confirmations required to spend; `~50 min`) | `consensus.nCoinbaseMaturity = 100` |
 | **Minimum Relay Fee** | `10,000` sat/kB (`0.0001 KRISTA/kB`) | `minRelayTxFee` in `src/main.cpp` |
 | **P2PKH Dust Threshold** | `5,460` satoshis (`0.00005460 KRISTA` via `3 * minRelayTxFee.GetFee(txout_size + 148)`) | `src/primitives/transaction.h` (`CTxOut::GetDustThreshold`) |
-| **Max Block Size** | `8,000,000` bytes (`MAX_BLOCK_SIZE_CURRENT`) | `src/consensus/consensus.h` |
-| **Max Standard Tx Size** | `150,000` bytes (`MAX_STANDARD_TX_SIZE`) | `src/main.h` |
-| **Max P2SH SigOps** | `15` (`MAX_P2SH_SIGOPS`) | `src/policy/policy.h` |
+| **Max Block Weight / Size** | `8,000,000` weight units (`MAX_BLOCK_WEIGHT`; `WITNESS_SCALE_FACTOR = 4`) | `src/consensus/consensus.h` |
+| **Max Standard Tx Weight / Base Size** | `600,000` weight units (`MAX_STANDARD_TX_WEIGHT`) / `150,000` bytes (`MAX_STANDARD_TX_SIZE`) | `src/policy/policy.h`, `src/main.h` |
+| **Max Block SigOp Cost** | `160,000` (`MAX_BLOCK_SIGOPS_COST`) | `src/consensus/consensus.h` |
 
 ### Protocol Activation Heights (Mainnet)
 
 | Upgrade / Milestone | Activation Height | Impact on Exchanges / Integrators |
 |---|---|---|
-| `UPGRADE_HARDENING_V1`, `V2`, `V3`, `V4`, `UPGRADE_DIP3`, `UPGRADE_FAIRNESS` | `1` | Strict DER ECDSA (`DERSIG`), `SCRIPT_VERIFY_TAPROOT_BIP341` (lexicographical `ComputeTapBranchHash` `memcmp`, strict `SIGHASH_DEFAULT = 0`, BIP341 Tapscript sighash for 33/65-byte ECDSA keys, Schnorr sigcache, base `SCRIPT_VERIFY_NULLFAIL`), `bad-cs-in-pow` PoW CoinStake ban, KTDIP3 v2 BLS masternodes (`100`-block `ProUpRegTx` cooldown), LLMQ 2/3 BFT supermajority (`4-of-5`..`11-of-15`) |
+| `UPGRADE_SEGWIT`, `UPGRADE_HARDENING_V1`–`V4`, `UPGRADE_DIP3`, `UPGRADE_FAIRNESS` | `1` | Full BIP-141/143/144/173/350 SegWit (`CURRENT_VERSION = 2`, `NODE_WITNESS`, Bech32 v0 `kt1q...`, Bech32m v1 `kt1p...`, `wtxid`, `SCRIPT_VERIFY_WITNESS`, native witness Taproot with `scriptSig` Taproot removed), strict DER ECDSA, `SCRIPT_VERIFY_TAPROOT_BIP341`, KTDIP3 v2 BLS masternodes (`100`-block `ProUpRegTx` cooldown), and O(1) 99B 2/3 BFT LLMQ quorums |
 | `UPGRADE_POS`, `UPGRADE_BIP65`, `UPGRADE_TIME_PROTOCOL_V2`, `UPGRADE_ADAM`, `UPGRADE_ADAM_V2`, `UPGRADE_POMBL`, `UPGRADE_MODELD`, `UPGRADE_STAKE_MIN_DEPTH_V2` | `200` | Unified Mainnet/Testnet consensus activation: PoS blocks (`600`-conf depth on Mainnet; live at `#601+`), `OP_CHECKLOCKTIMEVERIFY`, 15-seat Dual-Track ADAM committee, BLS LLMQ quorums (`v12`), Balanced Model D block reward distribution, and LLMQ Treasury spend authorization |
 
 ### Genesis Hashes
@@ -61,14 +61,15 @@
 
 ## 3. Address Formats, Prefixes & Key Derivation
 
-KristaTech supports **Base58Check** addresses (with a **2-byte P2PKH prefix** on Mainnet/Testnet) and **Bech32m Taproot (`kt1p...`)** addresses.
+KristaTech supports **Base58Check** addresses (with a **2-byte P2PKH prefix** on Mainnet/Testnet), **Bech32 Native SegWit (`kt1q...`)** addresses, and **Bech32m Taproot (`kt1p...`)** addresses.
 
 | Format | Mainnet Prefix / HRP | Mainnet Example Prefix | Testnet Prefix / HRP | Notes |
 |---|---|---|---|---|
-| **P2PKH (`PUBKEY_ADDRESS`)** | **`[10, 100]`** (`0x0A, 0x64` — **2 bytes**) | `KT...` (35 chars) | `[24, 181]` (`0x18, 0xB5`, `kt...`) | **Recommended primary format for CEX deposit & hot wallets** |
-| **P2SH (`SCRIPT_ADDRESS`)** | **`[16]`** (`0x10` — **1 byte**) | `7...` (34 chars) | `[19]` (`0x13`, `8...`/`9...`) | Used for multisig custody & HTLC Atomic Swaps (`TX_SCRIPTHASH`) |
+| **P2PKH (`PUBKEY_ADDRESS`)** | **`[10, 100]`** (`0x0A, 0x64` — **2 bytes**) | `KT...` (35 chars) | `[24, 181]` (`0x18, 0xB5`, `kt...`) | **Default wallet address; required for PoS staking & MN collateral** |
+| **P2SH (`SCRIPT_ADDRESS`)** | **`[16]`** (`0x10` — **1 byte**) | `7...` (34 chars) | `[19]` (`0x13`, `8...`/`9...`) | Used for multisig custody, P2SH-SegWit (`p2sh-segwit`), & HTLC Swaps |
+| **Native SegWit (`P2WPKH` / `P2WSH`, Witness v0)** | Bech32 HRP **`"kt"`** | `kt1q...` | HRP **`"tk"`** (`tk1q...`; Regtest `"ktrt1q..."`) | Non-malleable `txid`, BIP-143 sighash, 1/4 witness weight discount (`address_type="bech32"`) |
 | **WIF (`SECRET_KEY`)** | **`[43]`** (`0x2B` — **1 byte**) | `7M..`–`7W..` (comp, 52 chars) / `2S..`–`2U..` (uncomp) | `[239]` (`0xEF`, `c...`) | Wallet Import Format private keys |
-| **Taproot (`P2TR`, Witness v1)** | Bech32m HRP **`"kt"`** | `kt1p...` | HRP **`"tk"`** (`tk1p...`; Regtest `"ktrt"`) | Enforces BIP340 Schnorr + BIP341 (`SIGHASH_DEFAULT = 0`) |
+| **Taproot (`P2TR`, Witness v1)** | Bech32m HRP **`"kt"`** | `kt1p...` | HRP **`"tk"`** (`tk1p...`; Regtest `"ktrt1p..."`) | Native witness v1; enforces BIP340 Schnorr + BIP341 (`SIGHASH_DEFAULT = 0`) |
 | **BIP32 `xpub` (`EXT_PUBLIC_KEY`)** | `0x02, 0x2D, 0x25, 0x73` | `ToEK...` | `0x3a, 0x80, 0x61, 0xa0` (`DRKV...`) | Extended public key prefix |
 | **BIP32 `xprv` (`EXT_SECRET_KEY`)** | `0x02, 0x21, 0x31, 0x2B` | `TDt9...` | `0x3a, 0x80, 0x58, 0x37` (`DRKP...`) | Extended private key prefix |
 | **BIP44 Coin Type (`EXT_COIN_TYPE`)** | `0x80001DFC` (**`7676'`**) | — | `0x80000001` (`1'`) | Derivation path `m/44'/7676'/account'/change/index` |
@@ -86,16 +87,16 @@ Coins sent to these addresses are permanently removed from spendable supply (`Is
 
 ## 4. Transaction Serialization & Signing Notes
 
-1. **Standard Wire Format (`CTransaction`, `nVersion = 1`):**
-   - KRISTA uses classic Bitcoin `CTransaction` serialization (`int32_t nVersion`, `std::vector<CTxIn> vin`, `std::vector<CTxOut> vout`, `uint32_t nLockTime`).
-   - There is **no** SegWit marker/flag (`0x00 0x01`) on wire transactions, **no** `nTime` field in transactions, and **no** Dash DIP2 special-tx payload on regular UTXO transfers (special payloads exist only on masternode `ProRegTx` / `ProUp*` / `ProRev` txs).
-   - `MAX_STANDARD_TX_SIZE` is `150,000` bytes; exchanges consolidating large numbers of small deposits must keep each raw transaction strictly under `150,000` bytes (and consider `<= 100,000` bytes for conservative margin).
+1. **Standard Wire Format (`CTransaction`, `CURRENT_VERSION = 2`):**
+   - KRISTA uses full BIP-144 SegWit `CTransaction` serialization (`int32_t nVersion`, optional `0x00 0x01` witness marker/flag, `std::vector<CTxIn> vin`, `std::vector<CTxOut> vout`, optional `scriptWitness` stacks per input, `uint32_t nLockTime`).
+   - There is **no** `nTime` field in transactions, and **no** Dash DIP2 special-tx payload on regular UTXO transfers (special payloads exist only on masternode `ProRegTx` / `ProUp*` / `ProRev` txs). Both `txid` (`GetHash()`) and witness-committed `hash` / `wtxid` (`GetWitnessHash()`) are exposed in JSON-RPC outputs (`getrawtransaction`, `decoderawtransaction`, `getblock`, `getblocktemplate`).
+   - `MAX_STANDARD_TX_WEIGHT` is `600,000` weight units (and `MAX_STANDARD_TX_SIZE = 150,000` stripped bytes); exchanges consolidating large numbers of small deposits must keep each transaction under `600,000` weight (`150,000` vbytes).
 
-2. **Taproot (`kt1p...`) Withdrawals & Deposits:**
-   - Under `UPGRADE_HARDENING_V4` (`Height >= 1`), `TX_WITNESS_V1_TAPROOT` enforces `SCRIPT_VERIFY_TAPROOT_BIP341`: strict BIP340/BIP341 sighashes (`SIGHASH_DEFAULT = 0`), lexicographical `ComputeTapBranchHash` (`std::memcmp`) Merkle branch sorting, Schnorr sigcache (`VerifySchnorrSignature`, `'S'` domain), and `SCRIPT_VERIFY_NULLFAIL` on base `OP_CHECKSIG`, delivered in `scriptSig` (because KRISTA does not serialize a separate SegWit witness field). Inside `SIGVERSION_TAPSCRIPT` leaf scripts, 33/65-byte ECDSA keys also compute the **BIP341 Tapscript sighash (`SignatureHashTaproot(..., SIGVERSION_TAPSCRIPT, ...)`)** requiring `m_spent_outputs_ready` (no longer routed to `SIGVERSION_BASE`).
-   - **CEX Best Practice:** Issue **P2PKH (`KT...`)** deposit addresses and store hot/cold custody in **P2PKH (`KT...`)** or **P2SH multisig (`7...`)**. Support **withdrawals** to both `KT...`, `7...`, and `kt1p...` by validating destination addresses with `validateaddress` (`isvalid == true`) and constructing/signing withdrawals via `kristatechd` RPC or BIP174 PSBT (`createpsbt` / `utxoupdatepsbt` / `combinepsbt` / `finalizepsbt`).
+2. **Native SegWit (`kt1q...`) & Taproot (`kt1p...`) Withdrawals & Deposits:**
+   - Under `UPGRADE_SEGWIT` (`Height >= 1`), `TX_WITNESS_V0_KEYHASH`, `TX_WITNESS_V0_SCRIPTHASH`, and `TX_WITNESS_V1_TAPROOT` use standard BIP-141/143/340/341/342 `scriptWitness` stacks with a mandatory empty `scriptSig` (legacy `scriptSig` Taproot was completely removed). Tapscript (`SIGVERSION_TAPSCRIPT`) leaf scripts also support 33/65-byte ECDSA keys via BIP-341 Tapscript sighash (`SignatureHashTaproot`).
+   - **CEX Best Practice:** Issue **P2PKH (`KT...`)**, **P2SH-SegWit (`7...`)**, or **Bech32 SegWit (`kt1q...`)** deposit addresses via `getnewaddress "" "<type>"` (keeping P2PKH default if staking/MN custody). Support **withdrawals** to `KT...`, `7...`, `kt1q...`, and `kt1p...` by validating destination addresses with `validateaddress` (`isvalid == true`) and constructing/signing withdrawals via `kristatechd` RPC or BIP174 PSBT (`createpsbt` / `utxoupdatepsbt` / `combinepsbt` / `walletprocesspsbt` / `finalizepsbt`).
 3. **BIP174 PSBT Hardening:**
-   - PSBT serialization, deserialization, and RPC handlers (`createpsbt`, `combinepsbt`, `finalizepsbt`, etc.) enforce a hard **`4096` input/output cap**, reject mixing `witness_utxo` and `non_witness_utxo` or conflicting UTXO metadata in `PSBTInput::Merge`, enforce `64`- or `65`-byte `PSBT_IN_TAP_KEY_SIG` lengths, and support hardened Taproot key-path and P2SH multisig partial signing/finalization.
+   - PSBT serialization, deserialization, and RPC handlers (`createpsbt`, `combinepsbt`, `finalizepsbt`, etc.) enforce a hard **`4096` input/output cap**, reject mixing `witness_utxo` and `non_witness_utxo` or conflicting UTXO metadata in `PSBTInput::Merge`, require `non_witness_utxo` for legacy inputs while supporting `witness_utxo`, `witness_script`, and `final_script_witness` for SegWit v0 & Taproot v1 (`64`/`65`-byte `PSBT_IN_TAP_KEY_SIG`).
 
 ---
 
@@ -239,13 +240,13 @@ Standard `mm2` `coins` JSON historically expects single-byte `pubtype` / `p2shty
 |---|---|---|
 | **Secret-Hash HTLC Swaps** (`KRISTA ↔ BTC / LTC / DOGE / BCH / DASH / PIVX / PART`) | **Directly Compatible (Best First Target)** | Python coin adapters in BasicSwap define `pubkey_address` (`bytes([10, 100])`) and `script_address` (`bytes([16])`) **independently**, so KRISTA's asymmetric Base58 prefix works cleanly without Zcash-`taddr` collisions. |
 | **Wallet / Watch-Only RPC Interface** | **Legacy Bitcoin Core Pattern** | `kristatechd` exposes `importaddress`, `importpubkey`, `importprivkey`, `listunspent`, `createrawtransaction`, `signrawtransaction`, `sendrawtransaction`. Note that `importmulti` and descriptor wallets are **not** present, so the BasicSwap adapter should subclass/follow the `PIVX` / `DASH` / non-descriptor UTXO adapter pattern rather than Bitcoin Core v24+ descriptors. |
-| **Scriptless Adaptor Signatures (OtVES)** (`KRISTA ↔ XMR`) | **Not Supported Currently** | Scriptless adaptor swaps against Monero require SegWit (or equivalent txid non-malleability) on the UTXO funding chain. Without SegWit witness separation, KRISTA should target **Secret-Hash (HTLC)** pairs only. |
+| **Scriptless Adaptor Signatures (OtVES)** (`KRISTA ↔ XMR`) | **Protocol-Ready (`UPGRADE_SEGWIT`)** | With BIP-141/143/144 SegWit active at Height `1`, KRISTA now provides non-malleable `txid`s (`wtxid` separation), enabling both **Secret-Hash (HTLC)** and SegWit-based **Adaptor Signature (OtVES)** atomic swap adapters cleanly. |
 
 ### 6.4 Pre-Listing & Pre-Swap Readiness Checklist
 
 Before approaching Tier-2/Tier-3 CEXs or submitting PRs to DEX coin registries:
 
-1. **Zero Chain Resets:** Commit to permanent, uninterrupted Mainnet continuity post-`UPGRADE_HARDENING_V4`.
+1. **Zero Chain Resets:** Commit to permanent, uninterrupted Mainnet continuity on `PROTOCOL_VERSION = 71002` (`UPGRADE_SEGWIT` + `UPGRADE_HARDENING_V4`).
 2. **Reproducible Release Artifacts:** Publish signed GitHub Releases (`v1.6.0.0`+) with Linux x86_64 binaries (`kristatechd`, `kristatech-cli`, `kristatech-tx`), `SHA256SUMS`, and GitHub Actions CI verification.
 3. **Redundant Public Infrastructure:**
    - Maintain 4 stable DNS Seed full nodes (`seed1`–`seed4`).

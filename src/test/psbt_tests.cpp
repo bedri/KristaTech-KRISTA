@@ -24,6 +24,8 @@ BOOST_AUTO_TEST_CASE(psbt_non_taproot_requires_non_witness_utxo)
 
     CMutableTransaction txPrev;
     txPrev.nVersion = 1;
+    txPrev.vin.resize(1);
+    txPrev.vin[0].prevout = COutPoint(uint256S("01"), 0);
     txPrev.vout.resize(1);
     txPrev.vout[0].nValue = 50 * COIN;
     txPrev.vout[0].scriptPubKey = GetScriptForDestination(key.GetPubKey().GetID());
@@ -68,6 +70,7 @@ BOOST_AUTO_TEST_CASE(psbt_non_taproot_requires_non_witness_utxo)
     BOOST_CHECK(VerifyScript(
         extracted.vin[0].scriptSig,
         txPrev.vout[0].scriptPubKey,
+        &extractedConst.vin[0].scriptWitness,
         STANDARD_SCRIPT_VERIFY_FLAGS,
         TransactionSignatureChecker(&extractedConst, 0, txPrev.vout[0].nValue),
         &serror));
@@ -96,6 +99,8 @@ BOOST_AUTO_TEST_CASE(psbt_sign_rejects_sighash_mismatch_and_accepts_match)
 
     CMutableTransaction txPrev;
     txPrev.nVersion = 1;
+    txPrev.vin.resize(1);
+    txPrev.vin[0].prevout = COutPoint(uint256S("02"), 0);
     txPrev.vout.resize(1);
     txPrev.vout[0].nValue = 25 * COIN;
     txPrev.vout[0].scriptPubKey = GetScriptForDestination(key.GetPubKey().GetID());
@@ -148,6 +153,7 @@ BOOST_AUTO_TEST_CASE(psbt_taproot_p2sh_multisig_merge_and_cap_hardening)
 
     CMutableTransaction txPrevMulti;
     txPrevMulti.nVersion = 1;
+    txPrevMulti.vin.emplace_back(COutPoint(uint256S("03"), 0));
     txPrevMulti.vout.emplace_back(10 * COIN, p2shSpk);
 
     // 2. Taproot key-path input (BIP86 tweaked tap_internal_key)
@@ -162,6 +168,7 @@ BOOST_AUTO_TEST_CASE(psbt_taproot_p2sh_multisig_merge_and_cap_hardening)
 
     CMutableTransaction txPrevTap;
     txPrevTap.nVersion = 2;
+    txPrevTap.vin.emplace_back(COutPoint(uint256S("04"), 0));
     txPrevTap.vout.emplace_back(5 * COIN, tapSpk);
 
     CMutableTransaction txSpend;
@@ -184,7 +191,8 @@ BOOST_AUTO_TEST_CASE(psbt_taproot_p2sh_multisig_merge_and_cap_hardening)
     BOOST_CHECK_EQUAL(psbtA.inputs[0].partial_sigs.size(), 1U);
     BOOST_CHECK(psbtA.inputs[0].final_script_sig.empty());
     BOOST_CHECK(SignPSBTInput(ks1, psbtA, 1, 0 /* SIGHASH_DEFAULT */));
-    BOOST_CHECK(!psbtA.inputs[1].final_script_sig.empty());
+    BOOST_CHECK(psbtA.inputs[1].final_script_sig.empty());
+    BOOST_CHECK(!psbtA.inputs[1].final_script_witness.IsNull());
     BOOST_CHECK_EQUAL(psbtA.inputs[1].tap_key_sig.size(), 64U);
 
     // Wallet 2 signs input 0 with second key
@@ -203,8 +211,11 @@ BOOST_AUTO_TEST_CASE(psbt_taproot_p2sh_multisig_merge_and_cap_hardening)
     BOOST_CHECK_EQUAL(psbtA.inputs[0].partial_sigs.size(), 2U);
     BOOST_REQUIRE(FinalizePSBT(psbtA));
     BOOST_CHECK(!psbtA.inputs[0].final_script_sig.empty());
+    BOOST_CHECK(psbtA.inputs[0].final_script_witness.IsNull());
     BOOST_CHECK(psbtA.inputs[0].partial_sigs.empty());
     BOOST_CHECK(psbtA.inputs[0].redeem_script.empty());
+    BOOST_CHECK(psbtA.inputs[1].final_script_sig.empty());
+    BOOST_CHECK(!psbtA.inputs[1].final_script_witness.IsNull());
     BOOST_CHECK(psbtA.inputs[1].tap_key_sig.empty());
     BOOST_CHECK(psbtA.inputs[1].tap_internal_key.IsNull());
 
@@ -214,9 +225,12 @@ BOOST_AUTO_TEST_CASE(psbt_taproot_p2sh_multisig_merge_and_cap_hardening)
     PrecomputedTransactionData precom(txConst);
     precom.Init(txConst, {txPrevMulti.vout[0], txPrevTap.vout[0]});
     ScriptError serror = SCRIPT_ERR_UNKNOWN_ERROR;
-    BOOST_CHECK(VerifyScript(txConst.vin[0].scriptSig, p2shSpk, STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_SIGPUSHONLY,
+    BOOST_CHECK(VerifyScript(txConst.vin[0].scriptSig, p2shSpk, &txConst.vin[0].scriptWitness,
+                             STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_SIGPUSHONLY,
                              TransactionSignatureChecker(&txConst, 0, 10 * COIN, precom), &serror));
-    BOOST_CHECK(VerifyScript(txConst.vin[1].scriptSig, tapSpk, STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_SIGPUSHONLY,
+    BOOST_CHECK(txConst.vin[1].scriptSig.empty());
+    BOOST_CHECK(VerifyScript(txConst.vin[1].scriptSig, tapSpk, &txConst.vin[1].scriptWitness,
+                             STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_SIGPUSHONLY,
                              TransactionSignatureChecker(&txConst, 1, 5 * COIN, precom), &serror));
 
     // 3. Reject PSBT with > 4096 inputs directly during Unserialize

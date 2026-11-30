@@ -7,6 +7,7 @@
 
 #include "walletmodeltransaction.h"
 
+#include "policy/policy.h"
 #include "wallet/wallet.h"
 
 WalletModelTransaction::WalletModelTransaction(const QList<SendCoinsRecipient>& recipients) : recipients(recipients),
@@ -40,7 +41,7 @@ CWalletTx* WalletModelTransaction::getTransaction()
 
 unsigned int WalletModelTransaction::getTransactionSize()
 {
-    return (!walletTransaction ? 0 : (::GetSerializeSize(*(CTransaction*)walletTransaction, SER_NETWORK, PROTOCOL_VERSION)));
+    return (!walletTransaction ? 0 : static_cast<unsigned int>(GetVirtualTransactionSize(*(CTransaction*)walletTransaction)));
 }
 
 CAmount WalletModelTransaction::getTransactionFee()

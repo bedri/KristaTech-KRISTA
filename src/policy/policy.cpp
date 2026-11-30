@@ -62,6 +62,8 @@ bool IsStandard(const CScript& scriptPubKey, txnouttype& whichType)
         return false;
     else if (whichType == TX_CONTRACT_PUBLISH || whichType == TX_CONTRACT_RUN || whichType == TX_CONTRACT_STATUS)
         return false;
+    else if (whichType == TX_WITNESS_UNKNOWN)
+        return false;
 
     return whichType != TX_NONSTANDARD;
 }
@@ -99,10 +101,9 @@ bool IsStandardTx(const CTransaction& tx, std::string& reason)
     // Extremely large transactions with lots of inputs can cost the network
     // almost as much to process as they cost the sender in fees, because
     // computing signature hashes is O(ninputs*txsize). Limiting transactions
-    // to MAX_STANDARD_TX_SIZE mitigates CPU exhaustion attacks.
-    unsigned int sz = GetSerializeSize(tx, SER_NETWORK, CTransaction::CURRENT_VERSION);
-    unsigned int nMaxSize = MAX_STANDARD_TX_SIZE;
-    if (sz >= nMaxSize) {
+    // to MAX_STANDARD_TX_WEIGHT mitigates CPU exhaustion attacks.
+    unsigned int sz = GetTransactionWeight(tx);
+    if (sz > MAX_STANDARD_TX_WEIGHT) {
         reason = "tx-size";
         return false;
     }
@@ -172,7 +173,7 @@ bool AreInputsStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs)
         if (!Solver(prevScript, whichType, vSolutions))
             return false;
         int nArgsExpected = ScriptSigArgsExpected(whichType, vSolutions);
-        bool isVariableArgs = (whichType == TX_MESCAL_CONTRACT || whichType == TX_WITNESS_V1_TAPROOT);
+        bool isVariableArgs = (whichType == TX_MESCAL_CONTRACT);
         if (nArgsExpected < 0 && !isVariableArgs)
             return false;
 
@@ -193,6 +194,8 @@ bool AreInputsStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs)
             std::vector<std::vector<unsigned char> > vSolutions2;
             txnouttype whichType2;
             if (Solver(subscript, whichType2, vSolutions2)) {
+                if (whichType2 == TX_WITNESS_V1_TAPROOT || whichType2 == TX_WITNESS_UNKNOWN)
+                    return false;
                 if (whichType2 == TX_MESCAL_CONTRACT) {
                     if (subscript.GetSigOpCount(true) > MAX_P2SH_SIGOPS)
                         return false;
@@ -212,10 +215,6 @@ bool AreInputsStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs)
             }
         }
 
-        if (whichType == TX_WITNESS_V1_TAPROOT) {
-            if (stack.empty()) return false;
-            continue;
-        }
         if (whichType == TX_PUBKEYHASH && vSolutions.size() == 1 && vSolutions[0].size() == 20 &&
             EncodeDestination(CKeyID(uint160(vSolutions[0]))) == Params().DeveloperFundAddress()) {
             if (stack.size() != 3)
@@ -227,4 +226,79 @@ bool AreInputsStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs)
     }
 
     return true;
+}
+
+bool IsWitnessStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs)
+{
+    if (tx.IsCoinBase())
+        return true; // Coinbases are skipped
+
+    for (unsigned int i = 0; i < tx.vin.size(); i++)
+    {
+        // We don't care if witness for this input is empty, since it must not be bloated.
+        // If the script is invalid without witness, it would be caught sooner or later during validation.
+        if (tx.vin[i].scriptWitness.IsNull())
+            continue;
+
+        const CTxOut& prev = mapInputs.AccessCoin(tx.vin[i].prevout).out;
+
+        // get the scriptPubKey corresponding to this input:
+        CScript prevScript = prev.scriptPubKey;
+        bool is_p2sh = false;
+
+        if (prevScript.IsPayToScriptHash()) {
+            is_p2sh = true;
+            std::vector<std::vector<unsigned char> > stack;
+            // If the scriptPubKey is P2SH, we try to extract the redeemScript casually by converting the scriptSig
+            // into a stack. We do not check IsPushOnly nor compare the hash as these will be done later anyway.
+            // If the check fails at this stage, we know that this txid must be a bad one.
+            if (!EvalScript(stack, tx.vin[i].scriptSig, SCRIPT_VERIFY_NONE, BaseSignatureChecker(), SIGVERSION_BASE))
+                return false;
+            if (stack.empty())
+                return false;
+            prevScript = CScript(stack.back().begin(), stack.back().end());
+        }
+
+        int witnessversion = 0;
+        std::vector<unsigned char> witnessprogram;
+
+        // Non-witness program must not be associated with any witness
+        if (!prevScript.IsWitnessProgram(witnessversion, witnessprogram))
+            return false;
+
+        // Check P2WSH standard limits
+        if (witnessversion == 0 && witnessprogram.size() == WITNESS_V0_SCRIPTHASH_SIZE) {
+            if (tx.vin[i].scriptWitness.stack.empty())
+                return false;
+            if (tx.vin[i].scriptWitness.stack.back().size() > MAX_STANDARD_P2WSH_SCRIPT_SIZE)
+                return false;
+            size_t sizeWitnessStack = tx.vin[i].scriptWitness.stack.size() - 1;
+            if (sizeWitnessStack > MAX_STANDARD_P2WSH_STACK_ITEMS)
+                return false;
+            for (unsigned int j = 0; j < sizeWitnessStack; j++) {
+                if (tx.vin[i].scriptWitness.stack[j].size() > MAX_STANDARD_P2WSH_STACK_ITEM_SIZE)
+                    return false;
+            }
+        }
+
+        // Check Taproot (v1) standardness: P2SH-wrapped Taproot is non-standard and annex is non-standard
+        if (witnessversion == 1 && witnessprogram.size() == WITNESS_V1_TAPROOT_SIZE) {
+            if (is_p2sh)
+                return false;
+            const std::vector<std::vector<unsigned char> >& stack = tx.vin[i].scriptWitness.stack;
+            if (stack.size() >= 2 && !stack.back().empty() && stack.back()[0] == 0x50)
+                return false;
+        }
+    }
+    return true;
+}
+
+int64_t GetVirtualTransactionSize(int64_t nWeight, int64_t nSigOpCost)
+{
+    return (std::max(nWeight, nSigOpCost * static_cast<int64_t>(DEFAULT_BYTES_PER_SIGOP)) + WITNESS_SCALE_FACTOR - 1) / WITNESS_SCALE_FACTOR;
+}
+
+int64_t GetVirtualTransactionSize(const CTransaction& tx, int64_t nSigOpCost)
+{
+    return GetVirtualTransactionSize(GetTransactionWeight(tx), nSigOpCost);
 }

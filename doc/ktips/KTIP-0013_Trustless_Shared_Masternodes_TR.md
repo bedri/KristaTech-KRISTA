@@ -73,19 +73,18 @@ Model D bloklarında `chainstate` şişmesini ve mikro-dust çıktıları önlem
 
 ## 4. Güvenlik Tehdit Modeli ve İki Aşamalı Önkoşullar (Şeffaf Mühendislik Değerlendirmesi)
 
-KristaTech'in mevcut script motorunda **Taproot (`BIP340`/`BIP341`)**, **`OP_CHECKSIGADD`**, **`CSV (BIP68/112)`** ve **PSBT (`BIP174`)** hazırdır; **ancak henüz `BIP327 MuSig2` kütüphanesi, SegWit tanık ayrımı (`txid` malleability koruması) ve çıktı-kısıtlı covenant opcode'ları mevcut değildir**.
+KristaTech'in script motoru `v2.1.0.0` (`71002`) itibarıyla **Tam SegWit (`BIP-141`/`143`/`144`/`173`, `txid` malleability koruması)**, **Yerel Taproot (`BIP340`/`BIP341`/`BIP350`)**, **`OP_CHECKSIGADD`**, **`CSV (BIP68/112)`** ve **PSBT (`BIP174`)** yeteneklerini tam destekler; **ancak henüz `BIP327 MuSig2` ve çıktı-kısıtlı covenant opcode'ları (`OP_CHECKTEMPLATEVERIFY` / MESCAL covenant'ları) mevcut değildir**.
 
 Bu teknik gerçek nedeniyle KTIP-0013 iki ayrı uygulama aşaması tanımlar:
 
 ### Aşama A — Konsorsiyum / DAO / Tanıdık Ortak Havuzları *(Mevcut Script Motoruyla Mümkün)*
 * **Çözdüğü Problem**: **Tekil VPS operatörü emanetini** ve **elle ödül dağıtımını** tamamen ortadan kaldırır. En fazla `5` tanıdık ortak, ekip veya DAO; `Taproot M-of-N` (`OP_CHECKSIGADD` + isteğe bağlı `CSV` zaman kilidi) ile `4.200 KRISTA` teminatı ortaklaşa kilitleyip işletimi operatöre bırakabilir.
-* **Açık Sınırlama (Neden Anonim Tam Güvensiz Değildir?)**: `txid` malleability koruması veya çıktı-kısıtlı covenant olmadan, `M-of-N` kurtarma yaprağı harcama çıkış adreslerini kısıtlayamaz; kötü niyetli bir `M` çoğunluğu kurtarma anında `4.200 KRISTA`'yı kendi adreslerine çekebilir. Saf `N-of-N` kilitte ise bir ortağın anahtar kaybetmesi veya imza vermeyi reddetmesi fonları kilitleyebilir (rehin/canlılık riski). Bu nedenle Aşama A cüzdan arayüzlerinde açıkça **Konsorsiyum / Güvenilen Çoğunluk Ortaklığı** olarak konumlandırılmalıdır.
+* **Açık Sınırlama (Neden Anonim Tam Güvensiz Değildir?)**: Çıktı-kısıtlı covenant olmadan, ortak `M-of-N` kurtarma yaprağı harcama çıkış adreslerini kendi başına kısıtlayamaz; fonlama yayınlanmadan önce önceden imzalanmış SegWit `CSV` çıkış işlemleri bulunmuyorsa kötü niyetli bir `M` çoğunluğu kurtarma anında `4.200 KRISTA`'yı kendi adreslerine çekebilir. Saf `N-of-N` kilitte ise bir ortağın anahtar kaybetmesi veya imza vermeyi reddetmesi fonları kilitleyebilir (rehin/canlılık riski). Bu nedenle Aşama A cüzdan arayüzlerinde açıkça **Konsorsiyum / Güvenilen Çoğunluk Ortaklığı** olarak konumlandırılmalıdır.
 
 ### Aşama B — Anonim Yabancılar Arası Tam Güvensiz Havuzlar *(Zorunlu Protokol Önkoşulları)*
-Birbirini tanımayan anonim katılımcıların çoğunluğa bile güvenmeden ortak havuz kurabilmesi için **ikisi birden** gereklidir:
-1. **Tek Taraflı Ana Para Çıkış Garantisi**: Ya
-   * **(a) SegWit / Değiştirilemez `txid`**, böylece fonlama işlemi yayınlanmadan önce ortaklar `CSV` zaman kilitli orantılı iade işlemlerini güvenli biçimde önceden imzalayabilir, **VEYA**
-   * **(b) Çıktı-Kısıtlı Tapscript / MESCAL Covenant**, böylece acil kurtarma harcamasının zincir üstünde her ortağın payını kendi taahhüt edilen `scriptPubKey` adresine iade etmesi konsensüsle zorunlu tutulur.
+Birbirini tanımayan anonim katılımcıların çoğunluğa bile güvenmeden ortak havuz kurabilmesi için şunlar gereklidir:
+1. **Tek Taraflı Ana Para Çıkış Garantisi**: KristaTech'in etkin **SegWit (`UPGRADE_SEGWIT = 1`) değiştirilemez `txid`** katmanı üzerinde ortakların fonlama işlemi yayınlanmadan önce `CSV` zaman kilitli orantılı iade işlemlerini önceden imzalaması, **VE/VEYA**
+   * **Çıktı-Kısıtlı Tapscript / MESCAL Covenant**, acil kurtarma harcamasının zincir üstünde her ortağın payını kendi taahhüt edilen `scriptPubKey` adresine iade etmesini konsensüsle zorunlu kılar.
 2. **Bağımsız Denetlenmiş `BIP327 MuSig2` ve Çok Taraflı PSBT Koordinasyon Katmanı**: `N` taraflı fonlama ve ortak çıkış imzaları için nonce-güvenli `MuSig2` ve oturum/eşleştirme protokolü.
 
 ### Yönetişim Merkezileşmesi ("Lido Etkisi") Önlemi

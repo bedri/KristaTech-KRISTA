@@ -9,7 +9,7 @@
 
 CBlockHeaderAndShortTxIDs::CBlockHeaderAndShortTxIDs() : nonce(0), shorttxidk0(0), shorttxidk1(0) {}
 
-CBlockHeaderAndShortTxIDs::CBlockHeaderAndShortTxIDs(const CBlock& block) {
+CBlockHeaderAndShortTxIDs::CBlockHeaderAndShortTxIDs(const CBlock& block, bool fUseWTXID) {
     header = block.GetBlockHeader();
     
     // Choose a random 64-bit nonce
@@ -44,7 +44,7 @@ CBlockHeaderAndShortTxIDs::CBlockHeaderAndShortTxIDs(const CBlock& block) {
             is_prefilled = true;
         }
         if (!is_prefilled) {
-            shorttxids.push_back(GetShortID(block.vtx[i].GetHash()));
+            shorttxids.push_back(GetShortID(fUseWTXID ? block.vtx[i].GetWitnessHash() : block.vtx[i].GetHash()));
         }
     }
 

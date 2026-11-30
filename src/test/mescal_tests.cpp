@@ -230,7 +230,7 @@ BOOST_AUTO_TEST_CASE(mescal_htlc_timelock_boundary_rejection_test)
 
         ScriptError serror = SCRIPT_ERR_OK;
         CTransaction txConst(txEarly);
-        BOOST_CHECK(!VerifyScript(txEarly.vin[0].scriptSig, htlcScript, flags,
+        BOOST_CHECK(!VerifyScript(txEarly.vin[0].scriptSig, htlcScript, &txConst.vin[0].scriptWitness, flags,
                                   TransactionSignatureChecker(&txConst, 0, 10 * COIN), &serror));
         BOOST_CHECK_EQUAL(serror, SCRIPT_ERR_UNSATISFIED_LOCKTIME);
     }
@@ -253,7 +253,7 @@ BOOST_AUTO_TEST_CASE(mescal_htlc_timelock_boundary_rejection_test)
 
         ScriptError serror = SCRIPT_ERR_OK;
         CTransaction txConst(txFinalSeq);
-        BOOST_CHECK(!VerifyScript(txFinalSeq.vin[0].scriptSig, htlcScript, flags,
+        BOOST_CHECK(!VerifyScript(txFinalSeq.vin[0].scriptSig, htlcScript, &txConst.vin[0].scriptWitness, flags,
                                   TransactionSignatureChecker(&txConst, 0, 10 * COIN), &serror));
         BOOST_CHECK_EQUAL(serror, SCRIPT_ERR_UNSATISFIED_LOCKTIME);
     }
@@ -276,7 +276,7 @@ BOOST_AUTO_TEST_CASE(mescal_htlc_timelock_boundary_rejection_test)
 
         ScriptError serror = SCRIPT_ERR_OK;
         CTransaction txConst(txWrongSigner);
-        BOOST_CHECK(!VerifyScript(txWrongSigner.vin[0].scriptSig, htlcScript, flags,
+        BOOST_CHECK(!VerifyScript(txWrongSigner.vin[0].scriptSig, htlcScript, &txConst.vin[0].scriptWitness, flags,
                                   TransactionSignatureChecker(&txConst, 0, 10 * COIN), &serror));
         BOOST_CHECK_EQUAL(serror, SCRIPT_ERR_CHECKSIGVERIFY);
     }
@@ -299,7 +299,7 @@ BOOST_AUTO_TEST_CASE(mescal_htlc_timelock_boundary_rejection_test)
 
         ScriptError serror = SCRIPT_ERR_OK;
         CTransaction txConst(txValidRefund);
-        BOOST_CHECK(VerifyScript(txValidRefund.vin[0].scriptSig, htlcScript, flags,
+        BOOST_CHECK(VerifyScript(txValidRefund.vin[0].scriptSig, htlcScript, &txConst.vin[0].scriptWitness, flags,
                                  TransactionSignatureChecker(&txConst, 0, 10 * COIN), &serror));
     }
 }
@@ -371,7 +371,7 @@ BOOST_AUTO_TEST_CASE(mescal_taproot_ptlc_script_path_boundary_test)
     memcpy(controlBlock.data() + 1, internalXOnly.begin(), 32);
 
     std::vector<unsigned char> scriptBytes(leafScript.begin(), leafScript.end());
-    const unsigned int tapFlags = SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY | SCRIPT_VERIFY_TAPROOT;
+    const unsigned int tapFlags = SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY | SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_TAPROOT;
 
     // 1. Valid MESCAL Tapscript spend with valid secret and satisfied nLockTime -> MUST PASS
     {
@@ -380,14 +380,24 @@ BOOST_AUTO_TEST_CASE(mescal_taproot_ptlc_script_path_boundary_test)
         txSpend.nLockTime = tapLockHeight;
         txSpend.vin.push_back(CTxIn(COutPoint(uint256S("02"), 0), CScript(), CTxIn::SEQUENCE_FINAL - 1));
         txSpend.vout.push_back(CTxOut(5 * COIN, CScript() << OP_TRUE));
-        txSpend.vin[0].scriptSig = CScript() << CScriptNum(expectedSecret) << scriptBytes << controlBlock;
+        txSpend.vin[0].scriptWitness.stack = {CScriptNum(expectedSecret).getvch(), scriptBytes, controlBlock};
 
         ScriptError serror = SCRIPT_ERR_OK;
         CTransaction txConst(txSpend);
         PrecomputedTransactionData txdataVerify(txConst);
         txdataVerify.Init(txConst, {CTxOut(5 * COIN, taprootScriptPubKey)});
-        BOOST_CHECK(VerifyScript(txSpend.vin[0].scriptSig, taprootScriptPubKey, tapFlags,
+        BOOST_CHECK(VerifyScript(txSpend.vin[0].scriptSig, taprootScriptPubKey, &txConst.vin[0].scriptWitness, tapFlags,
                                  TransactionSignatureChecker(&txConst, 0, 5 * COIN, txdataVerify), &serror));
+
+        // Legacy Non-SegWit scriptSig Taproot MUST fail with SCRIPT_ERR_WITNESS_MALLEATED
+        CMutableTransaction txLegacyNonSegWit(txSpend);
+        txLegacyNonSegWit.vin[0].scriptSig = CScript() << CScriptNum(expectedSecret) << scriptBytes << controlBlock;
+        CTransaction txLegConst(txLegacyNonSegWit);
+        PrecomputedTransactionData txdataLeg(txLegConst);
+        txdataLeg.Init(txLegConst, {CTxOut(5 * COIN, taprootScriptPubKey)});
+        BOOST_CHECK(!VerifyScript(txLegConst.vin[0].scriptSig, taprootScriptPubKey, &txLegConst.vin[0].scriptWitness, tapFlags,
+                                  TransactionSignatureChecker(&txLegConst, 0, 5 * COIN, txdataLeg), &serror));
+        BOOST_CHECK_EQUAL(serror, SCRIPT_ERR_WITNESS_MALLEATED);
     }
 
     // 2. Pre-expiry inside Tapscript (tx.nLockTime < tapLockHeight) -> MUST FAIL with SCRIPT_ERR_UNSATISFIED_LOCKTIME
@@ -397,13 +407,13 @@ BOOST_AUTO_TEST_CASE(mescal_taproot_ptlc_script_path_boundary_test)
         txTooEarly.nLockTime = tapLockHeight - 1;
         txTooEarly.vin.push_back(CTxIn(COutPoint(uint256S("02"), 0), CScript(), CTxIn::SEQUENCE_FINAL - 1));
         txTooEarly.vout.push_back(CTxOut(5 * COIN, CScript() << OP_TRUE));
-        txTooEarly.vin[0].scriptSig = CScript() << CScriptNum(expectedSecret) << scriptBytes << controlBlock;
+        txTooEarly.vin[0].scriptWitness.stack = {CScriptNum(expectedSecret).getvch(), scriptBytes, controlBlock};
 
         ScriptError serror = SCRIPT_ERR_OK;
         CTransaction txConst(txTooEarly);
         PrecomputedTransactionData txdataVerify(txConst);
         txdataVerify.Init(txConst, {CTxOut(5 * COIN, taprootScriptPubKey)});
-        BOOST_CHECK(!VerifyScript(txTooEarly.vin[0].scriptSig, taprootScriptPubKey, tapFlags,
+        BOOST_CHECK(!VerifyScript(txTooEarly.vin[0].scriptSig, taprootScriptPubKey, &txConst.vin[0].scriptWitness, tapFlags,
                                   TransactionSignatureChecker(&txConst, 0, 5 * COIN, txdataVerify), &serror));
         BOOST_CHECK_EQUAL(serror, SCRIPT_ERR_UNSATISFIED_LOCKTIME);
     }
@@ -415,18 +425,18 @@ BOOST_AUTO_TEST_CASE(mescal_taproot_ptlc_script_path_boundary_test)
         txWrongSecret.nLockTime = tapLockHeight;
         txWrongSecret.vin.push_back(CTxIn(COutPoint(uint256S("02"), 0), CScript(), CTxIn::SEQUENCE_FINAL - 1));
         txWrongSecret.vout.push_back(CTxOut(5 * COIN, CScript() << OP_TRUE));
-        txWrongSecret.vin[0].scriptSig = CScript() << CScriptNum(expectedSecret + 1) << scriptBytes << controlBlock;
+        txWrongSecret.vin[0].scriptWitness.stack = {CScriptNum(expectedSecret + 1).getvch(), scriptBytes, controlBlock};
 
         ScriptError serror = SCRIPT_ERR_OK;
         CTransaction txConst(txWrongSecret);
         PrecomputedTransactionData txdataVerify(txConst);
         txdataVerify.Init(txConst, {CTxOut(5 * COIN, taprootScriptPubKey)});
-        BOOST_CHECK(!VerifyScript(txWrongSecret.vin[0].scriptSig, taprootScriptPubKey, tapFlags,
+        BOOST_CHECK(!VerifyScript(txWrongSecret.vin[0].scriptSig, taprootScriptPubKey, &txConst.vin[0].scriptWitness, tapFlags,
                                   TransactionSignatureChecker(&txConst, 0, 5 * COIN, txdataVerify), &serror));
         BOOST_CHECK_EQUAL(serror, SCRIPT_ERR_EVAL_FALSE);
     }
 
-    // 4. Tampered control block (flipped parity bit) -> MUST FAIL with SCRIPT_ERR_EVAL_FALSE
+    // 4. Tampered control block (flipped parity bit) -> MUST FAIL with SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH
     {
         std::vector<unsigned char> badControlBlock = controlBlock;
         badControlBlock[0] ^= 0x01; // flip parity bit
@@ -436,36 +446,62 @@ BOOST_AUTO_TEST_CASE(mescal_taproot_ptlc_script_path_boundary_test)
         txBadControl.nLockTime = tapLockHeight;
         txBadControl.vin.push_back(CTxIn(COutPoint(uint256S("02"), 0), CScript(), CTxIn::SEQUENCE_FINAL - 1));
         txBadControl.vout.push_back(CTxOut(5 * COIN, CScript() << OP_TRUE));
-        txBadControl.vin[0].scriptSig = CScript() << CScriptNum(expectedSecret) << scriptBytes << badControlBlock;
+        txBadControl.vin[0].scriptWitness.stack = {CScriptNum(expectedSecret).getvch(), scriptBytes, badControlBlock};
 
         ScriptError serror = SCRIPT_ERR_OK;
         CTransaction txConst(txBadControl);
         PrecomputedTransactionData txdataVerify(txConst);
         txdataVerify.Init(txConst, {CTxOut(5 * COIN, taprootScriptPubKey)});
-        BOOST_CHECK(!VerifyScript(txBadControl.vin[0].scriptSig, taprootScriptPubKey, tapFlags,
+        BOOST_CHECK(!VerifyScript(txBadControl.vin[0].scriptSig, taprootScriptPubKey, &txConst.vin[0].scriptWitness, tapFlags,
                                   TransactionSignatureChecker(&txConst, 0, 5 * COIN, txdataVerify), &serror));
-        BOOST_CHECK_EQUAL(serror, SCRIPT_ERR_EVAL_FALSE);
+        BOOST_CHECK_EQUAL(serror, SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH);
     }
 
-    // 5. Unsupported TapLeaf version (0xc2 instead of 0xc0) -> MUST FAIL with SCRIPT_ERR_BAD_OPCODE
+    // 5. Unsupported TapLeaf version (0xc2 instead of 0xc0) -> MUST FAIL under DISCOURAGE_UPGRADABLE_TAPROOT_VERSION, succeed without it
     {
-        std::vector<unsigned char> badLeafVerControl = controlBlock;
-        badLeafVerControl[0] = 0xc2 | (parity ? 1 : 0);
+        const uint8_t leafVersionC2 = 0xc2;
+        CDataStream ssLeafC2(SER_NETWORK, PROTOCOL_VERSION);
+        ssLeafC2 << leafVersionC2;
+        ssLeafC2 << leafScript;
+
+        CSHA256 shaLeafC2;
+        shaLeafC2.Write(tagHash, 32);
+        shaLeafC2.Write(tagHash, 32);
+        if (ssLeafC2.size() > 0) {
+            shaLeafC2.Write((const unsigned char*)&ssLeafC2[0], ssLeafC2.size());
+        }
+        uint256 merkleRootC2;
+        shaLeafC2.Finalize(merkleRootC2.begin());
+
+        bool parityC2 = false;
+        CPubKey outputPubKeyC2 = internalXOnly.CreateTapTweak(&merkleRootC2, &parityC2);
+        BOOST_REQUIRE(outputPubKeyC2.IsValid());
+        CScript taprootScriptPubKeyC2 = CScript() << OP_1 << ToByteVector(CXOnlyPubKey(outputPubKeyC2));
+
+        std::vector<unsigned char> badLeafVerControl(33);
+        badLeafVerControl[0] = leafVersionC2 | (parityC2 ? 1 : 0);
+        memcpy(badLeafVerControl.data() + 1, internalXOnly.begin(), 32);
 
         CMutableTransaction txBadLeafVer;
         txBadLeafVer.nVersion = 1;
         txBadLeafVer.nLockTime = tapLockHeight;
         txBadLeafVer.vin.push_back(CTxIn(COutPoint(uint256S("02"), 0), CScript(), CTxIn::SEQUENCE_FINAL - 1));
         txBadLeafVer.vout.push_back(CTxOut(5 * COIN, CScript() << OP_TRUE));
-        txBadLeafVer.vin[0].scriptSig = CScript() << CScriptNum(expectedSecret) << scriptBytes << badLeafVerControl;
+        txBadLeafVer.vin[0].scriptWitness.stack = {CScriptNum(expectedSecret).getvch(), scriptBytes, badLeafVerControl};
 
         ScriptError serror = SCRIPT_ERR_OK;
         CTransaction txConst(txBadLeafVer);
         PrecomputedTransactionData txdataVerify(txConst);
-        txdataVerify.Init(txConst, {CTxOut(5 * COIN, taprootScriptPubKey)});
-        BOOST_CHECK(!VerifyScript(txBadLeafVer.vin[0].scriptSig, taprootScriptPubKey, tapFlags,
+        txdataVerify.Init(txConst, {CTxOut(5 * COIN, taprootScriptPubKeyC2)});
+        BOOST_CHECK(!VerifyScript(txBadLeafVer.vin[0].scriptSig, taprootScriptPubKeyC2, &txConst.vin[0].scriptWitness,
+                                  tapFlags | SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_TAPROOT_VERSION,
                                   TransactionSignatureChecker(&txConst, 0, 5 * COIN, txdataVerify), &serror));
-        BOOST_CHECK_EQUAL(serror, SCRIPT_ERR_BAD_OPCODE);
+        BOOST_CHECK_EQUAL(serror, SCRIPT_ERR_DISCOURAGE_UPGRADABLE_TAPROOT_VERSION);
+
+        serror = SCRIPT_ERR_UNKNOWN_ERROR;
+        BOOST_CHECK(VerifyScript(txBadLeafVer.vin[0].scriptSig, taprootScriptPubKeyC2, &txConst.vin[0].scriptWitness,
+                                 tapFlags,
+                                 TransactionSignatureChecker(&txConst, 0, 5 * COIN, txdataVerify), &serror));
     }
 
     // 6. MESCAL Tapscript leaf with 33-byte ECDSA pubkey + DER signature (equalverify-checksig + lock-time)
@@ -533,25 +569,25 @@ BOOST_AUTO_TEST_CASE(mescal_taproot_ptlc_script_path_boundary_test)
         BOOST_REQUIRE(ecdsaKey.Sign(sighash, vchDerSig));
         vchDerSig.push_back((unsigned char)SIGHASH_ALL);
 
-        txEcdsaTap.vin[0].scriptSig = CScript() << vchDerSig << ToByteVector(ecdsaPubKey) << sigLeafBytes << sigControlBlock;
+        txEcdsaTap.vin[0].scriptWitness.stack = {vchDerSig, ToByteVector(ecdsaPubKey), sigLeafBytes, sigControlBlock};
 
         const unsigned int strictTapFlags = tapFlags | SCRIPT_VERIFY_DERSIG | SCRIPT_VERIFY_LOW_S | SCRIPT_VERIFY_STRICTENC | SCRIPT_VERIFY_TAPROOT_BIP341;
         ScriptError serror = SCRIPT_ERR_OK;
         CTransaction txConst(txEcdsaTap);
         PrecomputedTransactionData txdataVerify(txConst);
         txdataVerify.Init(txConst, {CTxOut(5 * COIN, sigTaprootSpk)});
-        BOOST_CHECK_MESSAGE(VerifyScript(txEcdsaTap.vin[0].scriptSig, sigTaprootSpk, strictTapFlags,
+        BOOST_CHECK_MESSAGE(VerifyScript(txEcdsaTap.vin[0].scriptSig, sigTaprootSpk, &txConst.vin[0].scriptWitness, strictTapFlags,
                                          TransactionSignatureChecker(&txConst, 0, 5 * COIN, txdataVerify), &serror),
                             ScriptErrorString(serror));
 
         // Corrupt signature byte -> MUST FAIL
         std::vector<unsigned char> badDerSig = vchDerSig;
         badDerSig[badDerSig.size() / 2] ^= 0x01;
-        txEcdsaTap.vin[0].scriptSig = CScript() << badDerSig << ToByteVector(ecdsaPubKey) << sigLeafBytes << sigControlBlock;
+        txEcdsaTap.vin[0].scriptWitness.stack = {badDerSig, ToByteVector(ecdsaPubKey), sigLeafBytes, sigControlBlock};
         CTransaction txBadConst(txEcdsaTap);
         PrecomputedTransactionData txdataBad(txBadConst);
         txdataBad.Init(txBadConst, {CTxOut(5 * COIN, sigTaprootSpk)});
-        BOOST_CHECK(!VerifyScript(txEcdsaTap.vin[0].scriptSig, sigTaprootSpk, strictTapFlags,
+        BOOST_CHECK(!VerifyScript(txEcdsaTap.vin[0].scriptSig, sigTaprootSpk, &txBadConst.vin[0].scriptWitness, strictTapFlags,
                                   TransactionSignatureChecker(&txBadConst, 0, 5 * COIN, txdataBad), &serror));
     }
 }
@@ -629,13 +665,13 @@ BOOST_AUTO_TEST_CASE(mescal_hash_equalverify_and_locktime_bounds_test)
 
         txSpend.vin[0].scriptSig = CScript() << OP_1 << vchSig << preimage;
         txConst = CTransaction(txSpend);
-        BOOST_CHECK_MESSAGE(VerifyScript(txSpend.vin[0].scriptSig, script, flags,
+        BOOST_CHECK_MESSAGE(VerifyScript(txSpend.vin[0].scriptSig, script, &txConst.vin[0].scriptWitness, flags,
                                          TransactionSignatureChecker(&txConst, 0, 5 * COIN), &serror),
                             ScriptErrorString(serror));
 
         txSpend.vin[0].scriptSig = CScript() << OP_1 << vchSig << wrongPreimage;
         txConst = CTransaction(txSpend);
-        BOOST_CHECK(!VerifyScript(txSpend.vin[0].scriptSig, script, flags,
+        BOOST_CHECK(!VerifyScript(txSpend.vin[0].scriptSig, script, &txConst.vin[0].scriptWitness, flags,
                                   TransactionSignatureChecker(&txConst, 0, 5 * COIN), &serror));
     }
 
@@ -701,7 +737,7 @@ BOOST_AUTO_TEST_CASE(mescal_hash_equalverify_and_locktime_bounds_test)
             txTrue.vin[0].scriptSig = CScript() << OP_1 << sigTrue << preimage;
 
             CTransaction txConst(txTrue);
-            BOOST_CHECK_MESSAGE(VerifyScript(txTrue.vin[0].scriptSig, htlcScript, flags,
+            BOOST_CHECK_MESSAGE(VerifyScript(txTrue.vin[0].scriptSig, htlcScript, &txConst.vin[0].scriptWitness, flags,
                                              TransactionSignatureChecker(&txConst, 0, 5 * COIN), &serror),
                                 ScriptErrorString(serror));
         }
@@ -720,7 +756,7 @@ BOOST_AUTO_TEST_CASE(mescal_hash_equalverify_and_locktime_bounds_test)
             txFalse.vin[0].scriptSig = CScript() << OP_1 << sigFalse << OP_0;
 
             CTransaction txConst(txFalse);
-            BOOST_CHECK_MESSAGE(VerifyScript(txFalse.vin[0].scriptSig, htlcScript, flags,
+            BOOST_CHECK_MESSAGE(VerifyScript(txFalse.vin[0].scriptSig, htlcScript, &txConst.vin[0].scriptWitness, flags,
                                              TransactionSignatureChecker(&txConst, 0, 5 * COIN), &serror),
                                 ScriptErrorString(serror));
         }
@@ -826,7 +862,7 @@ BOOST_AUTO_TEST_CASE(mescal_faz2_h04_compiler_and_branch_reachability_test)
         sig0.push_back((unsigned char)SIGHASH_ALL);
         txTrue.vin[0].scriptSig = CScript() << sig0;
         CTransaction txTrueConst(txTrue);
-        BOOST_CHECK_MESSAGE(VerifyScript(txTrue.vin[0].scriptSig, vaultScript, flags,
+        BOOST_CHECK_MESSAGE(VerifyScript(txTrue.vin[0].scriptSig, vaultScript, &txTrueConst.vin[0].scriptWitness, flags,
                                          TransactionSignatureChecker(&txTrueConst, 0, 5 * COIN), &serror),
                             ScriptErrorString(serror));
 
@@ -843,7 +879,7 @@ BOOST_AUTO_TEST_CASE(mescal_faz2_h04_compiler_and_branch_reachability_test)
         eSig2.push_back((unsigned char)SIGHASH_ALL);
         txEarly.vin[0].scriptSig = CScript() << OP_0 << eSig1 << eSig2 << OP_0;
         CTransaction txEarlyConst(txEarly);
-        BOOST_CHECK(!VerifyScript(txEarly.vin[0].scriptSig, vaultScript, flags,
+        BOOST_CHECK(!VerifyScript(txEarly.vin[0].scriptSig, vaultScript, &txEarlyConst.vin[0].scriptWitness, flags,
                                   TransactionSignatureChecker(&txEarlyConst, 0, 5 * COIN), &serror));
 
         // FALSE recovery spend at lockHeight (primary key missing; uses OP_0 for OP_IF FALSE branch)
@@ -859,7 +895,7 @@ BOOST_AUTO_TEST_CASE(mescal_faz2_h04_compiler_and_branch_reachability_test)
         rSig2.push_back((unsigned char)SIGHASH_ALL);
         txRecovery.vin[0].scriptSig = CScript() << OP_0 << rSig1 << rSig2 << OP_0;
         CTransaction txRecoveryConst(txRecovery);
-        BOOST_CHECK_MESSAGE(VerifyScript(txRecovery.vin[0].scriptSig, vaultScript, flags,
+        BOOST_CHECK_MESSAGE(VerifyScript(txRecovery.vin[0].scriptSig, vaultScript, &txRecoveryConst.vin[0].scriptWitness, flags,
                                          TransactionSignatureChecker(&txRecoveryConst, 0, 5 * COIN), &serror),
                             ScriptErrorString(serror));
     }
@@ -900,7 +936,7 @@ BOOST_AUTO_TEST_CASE(mescal_faz2_h04_compiler_and_branch_reachability_test)
         ownerSig.push_back((unsigned char)SIGHASH_ALL);
         txOwner.vin[0].scriptSig = CScript() << OP_1 << ownerSig << OP_0;
         CTransaction txOwnerConst(txOwner);
-        BOOST_CHECK_MESSAGE(VerifyScript(txOwner.vin[0].scriptSig, dmsScript, flags,
+        BOOST_CHECK_MESSAGE(VerifyScript(txOwner.vin[0].scriptSig, dmsScript, &txOwnerConst.vin[0].scriptWitness, flags,
                                          TransactionSignatureChecker(&txOwnerConst, 0, 5 * COIN), &serror),
                             ScriptErrorString(serror));
 
@@ -915,7 +951,7 @@ BOOST_AUTO_TEST_CASE(mescal_faz2_h04_compiler_and_branch_reachability_test)
         heirSigEarly.push_back((unsigned char)SIGHASH_ALL);
         txHeirEarly.vin[0].scriptSig = CScript() << heirSigEarly;
         CTransaction txHeirEarlyConst(txHeirEarly);
-        BOOST_CHECK(!VerifyScript(txHeirEarly.vin[0].scriptSig, dmsScript, flags,
+        BOOST_CHECK(!VerifyScript(txHeirEarly.vin[0].scriptSig, dmsScript, &txHeirEarlyConst.vin[0].scriptWitness, flags,
                                   TransactionSignatureChecker(&txHeirEarlyConst, 0, 5 * COIN), &serror));
 
         // Heir at lockHeight succeeds
@@ -929,7 +965,7 @@ BOOST_AUTO_TEST_CASE(mescal_faz2_h04_compiler_and_branch_reachability_test)
         heirSig.push_back((unsigned char)SIGHASH_ALL);
         txHeirOk.vin[0].scriptSig = CScript() << heirSig;
         CTransaction txHeirOkConst(txHeirOk);
-        BOOST_CHECK_MESSAGE(VerifyScript(txHeirOk.vin[0].scriptSig, dmsScript, flags,
+        BOOST_CHECK_MESSAGE(VerifyScript(txHeirOk.vin[0].scriptSig, dmsScript, &txHeirOkConst.vin[0].scriptWitness, flags,
                                          TransactionSignatureChecker(&txHeirOkConst, 0, 5 * COIN), &serror),
                             ScriptErrorString(serror));
     }
@@ -975,7 +1011,7 @@ BOOST_AUTO_TEST_CASE(mescal_faz2_h04_compiler_and_branch_reachability_test)
         claimSig.push_back((unsigned char)SIGHASH_ALL);
         txClaim.vin[0].scriptSig = CScript() << OP_1 << claimSig << preimageVec;
         CTransaction txClaimConst(txClaim);
-        BOOST_CHECK_MESSAGE(VerifyScript(txClaim.vin[0].scriptSig, htlcScript, flags,
+        BOOST_CHECK_MESSAGE(VerifyScript(txClaim.vin[0].scriptSig, htlcScript, &txClaimConst.vin[0].scriptWitness, flags,
                                          TransactionSignatureChecker(&txClaimConst, 0, 5 * COIN), &serror),
                             ScriptErrorString(serror));
 
@@ -990,7 +1026,7 @@ BOOST_AUTO_TEST_CASE(mescal_faz2_h04_compiler_and_branch_reachability_test)
         refSig.push_back((unsigned char)SIGHASH_ALL);
         txRefund.vin[0].scriptSig = CScript() << OP_1 << refSig << OP_0;
         CTransaction txRefundEarlyConst(txRefund);
-        BOOST_CHECK(!VerifyScript(txRefund.vin[0].scriptSig, htlcScript, flags,
+        BOOST_CHECK(!VerifyScript(txRefund.vin[0].scriptSig, htlcScript, &txRefundEarlyConst.vin[0].scriptWitness, flags,
                                   TransactionSignatureChecker(&txRefundEarlyConst, 0, 5 * COIN), &serror));
 
         txRefund.nLockTime = lockHeight;
@@ -1000,7 +1036,7 @@ BOOST_AUTO_TEST_CASE(mescal_faz2_h04_compiler_and_branch_reachability_test)
         refSig.push_back((unsigned char)SIGHASH_ALL);
         txRefund.vin[0].scriptSig = CScript() << OP_1 << refSig << OP_0;
         CTransaction txRefundOkConst(txRefund);
-        BOOST_CHECK_MESSAGE(VerifyScript(txRefund.vin[0].scriptSig, htlcScript, flags,
+        BOOST_CHECK_MESSAGE(VerifyScript(txRefund.vin[0].scriptSig, htlcScript, &txRefundOkConst.vin[0].scriptWitness, flags,
                                          TransactionSignatureChecker(&txRefundOkConst, 0, 5 * COIN), &serror),
                             ScriptErrorString(serror));
     }
@@ -1102,10 +1138,10 @@ BOOST_AUTO_TEST_CASE(tapscript_bip342_hardening_test)
         memcpy(ctrlOut.data() + 1, internalXOnly.begin(), 32);
     };
 
-    const unsigned int flags = SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_DERSIG | SCRIPT_VERIFY_LOW_S | SCRIPT_VERIFY_STRICTENC | SCRIPT_VERIFY_TAPROOT;
+    const unsigned int flags = SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_DERSIG | SCRIPT_VERIFY_LOW_S | SCRIPT_VERIFY_STRICTENC | SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_TAPROOT;
     ScriptError serror = SCRIPT_ERR_OK;
 
-    // 1. M-07: Empty pubkey in Tapscript (OP_CHECKSIG and OP_CHECKSIGADD) must fail with SCRIPT_ERR_PUBKEYTYPE
+    // 1. M-07: Empty pubkey in Tapscript (OP_CHECKSIG and OP_CHECKSIGADD) must fail with SCRIPT_ERR_TAPSCRIPT_EMPTY_PUBKEY
     {
         CScript leafEmptyPk = CScript() << OP_DROP << OP_CHECKSIG;
         std::vector<unsigned char> leafBytes, ctrl;
@@ -1114,27 +1150,27 @@ BOOST_AUTO_TEST_CASE(tapscript_bip342_hardening_test)
 
         CMutableTransaction mtx;
         mtx.vin.emplace_back(COutPoint(uint256S("01"), 0));
-        mtx.vin[0].scriptSig = CScript() << OP_0 << OP_0 << OP_0 << leafBytes << ctrl;
+        mtx.vin[0].scriptWitness.stack = {{}, {}, {}, leafBytes, ctrl};
         mtx.vout.emplace_back(COIN, CScript() << OP_TRUE);
         CTransaction txConst(mtx);
         PrecomputedTransactionData precom(txConst);
         precom.Init(txConst, {CTxOut(COIN, spk)});
-        BOOST_CHECK(!VerifyScript(mtx.vin[0].scriptSig, spk, flags,
+        BOOST_CHECK(!VerifyScript(mtx.vin[0].scriptSig, spk, &txConst.vin[0].scriptWitness, flags,
                                   TransactionSignatureChecker(&txConst, 0, COIN, precom), &serror));
-        BOOST_CHECK_EQUAL(serror, SCRIPT_ERR_PUBKEYTYPE);
+        BOOST_CHECK_EQUAL(serror, SCRIPT_ERR_TAPSCRIPT_EMPTY_PUBKEY);
 
         CScript leafCsaEmptyPk = CScript() << OP_0 << OP_SWAP << OP_0 << OP_CHECKSIGADD << OP_EQUAL;
         makeTaprootForLeaf(leafCsaEmptyPk, leafBytes, ctrl, spk);
         CMutableTransaction mtx2;
         mtx2.vin.emplace_back(COutPoint(uint256S("02"), 0));
-        mtx2.vin[0].scriptSig = CScript() << OP_0 << OP_0 << leafBytes << ctrl;
+        mtx2.vin[0].scriptWitness.stack = {{}, {}, leafBytes, ctrl};
         mtx2.vout.emplace_back(COIN, CScript() << OP_TRUE);
         CTransaction tx2Const(mtx2);
         PrecomputedTransactionData precom2(tx2Const);
         precom2.Init(tx2Const, {CTxOut(COIN, spk)});
-        BOOST_CHECK(!VerifyScript(mtx2.vin[0].scriptSig, spk, flags,
+        BOOST_CHECK(!VerifyScript(mtx2.vin[0].scriptSig, spk, &tx2Const.vin[0].scriptWitness, flags,
                                   TransactionSignatureChecker(&tx2Const, 0, COIN, precom2), &serror));
-        BOOST_CHECK_EQUAL(serror, SCRIPT_ERR_PUBKEYTYPE);
+        BOOST_CHECK_EQUAL(serror, SCRIPT_ERR_TAPSCRIPT_EMPTY_PUBKEY);
     }
 
     // 2. M-07: OP_CHECKSIGADD enforces CheckSignatureEncoding (SCRIPT_VERIFY_DERSIG) on 33-byte ECDSA pubkey
@@ -1147,58 +1183,44 @@ BOOST_AUTO_TEST_CASE(tapscript_bip342_hardening_test)
         std::vector<unsigned char> nonDerSig{0xde, 0xad, 0xbe, 0xef, 0x01};
         CMutableTransaction mtx;
         mtx.vin.emplace_back(COutPoint(uint256S("03"), 0));
-        mtx.vin[0].scriptSig = CScript() << nonDerSig << leafBytes << ctrl;
+        mtx.vin[0].scriptWitness.stack = {nonDerSig, leafBytes, ctrl};
         mtx.vout.emplace_back(COIN, CScript() << OP_TRUE);
         CTransaction txConst(mtx);
         PrecomputedTransactionData precom(txConst);
         precom.Init(txConst, {CTxOut(COIN, spk)});
-        BOOST_CHECK(!VerifyScript(mtx.vin[0].scriptSig, spk, flags,
+        BOOST_CHECK(!VerifyScript(mtx.vin[0].scriptSig, spk, &txConst.vin[0].scriptWitness, flags,
                                   TransactionSignatureChecker(&txConst, 0, COIN, precom), &serror));
         BOOST_CHECK_EQUAL(serror, SCRIPT_ERR_SIG_DER);
     }
 
-    // 3. H-05: BIP342 validation weight budget (50 + scriptSig.size()) rejects excessive non-empty OP_CHECKSIGADD ops
+    // 3. H-05: BIP342 validation weight budget (50 + serialized witness size) rejects excessive non-empty OP_CHECKSIGADD ops
     {
-        std::vector<unsigned char> tinyNonEmptySig{0x01};
+        std::vector<unsigned char> sig64(64, 0x11);
         std::vector<unsigned char> xonly32(32, 0x22);
-        CScript leafManyOps = CScript() << OP_0 << tinyNonEmptySig << OP_0 << xonly32 << OP_CHECKSIGADD;
-        // Build a compact script (all args pushed inside leaf so scriptSig stays small) that executes 4 non-empty OP_CHECKSIGADDs (~200 budget cost) while witness scriptSig is < 150 bytes
-        CScript denseLeaf = CScript() << OP_0;
-        for (int i = 0; i < 4; ++i) {
-            denseLeaf << tinyNonEmptySig << OP_SWAP << xonly32 << OP_CHECKSIGADD;
+        CScript denseLeaf = CScript() << xonly32 << OP_0;
+        // stack: [sig64, xonly32, acc]
+        for (int i = 0; i < 5; ++i) {
+            denseLeaf << OP_2 << OP_PICK << OP_SWAP << OP_2 << OP_PICK << OP_CHECKSIGADD; // costs 50 each; compact 6 bytes per loop in leaf
         }
-        denseLeaf << OP_DROP << OP_TRUE;
+        denseLeaf << OP_2DROP << OP_DROP << OP_TRUE;
         std::vector<unsigned char> leafBytes, ctrl;
         CScript spk;
         makeTaprootForLeaf(denseLeaf, leafBytes, ctrl, spk);
-        // Wait: denseLeaf is around 4*37 + 3 = ~151B, so scriptSig is ~186B => budget = 236 (< 4*50 if 5 non-empty ops!)
-        denseLeaf = CScript() << OP_0;
-        for (int i = 0; i < 6; ++i) {
-            denseLeaf << tinyNonEmptySig << OP_SWAP << xonly32 << OP_CHECKSIGADD;
-        }
-        denseLeaf << OP_DROP << OP_TRUE;
-        // 6*37 = 222B + 33B ctrl = 255B => budget 305 >= 300! With OP_DUP of one pubkey on stack, keep leaf small and trigger 400 cost vs ~120 budget:
-        denseLeaf = CScript() << xonly32 << OP_0;
-        // stack: [pk, acc]
-        for (int i = 0; i < 5; ++i) {
-            denseLeaf << tinyNonEmptySig << OP_SWAP << OP_2 << OP_PICK << OP_CHECKSIGADD; // costs 50 each; only ~8 bytes per loop in leaf!
-        }
-        denseLeaf << OP_2DROP << OP_TRUE;
-        makeTaprootForLeaf(denseLeaf, leafBytes, ctrl, spk);
-        CScript scriptSigBudget = CScript() << leafBytes << ctrl;
-        BOOST_REQUIRE_LT(50 + (int)scriptSigBudget.size(), 5 * 50);
 
         CMutableTransaction mtx;
         mtx.vin.emplace_back(COutPoint(uint256S("04"), 0));
-        mtx.vin[0].scriptSig = scriptSigBudget;
+        mtx.vin[0].scriptWitness.stack = {sig64, leafBytes, ctrl};
         mtx.vout.emplace_back(COIN, CScript() << OP_TRUE);
+        const int64_t witnessBudget = 50 + static_cast<int64_t>(::GetSerializeSize(mtx.vin[0].scriptWitness.stack, SER_NETWORK, PROTOCOL_VERSION));
+        BOOST_REQUIRE_LT(witnessBudget, 5 * 50);
+
         CTransaction txConst(mtx);
         PrecomputedTransactionData precom(txConst);
         precom.Init(txConst, {CTxOut(COIN, spk)});
         CodesepProbeChecker checker(&txConst, 0, COIN, precom, uint256(), 0xffffffff);
-        std::vector<std::vector<unsigned char>> stack;
-        BOOST_CHECK(!EvalScript(stack, denseLeaf, flags, checker, SIGVERSION_TAPSCRIPT, &serror, 50 + (int64_t)scriptSigBudget.size()));
-        BOOST_CHECK_EQUAL(serror, SCRIPT_ERR_SIG_COUNT);
+        std::vector<std::vector<unsigned char>> stack{sig64};
+        BOOST_CHECK(!EvalScript(stack, denseLeaf, flags, checker, SIGVERSION_TAPSCRIPT, &serror, witnessBudget));
+        BOOST_CHECK_EQUAL(serror, SCRIPT_ERR_TAPSCRIPT_VALIDATION_WEIGHT);
     }
 
     // 4. M-07: OP_CODESEPARATOR inside SIGVERSION_TAPSCRIPT updates codesep_pos to exact 0-based opcode position
@@ -1318,7 +1340,7 @@ BOOST_AUTO_TEST_CASE(mescal_taproot_bip341_and_policy_phase2_test)
         PrecomputedTransactionData precom(tx);
         precom.Init(tx, {CTxOut(3 * COIN, tapSpk), CTxOut(3 * COIN, tapSpk)});
 
-        const unsigned int flagsBip341 = SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_TAPROOT | SCRIPT_VERIFY_TAPROOT_BIP341;
+        const unsigned int flagsBip341 = SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_TAPROOT | SCRIPT_VERIFY_TAPROOT_BIP341;
         ScriptError serror = SCRIPT_ERR_OK;
 
         // 1a. 64-byte SIGHASH_DEFAULT (0x00) passes under BIP 341
@@ -1326,9 +1348,9 @@ BOOST_AUTO_TEST_CASE(mescal_taproot_bip341_and_policy_phase2_test)
             const uint256 hDef = computeKeyPathBip341Sighash(tx, 1, SIGHASH_DEFAULT, precom, true);
             const std::vector<unsigned char> sig64 = signKeyPath(hDef);
             CMutableTransaction mtxRun(tx);
-            mtxRun.vin[1].scriptSig = CScript() << sig64;
+            mtxRun.vin[1].scriptWitness.stack = {sig64};
             CTransaction txRun(mtxRun);
-            BOOST_CHECK(VerifyScript(txRun.vin[1].scriptSig, tapSpk, flagsBip341,
+            BOOST_CHECK(VerifyScript(txRun.vin[1].scriptSig, tapSpk, &txRun.vin[1].scriptWitness, flagsBip341,
                 TransactionSignatureChecker(&txRun, 1, 3 * COIN, precom), &serror));
         }
 
@@ -1338,18 +1360,18 @@ BOOST_AUTO_TEST_CASE(mescal_taproot_bip341_and_policy_phase2_test)
             std::vector<unsigned char> sigAll = signKeyPath(hAll);
             sigAll.push_back((unsigned char)SIGHASH_ALL);
             CMutableTransaction mtxRun(tx);
-            mtxRun.vin[0].scriptSig = CScript() << sigAll;
+            mtxRun.vin[0].scriptWitness.stack = {sigAll};
             CTransaction txRun(mtxRun);
-            BOOST_CHECK(VerifyScript(txRun.vin[0].scriptSig, tapSpk, flagsBip341,
+            BOOST_CHECK(VerifyScript(txRun.vin[0].scriptSig, tapSpk, &txRun.vin[0].scriptWitness, flagsBip341,
                 TransactionSignatureChecker(&txRun, 0, 3 * COIN, precom), &serror));
 
             // Invalid explicit 0x00 in 65-byte sig must fail BIP 341
             const uint256 hDef = computeKeyPathBip341Sighash(tx, 0, SIGHASH_DEFAULT, precom, true);
             std::vector<unsigned char> sigBad65 = signKeyPath(hDef);
             sigBad65.push_back((unsigned char)SIGHASH_DEFAULT);
-            mtxRun.vin[0].scriptSig = CScript() << sigBad65;
+            mtxRun.vin[0].scriptWitness.stack = {sigBad65};
             CTransaction txBad65(mtxRun);
-            BOOST_CHECK(!VerifyScript(txBad65.vin[0].scriptSig, tapSpk, flagsBip341,
+            BOOST_CHECK(!VerifyScript(txBad65.vin[0].scriptSig, tapSpk, &txBad65.vin[0].scriptWitness, flagsBip341,
                 TransactionSignatureChecker(&txBad65, 0, 3 * COIN, precom), &serror));
         }
 
@@ -1359,16 +1381,16 @@ BOOST_AUTO_TEST_CASE(mescal_taproot_bip341_and_policy_phase2_test)
             std::vector<unsigned char> sigAcp = signKeyPath(hAcp);
             sigAcp.push_back((unsigned char)(SIGHASH_ALL | SIGHASH_ANYONECANPAY));
             CMutableTransaction mtxRun(tx);
-            mtxRun.vin[0].scriptSig = CScript() << sigAcp;
+            mtxRun.vin[0].scriptWitness.stack = {sigAcp};
             CTransaction txRun(mtxRun);
-            BOOST_CHECK(VerifyScript(txRun.vin[0].scriptSig, tapSpk, flagsBip341,
+            BOOST_CHECK(VerifyScript(txRun.vin[0].scriptSig, tapSpk, &txRun.vin[0].scriptWitness, flagsBip341,
                 TransactionSignatureChecker(&txRun, 0, 3 * COIN, precom), &serror));
 
             std::vector<unsigned char> sigInvalidType = sigAcp;
             sigInvalidType.back() = 0x04;
-            mtxRun.vin[0].scriptSig = CScript() << sigInvalidType;
+            mtxRun.vin[0].scriptWitness.stack = {sigInvalidType};
             CTransaction txInvalidType(mtxRun);
-            BOOST_CHECK(!VerifyScript(txInvalidType.vin[0].scriptSig, tapSpk, flagsBip341,
+            BOOST_CHECK(!VerifyScript(txInvalidType.vin[0].scriptSig, tapSpk, &txInvalidType.vin[0].scriptWitness, flagsBip341,
                 TransactionSignatureChecker(&txInvalidType, 0, 3 * COIN, precom), &serror));
         }
 
@@ -1378,16 +1400,16 @@ BOOST_AUTO_TEST_CASE(mescal_taproot_bip341_and_policy_phase2_test)
             std::vector<unsigned char> sigSingle = signKeyPath(hSingle);
             sigSingle.push_back((unsigned char)SIGHASH_SINGLE);
             CMutableTransaction mtxRun(tx);
-            mtxRun.vin[1].scriptSig = CScript() << sigSingle; // input 1 >= vout.size() (1)
+            mtxRun.vin[1].scriptWitness.stack = {sigSingle}; // input 1 >= vout.size() (1)
             CTransaction txRun(mtxRun);
-            BOOST_CHECK(!VerifyScript(txRun.vin[1].scriptSig, tapSpk, flagsBip341,
+            BOOST_CHECK(!VerifyScript(txRun.vin[1].scriptSig, tapSpk, &txRun.vin[1].scriptWitness, flagsBip341,
                 TransactionSignatureChecker(&txRun, 1, 3 * COIN, precom), &serror));
 
             PrecomputedTransactionData uninitPrecom(tx); // m_spent_outputs_ready == false
             const uint256 hDef = computeKeyPathBip341Sighash(tx, 0, SIGHASH_DEFAULT, precom, true);
-            mtxRun.vin[0].scriptSig = CScript() << signKeyPath(hDef);
+            mtxRun.vin[0].scriptWitness.stack = {signKeyPath(hDef)};
             CTransaction txNoSpent(mtxRun);
-            BOOST_CHECK(!VerifyScript(txNoSpent.vin[0].scriptSig, tapSpk, flagsBip341,
+            BOOST_CHECK(!VerifyScript(txNoSpent.vin[0].scriptSig, tapSpk, &txNoSpent.vin[0].scriptWitness, flagsBip341,
                 TransactionSignatureChecker(&txNoSpent, 0, 3 * COIN, uninitPrecom), &serror));
         }
 
@@ -1395,11 +1417,11 @@ BOOST_AUTO_TEST_CASE(mescal_taproot_bip341_and_policy_phase2_test)
         {
             const uint256 hLeg = computeKeyPathBip341Sighash(tx, 1, SIGHASH_ALL, precom, true);
             CMutableTransaction mtxRun(tx);
-            mtxRun.vin[1].scriptSig = CScript() << signKeyPath(hLeg);
+            mtxRun.vin[1].scriptWitness.stack = {signKeyPath(hLeg)};
             CTransaction txLeg(mtxRun);
-            BOOST_CHECK(!VerifyScript(txLeg.vin[1].scriptSig, tapSpk, MANDATORY_SCRIPT_VERIFY_FLAGS,
+            BOOST_CHECK(!VerifyScript(txLeg.vin[1].scriptSig, tapSpk, &txLeg.vin[1].scriptWitness, MANDATORY_SCRIPT_VERIFY_FLAGS,
                 TransactionSignatureChecker(&txLeg, 1, 3 * COIN, precom), &serror));
-            BOOST_CHECK(!VerifyScript(txLeg.vin[1].scriptSig, tapSpk, flagsBip341,
+            BOOST_CHECK(!VerifyScript(txLeg.vin[1].scriptSig, tapSpk, &txLeg.vin[1].scriptWitness, flagsBip341,
                 TransactionSignatureChecker(&txLeg, 1, 3 * COIN, precom), &serror));
         }
 
@@ -1576,19 +1598,19 @@ BOOST_AUTO_TEST_CASE(taproot_branch_lex_ecdsa_sigcache_and_mescal_hardening_test
     BOOST_REQUIRE(ecdsaKey.Sign(bip341TapSighash, tapSig));
     tapSig.push_back(static_cast<unsigned char>(SIGHASH_ALL));
 
-    txSpend.vin[0].scriptSig = CScript() << tapSig << std::vector<unsigned char>(leafA.begin(), leafA.end()) << controlBlock;
+    txSpend.vin[0].scriptWitness.stack = {tapSig, std::vector<unsigned char>(leafA.begin(), leafA.end()), controlBlock};
     const CTransaction txValid(txSpend);
     PrecomputedTransactionData precomValid(txValid);
     precomValid.Init(txValid, {CTxOut(5 * COIN, tapSpk)});
 
     const unsigned int flagsBip341 = SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_DERSIG | SCRIPT_VERIFY_STRICTENC |
-                                     SCRIPT_VERIFY_LOW_S | SCRIPT_VERIFY_TAPROOT | SCRIPT_VERIFY_TAPROOT_BIP341;
+                                     SCRIPT_VERIFY_LOW_S | SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_TAPROOT | SCRIPT_VERIFY_TAPROOT_BIP341;
     ScriptError serror = SCRIPT_ERR_UNKNOWN_ERROR;
     CachingTransactionSignatureChecker cacheStore(&txValid, 0, 5 * COIN, true, precomValid);
-    BOOST_CHECK_MESSAGE(VerifyScript(txValid.vin[0].scriptSig, tapSpk, flagsBip341, cacheStore, &serror), ScriptErrorString(serror));
+    BOOST_CHECK_MESSAGE(VerifyScript(txValid.vin[0].scriptSig, tapSpk, &txValid.vin[0].scriptWitness, flagsBip341, cacheStore, &serror), ScriptErrorString(serror));
     // Re-verify using CachingTransactionSignatureChecker store=false (consumes cached entry)
     CachingTransactionSignatureChecker cacheHit(&txValid, 0, 5 * COIN, false, precomValid);
-    BOOST_CHECK(VerifyScript(txValid.vin[0].scriptSig, tapSpk, flagsBip341, cacheHit, &serror));
+    BOOST_CHECK(VerifyScript(txValid.vin[0].scriptSig, tapSpk, &txValid.vin[0].scriptWitness, flagsBip341, cacheHit, &serror));
 
     // Legacy SIGVERSION_BASE ECDSA signature inside Tapscript MUST FAIL under SCRIPT_VERIFY_TAPROOT_BIP341
     uint256 legacySighash = SignatureHash(leafA, txValid, 0, SIGHASH_ALL, 5 * COIN, SIGVERSION_BASE);
@@ -1596,11 +1618,11 @@ BOOST_AUTO_TEST_CASE(taproot_branch_lex_ecdsa_sigcache_and_mescal_hardening_test
     BOOST_REQUIRE(ecdsaKey.Sign(legacySighash, legacySig));
     legacySig.push_back(static_cast<unsigned char>(SIGHASH_ALL));
     CMutableTransaction txBad(txSpend);
-    txBad.vin[0].scriptSig = CScript() << legacySig << std::vector<unsigned char>(leafA.begin(), leafA.end()) << controlBlock;
+    txBad.vin[0].scriptWitness.stack = {legacySig, std::vector<unsigned char>(leafA.begin(), leafA.end()), controlBlock};
     const CTransaction txBadConst(txBad);
     PrecomputedTransactionData precomBad(txBadConst);
     precomBad.Init(txBadConst, {CTxOut(5 * COIN, tapSpk)});
-    BOOST_CHECK(!VerifyScript(txBadConst.vin[0].scriptSig, tapSpk, flagsBip341,
+    BOOST_CHECK(!VerifyScript(txBadConst.vin[0].scriptSig, tapSpk, &txBadConst.vin[0].scriptWitness, flagsBip341,
                               TransactionSignatureChecker(&txBadConst, 0, 5 * COIN, precomBad), &serror));
 
     // 2. MESCAL compile/decompile hardening: empty-stack OP_IF preserves stack-input roundtrip,
@@ -1673,7 +1695,7 @@ BOOST_AUTO_TEST_CASE(mescal_tapscript_checksigadd_multisig_test)
 
     const unsigned int strictTapFlags = SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_STRICTENC |
                                         SCRIPT_VERIFY_DERSIG | SCRIPT_VERIFY_LOW_S |
-                                        SCRIPT_VERIFY_TAPROOT | SCRIPT_VERIFY_TAPROOT_BIP341;
+                                        SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_TAPROOT | SCRIPT_VERIFY_TAPROOT_BIP341;
 
     auto computeTapLeafSpk = [&](const CScript& leafScript, uint256& merkleRootOut,
                                  CScript& spkOut, std::vector<unsigned char>& controlBlockOut) {
@@ -1786,33 +1808,33 @@ BOOST_AUTO_TEST_CASE(mescal_tapscript_checksigadd_multisig_test)
         BOOST_REQUIRE_EQUAL(sig2.size(), 64U);
 
         // Reverse order on stack so sig0 feeds pk0 OP_CHECKSIG, empty feeds pk1 OP_CHECKSIGADD, sig2 feeds pk2 OP_CHECKSIGADD
-        txSpend.vin[0].scriptSig = CScript() << sig2 << std::vector<unsigned char>() << sig0 << leafBytes << controlBlock;
+        txSpend.vin[0].scriptWitness.stack = {sig2, {}, sig0, leafBytes, controlBlock};
         ScriptError serror = SCRIPT_ERR_OK;
         CTransaction txOk(txSpend);
         PrecomputedTransactionData precomOk(txOk);
         precomOk.Init(txOk, {CTxOut(5 * COIN, tapSpk)});
-        BOOST_CHECK_MESSAGE(VerifyScript(txOk.vin[0].scriptSig, tapSpk, strictTapFlags,
+        BOOST_CHECK_MESSAGE(VerifyScript(txOk.vin[0].scriptSig, tapSpk, &txOk.vin[0].scriptWitness, strictTapFlags,
                                          TransactionSignatureChecker(&txOk, 0, 5 * COIN, precomOk), &serror),
                             ScriptErrorString(serror));
 
         // 1-of-3 when 2 required -> MUST FAIL
-        txSpend.vin[0].scriptSig = CScript() << std::vector<unsigned char>() << std::vector<unsigned char>() << sig0 << leafBytes << controlBlock;
+        txSpend.vin[0].scriptWitness.stack = {{}, {}, sig0, leafBytes, controlBlock};
         CTransaction txOneSig(txSpend);
         PrecomputedTransactionData precomOne(txOneSig);
         precomOne.Init(txOneSig, {CTxOut(5 * COIN, tapSpk)});
-        BOOST_CHECK(!VerifyScript(txOneSig.vin[0].scriptSig, tapSpk, strictTapFlags,
+        BOOST_CHECK(!VerifyScript(txOneSig.vin[0].scriptSig, tapSpk, &txOneSig.vin[0].scriptWitness, strictTapFlags,
                                   TransactionSignatureChecker(&txOneSig, 0, 5 * COIN, precomOne), &serror));
 
-        // Corrupted Schnorr signature -> MUST FAIL with SCRIPT_ERR_SIG_NULLFAIL
+        // Corrupted Schnorr signature -> MUST FAIL with SCRIPT_ERR_SCHNORR_SIG
         std::vector<unsigned char> badSig2 = sig2;
         badSig2[0] ^= 0x01;
-        txSpend.vin[0].scriptSig = CScript() << badSig2 << std::vector<unsigned char>() << sig0 << leafBytes << controlBlock;
+        txSpend.vin[0].scriptWitness.stack = {badSig2, {}, sig0, leafBytes, controlBlock};
         CTransaction txBadSig(txSpend);
         PrecomputedTransactionData precomBad(txBadSig);
         precomBad.Init(txBadSig, {CTxOut(5 * COIN, tapSpk)});
-        BOOST_CHECK(!VerifyScript(txBadSig.vin[0].scriptSig, tapSpk, strictTapFlags,
+        BOOST_CHECK(!VerifyScript(txBadSig.vin[0].scriptSig, tapSpk, &txBadSig.vin[0].scriptWitness, strictTapFlags,
                                   TransactionSignatureChecker(&txBadSig, 0, 5 * COIN, precomBad), &serror));
-        BOOST_CHECK_EQUAL(serror, SCRIPT_ERR_SIG_NULLFAIL);
+        BOOST_CHECK_EQUAL(serror, SCRIPT_ERR_SCHNORR_SIG);
     }
 
     // 2. Nested OP_IF + Tapscript multisig round-trip preserves "target": "tapscript"
@@ -1921,20 +1943,20 @@ BOOST_AUTO_TEST_CASE(mescal_tapscript_checksigadd_multisig_test)
         sig0.push_back((unsigned char)SIGHASH_ALL);
         sig1.push_back((unsigned char)SIGHASH_ALL);
 
-        txEcdsa.vin[0].scriptSig = CScript() << std::vector<unsigned char>() << sig1 << sig0 << leafBytes << controlBlock;
+        txEcdsa.vin[0].scriptWitness.stack = {{}, sig1, sig0, leafBytes, controlBlock};
         ScriptError serror = SCRIPT_ERR_OK;
         CTransaction txOk(txEcdsa);
         PrecomputedTransactionData precomOk(txOk);
         precomOk.Init(txOk, {CTxOut(5 * COIN, tapSpk)});
-        BOOST_CHECK_MESSAGE(VerifyScript(txOk.vin[0].scriptSig, tapSpk, strictTapFlags,
+        BOOST_CHECK_MESSAGE(VerifyScript(txOk.vin[0].scriptSig, tapSpk, &txOk.vin[0].scriptWitness, strictTapFlags,
                                          TransactionSignatureChecker(&txOk, 0, 5 * COIN, precomOk), &serror),
                             ScriptErrorString(serror));
 
-        txEcdsa.vin[0].scriptSig = CScript() << std::vector<unsigned char>() << std::vector<unsigned char>() << sig0 << leafBytes << controlBlock;
+        txEcdsa.vin[0].scriptWitness.stack = {{}, {}, sig0, leafBytes, controlBlock};
         CTransaction txInsufficient(txEcdsa);
         PrecomputedTransactionData precomIns(txInsufficient);
         precomIns.Init(txInsufficient, {CTxOut(5 * COIN, tapSpk)});
-        BOOST_CHECK(!VerifyScript(txInsufficient.vin[0].scriptSig, tapSpk, strictTapFlags,
+        BOOST_CHECK(!VerifyScript(txInsufficient.vin[0].scriptSig, tapSpk, &txInsufficient.vin[0].scriptWitness, strictTapFlags,
                                   TransactionSignatureChecker(&txInsufficient, 0, 5 * COIN, precomIns), &serror));
 
         // 4. compilemescaltotaproot RPC must automatically compile multi-signature to OP_CHECKSIGADD

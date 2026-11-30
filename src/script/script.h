@@ -683,6 +683,8 @@ public:
 
     bool IsNormalPaymentScript() const;
     bool IsPayToScriptHash() const;
+    bool IsPayToWitnessScriptHash() const;
+    bool IsWitnessProgram(int& version, std::vector<unsigned char>& program) const;
     bool StartsWithOpcode(const opcodetype opcode) const;
 
     /** Called by IsStandardTx and P2SH/BIP62 VerifyScript (which makes it consensus-critical). */
@@ -705,6 +707,27 @@ public:
         CScriptBase::clear();
         shrink_to_fit();
     }
+
+    size_t DynamicMemoryUsage() const;
+};
+
+struct CScriptWitness
+{
+    // Note that this encodes the data elements being pushed, rather than
+    // encoding them as a CScript that pushes them.
+    std::vector<std::vector<unsigned char> > stack;
+
+    // Some compilers want equality operators to be defined.
+    friend bool operator==(const CScriptWitness& a, const CScriptWitness& b) { return a.stack == b.stack; }
+    friend bool operator!=(const CScriptWitness& a, const CScriptWitness& b) { return !(a == b); }
+
+    CScriptWitness() { }
+
+    bool IsNull() const { return stack.empty(); }
+
+    void SetNull() { stack.clear(); stack.shrink_to_fit(); }
+
+    std::string ToString() const;
 
     size_t DynamicMemoryUsage() const;
 };

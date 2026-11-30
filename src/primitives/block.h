@@ -250,6 +250,8 @@ public:
     void print() const;
 };
 
+int64_t GetBlockWeight(const CBlock& block);
+
 
 /** Describes a place in the block chain to another node such that if the
  * other node doesn't have the same branch, it can find a recent common trunk.

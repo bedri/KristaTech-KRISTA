@@ -11,6 +11,7 @@
 
 #include "amount.h"
 #include "rpc/protocol.h"
+#include "script/standard.h"
 #include "uint256.h"
 
 #include <list>
@@ -279,6 +280,7 @@ extern UniValue getinfo(const JSONRPCRequest& request); // in rpc/misc.cpp
 extern UniValue logging(const JSONRPCRequest& request);
 extern UniValue mnsync(const JSONRPCRequest& request);
 extern UniValue validateaddress(const JSONRPCRequest& request);
+extern UniValue DescribeAddress(const CTxDestination& dest, unsigned int mine);
 extern UniValue createmultisig(const JSONRPCRequest& request);
 extern UniValue verifymessage(const JSONRPCRequest& request);
 extern UniValue setmocktime(const JSONRPCRequest& request);

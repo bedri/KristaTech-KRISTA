@@ -255,6 +255,10 @@ enum ServiceFlags : uint64_t {
     // but no longer do as of protocol version 70011 (= NO_BLOOM_VERSION)
     NODE_BLOOM = (1 << 2),
 
+    // NODE_WITNESS indicates that a node can be asked for blocks and transactions including
+    // witness data.
+    NODE_WITNESS = (1 << 3),
+
     // NODE_BLOOM_WITHOUT_MN means the node has the same features as NODE_BLOOM with the only difference
     // that the node doesn't want to receive master nodes messages. (the 1<<3 was not picked as constant because on bitcoin 0.14 is witness and we want that update here )
     NODE_BLOOM_WITHOUT_MN = (1 << 4),
@@ -337,6 +341,9 @@ public:
     uint256 hash;
 };
 
+const int MSG_WITNESS_FLAG = 1 << 30;
+const int MSG_TYPE_MASK    = 0xffffffff >> 2;
+
 enum {
     MSG_TX                          = 1,
     MSG_BLOCK                       = 2,
@@ -348,6 +355,9 @@ enum {
     // MSG_SPORK                       = 6, (retired — do not reuse wire ID)
     MSG_DSTX                        = 16,
     MSG_CMPCT_BLOCK                 = 20,
+    MSG_WITNESS_BLOCK               = MSG_BLOCK | MSG_WITNESS_FLAG,
+    MSG_WITNESS_TX                  = MSG_TX | MSG_WITNESS_FLAG,
+    MSG_FILTERED_WITNESS_BLOCK      = MSG_FILTERED_BLOCK | MSG_WITNESS_FLAG,
 };
 
 #endif // BITCOIN_PROTOCOL_H

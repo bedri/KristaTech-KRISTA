@@ -202,6 +202,9 @@ bool CInv::IsKnownType() const
     case MSG_TX:
     case MSG_BLOCK:
     case MSG_FILTERED_BLOCK:
+    case MSG_WITNESS_TX:
+    case MSG_WITNESS_BLOCK:
+    case MSG_FILTERED_WITNESS_BLOCK:
     case 4:
     case 5:
     case MSG_DSTX:
@@ -226,8 +229,11 @@ const char* CInv::GetCommand() const
 {
     switch (type) {
     case MSG_TX:                         return NetMsgType::TX;
+    case MSG_WITNESS_TX:                 return NetMsgType::TX;
     case MSG_BLOCK:                      return NetMsgType::BLOCK;
+    case MSG_WITNESS_BLOCK:              return NetMsgType::BLOCK;
     case MSG_FILTERED_BLOCK:             return "filtered block";
+    case MSG_FILTERED_WITNESS_BLOCK:     return "filtered block";
     case 4:                              return NetMsgType::IX;
     case 5:                              return NetMsgType::IXLOCKVOTE;
     case MSG_DSTX:                       return "dstx";

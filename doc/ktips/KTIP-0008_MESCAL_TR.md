@@ -8,7 +8,7 @@ Oluşturulma Tarihi: 2026-07-10
 ```
 
 ## Özet
-Bu öneri, durumsuz (stateless) ve döngüsüz yığın tabanlı `CScript` bayt koduna ve Taproot (`P2TR`, Witness v1, BIP-350 Bech32m) script-path harcama yapraklarına deterministik olarak derlenen JSON tabanlı bildirimsel akıllı sözleşme dili **MESCAL (Minimalistically Envisioned Smart Contract Assembling Language)** standardını tanımlar. Küresel durum bozulmalarını ve yetkisiz depolama açıklarını ortadan kaldırmak amacıyla, eski durum bilgili (stateful) opcode'lar (`OP_MLOAD`, `OP_MSTORE`, `OP_SLOAD`, `OP_SSTORE`, `OP_PUBLISH`, `OP_RUN`, `OP_UPDATE_STATUS`) betik yorumlayıcı katmanında (`SCRIPT_ERR_DISABLED_OPCODE`) kalıcı olarak devre dışı bırakılmıştır.
+Bu öneri, küresel değiştirilebilir durum barındırmayan ve döngüsüz yığın tabanlı `CScript` bayt kodu ile **Yerel SegWit Taproot** (`OP_1 <32-bayt Q_x>`, BIP-141/144/340/341/342 tanık ayrımı ve BIP-350 Bech32m çıktı kodlaması; hem key-path hem script-path tanıkları yerel olarak `scriptWitness` / `txinwitness` içinde taşınır) harcama yapraklarına deterministik olarak derlenen **durumsuz UTXO harcama politikası dili** **MESCAL (Minimalistically Envisioned Smart Contract Assembling Language)** standardını tanımlar. Küresel durum bozulmalarını ve yetkisiz depolama açıklarını ortadan kaldırmak amacıyla, eski durum bilgili (stateful) opcode'lar (`OP_MLOAD`, `OP_MSTORE`, `OP_SLOAD`, `OP_SSTORE`, `OP_PUBLISH`, `OP_RUN`, `OP_UPDATE_STATUS`) betik yorumlayıcı katmanında (`SCRIPT_ERR_DISABLED_OPCODE`) kalıcı olarak devre dışı bırakılmıştır.
 
 ## Motivasyon
 Geleneksel sanal makine tabanlı akıllı sözleşme platformları; sınırsız yürütüm döngüleri, yeniden giriş (re-entrancy) saldırı vektörleri, karmaşık gaz hesaplamaları ve zincir yeniden düzenlemeleri (reorg) sırasında ağır durum görüntüleri olmadan güvenle geri alınamayan değiştirilebilir küresel depolama ağaçları barındırır.
@@ -28,7 +28,7 @@ Bir MESCAL sözleşme belgesi dört üst düzey anahtardan oluşur: `basic`, `co
 * **`hash160`**: `<input> OP_HASH160` (ham girdi verisi `MAX_SCRIPT_ELEMENT_SIZE = 520` bayt ile katı biçimde sınırlıdır; veya `"mode": "htlc-equal"` verildiğinde `OP_HASH160 <20-bayt-hash> OP_EQUAL`, ya da satır içi hash-kilidi Pattern 4b doğrulamaları için `"mode": "hash-equalverify"` verildiğinde `OP_HASH160 <20-bayt-hash> OP_EQUALVERIFY`)
 * **`check-signature-verification`**: `<pubkey> OP_CHECKSIGVERIFY` (veya `"verify": false` verildiğinde `<pubkey> OP_CHECKSIG`)
 * **`equalverify-checksig`**: `OP_DUP OP_HASH160 <pubkeyhash> OP_EQUALVERIFY OP_CHECKSIG`
-* **`multi-signature`**: `<m> <pubkeys...> <n> OP_CHECKMULTISIG`
+* **`multi-signature`**: Varsayılan `"legacy"` hedefte `<m> <pk_1>...<pk_n> <n> OP_CHECKMULTISIG`, `"target": "tapscript"` / `compilemescaltotaproot` modunda (`MescalCompileTarget::TAPSCRIPT`) ise hem 32 bayt x-only Schnorr hem 33/65 bayt ECDSA anahtarlarını destekleyen BIP-342 `<pk_1> OP_CHECKSIG <pk_2> OP_CHECKSIGADD ... <pk_n> OP_CHECKSIGADD <m> OP_NUMEQUAL` zincirini üretir.
 * **`lock-time`**: `<locktime> OP_CHECKLOCKTIMEVERIFY OP_DROP` (işaretsiz 32-bit `0..4294967295` sınırları içinde katı biçimde doğrulanır)
 * **`number`, `add`, `sub`, `bool-and`, `bool-or`, `num-equal`, `greater-than`, `drop`**: Yığın aritmetik ve mantıksal işlemleri (`<int64_t>`, `OP_ADD`, `OP_SUB`, `OP_BOOLAND`, `OP_BOOLOR`, `OP_NUMEQUAL`, `OP_GREATERTHAN`, `OP_DROP`).
 * **`coin-lock-miner`**: `<minerPubKey(33B)> OP_DROP <lockHeight> OP_CHECKLOCKTIMEVERIFY OP_DROP OP_DUP OP_HASH160 <pubKeyHash> OP_EQUALVERIFY OP_CHECKSIG` (`33` bayt sıkıştırılmış `minerPubKey` zorunludur; `UPGRADE_HARDENING_V4` Yükseklik `1` altında zincir üstü Coin-Lock kayıtları `<blsPubKey(48B)> <blsPoP(96B)> OP_2DROP` öneki ile başlar)
@@ -42,7 +42,7 @@ Desteklenen `condition` rolü:
 ---
 
 ### 2. Taproot (`P2TR`) Derlemesi ve BIP-350 Bech32m Kodlaması
-`compilemescaltotaproot` RPC komutu (`src/rpc/rawtransaction.cpp`, `CMescal::Compile` çağırır), bir MESCAL JSON tanımını 32 baytlık x-only `internal_pubkey` $P$ ile birleştirerek bir Witness v1 Taproot çıktısına derler:
+`compilemescaltotaproot` RPC komutu (`src/rpc/rawtransaction.cpp`, `CMescal::Compile(..., MescalCompileTarget::TAPSCRIPT)` çağırır), bir MESCAL JSON tanımını 32 baytlık x-only `internal_pubkey` $P$ ile birleştirerek bir **Yerel SegWit Taproot** (`TX_WITNESS_V1_TAPROOT`, `OP_1 <Q_x>`) çıktısına derler (`v2.1.0.0` / `71002` ve `UPGRADE_SEGWIT = 1` itibarıyla key-path imzası veya `[args..., leafScript, controlBlock]` script-path kanıtı boş `scriptSig` ile yalnızca `scriptWitness` içinde taşınır):
 
 1. **Etiketli Yaprak Özeti (Tagged Leaf Hash)**:
 
@@ -67,10 +67,10 @@ Desteklenen `condition` rolü:
    $$
 
 4. **BIP-350 Bech32m Adres Kodlaması (`SEC-11`)**:
-   Witness v1 adresleri (Mainnet'te `kt1p...`, Testnet'te `tk1p...`, Regtest'te `ert1p...`) standart BIP-350 Bech32m polymod sağlama toplamı sabiti olan **`0x2bc830a3`** (`src/bech32.cpp`) değerini kullanır.
-5. **BIP-341 TapBranch, Tapscript ECDSA Sighash, Schnorr SigCache ve `NULLFAIL` (`UPGRADE_HARDENING_V4`)**:
+   Witness v1 adresleri (Mainnet'te `kt1p...`, Testnet'te `tk1p...`, Regtest'te `ktrt1p...`; SegWit v0 için Bech32 `kt1q...`, `tk1q...`, `ktrt1q...`) standart BIP-350 Bech32m polymod sağlama toplamı sabiti olan **`0x2bc830a3`** (`src/bech32.cpp`) değerini kullanır.
+5. **BIP-341 TapBranch, `OP_CHECKSIGADD` ve Tapscript ECDSA Sighash, Schnorr SigCache ve `NULLFAIL` (`UPGRADE_HARDENING_V4`)**:
    * **Sözlük Sıralı `ComputeTapBranchHash`**: Çok yapraklı Taproot dal düğümleri, alt yaprak özetlerini BIP-341 ile uyumlu olarak bayt düzeyinde `std::memcmp(left.begin(), right.begin(), 32) < 0` karşılaştırmasıyla sıralar (V4 öncesi little-endian `uint256::operator<` hatasını düzeltir).
-   * **`SIGVERSION_TAPSCRIPT` İçinde ECDSA**: `SCRIPT_VERIFY_TAPROOT_BIP341` aktifken `SIGVERSION_TAPSCRIPT` içinde yürütülen 33/65 baytlık ECDSA açık anahtarları, eski `SIGVERSION_BASE` DER ECDSA geri dönüşü yerine `tapleaf_hash` ve `codesep_pos` taahhüt eden kanonik BIP-341 Tapscript sighash (`SignatureHashTaproot(..., SIGVERSION_TAPSCRIPT, ...)`) değerini hesaplar.
+   * **`SIGVERSION_TAPSCRIPT` İçinde `OP_CHECKSIGADD` ve ECDSA**: `SIGVERSION_TAPSCRIPT` içinde `OP_CHECKMULTISIG` devre dışıdır; bunun yerine `CMescal::Compile(..., MescalCompileTarget::TAPSCRIPT)` ve `compilemescaltotaproot` tarafından üretilen `OP_CHECKSIGADD` kullanılır ve hem 32 bayt x-only Schnorr hem 33/65 baytlık ECDSA açık anahtarları, eski `SIGVERSION_BASE` geri dönüşü yerine `tapleaf_hash` ve `codesep_pos` taahhüt eden kanonik BIP-341 Tapscript sighash (`SignatureHashTaproot(..., SIGVERSION_TAPSCRIPT, ...)`) değerini hesaplar.
    * **Schnorr SigCache ve Temel `SCRIPT_VERIFY_NULLFAIL`**: `CachingTransactionSignatureChecker::VerifySchnorrSignature` (`src/script/sigcache.cpp`), BIP-340 Schnorr imzalarını `'S'` alan etiketi altında önbelleğe alır (`TapscriptSignatureChecker` üzerinden devredilir) ve `EvalScript`, hem `SIGVERSION_TAPSCRIPT` içinde hem de temel `OP_CHECKSIG` betiklerinde `SCRIPT_VERIFY_NULLFAIL` aktif olduğunda başarısız olan boş-olmayan imzaları `SCRIPT_ERR_SIG_NULLFAIL` ile reddeder.
 
 ---
@@ -86,7 +86,7 @@ Desteklenen `condition` rolü:
 `EvalScript` (`src/script/interpreter.cpp`) içerisinde `OP_MLOAD`, `OP_MSTORE`, `OP_SLOAD`, `OP_SSTORE`, `OP_PUBLISH`, `OP_RUN` ve `OP_UPDATE_STATUS` opcode'ları betik yürütümünü anında `SCRIPT_ERR_DISABLED_OPCODE` hatasıyla sonlandırır. `src/script/script.cpp` içindeki tüm `CScriptContract` yardımcı fonksiyonları `pScriptDB`'ye erişmeden doğrudan `false` döndürür.
 
 ## Geriye Dönük Uyumluluk
-* MESCAL sözleşmeleri mevcut betik doğrulama kurallarıyla uyumlu standart `CScript` (`P2SH` veya `P2TR`) çıktılarına derlenir.
+* MESCAL sözleşmeleri mevcut betik doğrulama kurallarıyla uyumlu standart `CScript` (`P2SH` veya `71002` / `UPGRADE_SEGWIT = 1` itibarıyla tanıkları boş `scriptSig` ile `scriptWitness` içinde taşınan Yerel SegWit `P2TR`) çıktılarına derlenir.
 * Eski durum bilgili SWMP opcode'larının kapatılması (`SEC-10`) bir konsensüs güvenlik sıkılaştırmasıdır; hiçbir geçerli KRISTA bloğu bu eski opcode'ları kullanmaz.
 
 ## Referans Uygulama

@@ -33,14 +33,17 @@ static constexpr uint8_t PSBT_IN_WITNESS_UTXO = 0x01;
 static constexpr uint8_t PSBT_IN_PARTIAL_SIG = 0x02;
 static constexpr uint8_t PSBT_IN_SIGHASH = 0x03;
 static constexpr uint8_t PSBT_IN_REDEEMSCRIPT = 0x04;
+static constexpr uint8_t PSBT_IN_WITNESSSCRIPT = 0x05;
 static constexpr uint8_t PSBT_IN_BIP32_DERIVATION = 0x06;
 static constexpr uint8_t PSBT_IN_SCRIPTSIG = 0x07;
+static constexpr uint8_t PSBT_IN_SCRIPTWITNESS = 0x08;
 static constexpr uint8_t PSBT_IN_TAP_KEY_SIG = 0x13;
 static constexpr uint8_t PSBT_IN_TAP_INTERNAL_KEY = 0x17;
 static constexpr uint8_t PSBT_IN_PROPRIETARY = 0xFC;
 
 // Per-output types
 static constexpr uint8_t PSBT_OUT_REDEEMSCRIPT = 0x00;
+static constexpr uint8_t PSBT_OUT_WITNESSSCRIPT = 0x01;
 static constexpr uint8_t PSBT_OUT_BIP32_DERIVATION = 0x02;
 static constexpr uint8_t PSBT_OUT_TAP_INTERNAL_KEY = 0x05;
 static constexpr uint8_t PSBT_OUT_PROPRIETARY = 0xFC;
@@ -53,7 +56,9 @@ struct PSBTInput {
     bool has_non_witness_utxo{false};
     CTxOut witness_utxo;
     CScript redeem_script;
+    CScript witness_script;
     CScript final_script_sig;
+    CScriptWitness final_script_witness;
     std::map<CKeyID, std::pair<CPubKey, KeyOriginInfo>> hd_keypaths;
     std::map<CKeyID, std::pair<CPubKey, std::vector<unsigned char>>> partial_sigs;
     std::vector<unsigned char> tap_key_sig;
@@ -85,7 +90,7 @@ struct PSBTInput {
             ds << witness_utxo;
             write_kv(PSBT_IN_WITNESS_UTXO, {}, std::vector<unsigned char>(ds.begin(), ds.end()));
         }
-        if (final_script_sig.empty()) {
+        if (final_script_sig.empty() && final_script_witness.IsNull()) {
             for (const auto& kv : partial_sigs) {
                 std::vector<unsigned char> pub(kv.second.first.begin(), kv.second.first.end());
                 write_kv(PSBT_IN_PARTIAL_SIG, pub, kv.second.second);
@@ -97,6 +102,9 @@ struct PSBTInput {
             }
             if (!redeem_script.empty()) {
                 write_kv(PSBT_IN_REDEEMSCRIPT, {}, std::vector<unsigned char>(redeem_script.begin(), redeem_script.end()));
+            }
+            if (!witness_script.empty()) {
+                write_kv(PSBT_IN_WITNESSSCRIPT, {}, std::vector<unsigned char>(witness_script.begin(), witness_script.end()));
             }
             for (const auto& kv : hd_keypaths) {
                 std::vector<unsigned char> pub(kv.second.first.begin(), kv.second.first.end());
@@ -112,7 +120,14 @@ struct PSBTInput {
                 write_kv(PSBT_IN_TAP_INTERNAL_KEY, {}, std::vector<unsigned char>(tap_internal_key.begin(), tap_internal_key.end()));
             }
         } else {
-            write_kv(PSBT_IN_SCRIPTSIG, {}, std::vector<unsigned char>(final_script_sig.begin(), final_script_sig.end()));
+            if (!final_script_sig.empty()) {
+                write_kv(PSBT_IN_SCRIPTSIG, {}, std::vector<unsigned char>(final_script_sig.begin(), final_script_sig.end()));
+            }
+            if (!final_script_witness.IsNull()) {
+                CDataStream ds(SER_NETWORK, PROTOCOL_VERSION);
+                ds << final_script_witness.stack;
+                write_kv(PSBT_IN_SCRIPTWITNESS, {}, std::vector<unsigned char>(ds.begin(), ds.end()));
+            }
         }
         for (const auto& kv : unknown) {
             s << kv.first << kv.second;
@@ -171,6 +186,13 @@ struct PSBTInput {
                     redeem_script.assign(val.begin(), val.end());
                     break;
                 }
+                case PSBT_IN_WITNESSSCRIPT: {
+                    if (key.size() != 1 || val.size() > MAX_SCRIPT_SIZE) {
+                        throw std::ios_base::failure("Invalid PSBT_IN_WITNESSSCRIPT");
+                    }
+                    witness_script.assign(val.begin(), val.end());
+                    break;
+                }
                 case PSBT_IN_BIP32_DERIVATION: {
                     CPubKey pub(key.begin() + 1, key.end());
                     if (!pub.IsValid() || val.size() < 4 || (val.size() % 4) != 0) {
@@ -192,6 +214,17 @@ struct PSBTInput {
                         throw std::ios_base::failure("Invalid PSBT_IN_SCRIPTSIG");
                     }
                     final_script_sig.assign(val.begin(), val.end());
+                    break;
+                }
+                case PSBT_IN_SCRIPTWITNESS: {
+                    if (key.size() != 1) {
+                        throw std::ios_base::failure("Invalid PSBT_IN_SCRIPTWITNESS");
+                    }
+                    CDataStream ds(val, SER_NETWORK, PROTOCOL_VERSION);
+                    ds >> final_script_witness.stack;
+                    if (!ds.empty()) {
+                        throw std::ios_base::failure("Trailing data in PSBT_IN_SCRIPTWITNESS");
+                    }
                     break;
                 }
                 case PSBT_IN_TAP_KEY_SIG: {
@@ -216,6 +249,7 @@ struct PSBTInput {
 
 struct PSBTOutput {
     CScript redeem_script;
+    CScript witness_script;
     std::map<CKeyID, std::pair<CPubKey, KeyOriginInfo>> hd_keypaths;
     uint256 tap_internal_key;
     std::map<std::vector<unsigned char>, std::vector<unsigned char>> unknown;
@@ -233,6 +267,9 @@ struct PSBTOutput {
         };
         if (!redeem_script.empty()) {
             write_kv(PSBT_OUT_REDEEMSCRIPT, {}, std::vector<unsigned char>(redeem_script.begin(), redeem_script.end()));
+        }
+        if (!witness_script.empty()) {
+            write_kv(PSBT_OUT_WITNESSSCRIPT, {}, std::vector<unsigned char>(witness_script.begin(), witness_script.end()));
         }
         for (const auto& kv : hd_keypaths) {
             std::vector<unsigned char> pub(kv.second.first.begin(), kv.second.first.end());
@@ -266,6 +303,11 @@ struct PSBTOutput {
                 case PSBT_OUT_REDEEMSCRIPT: {
                     if (key.size() != 1) throw std::ios_base::failure("Invalid PSBT_OUT_REDEEMSCRIPT key");
                     redeem_script.assign(val.begin(), val.end());
+                    break;
+                }
+                case PSBT_OUT_WITNESSSCRIPT: {
+                    if (key.size() != 1 || val.size() > MAX_SCRIPT_SIZE) throw std::ios_base::failure("Invalid PSBT_OUT_WITNESSSCRIPT key");
+                    witness_script.assign(val.begin(), val.end());
                     break;
                 }
                 case PSBT_OUT_BIP32_DERIVATION: {
@@ -318,7 +360,7 @@ struct PartiallySignedTransaction {
         s.write(reinterpret_cast<const char*>(PSBT_MAGIC_BYTES), sizeof(PSBT_MAGIC_BYTES));
         if (has_tx) {
             std::vector<unsigned char> key{PSBT_GLOBAL_UNSIGNED_TX};
-            CDataStream ds(SER_NETWORK, PROTOCOL_VERSION);
+            CDataStream ds(SER_NETWORK, PROTOCOL_VERSION | SERIALIZE_TRANSACTION_NO_WITNESS);
             ds << tx;
             s << key << std::vector<unsigned char>(ds.begin(), ds.end());
         }
@@ -358,12 +400,12 @@ struct PartiallySignedTransaction {
             switch (key[0]) {
                 case PSBT_GLOBAL_UNSIGNED_TX: {
                     if (key.size() != 1) throw std::ios_base::failure("Invalid PSBT_GLOBAL_UNSIGNED_TX key");
-                    CDataStream ds(val, SER_NETWORK, PROTOCOL_VERSION);
+                    CDataStream ds(val, SER_NETWORK, PROTOCOL_VERSION | SERIALIZE_TRANSACTION_NO_WITNESS);
                     ds >> tx;
                     has_tx = true;
                     for (const CTxIn& txin : tx.vin) {
-                        if (!txin.scriptSig.empty()) {
-                            throw std::ios_base::failure("Unsigned tx has non-empty scriptSig");
+                        if (!txin.scriptSig.empty() || !txin.scriptWitness.IsNull()) {
+                            throw std::ios_base::failure("Unsigned tx has non-empty scriptSig or witness");
                         }
                     }
                     break;

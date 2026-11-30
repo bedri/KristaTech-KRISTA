@@ -28,12 +28,13 @@
 #include <boost/variant/get.hpp>
 
 namespace {
-enum class AddrKind { P2PKH, P2SH, Taproot, Other };
+enum class AddrKind { P2PKH, SegWit, P2SH, Taproot, Other };
 
 AddrKind detectAddressKind(const QString& addr)
 {
     const CTxDestination dest = DecodeDestination(addr.toStdString());
     if (boost::get<WitnessV1Taproot>(&dest) != nullptr) return AddrKind::Taproot;
+    if (boost::get<WitnessV0KeyHash>(&dest) != nullptr || boost::get<WitnessV0ScriptHash>(&dest) != nullptr) return AddrKind::SegWit;
     if (boost::get<CScriptID>(&dest) != nullptr) return AddrKind::P2SH;
     if (boost::get<CKeyID>(&dest) != nullptr) return AddrKind::P2PKH;
     return AddrKind::Other;
@@ -43,6 +44,7 @@ QString addrKindText(AddrKind kind)
 {
     switch (kind) {
     case AddrKind::P2PKH:   return QObject::tr("P2PKH");
+    case AddrKind::SegWit:  return QObject::tr("SegWit");
     case AddrKind::P2SH:    return QObject::tr("P2SH");
     case AddrKind::Taproot: return QObject::tr("Taproot");
     default:                return QObject::tr("Other");
@@ -57,6 +59,11 @@ QString addrBadgeStyle(AddrKind kind, bool isLight)
         fg  = isLight ? "#5B4DB7" : "#C4B5FD";
         bg  = isLight ? "rgba(124, 108, 214, 0.11)" : "rgba(139, 127, 214, 0.18)";
         brd = isLight ? "rgba(124, 108, 214, 0.36)" : "rgba(139, 127, 214, 0.44)";
+        break;
+    case AddrKind::SegWit:
+        fg  = isLight ? "#0F766E" : "#5EEAD4";
+        bg  = isLight ? "rgba(20, 184, 166, 0.10)" : "rgba(20, 184, 166, 0.18)";
+        brd = isLight ? "rgba(20, 184, 166, 0.36)" : "rgba(20, 184, 166, 0.44)";
         break;
     case AddrKind::P2SH:
         fg  = isLight ? "#3B5D8F" : "#8AB4E8";
@@ -203,7 +210,7 @@ AddressesWidget::AddressesWidget(KRISTATECHGUI* parent) :
     addLayout->setSpacing(10);
 
     lblAddTitle = new QLabel(tr("Add New Contact"), addCard);
-    lblAddSub = new QLabel(tr("Store P2PKH (KT...), P2SH (7...), or Taproot/MESCAL (kt1p...) recipient addresses."), addCard);
+    lblAddSub = new QLabel(tr("Store P2PKH (KT...), SegWit (kt1q...), P2SH (7...), or Taproot/MESCAL (kt1p...) recipient addresses."), addCard);
     lblAddSub->setWordWrap(true);
     addLayout->addWidget(lblAddTitle);
     addLayout->addWidget(lblAddSub);
@@ -233,7 +240,7 @@ AddressesWidget::AddressesWidget(KRISTATECHGUI* parent) :
     lineEditAddress->setMinimumHeight(38);
     lineEditAddress->setMaximumHeight(38);
     lineEditAddress->setClearButtonEnabled(true);
-    lineEditAddress->setPlaceholderText(tr("KT..., 7..., or kt1p..."));
+    lineEditAddress->setPlaceholderText(tr("KT..., kt1q..., 7..., or kt1p..."));
 
     btnPasteAddr = new QPushButton(tr("Paste"), addCard);
     btnPasteAddr->setCursor(Qt::PointingHandCursor);
@@ -568,6 +575,11 @@ void AddressesWidget::updateAddressValidationUi(const QString& rawText)
             fg  = light ? "#5B4DB7" : "#C4B5FD";
             bg  = light ? "rgba(124, 108, 214, 0.11)" : "rgba(139, 127, 214, 0.18)";
             brd = light ? "rgba(124, 108, 214, 0.36)" : "rgba(139, 127, 214, 0.44)";
+        } else if (boost::get<WitnessV0KeyHash>(&dest) != nullptr || boost::get<WitnessV0ScriptHash>(&dest) != nullptr) {
+            badgeText = tr("\xE2\x9C\x93 Native SegWit (Bech32)");
+            fg  = light ? "#0F766E" : "#5EEAD4";
+            bg  = light ? "rgba(20, 184, 166, 0.10)" : "rgba(20, 184, 166, 0.18)";
+            brd = light ? "rgba(20, 184, 166, 0.36)" : "rgba(20, 184, 166, 0.44)";
         } else if (boost::get<CScriptID>(&dest) != nullptr) {
             badgeText = tr("\xE2\x9C\x93 P2SH Script Address");
             fg  = light ? "#3B5D8F" : "#8AB4E8";

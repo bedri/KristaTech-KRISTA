@@ -13,6 +13,7 @@
 #include "evo/deterministicmns.h"
 #include "main.h"
 #include "policy/fees.h"
+#include "policy/policy.h"
 #include "streams.h"
 #include "timedata.h"
 #include "consensus/tx_verify.h"
@@ -27,11 +28,11 @@
 CTxMemPoolEntry::CTxMemPoolEntry(const CTransaction& _tx, const CAmount& _nFee,
                                  int64_t _nTime, double _entryPriority,
                                  unsigned int _entryHeight, bool poolHasNoInputsOf, CAmount _inChainInputValue,
-                                 bool _spendsCoinbaseOrCoinstake, unsigned int _sigOps) :
-     tx(_tx), nFee(_nFee), nTime(_nTime), entryPriority(_entryPriority), entryHeight(_entryHeight), hadNoDependencies(poolHasNoInputsOf), inChainInputValue(_inChainInputValue), spendsCoinbaseOrCoinstake(_spendsCoinbaseOrCoinstake), sigOpCount(_sigOps)
+                                 bool _spendsCoinbaseOrCoinstake, int64_t _sigOpsCost) :
+     tx(_tx), nFee(_nFee), nTime(_nTime), entryPriority(_entryPriority), entryHeight(_entryHeight), hadNoDependencies(poolHasNoInputsOf), inChainInputValue(_inChainInputValue), spendsCoinbaseOrCoinstake(_spendsCoinbaseOrCoinstake), sigOpCost(_sigOpsCost)
 {
-    nTxSize = ::GetSerializeSize(tx, SER_NETWORK, PROTOCOL_VERSION);
-    nModSize = tx.CalculateModifiedSize(nTxSize);
+    nTxSize = GetVirtualTransactionSize(tx, sigOpCost);
+    nModSize = tx.CalculateModifiedSize(GetTxSize());
     nUsageSize = tx.DynamicMemoryUsage();
 
     nCountWithDescendants = 1;

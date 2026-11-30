@@ -119,6 +119,8 @@ static bool SignStep(const BaseSignatureCreator& creator, const CScript& scriptP
         {
             CPubKey vch;
             creator.KeyStore().GetPubKey(keyID, vch);
+            if (sigversion == SIGVERSION_WITNESS_V0 && !vch.IsCompressed())
+                return false;
             ret.push_back(ToByteVector(vch));
         }
         return true;
@@ -140,6 +142,17 @@ static bool SignStep(const BaseSignatureCreator& creator, const CScript& scriptP
                 return Sign1(pubKey.GetID(), creator, scriptPubKey, ret, sigversion);
             }
         }
+        return false;
+    case TX_WITNESS_V0_KEYHASH:
+        ret.push_back(vSolutions[0]);
+        return true;
+    case TX_WITNESS_V0_SCRIPTHASH:
+        if (creator.KeyStore().GetWitnessScript(uint256(vSolutions[0]), scriptRet)) {
+            ret.push_back(std::vector<unsigned char>(scriptRet.begin(), scriptRet.end()));
+            return true;
+        }
+        return false;
+    case TX_WITNESS_UNKNOWN:
         return false;
     case TX_WITNESS_V1_TAPROOT:
         if (vSolutions.size() == 1 && vSolutions[0].size() == 32) {
@@ -184,7 +197,9 @@ bool ProduceSignature(const BaseSignatureCreator& creator, const CScript& fromPu
     std::vector<valtype> result;
     txnouttype whichType;
     solved = SignStep(creator, script, result, whichType, SIGVERSION_BASE);
+    bool P2SH = false;
     CScript subscript;
+    sigdata.scriptWitness.stack.clear();
 
     if (solved && whichType == TX_SCRIPTHASH)
     {
@@ -193,9 +208,46 @@ bool ProduceSignature(const BaseSignatureCreator& creator, const CScript& fromPu
         // and then the serialized subscript:
         script = subscript = CScript(result[0].begin(), result[0].end());
         solved = solved && SignStep(creator, script, result, whichType, SIGVERSION_BASE) && whichType != TX_SCRIPTHASH;
-        result.push_back(std::vector<unsigned char>(subscript.begin(), subscript.end()));
+        P2SH = true;
     }
 
+    if (solved && whichType == TX_WITNESS_V0_KEYHASH)
+    {
+        CScript witnessscript;
+        witnessscript << OP_DUP << OP_HASH160 << ToByteVector(result[0]) << OP_EQUALVERIFY << OP_CHECKSIG;
+        txnouttype subType;
+        solved = solved && SignStep(creator, witnessscript, result, subType, SIGVERSION_WITNESS_V0);
+        sigdata.scriptWitness.stack = result;
+        result.clear();
+    }
+    else if (solved && whichType == TX_WITNESS_V0_SCRIPTHASH)
+    {
+        CScript witnessscript(result[0].begin(), result[0].end());
+        txnouttype subType;
+        solved = solved && SignStep(creator, witnessscript, result, subType, SIGVERSION_WITNESS_V0) &&
+                 subType != TX_SCRIPTHASH && subType != TX_WITNESS_V0_SCRIPTHASH &&
+                 subType != TX_WITNESS_V0_KEYHASH && subType != TX_WITNESS_V1_TAPROOT && subType != TX_WITNESS_UNKNOWN;
+        result.push_back(std::vector<unsigned char>(witnessscript.begin(), witnessscript.end()));
+        sigdata.scriptWitness.stack = result;
+        result.clear();
+    }
+    else if (solved && whichType == TX_WITNESS_V1_TAPROOT)
+    {
+        if (P2SH) {
+            solved = false; // BIP-341 forbids P2SH-wrapped Taproot
+        } else {
+            sigdata.scriptWitness.stack = result;
+            result.clear();
+        }
+    }
+    else if (solved && whichType == TX_WITNESS_UNKNOWN)
+    {
+        solved = false;
+    }
+
+    if (P2SH) {
+        result.push_back(std::vector<unsigned char>(subscript.begin(), subscript.end()));
+    }
     sigdata.scriptSig = PushAll(result);
 
     unsigned int verifyFlags = STANDARD_SCRIPT_VERIFY_FLAGS;
@@ -217,7 +269,7 @@ bool ProduceSignature(const BaseSignatureCreator& creator, const CScript& fromPu
     }
 
     // Test solution
-    return solved && VerifyScript(sigdata.scriptSig, fromPubKey, verifyFlags, creator.Checker(), serror);
+    return solved && VerifyScript(sigdata.scriptSig, fromPubKey, &sigdata.scriptWitness, verifyFlags, creator.Checker(), serror);
 }
 
 SignatureData DataFromTransaction(const CMutableTransaction& tx, unsigned int nIn)
@@ -225,6 +277,7 @@ SignatureData DataFromTransaction(const CMutableTransaction& tx, unsigned int nI
     SignatureData data;
     assert(tx.vin.size() > nIn);
     data.scriptSig = tx.vin[nIn].scriptSig;
+    data.scriptWitness = tx.vin[nIn].scriptWitness;
     return data;
 }
 
@@ -232,6 +285,7 @@ void UpdateTransaction(CMutableTransaction& tx, unsigned int nIn, const Signatur
 {
     assert(tx.vin.size() > nIn);
     tx.vin[nIn].scriptSig = data.scriptSig;
+    tx.vin[nIn].scriptWitness = data.scriptWitness;
 }
 
 bool SignSignature(const CKeyStore &keystore, const CScript& fromPubKey, CMutableTransaction& txTo, unsigned int nIn, const CAmount& amount, int nHashType)
@@ -239,7 +293,11 @@ bool SignSignature(const CKeyStore &keystore, const CScript& fromPubKey, CMutabl
     assert(nIn < txTo.vin.size());
 
     CTransaction txToConst(txTo);
-    TransactionSignatureCreator creator(&keystore, &txToConst, nIn, amount, nHashType);
+    PrecomputedTransactionData precom(txToConst);
+    if (txTo.vin.size() == 1 && nIn == 0) {
+        precom.Init(txToConst, {CTxOut(amount, fromPubKey)});
+    }
+    TransactionSignatureCreator creator(&keystore, &txToConst, nIn, amount, precom, nHashType);
 
     SignatureData sigdata;
     bool ret = ProduceSignature(creator, fromPubKey, sigdata);
@@ -317,16 +375,18 @@ namespace
 struct Stacks
 {
     std::vector<valtype> script;
+    std::vector<valtype> witness;
 
     Stacks() {}
     explicit Stacks(const std::vector<valtype>& scriptSigStack_) : script(scriptSigStack_) {}
-    explicit Stacks(const SignatureData& data) {
+    explicit Stacks(const SignatureData& data) : witness(data.scriptWitness.stack) {
         EvalScript(script, data.scriptSig, SCRIPT_VERIFY_STRICTENC, BaseSignatureChecker(), SIGVERSION_BASE);
     }
 
     SignatureData Output() const {
         SignatureData result;
         result.scriptSig = PushAll(script);
+        result.scriptWitness.stack = witness;
         return result;
     }
 };
@@ -344,6 +404,7 @@ static Stacks CombineSignatures(const CScript& scriptPubKey, const BaseSignature
     case TX_CONTRACT_PUBLISH:
     case TX_CONTRACT_RUN:
     case TX_CONTRACT_STATUS:
+    case TX_WITNESS_UNKNOWN:
         // Don't know anything about this, assume bigger one is correct:
         if (sigs1.script.size() >= sigs2.script.size())
             return sigs1;
@@ -353,11 +414,43 @@ static Stacks CombineSignatures(const CScript& scriptPubKey, const BaseSignature
     case TX_ADAM_COINLOCK:
     case TX_ADAM_POWLOCK:
     case TX_CLTV_TIMELOCK:
-    case TX_WITNESS_V1_TAPROOT:
         // Signatures are bigger than placeholders or empty scripts:
         if (sigs1.script.empty() || sigs1.script[0].empty())
             return sigs2;
         return sigs1;
+    case TX_WITNESS_V1_TAPROOT:
+    case TX_WITNESS_V0_KEYHASH:
+        if (sigs1.witness.empty() || sigs1.witness[0].empty())
+            return sigs2;
+        return sigs1;
+    case TX_WITNESS_V0_SCRIPTHASH:
+        if (sigs1.witness.empty() || sigs1.witness.back().empty())
+            return sigs2;
+        else if (sigs2.witness.empty() || sigs2.witness.back().empty())
+            return sigs1;
+        else
+        {
+            valtype spk = sigs1.witness.back();
+            CScript pubKey2(spk.begin(), spk.end());
+
+            txnouttype txType2;
+            std::vector<std::vector<unsigned char> > vSolutions2;
+            Solver(pubKey2, txType2, vSolutions2);
+            sigs1.witness.pop_back();
+            sigs2.witness.pop_back();
+
+            Stacks result;
+            if (txType2 == TX_MULTISIG) {
+                result.witness = CombineMultisig(pubKey2, checker, vSolutions2, sigs1.witness, sigs2.witness, SIGVERSION_WITNESS_V0);
+            } else {
+                Stacks s1(sigs1.witness), s2(sigs2.witness);
+                result = CombineSignatures(pubKey2, checker, txType2, vSolutions2, s1, s2, SIGVERSION_WITNESS_V0);
+                result.witness = std::move(result.script);
+                result.script.clear();
+            }
+            result.witness.push_back(spk);
+            return result;
+        }
     case TX_SCRIPTHASH:
         if (sigs1.script.empty() || sigs1.script.back().empty())
             return sigs2;
@@ -453,7 +546,7 @@ bool IsSolvable(const CKeyStore& store, const CScript& script)
     SignatureData sigs;
     if (ProduceSignature(creator, script, sigs)) {
         // VerifyScript check is just defensive, and should never fail.
-        assert(VerifyScript(sigs.scriptSig, script, STANDARD_SCRIPT_VERIFY_FLAGS, creator.Checker()));
+        assert(VerifyScript(sigs.scriptSig, script, &sigs.scriptWitness, STANDARD_SCRIPT_VERIFY_FLAGS, creator.Checker()));
         return true;
     }
     return false;

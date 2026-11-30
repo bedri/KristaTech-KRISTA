@@ -100,6 +100,27 @@ isminetype IsMine(const CKeyStore& keystore, const CScript& scriptPubKey)
         }
         break;
     }
+    case TX_WITNESS_V0_KEYHASH: {
+        keyID = CKeyID(uint160(vSolutions[0]));
+        if (keystore.HaveKey(keyID)) {
+            CPubKey pubkey;
+            if (keystore.GetPubKey(keyID, pubkey) && pubkey.IsCompressed()) {
+                return ISMINE_SPENDABLE;
+            }
+        }
+        break;
+    }
+    case TX_WITNESS_V0_SCRIPTHASH: {
+        CScript subscript;
+        if (keystore.GetWitnessScript(uint256(vSolutions[0]), subscript)) {
+            isminetype ret = IsMine(keystore, subscript);
+            if (ret != ISMINE_NO)
+                return ret;
+        }
+        break;
+    }
+    case TX_WITNESS_UNKNOWN:
+        break;
     case TX_WITNESS_V1_TAPROOT: {
         if (vSolutions.size() == 1 && vSolutions[0].size() == 32) {
             for (unsigned char prefix : {0x02, 0x03}) {

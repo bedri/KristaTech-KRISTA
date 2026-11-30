@@ -1,6 +1,6 @@
 # ADAM + PoBLS: Sybil-Bounded Dual-Track Consensus, Ultrametric BLS Proposer Fallback, and Witness-Isolated BFT Quorum Finality
 
-**Protocol Baseline:** `v2.0.0.1` (`PROTOCOL_VERSION = 71001`)  
+**Protocol Baseline:** `v2.1.0.0` (`PROTOCOL_VERSION = 71002`, `UPGRADE_SEGWIT = 1`)  
 **Document Type:** Standalone Consensus & Security Research Paper (`doc/ADAM_PoBLS_Academic.md`)  
 **Keywords:** Byzantine Fault Tolerance, Cooperative Hybrid Consensus, Dual-Track Quorum Election, Proof-of-BLS, Ultrametric Distance, BLS12-381 Aggregate Signatures, Witness Isolation, Anti-Equivocation, Partial Synchrony.
 
@@ -8,9 +8,9 @@
 
 ## Abstract
 
-Hybrid Proof-of-Work / Proof-of-Stake (PoW/PoS) blockchains aim to preserve the external thermodynamic security floor of PoW alongside fast deterministic finality and stake alignment, yet frequently remain exposed to pool centralization, adaptive leader Denial-of-Service (DoS), entropy grinding, witness malleability, and non-malleable deadlock under partial synchrony. We present a comprehensive formal specification and security proof framework for the integrated **ADAM (A Decentralized Approach Model)** and **PoBLS (Proof of BLS)** consensus architecture deployed in **KristaTech (`v2.0.0.1`, `PROTOCOL_VERSION = 71001`)**.
+Hybrid Proof-of-Work / Proof-of-Stake (PoW/PoS) blockchains aim to preserve the external thermodynamic security floor of PoW alongside fast deterministic finality and stake alignment, yet frequently remain exposed to pool centralization, adaptive leader Denial-of-Service (DoS), entropy grinding, witness malleability, and non-malleable deadlock under partial synchrony. We present a comprehensive formal specification and security proof framework for the integrated **ADAM (A Decentralized Approach Model)** and **PoBLS (Proof of BLS)** consensus architecture deployed in **KristaTech (`v2.1.0.0`, `PROTOCOL_VERSION = 71002`)**.
 
-Our protocol separates consensus responsibility across three coupled cryptographic subsystems: (i) **Identity-Pinned Dual-Track Committee Selection (ADAM)**, combining deterministic `KTDIP3` collateralized masternodes (`4,200 KRISTA`), `Coin-Lock` (`250 KRISTA`), `Funded PoW-Lock` (`10 KRISTA`), and parity `15`-bit `HashX11KVS` `Zero-Coin` miners behind mandatory `<blsPubKey(48B)> <blsPoP(96B)> OP_2DROP` key pinning, `100`-block VRF key maturity, and compile-time bounded seat quotas ($N = 15$, threshold $T = T_{\min} = 8 > 7$ non-masternode seats) with a $\ge 55\%$ masternode Coordinator VRF floor; (ii) **Stateless 4,080-Permutation Multi-Algorithm Work & Ultrametric PoBLS Fallback**, evaluating 3-permutation chains across $17$ single-pass hash functions over $\mathbb{Z}_{2^{256}}$ with bijective odd coprime multipliers while ranking stalled block recovery across $(\{0,1\}^{256}, \oplus)$ XOR ticket distances; and (iii) **Witness-Isolated BFT Long-Living Masternode Quorums (LLMQs)** ($N_Q \in \{5, 9, 11, 15\}$, threshold $\lfloor 2N_Q/3 \rfloor + 1$) enforcing `10`-context BLS12-381 domain separation, `25s` anti-equivocation guards, `15s` slot settle windows, `90s` unmined-lock expiry (`QUORUM_UNMINED_LOCK_EXPIRY_SECS = 90`), and strict exclusion of `vQuorumSig` from `CBlockHeader::GetHash()`. We formalize ten security and liveness theorems proving bounded-Sybil safety, non-malleability, livelock freedom, zero financial incentive for censorship under Option A Model D (`10%/10%/20%/60%`), and bounded-time block finality under up to $7$ committee omissions and $\le \lfloor (N_Q - 1)/3 \rfloor$ Byzantine quorum faults.
+Our protocol separates consensus responsibility across three coupled cryptographic subsystems: (i) **Identity-Pinned Dual-Track Committee Selection (ADAM)**, combining deterministic `KTDIP3` collateralized masternodes (`4,200 KRISTA`), `Coin-Lock` (`250 KRISTA`), `Funded PoW-Lock` (`10 KRISTA`), and parity `15`-bit `HashX11KVS` `Zero-Coin` miners behind mandatory `<blsPubKey(48B)> <blsPoP(96B)> OP_2DROP` key pinning, `100`-block VRF key maturity, and compile-time bounded seat quotas ($N = 15$, threshold $T = T_{\min} = 8 > 7$ non-masternode seats) with a $\ge 55\%$ masternode Coordinator VRF floor; (ii) **Stateless 4,080-Permutation Multi-Algorithm Work & Ultrametric PoBLS Fallback**, evaluating 3-permutation chains across $17$ single-pass hash functions over $\mathbb{Z}_{2^{256}}$ with bijective odd coprime multipliers while ranking stalled block recovery across $(\{0,1\}^{256}, \oplus)$ XOR ticket distances; and (iii) **Witness-Isolated BFT Long-Living Masternode Quorums (LLMQs)** ($N_Q \in \{5, 9, 11, 15\}$, threshold $\lfloor 2N_Q/3 \rfloor + 1$ via `BuildDeterministicQuorum`) emitting flat 99-byte O(1) compact BLS12-381 certificates (`FORMAT_COMPACT_AGG_BLS = 0x02`, or `FORMAT_HYBRID_BOOTSTRAP_BLS = 0x03` during P2PK fallback) and enforcing `10`-context BLS12-381 domain separation, `25s` anti-equivocation guards, `15s` slot settle windows, `90s` unmined-lock expiry (`QUORUM_UNMINED_LOCK_EXPIRY_SECS = 90`), and strict exclusion of `vQuorumSig` from `CBlockHeader::GetHash()`. We formalize ten security and liveness theorems proving bounded-Sybil safety, non-malleability, livelock freedom, zero financial incentive for censorship under Option A Model D (`10%/10%/20%/60%`), and bounded-time block finality under up to $7$ committee omissions and $\le \lfloor (N_Q - 1)/3 \rfloor$ Byzantine quorum faults.
 
 ---
 
@@ -22,7 +22,7 @@ Single-paradigm architectures encounter structural bottlenecks when pushing all 
 
 ### Contributions
 
-We establish the complete consensus design and formal threat analysis of **ADAM + PoBLS (`v2.0.0.1`, `71001`)** across six contributions:
+We establish the complete consensus design and formal threat analysis of **ADAM + PoBLS (`v2.1.0.0`, `71002`)** across six contributions:
 
 - **C1 (Sybil-Resilient Dual-Track Committee & Capital VRF Isolation):** We formalize `SelectAdamNodes` and `ElectDualTrackValidators` across $N = 15$ seats (`8 MN + 2 Coin-Lock + 3 Funded PoW + 2 Free Entry`) paired with `ADAM_FAIR_COORD_V5` (`4200:250:10:0`, $\ge 55\%$ Active MN VRF floor), `ADAM_VRF_KEY_MATURITY = 100`, and compile-time invariants proving that capturing all $7$ non-masternode seats leaves $\mathcal{A}$ strictly below both $T = 8$ and $T_{\min} = 8$ (*Theorem 3*).
 - **C2 (10-Domain BLS12-381 Key Pinning & `vQuorumSig` Witness Isolation):** We analyze cold/hot `KTDIP3` (`evodb`) separation alongside non-MN `<blsPubKey(48B)> <blsPoP(96B)> OP_2DROP` V4 registration commitments (`"POWLKv4"`/`"SYBILV4"`), proving rogue-key immunity, cross-context non-replayability, seed non-grinding, and immunity against post-hash header malleability via `nLlmqWitnessIsolationHeight = 1` (*Theorems 4 and 5*).
@@ -60,11 +60,11 @@ Adversary $\mathcal{A}$ runs in Probabilistic Polynomial Time (PPT), may corrupt
 
 We exclude supermajority compromise ($\ge \lceil 2N_Q/3 \rceil$ corrupted LLMQ masternodes) and ROM/co-CDH breaks outside probability $\text{negl}(\lambda)$.
 
-### 2.4. Authoritative Consensus & Timing Parameters (`v2.0.0.1` / `71001`)
+### 2.4. Authoritative Consensus & Timing Parameters (`v2.1.0.0` / `71002`)
 
 | Category | Parameter / Constant | Mainnet Value | Consensus / Security Role |
 | :--- | :--- | :--- | :--- |
-| **Version & Forks** | `PROTOCOL_VERSION`, `UPGRADE_MODELD`, `POMBL`, `ADAM` | `71001`, Height `200` | Unified V12 / Model D / PoS / Dual-Track boundary (`H1`: V1–V4, DIP3, Fairness) |
+| **Version & Forks** | `PROTOCOL_VERSION`, `UPGRADE_SEGWIT`, `MODELD`, `POMBL`, `ADAM` | `71002`, `H1` / `H200` | Unified V12 / Model D / PoS (`200`) + SegWit / V1–V4 / DIP3 / Fairness (`H1`) |
 | **Starting Difficulty** | `powLimit`, `nAdamDifficultyShiftV1 / V2` | `(~0) >> 20`, `10` / `6` | `0x1e0ffff0` (`~30s` early blocks); $\text{scaledTarget} = \min(\text{Target} \ll \text{shift}, \text{powLimit})$ |
 | **Committee Quotas** | `ADAM_MODELD_MINERS_COUNT`, Track `(MN, CL, FP, ZC)` | `15`, `(8, 2, 3, 2)` | Compile-asserted `8 >= 8`, `T_min = 8 > 7` non-MN seats |
 | **ADAM Thresholds** | `nAdamThresholdModelD`, `T_bootstrap`, `nAdamThresholdBootstrapLimit` | `8`, `5` (`3` min if MN`<8`), `50,000` | Jumps immediately to `8` once active MNs $\ge 8$ (`Testnet`: `3`) |
@@ -231,7 +231,7 @@ Algorithm 2: Fallback Slot Assignment & Decentralized POSCOORDREQ / POSCOORDSIG 
 
 At height $H \ge 200$ (`UPGRADE_MODELD`), active quorum size scales dynamically from verified `evodb` KTDIP3 active masternodes via `GetTargetQuorumSize`:
 $$N_Q = 5 \; (n_{\text{MN}} < 25), \quad 9 \; (25 \le n_{\text{MN}} < 50), \quad 11 \; (50 \le n_{\text{MN}} < 100), \quad 15 \; (n_{\text{MN}} \ge 100)$$
-From $H \ge 1,400$ on Mainnet (`>= 1,000` Testnet, `>= 800` Regtest), `GetActiveQuorum` invokes `RunDKG(H)` at **every block** anchored to epoch seed `seedHeight = ((H / dkgInterval) * dkgInterval) - 1` (`dkgInterval = 100` Mainnet, `10` Testnet/Regtest) to form a **Deterministic Quorum BLS Multi-Signature** committee (without interactive Feldman/Pedersen VSS/DKG), intersecting active masternodes at `pindexPrev` with the **`seedHeight - 1`** `evodb` snapshot ordered deterministically by $\text{SHA256D}(\text{Seed}_{\text{seedHeight}} \mathbin{\Vert} \text{collateralOutpoint})$. Quorum verification enforces strict $\lfloor 2N_Q/3 \rfloor + 1$ individual BLS12-381 signature aggregation (`CBLSSignature::Aggregate`: `4-of-5`, `7-of-9`, `8-of-11`, `11-of-15`) under `BLSDomain::LLMQ_BLOCK`.
+From $H \ge 1,400$ on Mainnet (`>= 1,000` Testnet, `>= 800` Regtest), `GetActiveQuorum` invokes `BuildDeterministicQuorum(H)` at **every block** anchored to epoch seed `seedHeight = ((H / quorumEpochInterval) * quorumEpochInterval) - 1` (`quorumEpochInterval = 100` Mainnet, `10` Testnet/Regtest) to form a **Deterministic Quorum BLS Multi-Signature** committee (without interactive Feldman/Pedersen VSS/DKG), intersecting active masternodes at `pindexPrev` with the **`seedHeight - 1`** `evodb` snapshot ordered deterministically by $\text{SHA256D}(\text{Seed}_{\text{seedHeight}} \mathbin{\Vert} \text{collateralOutpoint})$. Quorum verification enforces strict $\lfloor 2N_Q/3 \rfloor + 1$ via `llmq::GetQuorumThreshold(N_Q)` over flat 99-byte O(1) compact BLS12-381 aggregation (`FORMAT_COMPACT_AGG_BLS = 0x02` via `BuildCompactQuorumSignature`, or `FORMAT_HYBRID_BOOTSTRAP_BLS = 0x03` during P2PK fallback: `4-of-5`, `7-of-9`, `8-of-11`, `11-of-15`) under `BLSDomain::LLMQ_BLOCK`.
 
 | Active MNs (`evodb`) | Quorum Size ($N_Q$) | BFT Threshold ($T_Q = \lfloor 2N_Q/3 \rfloor + 1$) | Max Tolerated Byzantine Faults ($f$) | Equivocation Lock State Transitions (`AllowQuorumSignature`) |
 | :---: | :---: | :---: | :---: | :--- |
@@ -317,12 +317,12 @@ To prevent single-node crashes from halting block production while preserving pr
 
 ### 8.3. Integrated Threat-to-Mitigation Matrix (Table 4)
 
-| Attack Vector | Exploited Surface | Enforced Countermeasure (`v2.0.0.1` / `71001`) | Formal Guarantee |
+| Attack Vector | Exploited Surface | Enforced Countermeasure (`v2.1.0.0` / `71002`) | Formal Guarantee |
 | :--- | :--- | :--- | :--- |
 | **Sybil Committee Takeover** | Cheap `0 KRISTA` miner registrations | Dual-Track `8+2+3+2`, $T_{\min}=8 > 7$, `15`-bit `HashX11KVS`, `10`-blk window, `240`-cap | *Theorem 3* |
 | **Rogue-Key / Cross-Context Replay** | Linear BLS aggregation & multi-role messages | Mandatory `PROTX_POP` / `OP_2DROP` PoP + `10` disjoint BLS12-381 DSTs + strict DER | *Theorem 4* |
 | **VRF Grinding & Hot Key Rotation** | Mutable VRF nonces or fast operator churn | Unique `blst` VRF, `100`-blk VRF maturity, `100`-blk `ProUpReg` cooldown, fork-aware pin | *Theorem 5* |
-| **Post-Hash Malleability Split** | Including `vQuorumSig` inside block hash | Witness Isolation (`nLlmqWitnessIsolationHeight = 1`), deterministic hash fork tie-breaker | *Theorem 5* |
+| **Post-Hash Malleability Split** | Including `vQuorumSig` inside block hash | Witness Isolation (`nLlmqWitnessIsolationHeight = 1`), compact `0x02`/`0x03`, deterministic hash tie-breaker | *Theorem 5* |
 | **Stalled Unmined Quorum Lock** | Dishonest coord withholding certified block | `AllowQuorumSignature` `25s` guard + `15s` settle + **`90s` unmined-lock expiry** | *Theorem 7* |
 | **Validator Solution Censorship** | Coordinator omitting peers' PoW proofs | Fixed `4.00%`/seat, `50/50` burn/treasury forfeiture, R35-1 `5s` + `60s` LLMQ veto | *Theorem 8* |
 | **Dual-Branch PoW+PoS Double-Sign** | Single node building PoW and PoS on same parent | `ActiveProposalGuard`, mandatory `vAdamCoordinatorSig` + `vchBlockSig`, `bad-cs-in-pow` | *Theorem 6 & 9* |
@@ -334,7 +334,7 @@ To prevent single-node crashes from halting block production while preserving pr
 
 ### 9.1. Protocol Comparison Matrix (Table 5)
 
-| Feature | Dash (`DIP3 + ChainLocks`) [3] | Algorand (`BA*`) [2] | Ouroboros Praos [9] | HotStuff [10] | KristaTech (`v2.0.0.1`) |
+| Feature | Dash (`DIP3 + ChainLocks`) [3] | Algorand (`BA*`) [2] | Ouroboros Praos [9] | HotStuff [10] | KristaTech (`v2.1.0.0`) |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | **Execution Substrate** | PoW Mining + MN LLMQ | Pure PoS Sortition | Pure PoS Epoch VRF | Staked/Perm BFT | Hybrid PoW+PoS + 15-Seat Cooperative Work |
 | **Proposer Privacy / Fallback** | Open PoW race (first hash wins) | Cryptographic sortition | Private epoch VRF | Deterministic view leader | VRF Primary + Cache-Free PoBLS XOR Slot Rotation |
@@ -344,11 +344,11 @@ To prevent single-node crashes from halting block production while preserving pr
 
 ### 9.2. Synchrony Boundaries and Engineering Notes
 
-Under partial synchrony, `v2.0.0.1` assumes post-$\text{GST}$ inter-peer gossip completes comfortably inside $\Delta < 15\text{s}$ (`QUORUM_MIN_SLOT_SETTLE_SECS`), reinforced operationally by `3,000 ms` ADAM and `1,000 ms` LLMQ grace windows and `5s` PoBLS fallback boundary tolerance. Whenever extreme asynchronous partitions temporarily violate $\Delta$, block progression pauses safely beneath `T_min = 8` and BFT supermajority locks until connectivity heals, after which `CBlockIndexWorkComparator` converges equal-work tips sub-second. Header-only validation (`ContextualCheckBlockHeader`) intentionally passes `0` for `nActiveMasternodes` prior to UTXO view binding to avoid false DoS bans during headers-first sync or reorg, deferring strict `GetActiveMasternodePoolCount` enforcement to `CheckFormsOfWork` with the full `CCoinsViewCache`. Note also that in `v2.0.0.1`, retired mechanisms (centralized Sporks, voluntary PoB `6x`/PoM `1.25x` multipliers, legacy MN pings, and speculative `mapFutureBlocks` queues) remain cleanly excluded so consensus validation matches this formal model without legacy surface debt.
+Under partial synchrony, `v2.1.0.0` assumes post-$\text{GST}$ inter-peer gossip completes comfortably inside $\Delta < 15\text{s}$ (`QUORUM_MIN_SLOT_SETTLE_SECS`), reinforced operationally by `3,000 ms` ADAM and `1,000 ms` LLMQ grace windows and `5s` PoBLS fallback boundary tolerance. Whenever extreme asynchronous partitions temporarily violate $\Delta$, block progression pauses safely beneath `T_min = 8` and BFT supermajority locks until connectivity heals, after which `CBlockIndexWorkComparator` converges equal-work tips sub-second. Header-only validation (`ContextualCheckBlockHeader`) intentionally passes `0` for `nActiveMasternodes` prior to UTXO view binding to avoid false DoS bans during headers-first sync or reorg, deferring strict `GetActiveMasternodePoolCount` enforcement to `CheckFormsOfWork` with the full `CCoinsViewCache`. Note also that in `v2.1.0.0`, previously retired mechanisms (centralized Sporks, voluntary PoB `6x`/PoM `1.25x` multipliers, legacy MN pings, speculative `mapFutureBlocks` queues, and legacy Non-SegWit Taproot) remain cleanly excluded so consensus validation matches this formal model without legacy surface debt.
 
 ### 9.3. Conclusion
 
-Through **ADAM** Dual-Track quota isolation ($T = T_{\min} = 8 > 7$ non-masternode seats), **10-domain BLS12-381 key pinning**, stateless **4,080-permutation** coprime hashing chains, ultrametric **PoBLS** proposer fallback, witness-isolated **BFT LLMQs** with `90s` unmined-lock recovery, and **Model D** equal-work incentives, KristaTech (`v2.0.0.1`, `PROTOCOL_VERSION = 71001`) establishes a mathematically verifiable balance between open decentralized mining access and Byzantine finality under crash, omission, Sybil, and grinding threats.
+Through **ADAM** Dual-Track quota isolation ($T = T_{\min} = 8 > 7$ non-masternode seats), **10-domain BLS12-381 key pinning**, stateless **4,080-permutation** coprime hashing chains, ultrametric **PoBLS** proposer fallback, witness-isolated O(1) compact **BFT LLMQs** (`0x02`/`0x03`) with `90s` unmined-lock recovery, BIP-141/144 SegWit witness segregation, and **Model D** equal-work incentives, KristaTech (`v2.1.0.0`, `PROTOCOL_VERSION = 71002`) establishes a mathematically verifiable balance between open decentralized mining access and Byzantine finality under crash, omission, Sybil, and grinding threats.
 
 ---
 
@@ -382,6 +382,6 @@ Through **ADAM** Dual-Track quota isolation ($T = T_{\min} = 8 > 7$ non-masterno
 
 [14] KristaTech Core Developers, "KRISTA Improvement Proposals (`KTIP-0002`, `0003`, `0004`, `0005`, `0006`, `0009`, `0010`, `0014`)," `/doc/ktips/`, 2026.
 
-[15] KristaTech Core Developers, "KristaTech (`v2.0.0.1`, `PROTOCOL_VERSION = 71001`) Consensus & Quorum Implementation (`src/adam.cpp`, `src/llmq.cpp`, `src/crypto/bls.cpp`, `src/evo/deterministicmns.cpp`, `src/miner.cpp`)," 2026.
+[15] KristaTech Core Developers, "KristaTech (`v2.1.0.0`, `PROTOCOL_VERSION = 71002`) Consensus & Quorum Implementation (`src/adam.cpp`, `src/llmq.cpp`, `src/crypto/bls.cpp`, `src/evo/deterministicmns.cpp`, `src/miner.cpp`)," 2026.
 
-[16] KristaTech Core Developers, "KristaTech (`v2.0.0.1`) Formal System Whitepaper," `/doc/Whitepaper_Academic.md`, 2026.
+[16] KristaTech Core Developers, "KristaTech (`v2.1.0.0`) Formal System Whitepaper," `/doc/Whitepaper_Academic.md`, 2026.

@@ -290,4 +290,50 @@ BOOST_AUTO_TEST_CASE(blockheader_adam_deserialization_bounds_test)
     }
 }
 
+BOOST_AUTO_TEST_CASE(compact_block_wtxid_v2_test)
+{
+    CBlock block;
+    block.nVersion = 12;
+    block.nTime = 123456789;
+    block.nBits = 0x1d00ffff;
+    block.nNonce = 42;
+
+    CMutableTransaction coinbase;
+    coinbase.vin.resize(1);
+    coinbase.vin[0].prevout.SetNull();
+    coinbase.vin[0].scriptSig = CScript() << 100 << OP_0;
+    coinbase.vin[0].scriptWitness.stack.push_back(std::vector<unsigned char>(32, 0x00));
+    coinbase.vout.resize(1);
+    coinbase.vout[0].nValue = 50 * COIN;
+    coinbase.vout[0].scriptPubKey = CScript() << OP_TRUE;
+    block.vtx.push_back(CTransaction(coinbase));
+
+    CMutableTransaction txWitness;
+    txWitness.nVersion = 2;
+    txWitness.vin.resize(1);
+    txWitness.vin[0].prevout = COutPoint(block.vtx[0].GetHash(), 0);
+    txWitness.vin[0].scriptWitness.stack.push_back(std::vector<unsigned char>(64, 0x55));
+    txWitness.vout.resize(1);
+    txWitness.vout[0].nValue = 49 * COIN;
+    txWitness.vout[0].scriptPubKey = CScript() << OP_TRUE;
+    const CTransaction txConst(txWitness);
+    BOOST_REQUIRE(txConst.HasWitness());
+    BOOST_REQUIRE(txConst.GetWitnessHash() != txConst.GetHash());
+    block.vtx.push_back(txConst);
+
+    CBlockHeaderAndShortTxIDs cmpctV2(block, /*fUseWTXID=*/true);
+    BOOST_REQUIRE_EQUAL(cmpctV2.shorttxids.size(), 1U);
+    BOOST_CHECK_EQUAL(cmpctV2.shorttxids[0], cmpctV2.GetShortID(txConst.GetWitnessHash()));
+    BOOST_CHECK(cmpctV2.shorttxids[0] != cmpctV2.GetShortID(txConst.GetHash()));
+
+    CDataStream ss(SER_NETWORK, PROTOCOL_VERSION);
+    ss << cmpctV2;
+    CBlockHeaderAndShortTxIDs cmpctParsed;
+    ss >> cmpctParsed;
+    BOOST_REQUIRE_EQUAL(cmpctParsed.shorttxids.size(), 1U);
+    BOOST_CHECK_EQUAL(cmpctParsed.shorttxids[0], cmpctV2.shorttxids[0]);
+    BOOST_REQUIRE_EQUAL(cmpctParsed.prefilledtxn.size(), 1U);
+    BOOST_CHECK(cmpctParsed.prefilledtxn[0].tx.HasWitness());
+}
+
 BOOST_AUTO_TEST_SUITE_END()

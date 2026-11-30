@@ -234,8 +234,9 @@ SettingsBitToolWidget::SettingsBitToolWidget(KRISTATECHGUI* _window, QWidget *pa
     QVBoxLayout* encInfoLayout = new QVBoxLayout(encInfoBox);
     encInfoLayout->setContentsMargins(12, 10, 12, 10);
     const QString p2pkhPrefix = (Params().NetworkID() == CBaseChainParams::MAIN) ? QStringLiteral("KT...") : QStringLiteral("kt...");
+    const QString segwitPrefix = QString::fromStdString(Params().Bech32HRP()) + QStringLiteral("1q...");
     const QString taprootPrefix = QString::fromStdString(Params().Bech32HRP()) + QStringLiteral("1p...");
-    QLabel* lblEncInfo = new QLabel(tr("BIP38 encryption supports legacy P2PKH (%1) single-key addresses only. Taproot (%2) and script addresses are not supported.").arg(p2pkhPrefix, taprootPrefix), encInfoBox);
+    QLabel* lblEncInfo = new QLabel(tr("BIP38 encryption supports legacy P2PKH (%1) single-key addresses only. SegWit (%2), Taproot (%3), and script addresses are not supported.").arg(p2pkhPrefix, segwitPrefix, taprootPrefix), encInfoBox);
     lblEncInfo->setProperty("settingsAlertText", QStringLiteral("info"));
     lblEncInfo->setWordWrap(true);
     encInfoLayout->addWidget(lblEncInfo);
@@ -496,8 +497,9 @@ void SettingsBitToolWidget::onEncryptKeyButtonENCClicked()
     if (!keyID) {
         qstrPassphrase.fill(QChar('0'));
         const QString p2pkhPrefix = (Params().NetworkID() == CBaseChainParams::MAIN) ? QStringLiteral("KT...") : QStringLiteral("kt...");
+        const QString segwitPrefix = QString::fromStdString(Params().Bech32HRP()) + QStringLiteral("1q...");
         const QString taprootPrefix = QString::fromStdString(Params().Bech32HRP()) + QStringLiteral("1p...");
-        setEncStatus(tr("BIP38 encryption supports legacy P2PKH (%1) single-key addresses only. Taproot (%2) and script addresses are not supported.").arg(p2pkhPrefix, taprootPrefix), ToneError);
+        setEncStatus(tr("BIP38 encryption supports legacy P2PKH (%1) single-key addresses only. SegWit (%2), Taproot (%3), and script addresses are not supported.").arg(p2pkhPrefix, segwitPrefix, taprootPrefix), ToneError);
         return;
     }
 

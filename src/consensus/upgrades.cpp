@@ -81,6 +81,10 @@ const struct NUInfo NetworkUpgradeInfo[Consensus::MAX_NETWORK_UPGRADES] = {
                 /*.strInfo =*/ "V4 security hardening: VRF key maturity & ProUpReg cooldown, BLS-pinned miner registrations, Model D threshold 8, LLMQ 2/3 BFT, PoW coinstake ban, BIP341 TapBranch memcmp, PoSe fairness",
         },
         {
+                /*.strName =*/ "SegWit",
+                /*.strInfo =*/ "BIP141/143/144 Segregated Witness and native witness BIP340/341/342 Taproot",
+        },
+        {
                 /*.strName =*/ "Test_dummy",
                 /*.strInfo =*/ "Test dummy info",
         },

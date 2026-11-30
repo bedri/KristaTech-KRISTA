@@ -15,7 +15,10 @@
 #include "masternode-sync.h"
 #include "net.h"
 #include "netbase.h"
+#include "policy/policy.h"
 #include "rpc/server.h"
+#include "script/ismine.h"
+#include "script/standard.h"
 #include "timedata.h"
 #include "util.h"
 #ifdef ENABLE_WALLET
@@ -88,6 +91,9 @@ UniValue getinfo(const JSONRPCRequest& request)
             switch (check) {
                 case NODE_NETWORK:
                     services+= "NETWORK/";
+                    break;
+                case NODE_WITNESS:
+                    services+= "WITNESS/";
                     break;
                 case NODE_BLOOM:
                 case NODE_BLOOM_WITHOUT_MN:
@@ -200,52 +206,103 @@ UniValue mnsync(const JSONRPCRequest& request)
     return "failure";
 }
 
-#ifdef ENABLE_WALLET
 class DescribeAddressVisitor : public boost::static_visitor<UniValue>
 {
 private:
     isminetype mine;
 
 public:
-    DescribeAddressVisitor(isminetype mineIn) : mine(mineIn) {}
+    explicit DescribeAddressVisitor(isminetype mineIn) : mine(mineIn) {}
 
     UniValue operator()(const CNoDestination &dest) const { return UniValue(UniValue::VOBJ); }
 
     UniValue operator()(const CKeyID &keyID) const {
         UniValue obj(UniValue::VOBJ);
-        CPubKey vchPubKey;
         obj.push_back(Pair("isscript", false));
-        if (bool(mine & ISMINE_ALL)) {
-            pwalletMain->GetPubKey(keyID, vchPubKey);
+        obj.push_back(Pair("iswitness", false));
+#ifdef ENABLE_WALLET
+        CPubKey vchPubKey;
+        if (bool(mine & ISMINE_ALL) && pwalletMain && pwalletMain->GetPubKey(keyID, vchPubKey)) {
             obj.push_back(Pair("pubkey", HexStr(vchPubKey)));
             obj.push_back(Pair("iscompressed", vchPubKey.IsCompressed()));
-            if(vchPubKey.IsCompressed()) {
+            if (vchPubKey.IsCompressed()) {
                 vchPubKey.Decompress();
                 obj.push_back(Pair("pubkey", HexStr(vchPubKey)));
             }
         }
+#endif
         return obj;
     }
 
     UniValue operator()(const CScriptID &scriptID) const {
         UniValue obj(UniValue::VOBJ);
         obj.push_back(Pair("isscript", true));
+        obj.push_back(Pair("iswitness", false));
+#ifdef ENABLE_WALLET
         CScript subscript;
-        if (pwalletMain) {
-            pwalletMain->GetCScript(scriptID, subscript);
+        if (pwalletMain && pwalletMain->GetCScript(scriptID, subscript)) {
+            std::vector<CTxDestination> addresses;
+            txnouttype whichType;
+            int nRequired;
+            ExtractDestinations(subscript, whichType, addresses, nRequired);
+            obj.push_back(Pair("script", GetTxnOutputType(whichType)));
+            obj.push_back(Pair("hex", HexStr(subscript.begin(), subscript.end())));
+            UniValue a(UniValue::VARR);
+            for (const CTxDestination& addr : addresses)
+                a.push_back(EncodeDestination(addr));
+            obj.push_back(Pair("addresses", a));
+            if (whichType == TX_MULTISIG)
+                obj.push_back(Pair("sigsrequired", nRequired));
+            if ((whichType == TX_WITNESS_V0_KEYHASH || whichType == TX_WITNESS_V0_SCRIPTHASH) && addresses.size() == 1) {
+                UniValue embedded = boost::apply_visitor(*this, addresses[0]);
+                embedded.pushKV("address", EncodeDestination(addresses[0]));
+                embedded.pushKV("scriptPubKey", HexStr(subscript.begin(), subscript.end()));
+                obj.pushKV("embedded", embedded);
+            }
         }
-        std::vector<CTxDestination> addresses;
-        txnouttype whichType;
-        int nRequired;
-        ExtractDestinations(subscript, whichType, addresses, nRequired);
-        obj.push_back(Pair("script", GetTxnOutputType(whichType)));
-        obj.push_back(Pair("hex", HexStr(subscript.begin(), subscript.end())));
-        UniValue a(UniValue::VARR);
-        for (const CTxDestination& addr : addresses)
-            a.push_back(EncodeDestination(addr));
-        obj.push_back(Pair("addresses", a));
-        if (whichType == TX_MULTISIG)
-            obj.push_back(Pair("sigsrequired", nRequired));
+#endif
+        return obj;
+    }
+
+    UniValue operator()(const WitnessV0KeyHash &id) const {
+        UniValue obj(UniValue::VOBJ);
+        obj.push_back(Pair("isscript", false));
+        obj.push_back(Pair("iswitness", true));
+        obj.push_back(Pair("witness_version", 0));
+        obj.push_back(Pair("witness_program", HexStr(id.begin(), id.end())));
+#ifdef ENABLE_WALLET
+        CPubKey vchPubKey;
+        if (bool(mine & ISMINE_ALL) && pwalletMain && pwalletMain->GetPubKey(CKeyID(id), vchPubKey)) {
+            obj.push_back(Pair("pubkey", HexStr(vchPubKey)));
+            obj.push_back(Pair("iscompressed", vchPubKey.IsCompressed()));
+        }
+#endif
+        return obj;
+    }
+
+    UniValue operator()(const WitnessV0ScriptHash &id) const {
+        UniValue obj(UniValue::VOBJ);
+        obj.push_back(Pair("isscript", true));
+        obj.push_back(Pair("iswitness", true));
+        obj.push_back(Pair("witness_version", 0));
+        obj.push_back(Pair("witness_program", HexStr(id.begin(), id.end())));
+#ifdef ENABLE_WALLET
+        CScript subscript;
+        if (pwalletMain && pwalletMain->GetWitnessScript(uint256(id), subscript)) {
+            std::vector<CTxDestination> addresses;
+            txnouttype whichType;
+            int nRequired;
+            ExtractDestinations(subscript, whichType, addresses, nRequired);
+            obj.push_back(Pair("script", GetTxnOutputType(whichType)));
+            obj.push_back(Pair("hex", HexStr(subscript.begin(), subscript.end())));
+            UniValue a(UniValue::VARR);
+            for (const CTxDestination& addr : addresses)
+                a.push_back(EncodeDestination(addr));
+            obj.push_back(Pair("addresses", a));
+            if (whichType == TX_MULTISIG)
+                obj.push_back(Pair("sigsrequired", nRequired));
+        }
+#endif
         return obj;
     }
 
@@ -254,11 +311,25 @@ public:
         obj.push_back(Pair("isscript", false));
         obj.push_back(Pair("iswitness", true));
         obj.push_back(Pair("witness_version", 1));
+        obj.push_back(Pair("witness_program", HexStr(taproot.begin(), taproot.end())));
         obj.push_back(Pair("pubkey", HexStr(taproot.begin(), taproot.end())));
         return obj;
     }
+
+    UniValue operator()(const WitnessUnknown &id) const {
+        UniValue obj(UniValue::VOBJ);
+        obj.push_back(Pair("isscript", false));
+        obj.push_back(Pair("iswitness", true));
+        obj.push_back(Pair("witness_version", (int)id.version));
+        obj.push_back(Pair("witness_program", HexStr(id.program, id.program + id.length)));
+        return obj;
+    }
 };
-#endif
+
+UniValue DescribeAddress(const CTxDestination& dest, unsigned int mine)
+{
+    return boost::apply_visitor(DescribeAddressVisitor(static_cast<isminetype>(mine)), dest);
+}
 
 class DescribePaymentAddressVisitor : public boost::static_visitor<UniValue>
 {
@@ -272,12 +343,15 @@ public:
         CScript scriptPubKey = GetScriptForDestination(dest);
         ret.push_back(Pair("scriptPubKey", HexStr(scriptPubKey.begin(), scriptPubKey.end())));
 
+        isminetype mine = ISMINE_NO;
 #ifdef ENABLE_WALLET
-        isminetype mine = pwalletMain ? IsMine(*pwalletMain, dest) : ISMINE_NO;
+        mine = pwalletMain ? IsMine(*pwalletMain, dest) : ISMINE_NO;
         ret.push_back(Pair("ismine", bool(mine & (ISMINE_SPENDABLE_ALL))));
         ret.push_back(Pair("iswatchonly", bool(mine & ISMINE_WATCH_ONLY)));
+#endif
         UniValue detail = boost::apply_visitor(DescribeAddressVisitor(mine), dest);
         ret.pushKVs(detail);
+#ifdef ENABLE_WALLET
         if (pwalletMain && pwalletMain->mapAddressBook.count(dest))
             ret.push_back(Pair("account", pwalletMain->mapAddressBook[dest].name));
 #endif
@@ -333,12 +407,15 @@ UniValue validateaddress(const JSONRPCRequest& request)
         CScript scriptPubKey = GetScriptForDestination(dest);
         ret.push_back(Pair("scriptPubKey", HexStr(scriptPubKey.begin(), scriptPubKey.end())));
 
+        isminetype mine = ISMINE_NO;
 #ifdef ENABLE_WALLET
-        isminetype mine = pwalletMain ? IsMine(*pwalletMain, dest) : ISMINE_NO;
+        mine = pwalletMain ? IsMine(*pwalletMain, dest) : ISMINE_NO;
         ret.push_back(Pair("ismine", bool(mine & (ISMINE_SPENDABLE_ALL))));
         ret.push_back(Pair("iswatchonly", bool(mine & ISMINE_WATCH_ONLY)));
+#endif
         UniValue detail = boost::apply_visitor(DescribeAddressVisitor(mine), dest);
         ret.pushKVs(detail);
+#ifdef ENABLE_WALLET
         if (pwalletMain && pwalletMain->mapAddressBook.count(dest))
             ret.push_back(Pair("account", pwalletMain->mapAddressBook[dest].name));
 #endif
@@ -349,7 +426,7 @@ UniValue validateaddress(const JSONRPCRequest& request)
 /**
  * Used by addmultisigaddress / createmultisig:
  */
-CScript _createmultisig_redeemScript(const UniValue& params)
+CScript _createmultisig_redeemScript(const UniValue& params, bool fSegWit)
 {
     int nRequired = params[0].get_int();
     const UniValue& keys = params[1].get_array();
@@ -372,17 +449,23 @@ CScript _createmultisig_redeemScript(const UniValue& params)
         // Case 1: KRISTA address and we have full public key:
         CTxDestination dest = DecodeDestination(ks);
         if (pwalletMain && IsValidDestination(dest)) {
-            const CKeyID* keyID = boost::get<CKeyID>(&dest);
-            if (!keyID) {
+            CKeyID keyID;
+            if (const CKeyID* k = boost::get<CKeyID>(&dest)) {
+                keyID = *k;
+            } else if (const WitnessV0KeyHash* wk = boost::get<WitnessV0KeyHash>(&dest)) {
+                keyID = CKeyID(*wk);
+            } else {
                 throw std::runtime_error(
                         strprintf("%s does not refer to a key", ks));
             }
             CPubKey vchPubKey;
-            if (!pwalletMain->GetPubKey(*keyID, vchPubKey))
+            if (!pwalletMain->GetPubKey(keyID, vchPubKey))
                 throw std::runtime_error(
                     strprintf("no full public key for address %s", ks));
             if (!vchPubKey.IsFullyValid())
                 throw std::runtime_error(" Invalid public key: " + ks);
+            if (fSegWit && !vchPubKey.IsCompressed())
+                throw std::runtime_error("SegWit multisig requires compressed public keys: " + ks);
             pubkeys[i] = vchPubKey;
         }
 
@@ -393,6 +476,8 @@ CScript _createmultisig_redeemScript(const UniValue& params)
             CPubKey vchPubKey(ParseHex(ks));
             if (!vchPubKey.IsFullyValid())
                 throw std::runtime_error(" Invalid public key: " + ks);
+            if (fSegWit && !vchPubKey.IsCompressed())
+                throw std::runtime_error("SegWit multisig requires compressed public keys: " + ks);
             pubkeys[i] = vchPubKey;
         } else {
             throw std::runtime_error(" Invalid public key: " + ks);
@@ -400,18 +485,19 @@ CScript _createmultisig_redeemScript(const UniValue& params)
     }
     CScript result = GetScriptForMultisig(nRequired, pubkeys);
 
-    if (result.size() > MAX_SCRIPT_ELEMENT_SIZE)
+    const size_t maxSize = fSegWit ? MAX_STANDARD_P2WSH_SCRIPT_SIZE : MAX_SCRIPT_ELEMENT_SIZE;
+    if (result.size() > maxSize)
         throw std::runtime_error(
-            strprintf("redeemScript exceeds size limit: %d > %d", result.size(), MAX_SCRIPT_ELEMENT_SIZE));
+            strprintf("redeemScript exceeds size limit: %d > %d", result.size(), maxSize));
 
     return result;
 }
 
 UniValue createmultisig(const JSONRPCRequest& request)
 {
-    if (request.fHelp || request.params.size() < 2 || request.params.size() > 2)
+    if (request.fHelp || request.params.size() < 2 || request.params.size() > 3)
         throw std::runtime_error(
-            "createmultisig nrequired [\"key\",...]\n"
+            "createmultisig nrequired [\"key\",...] ( \"address_type\" )\n"
             "\nCreates a multi-signature address with n signature of m keys required.\n"
             "It returns a json object with the address and redeemScript.\n"
 
@@ -422,6 +508,7 @@ UniValue createmultisig(const JSONRPCRequest& request)
             "       \"key\"    (string) KRISTA address or hex-encoded public key\n"
             "       ,...\n"
             "     ]\n"
+            "3. \"address_type\" (string, optional, default=\"legacy\") The address type to use. Options are \"legacy\", \"p2sh-segwit\", and \"bech32\".\n"
 
             "\nResult:\n"
             "{\n"
@@ -435,12 +522,27 @@ UniValue createmultisig(const JSONRPCRequest& request)
             "\nAs a json rpc call\n" +
             HelpExampleRpc("createmultisig", "2, \"[\\\"16sSauSf5pF2UkUwvKGq4qjNRzBZYqgEL5\\\",\\\"171sgjn4YtPu27adkKGrdDwzRTxnRkBfKV\\\"]\""));
 
-    // Construct using pay-to-script-hash:
-    CScript inner = _createmultisig_redeemScript(request.params);
-    CScriptID innerID(inner);
+    std::string addressType = "legacy";
+    if (request.params.size() > 2 && !request.params[2].isNull()) {
+        addressType = request.params[2].get_str();
+    }
+    if (addressType != "legacy" && addressType != "p2sh-segwit" && addressType != "bech32") {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Unknown address type '%s'", addressType));
+    }
+
+    const bool fSegWit = (addressType != "legacy");
+    CScript inner = _createmultisig_redeemScript(request.params, fSegWit);
+    CTxDestination dest;
+    if (addressType == "legacy") {
+        dest = CScriptID(inner);
+    } else if (addressType == "p2sh-segwit") {
+        dest = CScriptID(GetScriptForDestination(WitnessV0ScriptHash(inner)));
+    } else {
+        dest = WitnessV0ScriptHash(inner);
+    }
 
     UniValue result(UniValue::VOBJ);
-    result.push_back(Pair("address", EncodeDestination(innerID)));
+    result.push_back(Pair("address", EncodeDestination(dest)));
     result.push_back(Pair("redeemScript", HexStr(inner.begin(), inner.end())));
 
     return result;

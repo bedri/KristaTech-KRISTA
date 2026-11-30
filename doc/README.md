@@ -90,13 +90,13 @@ To ensure consistency across network configurations, the differences between Mai
 | --- | --- | --- |
 | **P2P Port** | 27999 | 27989 |
 | **RPC Port** | 27979 | 27919 |
-| **Protocol Version (`PROTOCOL_VERSION` / `MIN_PEER_PROTO_VERSION`)** | `70984` | `70984` |
+| **Protocol Version (`PROTOCOL_VERSION` / `MIN_PEER_PROTO_VERSION`)** | `71002` (`NODE_WITNESS`) | `71002` (`NODE_WITNESS`) |
 | **Base58 Address Prefix** | `KT...` (starts with KT) | `kt...` (starts with kt) |
-| **Bech32 Address HRP** | `kt...` | `tk...` |
+| **Bech32 / Bech32m Address HRP** | `kt` (`kt1q...` SegWit v0, `kt1p...` Taproot v1) | `tk` (`tk1q...` / `tk1p...`; Regtest `ktrt1q...` / `ktrt1p...`) |
 | **Target Block Spacing** | 30 seconds | 30 seconds |
 | **Time Slot Length** | 15 seconds | 15 seconds |
-| **Block Size Limit** | 8 MB | 8 MB |
-| **Compact Blocks** | BIP152 Activated (MSG_CMPCT_BLOCK = 20) | BIP152 Activated (MSG_CMPCT_BLOCK = 20) |
+| **Block Weight / Size Limits** | `8,000,000` weight units (`MAX_BLOCK_WEIGHT`; `600,000` std tx weight; `160,000` sigop cost) | `8,000,000` weight units (`MAX_BLOCK_WEIGHT`; `600,000` std tx weight; `160,000` sigop cost) |
+| **Compact Blocks** | BIP152 v2 `wtxid` Activated (`MSG_CMPCT_BLOCK = 20`) | BIP152 v2 `wtxid` Activated (`MSG_CMPCT_BLOCK = 20`) |
 | **Bootstrap Limit (nAdamBootstrapLimit)** | 2,500 blocks (under `UPGRADE_FAIRNESS`; legacy 44,850) | 100,000 blocks |
 | **Threshold Bootstrap Limit (nAdamThresholdBootstrapLimit)** | 50,000 blocks (Model D + `UPGRADE_HARDENING_V4` enforces threshold `8` immediately once `>= 8` active MNs exist) | 100,000 blocks |
 | **Dual-Track Quota Height (nAdamDualTrackHeight)** | block 200 (`UPGRADE_ADAM`) | block 200 (`UPGRADE_ADAM`) |
@@ -115,6 +115,7 @@ To ensure consistency across network configurations, the differences between Mai
 | **UPGRADE_FAIRNESS Activation (Equal Work → Equal Pay & Fair PoS/PoL)** | block 1 | block 1 (and block 1 Regtest) |
 | **UPGRADE_HARDENING_V3 Activation (`"Hardening_v3"`)** | block 1 | block 1 (and block 1 Regtest) |
 | **UPGRADE_HARDENING_V4 Activation (`"Hardening_v4"`)** | block 1 | block 1 (and block 1 Regtest) |
+| **UPGRADE_SEGWIT Activation (`"SegWit"`, BIP-141/143/144/341/350)** | block 1 | block 1 (and block 1 Regtest) |
 | **Coordinator V4 Capital Weights (`ADAM_FAIR_COORD_V4`, `4200:250:10`, 75% MN Floor Pre-Model D)** | block 1 (superseded by V5 at block 200) | block 1 (superseded by V5 at block 200) |
 | **Coordinator V5 Capital Weights (`ADAM_FAIR_COORD_V5`, `4200:250:10`, 55% MN Floor)** | block 200 (`UPGRADE_MODELD`) | block 200 (`UPGRADE_MODELD`) |
 | **Permanent 0-KRISTA Free Entry (`nAdamOpenEntryHeight`: 2 seats Model D)** | block 1 | block 1 |

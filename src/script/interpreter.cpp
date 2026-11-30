@@ -90,6 +90,16 @@ bool static IsCompressedOrUncompressedPubKey(const valtype &vchPubKey) {
     return true;
 }
 
+bool static IsCompressedPubKey(const valtype &vchPubKey) {
+    if (vchPubKey.size() != CPubKey::COMPRESSED_PUBLIC_KEY_SIZE) {
+        return false;
+    }
+    if (vchPubKey[0] != 0x02 && vchPubKey[0] != 0x03) {
+        return false;
+    }
+    return true;
+}
+
 /**
  * A canonical signature exists of: <30> <total len> <02> <len R> <R> <02> <len S> <S> <hashtype>
  * Where R and S are not negative (their first byte has its highest bit not set), and not
@@ -210,10 +220,72 @@ bool CheckSignatureEncoding(const std::vector<unsigned char> &vchSig, unsigned i
     return true;
 }
 
-bool static CheckPubKeyEncoding(const valtype &vchSig, unsigned int flags, ScriptError* serror) {
-    if ((flags & SCRIPT_VERIFY_STRICTENC) != 0 && !IsCompressedOrUncompressedPubKey(vchSig)) {
+bool static CheckPubKeyEncoding(const valtype &vchPubKey, unsigned int flags, SigVersion sigversion, ScriptError* serror) {
+    if ((flags & SCRIPT_VERIFY_STRICTENC) != 0 && !IsCompressedOrUncompressedPubKey(vchPubKey)) {
         return set_error(serror, SCRIPT_ERR_PUBKEYTYPE);
     }
+    if ((flags & SCRIPT_VERIFY_WITNESS_PUBKEYTYPE) != 0 && sigversion == SIGVERSION_WITNESS_V0 && !IsCompressedPubKey(vchPubKey)) {
+        return set_error(serror, SCRIPT_ERR_WITNESS_PUBKEYTYPE);
+    }
+    return true;
+}
+
+static bool CheckSchnorrSigFormat(const valtype& vchSig, ScriptError* serror)
+{
+    if (vchSig.size() != 64 && vchSig.size() != 65) {
+        return set_error(serror, SCRIPT_ERR_SCHNORR_SIG_SIZE);
+    }
+    if (vchSig.size() == 65) {
+        const uint8_t hashType = vchSig.back();
+        const uint8_t baseType = hashType & (~SIGHASH_ANYONECANPAY);
+        if (hashType == SIGHASH_DEFAULT ||
+            (hashType & ~(0x03 | SIGHASH_ANYONECANPAY)) != 0 ||
+            (baseType != SIGHASH_ALL && baseType != SIGHASH_NONE && baseType != SIGHASH_SINGLE)) {
+            return set_error(serror, SCRIPT_ERR_SCHNORR_SIG_HASHTYPE);
+        }
+    }
+    return true;
+}
+
+static bool EvalChecksigTapscript(const BaseSignatureChecker& checker, const valtype& vchSig, const valtype& vchPubKey, const CScript& scriptCode, unsigned int flags, int64_t& nValidationWeightBudget, bool& fSuccess, ScriptError* serror)
+{
+    if (vchPubKey.empty()) {
+        return set_error(serror, SCRIPT_ERR_TAPSCRIPT_EMPTY_PUBKEY);
+    }
+    const bool sigNonZero = !vchSig.empty();
+    if (sigNonZero && nValidationWeightBudget >= 0) {
+        nValidationWeightBudget -= 50;
+        if (nValidationWeightBudget < 0) {
+            return set_error(serror, SCRIPT_ERR_TAPSCRIPT_VALIDATION_WEIGHT);
+        }
+    }
+    if (vchPubKey.size() == 32) {
+        if (sigNonZero) {
+            if (!CheckSchnorrSigFormat(vchSig, serror)) {
+                return false;
+            }
+            if (!checker.CheckSig(vchSig, vchPubKey, scriptCode, SIGVERSION_TAPSCRIPT, flags)) {
+                return set_error(serror, SCRIPT_ERR_SCHNORR_SIG);
+            }
+        }
+        fSuccess = sigNonZero;
+        return true;
+    }
+    if (vchPubKey.size() == 33 || vchPubKey.size() == 65) {
+        // KristaTech MESCAL Tapscript ECDSA extension
+        if (!CheckSignatureEncoding(vchSig, flags, serror) || !CheckPubKeyEncoding(vchPubKey, flags, SIGVERSION_TAPSCRIPT, serror)) {
+            return false;
+        }
+        fSuccess = checker.CheckSig(vchSig, vchPubKey, scriptCode, SIGVERSION_TAPSCRIPT, flags);
+        if (sigNonZero && !fSuccess) {
+            return set_error(serror, SCRIPT_ERR_SIG_NULLFAIL);
+        }
+        return true;
+    }
+    if (flags & SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_PUBKEYTYPE) {
+        return set_error(serror, SCRIPT_ERR_DISCOURAGE_UPGRADABLE_PUBKEYTYPE);
+    }
+    fSuccess = sigNonZero;
     return true;
 }
 
@@ -258,7 +330,7 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
     std::vector<bool> vfExec;
     std::vector<valtype> altstack;
     set_error(serror, SCRIPT_ERR_UNKNOWN_ERROR);
-    if (script.size() > MAX_SCRIPT_SIZE)
+    if (sigversion != SIGVERSION_TAPSCRIPT && script.size() > MAX_SCRIPT_SIZE)
         return set_error(serror, SCRIPT_ERR_SCRIPT_SIZE);
     int nOpCount = 0;
     uint32_t opcode_pos = 0;
@@ -278,8 +350,8 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
             if (vchPushValue.size() > MAX_SCRIPT_ELEMENT_SIZE)
                 return set_error(serror, SCRIPT_ERR_PUSH_SIZE);
 
-            // Note how OP_RESERVED does not count towards the opcode limit.
-            if (opcode > OP_16 && ++nOpCount > 201)
+            // Note how OP_RESERVED does not count towards the opcode limit (and Tapscript has no 201 opcode cap).
+            if (sigversion != SIGVERSION_TAPSCRIPT && opcode > OP_16 && ++nOpCount > MAX_OPS_PER_SCRIPT)
                 return set_error(serror, SCRIPT_ERR_OP_COUNT);
 
             if (opcode == OP_CAT ||
@@ -398,7 +470,9 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                 case OP_CHECKSEQUENCEVERIFY:
                 {
                     if (!(flags & SCRIPT_VERIFY_CHECKSEQUENCEVERIFY)) {
-                        // not enabled; treat as a NOP3
+                        if (flags & SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_NOPS) {
+                            return set_error(serror, SCRIPT_ERR_DISCOURAGE_UPGRADABLE_NOPS);
+                        }
                         break;
                     }
 
@@ -447,6 +521,15 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                         if (stack.size() < 1)
                             return set_error(serror, SCRIPT_ERR_UNBALANCED_CONDITIONAL);
                         valtype& vch = stacktop(-1);
+                        if (sigversion == SIGVERSION_TAPSCRIPT) {
+                            if (vch.size() > 1 || (vch.size() == 1 && vch[0] != 1)) {
+                                return set_error(serror, SCRIPT_ERR_TAPSCRIPT_MINIMALIF);
+                            }
+                        } else if (sigversion == SIGVERSION_WITNESS_V0 && (flags & SCRIPT_VERIFY_MINIMALIF)) {
+                            if (vch.size() > 1 || (vch.size() == 1 && vch[0] != 1)) {
+                                return set_error(serror, SCRIPT_ERR_MINIMALIF);
+                            }
+                        }
                         fValue = CastToBool(vch);
                         if (opcode == OP_NOTIF)
                             fValue = !fValue;
@@ -869,6 +952,9 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
 
                 case OP_CODESEPARATOR:
                 {
+                    if (sigversion == SIGVERSION_BASE && (flags & SCRIPT_VERIFY_CONST_SCRIPTCODE)) {
+                        return set_error(serror, SCRIPT_ERR_OP_CODESEPARATOR);
+                    }
                     // Hash starts after the code separator
                     pbegincodehash = pc;
                     if (sigversion == SIGVERSION_TAPSCRIPT) {
@@ -890,32 +976,28 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                     // Subset of script starting at the most recent codeseparator
                     CScript scriptCode(pbegincodehash, pend);
 
-                    // Drop the signature, since there's no way for a signature to sign itself
-                    if (sigversion == SIGVERSION_BASE) {
-                        scriptCode.FindAndDelete(CScript(vchSig));
-                    }
-
+                    bool fSuccess = false;
                     if (sigversion == SIGVERSION_TAPSCRIPT) {
-                        if (vchPubKey.empty()) {
-                            return set_error(serror, SCRIPT_ERR_PUBKEYTYPE);
+                        if (!EvalChecksigTapscript(checker, vchSig, vchPubKey, scriptCode, flags, nValidationWeightBudget, fSuccess, serror)) {
+                            return false;
                         }
-                        if (!vchSig.empty() && nValidationWeightBudget >= 0) {
-                            nValidationWeightBudget -= 50;
-                            if (nValidationWeightBudget < 0) {
-                                return set_error(serror, SCRIPT_ERR_SIG_COUNT);
+                    } else {
+                        // Drop the signature, since there's no way for a signature to sign itself
+                        if (sigversion == SIGVERSION_BASE) {
+                            int nFound = scriptCode.FindAndDelete(CScript(vchSig));
+                            if (nFound > 0 && (flags & SCRIPT_VERIFY_CONST_SCRIPTCODE)) {
+                                return set_error(serror, SCRIPT_ERR_SIG_FINDANDDELETE);
                             }
                         }
-                    }
 
-                    if (sigversion != SIGVERSION_TAPSCRIPT || vchPubKey.size() != 32) {
-                        if (!CheckSignatureEncoding(vchSig, flags, serror) || !CheckPubKeyEncoding(vchPubKey, flags, serror)) {
+                        if (!CheckSignatureEncoding(vchSig, flags, serror) || !CheckPubKeyEncoding(vchPubKey, flags, sigversion, serror)) {
                             //serror is set
                             return false;
                         }
-                    }
-                    bool fSuccess = checker.CheckSig(vchSig, vchPubKey, scriptCode, sigversion, flags);
-                    if (!fSuccess && ((sigversion == SIGVERSION_TAPSCRIPT) || (flags & SCRIPT_VERIFY_NULLFAIL)) && !vchSig.empty()) {
-                        return set_error(serror, SCRIPT_ERR_SIG_NULLFAIL);
+                        fSuccess = checker.CheckSig(vchSig, vchPubKey, scriptCode, sigversion, flags);
+                        if (!fSuccess && (flags & SCRIPT_VERIFY_NULLFAIL) && !vchSig.empty()) {
+                            return set_error(serror, SCRIPT_ERR_SIG_NULLFAIL);
+                        }
                     }
 
                     popstack(stack);
@@ -942,27 +1024,10 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                     CScriptNum nNum(stacktop(-2), fRequireMinimal);
                     valtype& vchPubKey = stacktop(-1);
 
-                    if (vchPubKey.empty()) {
-                        return set_error(serror, SCRIPT_ERR_PUBKEYTYPE);
-                    }
-                    if (!vchSig.empty() && nValidationWeightBudget >= 0) {
-                        nValidationWeightBudget -= 50;
-                        if (nValidationWeightBudget < 0) {
-                            return set_error(serror, SCRIPT_ERR_SIG_COUNT);
-                        }
-                    }
-
                     CScript scriptCode(pbegincodehash, pend);
-
-                    if (vchPubKey.size() != 32) {
-                        if (!CheckSignatureEncoding(vchSig, flags, serror) || !CheckPubKeyEncoding(vchPubKey, flags, serror)) {
-                            return false;
-                        }
-                    }
-
-                    bool fSuccess = checker.CheckSig(vchSig, vchPubKey, scriptCode, sigversion, flags);
-                    if (!vchSig.empty() && !fSuccess) {
-                        return set_error(serror, SCRIPT_ERR_SIG_NULLFAIL);
+                    bool fSuccess = false;
+                    if (!EvalChecksigTapscript(checker, vchSig, vchPubKey, scriptCode, flags, nValidationWeightBudget, fSuccess, serror)) {
+                        return false;
                     }
 
                     nNum += fSuccess ? bnOne : bnZero;
@@ -978,7 +1043,7 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                 case OP_CHECKMULTISIGVERIFY:
                 {
                     if (sigversion == SIGVERSION_TAPSCRIPT)
-                        return set_error(serror, SCRIPT_ERR_BAD_OPCODE);
+                        return set_error(serror, SCRIPT_ERR_TAPSCRIPT_CHECKMULTISIG);
                     // ([sig ...] num_of_signatures [pubkey ...] num_of_pubkeys -- bool)
 
                     int i = 1;
@@ -1015,7 +1080,10 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                     {
                         valtype& vchSig = stacktop(-isig-k);
                         if (sigversion == SIGVERSION_BASE) {
-                            scriptCode.FindAndDelete(CScript(vchSig));
+                            int nFound = scriptCode.FindAndDelete(CScript(vchSig));
+                            if (nFound > 0 && (flags & SCRIPT_VERIFY_CONST_SCRIPTCODE)) {
+                                return set_error(serror, SCRIPT_ERR_SIG_FINDANDDELETE);
+                            }
                         }
                     }
 
@@ -1028,11 +1096,9 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                         // Note how this makes the exact order of pubkey/signature evaluation
                         // distinguishable by CHECKMULTISIG NOT if the STRICTENC flag is set.
                         // See the script_(in)valid tests for details.
-                        if (sigversion != SIGVERSION_TAPSCRIPT || vchPubKey.size() != 32) {
-                            if (!CheckSignatureEncoding(vchSig, flags, serror) || !CheckPubKeyEncoding(vchPubKey, flags, serror)) {
-                                // serror is set
-                                return false;
-                            }
+                        if (!CheckSignatureEncoding(vchSig, flags, serror) || !CheckPubKeyEncoding(vchPubKey, flags, sigversion, serror)) {
+                            // serror is set
+                            return false;
                         }
 
                         // Check signature
@@ -1371,7 +1437,7 @@ static uint256 DeriveTaprootMerkleRoot(const std::vector<unsigned char>& control
     return current_hash;
 }
 
-static bool SignatureHashTaproot(const CTransaction& txTo, unsigned int nIn, int nHashType, SigVersion sigversion, const PrecomputedTransactionData* cache, uint256& hashOut, const uint256* tapleaf_hash = nullptr, uint32_t codesep_pos = 0xffffffff)
+static bool SignatureHashTaproot(const CTransaction& txTo, unsigned int nIn, int nHashType, SigVersion sigversion, const PrecomputedTransactionData* cache, uint256& hashOut, const uint256* tapleaf_hash = nullptr, uint32_t codesep_pos = 0xffffffff, const uint256* annex_hash = nullptr)
 {
     if (nIn >= txTo.vin.size()) {
         return false;
@@ -1441,7 +1507,7 @@ static bool SignatureHashTaproot(const CTransaction& txTo, unsigned int nIn, int
         sha.Write(sha_outputs.begin(), 32);
     }
 
-    uint8_t spend_type = (sigversion == SIGVERSION_TAPSCRIPT) ? 2 : 0;
+    uint8_t spend_type = (sigversion == SIGVERSION_TAPSCRIPT ? 2 : 0) | (annex_hash != nullptr ? 1 : 0);
     sha.Write(&spend_type, 1);
 
     if (anyone_can_pay) {
@@ -1470,6 +1536,10 @@ static bool SignatureHashTaproot(const CTransaction& txTo, unsigned int nIn, int
     } else {
         WriteLE32(buf, nIn);
         sha.Write(buf, 4);
+    }
+
+    if (annex_hash != nullptr) {
+        sha.Write(annex_hash->begin(), 32);
     }
 
     if (output_type == SIGHASH_SINGLE) {
@@ -1597,9 +1667,9 @@ uint256 SignatureHash(const CScript& scriptCode, const CTransaction& txTo, unsig
     return ss.GetHash();
 }
 
-bool ComputeTaprootSighash(const CTransaction& txTo, unsigned int nIn, int nHashType, SigVersion sigversion, const PrecomputedTransactionData& cache, uint256& hashOut, const uint256* tapleaf_hash, uint32_t codesep_pos)
+bool ComputeTaprootSighash(const CTransaction& txTo, unsigned int nIn, int nHashType, SigVersion sigversion, const PrecomputedTransactionData& cache, uint256& hashOut, const uint256* tapleaf_hash, uint32_t codesep_pos, const uint256* annex_hash)
 {
-    return SignatureHashTaproot(txTo, nIn, nHashType, sigversion, &cache, hashOut, tapleaf_hash, codesep_pos);
+    return SignatureHashTaproot(txTo, nIn, nHashType, sigversion, &cache, hashOut, tapleaf_hash, codesep_pos, annex_hash);
 }
 
 bool TransactionSignatureChecker::VerifySignature(const std::vector<unsigned char>& vchSig, const CPubKey& pubkey, const uint256& sighash) const
@@ -1647,7 +1717,7 @@ bool TransactionSignatureChecker::CheckSig(const std::vector<unsigned char>& vch
         const int nHashType = vchSig.back();
         vchSig.pop_back();
         uint256 sighash;
-        if (!SignatureHashTaproot(*txTo, nIn, nHashType, SIGVERSION_TAPSCRIPT, precomTxData, sighash, GetTapleafHash(), GetCodesepPos())) {
+        if (!SignatureHashTaproot(*txTo, nIn, nHashType, SIGVERSION_TAPSCRIPT, precomTxData, sighash, GetTapleafHash(), GetCodesepPos(), GetAnnexHash())) {
             return false;
         }
         return VerifySignature(vchSig, pubkey, sighash);
@@ -1679,9 +1749,10 @@ bool TransactionSignatureChecker::CheckSig(const std::vector<unsigned char>& vch
 
         const uint256* tapleaf_hash = GetTapleafHash();
         uint32_t codesep_pos = GetCodesepPos();
+        const uint256* annex_hash = GetAnnexHash();
 
         uint256 sighash;
-        if (!SignatureHashTaproot(*txTo, nIn, nHashType, sigversion, precomTxData, sighash, tapleaf_hash, codesep_pos)) {
+        if (!SignatureHashTaproot(*txTo, nIn, nHashType, sigversion, precomTxData, sighash, tapleaf_hash, codesep_pos, annex_hash)) {
             return false;
         }
 
@@ -1791,89 +1862,235 @@ bool TransactionSignatureChecker::CheckSequence(const CScriptNum& nSequence) con
     return true;
 }
 
-bool VerifyScript(const CScript& scriptSig, const CScript& scriptPubKey, unsigned int flags, const BaseSignatureChecker& checker, ScriptError* serror)
+static bool IsSuccessOp(opcodetype opcode)
+{
+    return opcode == 80 || opcode == 98 ||
+           (opcode >= 126 && opcode <= 129) ||
+           (opcode >= 131 && opcode <= 134) ||
+           (opcode >= 137 && opcode <= 138) ||
+           (opcode >= 141 && opcode <= 142) ||
+           (opcode >= 149 && opcode <= 153) ||
+           (opcode >= 187 && opcode <= 254);
+}
+
+static bool ExecuteWitnessScript(const std::vector<valtype>& stack_in, const CScript& exec_script, unsigned int flags, SigVersion sigversion, const BaseSignatureChecker& checker, ScriptError* serror, int64_t nValidationWeightBudget = -1)
+{
+    if (sigversion == SIGVERSION_TAPSCRIPT) {
+        if (stack_in.size() > 1000) {
+            return set_error(serror, SCRIPT_ERR_STACK_SIZE);
+        }
+        std::vector<valtype> stack(stack_in);
+        for (const auto& elem : stack) {
+            if (elem.size() > MAX_SCRIPT_ELEMENT_SIZE) {
+                return set_error(serror, SCRIPT_ERR_PUSH_SIZE);
+            }
+        }
+        if (!EvalScript(stack, exec_script, flags, checker, SIGVERSION_TAPSCRIPT, serror, nValidationWeightBudget)) {
+            return false;
+        }
+        if (stack.size() != 1) {
+            return set_error(serror, stack.empty() ? SCRIPT_ERR_EVAL_FALSE : SCRIPT_ERR_CLEANSTACK);
+        }
+        if (!CastToBool(stack.back())) {
+            return set_error(serror, SCRIPT_ERR_EVAL_FALSE);
+        }
+        return set_success(serror);
+    }
+
+    // SIGVERSION_WITNESS_V0
+    if (exec_script.size() > MAX_SCRIPT_SIZE) {
+        return set_error(serror, SCRIPT_ERR_SCRIPT_SIZE);
+    }
+    if (stack_in.size() > 1000) {
+        return set_error(serror, SCRIPT_ERR_STACK_SIZE);
+    }
+    std::vector<valtype> stack(stack_in);
+    for (const auto& elem : stack) {
+        if (elem.size() > MAX_SCRIPT_ELEMENT_SIZE) {
+            return set_error(serror, SCRIPT_ERR_PUSH_SIZE);
+        }
+    }
+    if (!EvalScript(stack, exec_script, flags, checker, SIGVERSION_WITNESS_V0, serror)) {
+        return false;
+    }
+    if (stack.size() != 1) {
+        return set_error(serror, stack.empty() ? SCRIPT_ERR_EVAL_FALSE : SCRIPT_ERR_CLEANSTACK);
+    }
+    if (!CastToBool(stack.back())) {
+        return set_error(serror, SCRIPT_ERR_EVAL_FALSE);
+    }
+    return set_success(serror);
+}
+
+static bool VerifyWitnessProgram(const CScriptWitness& witness, int witversion, const std::vector<unsigned char>& program, unsigned int flags, const BaseSignatureChecker& checker, ScriptError* serror, bool is_p2sh)
+{
+    CScript scriptPubKey;
+
+    if (witversion == 0) {
+        if (program.size() == 32) {
+            if (witness.stack.empty()) {
+                return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_WITNESS_EMPTY);
+            }
+            std::vector<valtype> stack(witness.stack.begin(), witness.stack.end() - 1);
+            scriptPubKey = CScript(witness.stack.back().begin(), witness.stack.back().end());
+            uint256 hashScriptPubKey;
+            CSHA256().Write(scriptPubKey.data(), scriptPubKey.size()).Finalize(hashScriptPubKey.begin());
+            if (memcmp(hashScriptPubKey.begin(), program.data(), 32) != 0) {
+                return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH);
+            }
+            return ExecuteWitnessScript(stack, scriptPubKey, flags, SIGVERSION_WITNESS_V0, checker, serror);
+        } else if (program.size() == 20) {
+            if (witness.stack.size() != 2) {
+                return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH);
+            }
+            scriptPubKey << OP_DUP << OP_HASH160 << program << OP_EQUALVERIFY << OP_CHECKSIG;
+            return ExecuteWitnessScript(witness.stack, scriptPubKey, flags, SIGVERSION_WITNESS_V0, checker, serror);
+        } else {
+            return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_WRONG_LENGTH);
+        }
+    } else if (witversion == 1 && program.size() == 32 && !is_p2sh && (flags & SCRIPT_VERIFY_TAPROOT)) {
+        std::vector<valtype> stack = witness.stack;
+        if (stack.empty()) {
+            return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_WITNESS_EMPTY);
+        }
+
+        bool have_annex = false;
+        uint256 annex_hash;
+        if (stack.size() >= 2 && !stack.back().empty() && stack.back()[0] == 0x50) {
+            valtype annex = std::move(stack.back());
+            stack.pop_back();
+            have_annex = true;
+            CDataStream ssAnnex(SER_NETWORK, PROTOCOL_VERSION);
+            ssAnnex << annex;
+            CSHA256 shaAnnex;
+            if (!ssAnnex.empty()) {
+                shaAnnex.Write((const unsigned char*)&ssAnnex[0], ssAnnex.size());
+            }
+            shaAnnex.Finalize(annex_hash.begin());
+        }
+
+        if (stack.size() == 1) {
+            // Key-path spend (BIP 341)
+            const valtype& sig = stack[0];
+            if (!CheckSchnorrSigFormat(sig, serror)) {
+                return false;
+            }
+            bool ok = false;
+            if (have_annex) {
+                const CTransaction* tx = checker.GetTx();
+                const PrecomputedTransactionData* precom = checker.GetPrecomputedData();
+                if (tx == nullptr || precom == nullptr) {
+                    return set_error(serror, SCRIPT_ERR_UNKNOWN_ERROR);
+                }
+                TapscriptSignatureChecker keypath_checker(
+                    tx, checker.GetIn(), checker.GetAmount(), *precom,
+                    uint256(), 0xffffffff,
+                    dynamic_cast<const TransactionSignatureChecker*>(&checker),
+                    &annex_hash);
+                ok = keypath_checker.CheckSig(sig, program, CScript(), SIGVERSION_TAPROOT, flags);
+            } else {
+                ok = checker.CheckSig(sig, program, CScript(), SIGVERSION_TAPROOT, flags);
+            }
+            if (!ok) {
+                return set_error(serror, SCRIPT_ERR_SCHNORR_SIG);
+            }
+            return set_success(serror);
+        }
+
+        // Script-path spend (BIP 341 / BIP 342)
+        valtype control_block = std::move(stack.back());
+        stack.pop_back();
+        valtype leaf_script_bytes = std::move(stack.back());
+        stack.pop_back();
+
+        static constexpr size_t TAPROOT_CONTROL_BASE_SIZE = 33;
+        static constexpr size_t TAPROOT_CONTROL_NODE_SIZE = 32;
+        static constexpr size_t TAPROOT_CONTROL_MAX_NODE_COUNT = 128;
+        static constexpr size_t TAPROOT_CONTROL_MAX_SIZE = TAPROOT_CONTROL_BASE_SIZE + TAPROOT_CONTROL_NODE_SIZE * TAPROOT_CONTROL_MAX_NODE_COUNT;
+        if (control_block.size() < TAPROOT_CONTROL_BASE_SIZE ||
+            control_block.size() > TAPROOT_CONTROL_MAX_SIZE ||
+            (control_block.size() - TAPROOT_CONTROL_BASE_SIZE) % TAPROOT_CONTROL_NODE_SIZE != 0) {
+            return set_error(serror, SCRIPT_ERR_TAPROOT_WRONG_CONTROL_SIZE);
+        }
+
+        const uint8_t leaf_version = control_block[0] & 0xfe;
+        CXOnlyPubKey P(&control_block[1], 32);
+        CScript leaf_script(leaf_script_bytes.begin(), leaf_script_bytes.end());
+        const uint256 leaf_hash = ComputeTapLeafHash(leaf_version, leaf_script);
+        const uint256 merkle_root = DeriveTaprootMerkleRoot(control_block, leaf_hash);
+        const bool parity = (control_block[0] & 1) != 0;
+        CXOnlyPubKey Q(program.data(), 32);
+        if (!Q.CheckTapTweak(P, merkle_root, parity)) {
+            return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH);
+        }
+
+        if (leaf_version != 0xc0) {
+            if (flags & SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_TAPROOT_VERSION) {
+                return set_error(serror, SCRIPT_ERR_DISCOURAGE_UPGRADABLE_TAPROOT_VERSION);
+            }
+            return set_success(serror);
+        }
+
+        // BIP 342 OP_SUCCESSx pre-scan
+        CScript::const_iterator pc = leaf_script.begin();
+        opcodetype opcode;
+        while (pc < leaf_script.end() && leaf_script.GetOp(pc, opcode)) {
+            if (IsSuccessOp(opcode)) {
+                if (flags & SCRIPT_VERIFY_DISCOURAGE_OP_SUCCESS) {
+                    return set_error(serror, SCRIPT_ERR_DISCOURAGE_OP_SUCCESS);
+                }
+                return set_success(serror);
+            }
+        }
+
+        const CTransaction* tx = checker.GetTx();
+        const PrecomputedTransactionData* precom = checker.GetPrecomputedData();
+        if (tx == nullptr || precom == nullptr) {
+            return set_error(serror, SCRIPT_ERR_UNKNOWN_ERROR);
+        }
+
+        TapscriptSignatureChecker tapscript_checker(
+            tx, checker.GetIn(), checker.GetAmount(), *precom,
+            leaf_hash, 0xffffffff,
+            dynamic_cast<const TransactionSignatureChecker*>(&checker),
+            have_annex ? &annex_hash : nullptr);
+        const int64_t nValidationWeightBudget = 50 + static_cast<int64_t>(::GetSerializeSize(witness.stack, SER_NETWORK, PROTOCOL_VERSION));
+        return ExecuteWitnessScript(stack, leaf_script, flags, SIGVERSION_TAPSCRIPT, tapscript_checker, serror, nValidationWeightBudget);
+    } else {
+        if (flags & SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM) {
+            return set_error(serror, SCRIPT_ERR_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM);
+        }
+        return set_success(serror);
+    }
+}
+
+bool VerifyScript(const CScript& scriptSig, const CScript& scriptPubKey, const CScriptWitness* witness, unsigned int flags, const BaseSignatureChecker& checker, ScriptError* serror)
 {
     set_error(serror, SCRIPT_ERR_UNKNOWN_ERROR);
 
-    if ((flags & SCRIPT_VERIFY_TAPROOT) && scriptPubKey.size() == 34 && scriptPubKey[0] == OP_1 && scriptPubKey[1] == 32)
-    {
-        if (!scriptSig.IsPushOnly()) {
-            return set_error(serror, SCRIPT_ERR_SIG_PUSHONLY);
-        }
-
-        std::vector<std::vector<unsigned char>> stack;
-        if (!EvalScript(stack, scriptSig, flags, checker, SIGVERSION_BASE, serror)) {
-            return false;
-        }
-
-        if (stack.empty()) {
-            return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
-        }
-
-        CXOnlyPubKey Q(&*(scriptPubKey.begin() + 2), 32);
-
-        if (stack.size() == 1) {
-            valtype sig = stack[0];
-            std::vector<unsigned char> q_bytes(Q.begin(), Q.end());
-            if (!checker.CheckSig(sig, q_bytes, CScript(), SIGVERSION_TAPROOT, flags)) {
-                return set_error(serror, SCRIPT_ERR_EVAL_FALSE);
-            }
-            return set_success(serror);
-        } else {
-            valtype control_block = stack.back();
-            stack.pop_back();
-            valtype leaf_script_bytes = stack.back();
-            stack.pop_back();
-
-            if (control_block.size() < 33 || (control_block.size() - 33) % 32 != 0) {
-                return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
-            }
-
-            uint8_t leaf_version = control_block[0] & 0xfe;
-            if (leaf_version != 0xc0) {
-                return set_error(serror, SCRIPT_ERR_BAD_OPCODE);
-            }
-
-            CXOnlyPubKey P(&control_block[1], 32);
-
-            CScript leaf_script(leaf_script_bytes.begin(), leaf_script_bytes.end());
-            uint256 leaf_hash = ComputeTapLeafHash(leaf_version, leaf_script);
-
-            uint256 merkle_root = DeriveTaprootMerkleRoot(control_block, leaf_hash);
-
-            bool parity = (control_block[0] & 1) != 0;
-            if (!Q.CheckTapTweak(P, merkle_root, parity)) {
-                return set_error(serror, SCRIPT_ERR_EVAL_FALSE);
-            }
-
-            const CTransaction* tx = checker.GetTx();
-            unsigned int nIn = checker.GetIn();
-            CAmount amount = checker.GetAmount();
-            const PrecomputedTransactionData* precom = checker.GetPrecomputedData();
-
-            if (tx == nullptr || precom == nullptr) {
-                return set_error(serror, SCRIPT_ERR_UNKNOWN_ERROR);
-            }
-
-            TapscriptSignatureChecker tapscript_checker(tx, nIn, amount, *precom, leaf_hash, 0xffffffff, dynamic_cast<const TransactionSignatureChecker*>(&checker));
-            const int64_t nValidationWeightBudget = 50 + (int64_t)scriptSig.size();
-            if (!EvalScript(stack, leaf_script, flags, tapscript_checker, SIGVERSION_TAPSCRIPT, serror, nValidationWeightBudget)) {
-                return false;
-            }
-
-            if (stack.size() != 1) {
-                return set_error(serror, stack.empty() ? SCRIPT_ERR_EVAL_FALSE : SCRIPT_ERR_CLEANSTACK);
-            }
-            if (CastToBool(stack.back()) == false) {
-                return set_error(serror, SCRIPT_ERR_EVAL_FALSE);
-            }
-
-            return set_success(serror);
-        }
+    static const CScriptWitness emptyWitness;
+    if (witness == nullptr) {
+        witness = &emptyWitness;
     }
+    bool hadWitness = false;
 
     if ((flags & SCRIPT_VERIFY_SIGPUSHONLY) != 0 && !scriptSig.IsPushOnly()) {
         return set_error(serror, SCRIPT_ERR_SIG_PUSHONLY);
+    }
+
+    // Native witness program check (BIP 141 / BIP 341)
+    int witnessversion;
+    std::vector<unsigned char> witnessprogram;
+    if ((flags & SCRIPT_VERIFY_WITNESS) && scriptPubKey.IsWitnessProgram(witnessversion, witnessprogram)) {
+        hadWitness = true;
+        if (scriptSig.size() != 0) {
+            // The scriptSig must be _exactly_ CScript(), otherwise we reintroduce malleability.
+            return set_error(serror, SCRIPT_ERR_WITNESS_MALLEATED);
+        }
+        if (!VerifyWitnessProgram(*witness, witnessversion, witnessprogram, flags, checker, serror, /*is_p2sh=*/false)) {
+            return false;
+        }
+        return set_success(serror);
     }
 
     std::vector<std::vector<unsigned char> > stack, stackCopy;
@@ -1907,6 +2124,17 @@ bool VerifyScript(const CScript& scriptSig, const CScript& scriptPubKey, unsigne
         CScript pubKey2(pubKeySerialized.begin(), pubKeySerialized.end());
         popstack(stackCopy);
 
+        if ((flags & SCRIPT_VERIFY_WITNESS) && pubKey2.IsWitnessProgram(witnessversion, witnessprogram)) {
+            hadWitness = true;
+            if (scriptSig != (CScript() << std::vector<unsigned char>(pubKey2.begin(), pubKey2.end()))) {
+                return set_error(serror, SCRIPT_ERR_WITNESS_MALLEATED_P2SH);
+            }
+            if (!VerifyWitnessProgram(*witness, witnessversion, witnessprogram, flags, checker, serror, /*is_p2sh=*/true)) {
+                return false;
+            }
+            return set_success(serror);
+        }
+
         if (!EvalScript(stackCopy, pubKey2, flags, checker, SIGVERSION_BASE, serror))
             // serror is set
             return false;
@@ -1916,12 +2144,65 @@ bool VerifyScript(const CScript& scriptSig, const CScript& scriptPubKey, unsigne
             return set_error(serror, SCRIPT_ERR_CLEANSTACK);
         if (!CastToBool(stackCopy.back()))
             return set_error(serror, SCRIPT_ERR_EVAL_FALSE);
-        else
-            return set_success(serror);
     }
 
-    if ((flags & SCRIPT_VERIFY_CLEANSTACK) && stack.size() != 1)
+    if ((flags & SCRIPT_VERIFY_CLEANSTACK) && !scriptPubKey.IsPayToScriptHash() && stack.size() != 1)
         return set_error(serror, SCRIPT_ERR_CLEANSTACK);
 
+    if (flags & SCRIPT_VERIFY_WITNESS) {
+        // BIP 141 requires P2SH whenever WITNESS is enabled, and forbids non-empty witness on non-witness spends
+        assert((flags & SCRIPT_VERIFY_P2SH) != 0);
+        if (!hadWitness && !witness->IsNull()) {
+            return set_error(serror, SCRIPT_ERR_WITNESS_UNEXPECTED);
+        }
+    }
+
     return set_success(serror);
+}
+
+static size_t WitnessSigOps(int witversion, const std::vector<unsigned char>& witprogram, const CScriptWitness& witness)
+{
+    if (witversion == 0) {
+        if (witprogram.size() == 20)
+            return 1;
+
+        if (witprogram.size() == 32 && witness.stack.size() > 0) {
+            CScript subscript(witness.stack.back().begin(), witness.stack.back().end());
+            return subscript.GetSigOpCount(true);
+        }
+    }
+
+    // Future / Taproot v1 witness programs count 0 block sigops (Tapscript uses validation weight budget).
+    return 0;
+}
+
+size_t CountWitnessSigOps(const CScript& scriptSig, const CScript& scriptPubKey, const CScriptWitness* witness, unsigned int flags)
+{
+    static const CScriptWitness witnessEmpty;
+
+    if ((flags & SCRIPT_VERIFY_WITNESS) == 0) {
+        return 0;
+    }
+    assert((flags & SCRIPT_VERIFY_P2SH) != 0);
+
+    int witnessversion;
+    std::vector<unsigned char> witnessprogram;
+    if (scriptPubKey.IsWitnessProgram(witnessversion, witnessprogram)) {
+        return WitnessSigOps(witnessversion, witnessprogram, witness ? *witness : witnessEmpty);
+    }
+
+    if (scriptPubKey.IsPayToScriptHash() && scriptSig.IsPushOnly()) {
+        CScript::const_iterator pc = scriptSig.begin();
+        std::vector<unsigned char> data;
+        while (pc < scriptSig.end()) {
+            opcodetype opcode;
+            scriptSig.GetOp(pc, opcode, data);
+        }
+        CScript subscript(data.begin(), data.end());
+        if (subscript.IsWitnessProgram(witnessversion, witnessprogram)) {
+            return WitnessSigOps(witnessversion, witnessprogram, witness ? *witness : witnessEmpty);
+        }
+    }
+
+    return 0;
 }
