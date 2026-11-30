@@ -422,6 +422,7 @@ UniValue compilemescal(const JSONRPCRequest& request)
         throw std::runtime_error(
             "compilemescal \"json\"\n"
             "\nCompile a MESCAL JSON contract to script hex.\n"
+            "Supports optional root field \"target\": \"legacy\" (default, OP_CHECKMULTISIG) or \"tapscript\" (BIP-342 OP_CHECKSIGADD + x-only pubkeys).\n"
             "\nArguments:\n"
             "1. \"json\"     (string, required) the MESCAL JSON contract string\n"
             "\nResult:\n"
@@ -476,7 +477,8 @@ UniValue compilemescaltotaproot(const JSONRPCRequest& request)
     if (request.fHelp || request.params.size() != 2)
         throw std::runtime_error(
             "compilemescaltotaproot \"json\" \"internal_pubkey\"\n"
-            "\nCompile a MESCAL JSON contract to a Taproot script-path structure.\n"
+            "\nCompile a MESCAL JSON contract to a Non-SegWit Taproot script-path structure (BIP-341/342).\n"
+            "Multi-signature roles compile to BIP-342 OP_CHECKSIG / OP_CHECKSIGADD chains, supporting both 32-byte x-only Schnorr and 33/65-byte ECDSA pubkeys.\n"
             "\nArguments:\n"
             "1. \"json\"             (string, required) the MESCAL JSON contract string\n"
             "2. \"internal_pubkey\"   (string, required) 32-byte hex-encoded internal public key (x-only)\n"
@@ -505,7 +507,7 @@ UniValue compilemescaltotaproot(const JSONRPCRequest& request)
     }
 
     std::string errorStr;
-    CScript script = CMescal::Compile(jsonStr, errorStr);
+    CScript script = CMescal::Compile(jsonStr, errorStr, MescalCompileTarget::TAPSCRIPT);
     if (!errorStr.empty()) {
         throw JSONRPCError(RPC_INVALID_PARAMETER, "MESCAL Compilation failed: " + errorStr);
     }

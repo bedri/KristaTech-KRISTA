@@ -11,6 +11,7 @@
 #include "pubkey.h"
 #include "primitives/transaction.h"
 #include "policy/policy.h"
+#include "rpc/server.h"
 #include "script/interpreter.h"
 #include "script/mescal.h"
 #include "script/sigcache.h"
@@ -1645,6 +1646,328 @@ BOOST_AUTO_TEST_CASE(taproot_branch_lex_ecdsa_sigcache_and_mescal_hardening_test
         CScript recompiled = CMescal::Compile(decomp.write(), err);
         BOOST_CHECK_MESSAGE(err.empty(), err);
         BOOST_CHECK(recompiled == stackIf);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(mescal_tapscript_checksigadd_multisig_test)
+{
+    CKey k0, k1, k2, internalKey;
+    k0.MakeNewKey(true);
+    k1.MakeNewKey(true);
+    k2.MakeNewKey(true);
+    internalKey.MakeNewKey(true);
+
+    const CXOnlyPubKey x0(k0.GetPubKey());
+    const CXOnlyPubKey x1(k1.GetPubKey());
+    const CXOnlyPubKey x2(k2.GetPubKey());
+    const CXOnlyPubKey internalXOnly(internalKey.GetPubKey());
+    BOOST_REQUIRE(x0.IsFullyValid() && x1.IsFullyValid() && x2.IsFullyValid() && internalXOnly.IsFullyValid());
+
+    const std::string x0Hex = HexStr(ToByteVector(x0));
+    const std::string x1Hex = HexStr(ToByteVector(x1));
+    const std::string x2Hex = HexStr(ToByteVector(x2));
+    const std::string pk0Hex = HexStr(k0.GetPubKey());
+    const std::string pk1Hex = HexStr(k1.GetPubKey());
+    const std::string pk2Hex = HexStr(k2.GetPubKey());
+    const std::string internalHex = HexStr(ToByteVector(internalXOnly));
+
+    const unsigned int strictTapFlags = SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_STRICTENC |
+                                        SCRIPT_VERIFY_DERSIG | SCRIPT_VERIFY_LOW_S |
+                                        SCRIPT_VERIFY_TAPROOT | SCRIPT_VERIFY_TAPROOT_BIP341;
+
+    auto computeTapLeafSpk = [&](const CScript& leafScript, uint256& merkleRootOut,
+                                 CScript& spkOut, std::vector<unsigned char>& controlBlockOut) {
+        const uint8_t leafVersion = 0xc0;
+        unsigned char tagHash[32];
+        CSHA256 shaTag;
+        shaTag.Write((const unsigned char*)"TapLeaf", 7);
+        shaTag.Finalize(tagHash);
+
+        CDataStream ssLeaf(SER_NETWORK, PROTOCOL_VERSION);
+        ssLeaf << leafVersion << leafScript;
+
+        CSHA256 shaLeaf;
+        shaLeaf.Write(tagHash, 32);
+        shaLeaf.Write(tagHash, 32);
+        shaLeaf.Write((const unsigned char*)&ssLeaf[0], ssLeaf.size());
+        shaLeaf.Finalize(merkleRootOut.begin());
+
+        bool parity = false;
+        CPubKey outPk = internalXOnly.CreateTapTweak(&merkleRootOut, &parity);
+        BOOST_REQUIRE(outPk.IsValid());
+        CXOnlyPubKey outXOnly(outPk);
+        spkOut = CScript() << OP_1 << ToByteVector(outXOnly);
+
+        controlBlockOut.assign(33, 0);
+        controlBlockOut[0] = leafVersion | (parity ? 1 : 0);
+        memcpy(controlBlockOut.data() + 1, internalXOnly.begin(), 32);
+    };
+
+    // 1. 2-of-3 Tapscript multisig with 32-byte x-only BIP-340 Schnorr pubkeys
+    {
+        const std::string xOnlyJsonNoTarget = strprintf(R"({
+            "basic": {
+                "SchnorrMS": {
+                    "role": "multi-signature",
+                    "inputs": [
+                        {"name": "m", "type": "number", "value": 2},
+                        {"name": "n", "type": "number", "value": 3},
+                        {"name": "Signatures", "type": "array", "value": ["%s", "%s", "%s"]}
+                    ]
+                }
+            },
+            "contract": {"TapMS": {"actions": [{"type": "basic", "name": "SchnorrMS"}]}},
+            "active_contract": "TapMS"
+        })", x0Hex, x1Hex, x2Hex);
+
+        const std::string xOnlyJsonWithTarget = strprintf(R"({
+            "target": "tapscript",
+            "basic": {
+                "SchnorrMS": {
+                    "role": "multi-signature",
+                    "inputs": [
+                        {"name": "m", "type": "number", "value": 2},
+                        {"name": "n", "type": "number", "value": 3},
+                        {"name": "Signatures", "type": "array", "value": ["%s", "%s", "%s"]}
+                    ]
+                }
+            },
+            "contract": {"TapMS": {"actions": [{"type": "basic", "name": "SchnorrMS"}]}},
+            "active_contract": "TapMS"
+        })", x0Hex, x1Hex, x2Hex);
+
+        // Legacy compiler mode must reject 32-byte x-only keys
+        std::string err;
+        BOOST_CHECK(CMescal::Compile(xOnlyJsonNoTarget, err).empty() && !err.empty());
+
+        err.clear();
+        CScript leafParam = CMescal::Compile(xOnlyJsonNoTarget, err, MescalCompileTarget::TAPSCRIPT);
+        BOOST_REQUIRE_MESSAGE(err.empty(), err);
+        CScript leafTagged = CMescal::Compile(xOnlyJsonWithTarget, err);
+        BOOST_REQUIRE_MESSAGE(err.empty(), err);
+        BOOST_CHECK(leafParam == leafTagged);
+
+        const std::string asmStr = ScriptToAsmStr(leafParam);
+        BOOST_CHECK(asmStr.find("OP_CHECKSIGADD") != std::string::npos);
+        BOOST_CHECK(asmStr.find("OP_NUMEQUAL") != std::string::npos);
+        BOOST_CHECK(asmStr.find("OP_CHECKMULTISIG") == std::string::npos);
+
+        // Round-trip Decompile -> Recompile (default target honors "target": "tapscript")
+        UniValue decomp = CMescal::Decompile(leafParam, err);
+        BOOST_REQUIRE_MESSAGE(err.empty(), err);
+        BOOST_REQUIRE(decomp.exists("target") && decomp["target"].isStr());
+        BOOST_CHECK_EQUAL(decomp["target"].get_str(), "tapscript");
+        CScript recompiled = CMescal::Compile(decomp.write(), err);
+        BOOST_REQUIRE_MESSAGE(err.empty(), err);
+        BOOST_CHECK(recompiled == leafParam);
+
+        // Real SIGVERSION_TAPSCRIPT VerifyScript with k0 + k2 Schnorr signatures (k1 omitted)
+        uint256 merkleRoot;
+        CScript tapSpk;
+        std::vector<unsigned char> controlBlock;
+        computeTapLeafSpk(leafParam, merkleRoot, tapSpk, controlBlock);
+        const std::vector<unsigned char> leafBytes(leafParam.begin(), leafParam.end());
+
+        CMutableTransaction txSpend;
+        txSpend.nVersion = 1;
+        txSpend.vin.push_back(CTxIn(COutPoint(uint256S("04"), 0), CScript(), CTxIn::SEQUENCE_FINAL));
+        txSpend.vout.push_back(CTxOut(5 * COIN, CScript() << OP_TRUE));
+
+        CTransaction txPre(txSpend);
+        PrecomputedTransactionData precomPre(txPre);
+        precomPre.Init(txPre, {CTxOut(5 * COIN, tapSpk)});
+        uint256 sighash;
+        BOOST_REQUIRE(ComputeTaprootSighash(txPre, 0, 0, SIGVERSION_TAPSCRIPT, precomPre, sighash, &merkleRoot));
+
+        std::vector<unsigned char> sig0, sig2;
+        BOOST_REQUIRE(k0.SignSchnorr(sighash, sig0));
+        BOOST_REQUIRE(k2.SignSchnorr(sighash, sig2));
+        BOOST_REQUIRE_EQUAL(sig0.size(), 64U);
+        BOOST_REQUIRE_EQUAL(sig2.size(), 64U);
+
+        // Reverse order on stack so sig0 feeds pk0 OP_CHECKSIG, empty feeds pk1 OP_CHECKSIGADD, sig2 feeds pk2 OP_CHECKSIGADD
+        txSpend.vin[0].scriptSig = CScript() << sig2 << std::vector<unsigned char>() << sig0 << leafBytes << controlBlock;
+        ScriptError serror = SCRIPT_ERR_OK;
+        CTransaction txOk(txSpend);
+        PrecomputedTransactionData precomOk(txOk);
+        precomOk.Init(txOk, {CTxOut(5 * COIN, tapSpk)});
+        BOOST_CHECK_MESSAGE(VerifyScript(txOk.vin[0].scriptSig, tapSpk, strictTapFlags,
+                                         TransactionSignatureChecker(&txOk, 0, 5 * COIN, precomOk), &serror),
+                            ScriptErrorString(serror));
+
+        // 1-of-3 when 2 required -> MUST FAIL
+        txSpend.vin[0].scriptSig = CScript() << std::vector<unsigned char>() << std::vector<unsigned char>() << sig0 << leafBytes << controlBlock;
+        CTransaction txOneSig(txSpend);
+        PrecomputedTransactionData precomOne(txOneSig);
+        precomOne.Init(txOneSig, {CTxOut(5 * COIN, tapSpk)});
+        BOOST_CHECK(!VerifyScript(txOneSig.vin[0].scriptSig, tapSpk, strictTapFlags,
+                                  TransactionSignatureChecker(&txOneSig, 0, 5 * COIN, precomOne), &serror));
+
+        // Corrupted Schnorr signature -> MUST FAIL with SCRIPT_ERR_SIG_NULLFAIL
+        std::vector<unsigned char> badSig2 = sig2;
+        badSig2[0] ^= 0x01;
+        txSpend.vin[0].scriptSig = CScript() << badSig2 << std::vector<unsigned char>() << sig0 << leafBytes << controlBlock;
+        CTransaction txBadSig(txSpend);
+        PrecomputedTransactionData precomBad(txBadSig);
+        precomBad.Init(txBadSig, {CTxOut(5 * COIN, tapSpk)});
+        BOOST_CHECK(!VerifyScript(txBadSig.vin[0].scriptSig, tapSpk, strictTapFlags,
+                                  TransactionSignatureChecker(&txBadSig, 0, 5 * COIN, precomBad), &serror));
+        BOOST_CHECK_EQUAL(serror, SCRIPT_ERR_SIG_NULLFAIL);
+    }
+
+    // 2. Nested OP_IF + Tapscript multisig round-trip preserves "target": "tapscript"
+    {
+        const std::string nestedJson = strprintf(R"({
+            "target": "tapscript",
+            "basic": {
+                "CondFlag": {"role": "stack-input"},
+                "BranchMS": {
+                    "role": "multi-signature",
+                    "inputs": [
+                        {"name": "m", "type": "number", "value": 2},
+                        {"name": "n", "type": "number", "value": 2},
+                        {"name": "Signatures", "type": "array", "value": ["%s", "%s"]}
+                    ]
+                },
+                "FallbackKey": {
+                    "role": "check-signature-verification",
+                    "verify": false,
+                    "inputs": [{"name": "Pubkey", "type": "pubkey", "value": "%s"}]
+                }
+            },
+            "condition": {
+                "Choose": {
+                    "role": "if-condition",
+                    "expressions": [{"type": "basic", "name": "CondFlag"}],
+                    "true": [{"type": "basic", "name": "BranchMS"}],
+                    "false": [{"type": "basic", "name": "FallbackKey"}]
+                }
+            },
+            "contract": {"NestedTap": {"actions": [{"type": "condition", "name": "Choose"}]}},
+            "active_contract": "NestedTap"
+        })", x0Hex, x1Hex, x2Hex);
+
+        std::string err;
+        CScript nestedScript = CMescal::Compile(nestedJson, err);
+        BOOST_REQUIRE_MESSAGE(err.empty(), err);
+        UniValue decomp = CMescal::Decompile(nestedScript, err);
+        BOOST_REQUIRE_MESSAGE(err.empty(), err);
+        BOOST_REQUIRE(decomp.exists("target") && decomp["target"].isStr());
+        BOOST_CHECK_EQUAL(decomp["target"].get_str(), "tapscript");
+        CScript recompiled = CMescal::Compile(decomp.write(), err);
+        BOOST_REQUIRE_MESSAGE(err.empty(), err);
+        BOOST_CHECK(recompiled == nestedScript);
+    }
+
+    // 3. 2-of-3 Tapscript multisig with 33-byte compressed ECDSA keys + legacy regression check
+    {
+        const std::string ecdsaJson = strprintf(R"({
+            "basic": {
+                "EcdsaMS": {
+                    "role": "multi-signature",
+                    "inputs": [
+                        {"name": "m", "type": "number", "value": 2},
+                        {"name": "n", "type": "number", "value": 3},
+                        {"name": "Signatures", "type": "array", "value": ["%s", "%s", "%s"]}
+                    ]
+                }
+            },
+            "contract": {"EcdsaTapMS": {"actions": [{"type": "basic", "name": "EcdsaMS"}]}},
+            "active_contract": "EcdsaTapMS"
+        })", pk0Hex, pk1Hex, pk2Hex);
+
+        // Legacy default preserves OP_CHECKMULTISIG and omits "target": "tapscript"
+        std::string err;
+        CScript legacyScript = CMescal::Compile(ecdsaJson, err);
+        BOOST_REQUIRE_MESSAGE(err.empty(), err);
+        BOOST_CHECK(ScriptToAsmStr(legacyScript).find("OP_CHECKMULTISIG") != std::string::npos);
+        BOOST_CHECK(ScriptToAsmStr(legacyScript).find("OP_CHECKSIGADD") == std::string::npos);
+        UniValue legacyDecomp = CMescal::Decompile(legacyScript, err);
+        BOOST_REQUIRE_MESSAGE(err.empty(), err);
+        BOOST_CHECK(!legacyDecomp.exists("target"));
+        BOOST_CHECK(CMescal::Compile(legacyDecomp.write(), err) == legacyScript);
+
+        // Tapscript compile emits OP_CHECKSIGADD and validates in SIGVERSION_TAPSCRIPT with ECDSA SIGHASH_ALL
+        CScript tapEcdsaLeaf = CMescal::Compile(ecdsaJson, err, MescalCompileTarget::TAPSCRIPT);
+        BOOST_REQUIRE_MESSAGE(err.empty(), err);
+        BOOST_CHECK(ScriptToAsmStr(tapEcdsaLeaf).find("OP_CHECKSIGADD") != std::string::npos);
+
+        UniValue tapDecomp = CMescal::Decompile(tapEcdsaLeaf, err);
+        BOOST_REQUIRE_MESSAGE(err.empty(), err);
+        BOOST_REQUIRE(tapDecomp.exists("target"));
+        BOOST_CHECK_EQUAL(tapDecomp["target"].get_str(), "tapscript");
+        BOOST_CHECK(CMescal::Compile(tapDecomp.write(), err) == tapEcdsaLeaf);
+
+        uint256 merkleRoot;
+        CScript tapSpk;
+        std::vector<unsigned char> controlBlock;
+        computeTapLeafSpk(tapEcdsaLeaf, merkleRoot, tapSpk, controlBlock);
+        const std::vector<unsigned char> leafBytes(tapEcdsaLeaf.begin(), tapEcdsaLeaf.end());
+
+        CMutableTransaction txEcdsa;
+        txEcdsa.nVersion = 1;
+        txEcdsa.vin.push_back(CTxIn(COutPoint(uint256S("05"), 0), CScript(), CTxIn::SEQUENCE_FINAL));
+        txEcdsa.vout.push_back(CTxOut(5 * COIN, CScript() << OP_TRUE));
+
+        CTransaction txPre(txEcdsa);
+        PrecomputedTransactionData precomPre(txPre);
+        precomPre.Init(txPre, {CTxOut(5 * COIN, tapSpk)});
+        uint256 sighash;
+        BOOST_REQUIRE(ComputeTaprootSighash(txPre, 0, SIGHASH_ALL, SIGVERSION_TAPSCRIPT, precomPre, sighash, &merkleRoot));
+
+        std::vector<unsigned char> sig0, sig1;
+        BOOST_REQUIRE(k0.Sign(sighash, sig0));
+        BOOST_REQUIRE(k1.Sign(sighash, sig1));
+        sig0.push_back((unsigned char)SIGHASH_ALL);
+        sig1.push_back((unsigned char)SIGHASH_ALL);
+
+        txEcdsa.vin[0].scriptSig = CScript() << std::vector<unsigned char>() << sig1 << sig0 << leafBytes << controlBlock;
+        ScriptError serror = SCRIPT_ERR_OK;
+        CTransaction txOk(txEcdsa);
+        PrecomputedTransactionData precomOk(txOk);
+        precomOk.Init(txOk, {CTxOut(5 * COIN, tapSpk)});
+        BOOST_CHECK_MESSAGE(VerifyScript(txOk.vin[0].scriptSig, tapSpk, strictTapFlags,
+                                         TransactionSignatureChecker(&txOk, 0, 5 * COIN, precomOk), &serror),
+                            ScriptErrorString(serror));
+
+        txEcdsa.vin[0].scriptSig = CScript() << std::vector<unsigned char>() << std::vector<unsigned char>() << sig0 << leafBytes << controlBlock;
+        CTransaction txInsufficient(txEcdsa);
+        PrecomputedTransactionData precomIns(txInsufficient);
+        precomIns.Init(txInsufficient, {CTxOut(5 * COIN, tapSpk)});
+        BOOST_CHECK(!VerifyScript(txInsufficient.vin[0].scriptSig, tapSpk, strictTapFlags,
+                                  TransactionSignatureChecker(&txInsufficient, 0, 5 * COIN, precomIns), &serror));
+
+        // 4. compilemescaltotaproot RPC must automatically compile multi-signature to OP_CHECKSIGADD
+        JSONRPCRequest rpcReq;
+        rpcReq.params = UniValue(UniValue::VARR);
+        rpcReq.params.push_back(ecdsaJson);
+        rpcReq.params.push_back(internalHex);
+        UniValue rpcRes = compilemescaltotaproot(rpcReq);
+        BOOST_REQUIRE(rpcRes.isObject());
+        BOOST_CHECK(rpcRes.exists("address") && !rpcRes["address"].get_str().empty());
+        BOOST_CHECK(rpcRes.exists("leafScript") && rpcRes["leafScript"].get_str() == HexStr(tapEcdsaLeaf));
+
+        // Explicit "target": "legacy" must be rejected by compilemescaltotaproot
+        const std::string explicitLegacyJson = strprintf(R"({
+            "target": "legacy",
+            "basic": {
+                "EcdsaMS": {
+                    "role": "multi-signature",
+                    "inputs": [
+                        {"name": "m", "type": "number", "value": 2},
+                        {"name": "n", "type": "number", "value": 3},
+                        {"name": "Signatures", "type": "array", "value": ["%s", "%s", "%s"]}
+                    ]
+                }
+            },
+            "contract": {"EcdsaTapMS": {"actions": [{"type": "basic", "name": "EcdsaMS"}]}},
+            "active_contract": "EcdsaTapMS"
+        })", pk0Hex, pk1Hex, pk2Hex);
+        JSONRPCRequest badRpcReq;
+        badRpcReq.params = UniValue(UniValue::VARR);
+        badRpcReq.params.push_back(explicitLegacyJson);
+        badRpcReq.params.push_back(internalHex);
+        BOOST_CHECK_THROW(compilemescaltotaproot(badRpcReq), UniValue);
     }
 }
 

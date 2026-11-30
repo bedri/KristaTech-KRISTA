@@ -16,14 +16,27 @@ static bool IsPubKey(const std::vector<unsigned char>& vch) {
            (vch.size() == 65 && vch[0] == 0x04);
 }
 
-static bool ParseValidatedPubKey(const std::string& hexStr, std::vector<unsigned char>& out, std::string& errorStr) {
+static bool IsXOnlyPubKey(const std::vector<unsigned char>& vch) {
+    return vch.size() == 32 && CXOnlyPubKey(vch.data(), 32).IsFullyValid();
+}
+
+static bool ParseValidatedPubKey(const std::string& hexStr, std::vector<unsigned char>& out, std::string& errorStr, bool allowXOnly = false) {
     if (!IsHex(hexStr)) {
         errorStr = "Public key must be a valid hex string";
         return false;
     }
     out = ParseHex(hexStr);
+    if (allowXOnly && out.size() == 32) {
+        if (!IsXOnlyPubKey(out)) {
+            errorStr = "32-byte x-only public key is not valid on secp256k1";
+            return false;
+        }
+        return true;
+    }
     if (!IsPubKey(out)) {
-        errorStr = "Public key must be 33-byte compressed (02/03) or 65-byte uncompressed (04)";
+        errorStr = allowXOnly
+            ? "Public key must be 32-byte x-only, 33-byte compressed (02/03), or 65-byte uncompressed (04)"
+            : "Public key must be 33-byte compressed (02/03) or 65-byte uncompressed (04)";
         return false;
     }
     CPubKey pk(out);
@@ -68,7 +81,7 @@ static bool ParseValidatedLockTime(const UniValue& inputObj, int64_t& lockTimeOu
     return true;
 }
 
-static CScript CompileBasicBlock(const UniValue& blockObj, const std::map<std::string, UniValue>& basicBlocks, std::string& errorStr, bool inConditionExpr = false) {
+static CScript CompileBasicBlock(const UniValue& blockObj, const std::map<std::string, UniValue>& basicBlocks, std::string& errorStr, bool inConditionExpr = false, MescalCompileTarget target = MescalCompileTarget::LEGACY) {
     CScript script;
     if (!blockObj.isObject() || !blockObj.exists("role") || !blockObj["role"].isStr()) {
         errorStr = "Basic block must contain a string 'role'";
@@ -119,7 +132,7 @@ static CScript CompileBasicBlock(const UniValue& blockObj, const std::map<std::s
             return CScript();
         }
         std::vector<unsigned char> pubkeyBytes;
-        if (!ParseValidatedPubKey(inputs[0]["value"].get_str(), pubkeyBytes, errorStr)) {
+        if (!ParseValidatedPubKey(inputs[0]["value"].get_str(), pubkeyBytes, errorStr, target == MescalCompileTarget::TAPSCRIPT)) {
             return CScript();
         }
         bool useVerify = !inConditionExpr;
@@ -176,19 +189,33 @@ static CScript CompileBasicBlock(const UniValue& blockObj, const std::map<std::s
             errorStr = "multi-signature requires 1 <= m <= n <= 20 and Signatures array matching n";
             return CScript();
         }
-        script << m;
+        const bool fTapscript = (target == MescalCompileTarget::TAPSCRIPT);
+        std::vector<std::vector<unsigned char>> parsedKeys;
+        parsedKeys.reserve(sigs.size());
         for (unsigned int i = 0; i < sigs.size(); i++) {
             if (!sigs[i].isStr()) {
                 errorStr = "multi-signature public key must be a hex string";
                 return CScript();
             }
             std::vector<unsigned char> pkBytes;
-            if (!ParseValidatedPubKey(sigs[i].get_str(), pkBytes, errorStr)) {
+            if (!ParseValidatedPubKey(sigs[i].get_str(), pkBytes, errorStr, fTapscript)) {
                 return CScript();
             }
-            script << pkBytes;
+            parsedKeys.push_back(std::move(pkBytes));
         }
-        script << n << OP_CHECKMULTISIG;
+        if (fTapscript) {
+            script << parsedKeys[0] << OP_CHECKSIG;
+            for (size_t i = 1; i < parsedKeys.size(); ++i) {
+                script << parsedKeys[i] << OP_CHECKSIGADD;
+            }
+            script << m << OP_NUMEQUAL;
+        } else {
+            script << m;
+            for (const auto& pkBytes : parsedKeys) {
+                script << pkBytes;
+            }
+            script << n << OP_CHECKMULTISIG;
+        }
     } else if (role == "lock-time") {
         if (inConditionExpr) {
             errorStr = "lock-time cannot be used inside an if-condition expression";
@@ -307,9 +334,9 @@ static CScript CompileBasicBlock(const UniValue& blockObj, const std::map<std::s
     return script;
 }
 
-static CScript CompileAction(const UniValue& action, const std::map<std::string, UniValue>& basicBlocks, const std::map<std::string, UniValue>& conditions, std::string& errorStr, int depth, size_t& nSteps, bool inConditionExpr = false);
+static CScript CompileAction(const UniValue& action, const std::map<std::string, UniValue>& basicBlocks, const std::map<std::string, UniValue>& conditions, std::string& errorStr, int depth, size_t& nSteps, bool inConditionExpr = false, MescalCompileTarget target = MescalCompileTarget::LEGACY);
 
-static CScript CompileCondition(const UniValue& condObj, const std::map<std::string, UniValue>& basicBlocks, const std::map<std::string, UniValue>& conditions, std::string& errorStr, int depth, size_t& nSteps) {
+static CScript CompileCondition(const UniValue& condObj, const std::map<std::string, UniValue>& basicBlocks, const std::map<std::string, UniValue>& conditions, std::string& errorStr, int depth, size_t& nSteps, MescalCompileTarget target) {
     if (depth > 32) {
         errorStr = "Maximum MESCAL recursion depth exceeded";
         return CScript();
@@ -341,7 +368,7 @@ static CScript CompileCondition(const UniValue& condObj, const std::map<std::str
 
     // Compile expressions (must evaluate to booleans on stack for OP_IF)
     for (unsigned int i = 0; i < exprs.size(); i++) {
-        CScript exprScript = CompileAction(exprs[i], basicBlocks, conditions, errorStr, depth + 1, nSteps, true);
+        CScript exprScript = CompileAction(exprs[i], basicBlocks, conditions, errorStr, depth + 1, nSteps, true, target);
         if (!errorStr.empty()) return CScript();
         script += exprScript;
         if (script.size() > MAX_SCRIPT_SIZE) {
@@ -357,7 +384,7 @@ static CScript CompileCondition(const UniValue& condObj, const std::map<std::str
 
     // Compile True branch
     for (unsigned int i = 0; i < trueBranch.size(); i++) {
-        CScript trueScript = CompileAction(trueBranch[i], basicBlocks, conditions, errorStr, depth + 1, nSteps, false);
+        CScript trueScript = CompileAction(trueBranch[i], basicBlocks, conditions, errorStr, depth + 1, nSteps, false, target);
         if (!errorStr.empty()) return CScript();
         script += trueScript;
         if (script.size() > MAX_SCRIPT_SIZE) {
@@ -370,7 +397,7 @@ static CScript CompileCondition(const UniValue& condObj, const std::map<std::str
     if (falseBranch.size() > 0) {
         script << OP_ELSE;
         for (unsigned int i = 0; i < falseBranch.size(); i++) {
-            CScript falseScript = CompileAction(falseBranch[i], basicBlocks, conditions, errorStr, depth + 1, nSteps, false);
+            CScript falseScript = CompileAction(falseBranch[i], basicBlocks, conditions, errorStr, depth + 1, nSteps, false, target);
             if (!errorStr.empty()) return CScript();
             script += falseScript;
             if (script.size() > MAX_SCRIPT_SIZE) {
@@ -384,7 +411,7 @@ static CScript CompileCondition(const UniValue& condObj, const std::map<std::str
     return script;
 }
 
-static CScript CompileAction(const UniValue& action, const std::map<std::string, UniValue>& basicBlocks, const std::map<std::string, UniValue>& conditions, std::string& errorStr, int depth, size_t& nSteps, bool inConditionExpr) {
+static CScript CompileAction(const UniValue& action, const std::map<std::string, UniValue>& basicBlocks, const std::map<std::string, UniValue>& conditions, std::string& errorStr, int depth, size_t& nSteps, bool inConditionExpr, MescalCompileTarget target) {
     if (depth > 32) {
         errorStr = "Maximum MESCAL recursion depth exceeded";
         return CScript();
@@ -403,11 +430,11 @@ static CScript CompileAction(const UniValue& action, const std::map<std::string,
     if (type == "basic") {
         auto it = basicBlocks.find(name);
         if (it != basicBlocks.end()) {
-            return CompileBasicBlock(it->second, basicBlocks, errorStr, inConditionExpr);
+            return CompileBasicBlock(it->second, basicBlocks, errorStr, inConditionExpr, target);
         } else {
             // Check if inline definition
             if (action.exists("role")) {
-                return CompileBasicBlock(action, basicBlocks, errorStr, inConditionExpr);
+                return CompileBasicBlock(action, basicBlocks, errorStr, inConditionExpr, target);
             }
             errorStr = "Basic block definition not found: " + name;
             return CScript();
@@ -415,11 +442,11 @@ static CScript CompileAction(const UniValue& action, const std::map<std::string,
     } else if (type == "condition") {
         auto it = conditions.find(name);
         if (it != conditions.end()) {
-            return CompileCondition(it->second, basicBlocks, conditions, errorStr, depth + 1, nSteps);
+            return CompileCondition(it->second, basicBlocks, conditions, errorStr, depth + 1, nSteps, target);
         } else {
             // Check if inline definition
             if (action.exists("role") && action["role"].isStr() && action["role"].get_str() == "if-condition") {
-                return CompileCondition(action, basicBlocks, conditions, errorStr, depth + 1, nSteps);
+                return CompileCondition(action, basicBlocks, conditions, errorStr, depth + 1, nSteps, target);
             }
             errorStr = "Condition block definition not found: " + name;
             return CScript();
@@ -429,7 +456,7 @@ static CScript CompileAction(const UniValue& action, const std::map<std::string,
     return CScript();
 }
 
-CScript CMescal::Compile(const std::string& jsonStr, std::string& errorStr) {
+CScript CMescal::Compile(const std::string& jsonStr, std::string& errorStr, MescalCompileTarget target) {
     if (jsonStr.size() > 1000000) {
         errorStr = "MESCAL JSON input exceeds maximum size";
         return CScript();
@@ -439,6 +466,27 @@ CScript CMescal::Compile(const std::string& jsonStr, std::string& errorStr) {
         if (!root.read(jsonStr)) {
             errorStr = "Failed to parse JSON string";
             return CScript();
+        }
+
+        MescalCompileTarget effectiveTarget = target;
+        if (root.exists("target")) {
+            if (!root["target"].isStr()) {
+                errorStr = "MESCAL 'target' field must be 'legacy' or 'tapscript'";
+                return CScript();
+            }
+            const std::string targetStr = root["target"].get_str();
+            if (targetStr == "tapscript") {
+                effectiveTarget = MescalCompileTarget::TAPSCRIPT;
+            } else if (targetStr == "legacy") {
+                if (target == MescalCompileTarget::TAPSCRIPT) {
+                    errorStr = "MESCAL contract specifies target 'legacy', which is incompatible with Tapscript compilation";
+                    return CScript();
+                }
+                effectiveTarget = MescalCompileTarget::LEGACY;
+            } else {
+                errorStr = "MESCAL 'target' field must be 'legacy' or 'tapscript'";
+                return CScript();
+            }
         }
 
         std::map<std::string, UniValue> basicBlocks;
@@ -487,7 +535,7 @@ CScript CMescal::Compile(const std::string& jsonStr, std::string& errorStr) {
 
         size_t nSteps = 0;
         for (unsigned int i = 0; i < actions.size(); i++) {
-            CScript actionScript = CompileAction(actions[i], basicBlocks, conditions, errorStr, 0, nSteps, false);
+            CScript actionScript = CompileAction(actions[i], basicBlocks, conditions, errorStr, 0, nSteps, false, effectiveTarget);
             if (!errorStr.empty()) return CScript();
             script += actionScript;
             if (script.size() > MAX_SCRIPT_SIZE) {
@@ -527,6 +575,68 @@ UniValue CMescal::Decompile(const CScript& script, std::string& errorStr, int de
     DecompileState state;
     int basicCount = 0;
     int condCount = 0;
+    bool fUsedTapscript = false;
+
+    auto DecodeScriptInt = [](opcodetype op, const std::vector<unsigned char>& data, int& outVal) -> bool {
+        if (op == OP_0) { outVal = 0; return true; }
+        if (op >= OP_1 && op <= OP_16) { outVal = CScript::DecodeOP_N(op); return true; }
+        if (op > 0 && op <= OP_PUSHDATA4 && !data.empty() && data.size() <= 4) {
+            try {
+                outVal = CScriptNum(data, true).getint();
+                return true;
+            } catch (...) { return false; }
+        }
+        return false;
+    };
+
+    auto BuildMultiSigBlock = [&](int mVal, int nVal, const std::vector<std::string>& pubkeyHexes) {
+        UniValue block(UniValue::VOBJ);
+        block.push_back(Pair("type", "basic"));
+        block.push_back(Pair("name", "multi-sig-" + std::to_string(basicCount++)));
+        block.push_back(Pair("role", "multi-signature"));
+        UniValue inputs(UniValue::VARR);
+
+        UniValue inM(UniValue::VOBJ);
+        inM.push_back(Pair("name", "m"));
+        inM.push_back(Pair("type", "number"));
+        inM.push_back(Pair("value", mVal));
+        inputs.push_back(inM);
+
+        UniValue inN(UniValue::VOBJ);
+        inN.push_back(Pair("name", "n"));
+        inN.push_back(Pair("type", "number"));
+        inN.push_back(Pair("value", nVal));
+        inputs.push_back(inN);
+
+        UniValue sigsArr(UniValue::VARR);
+        for (const auto& pkHex : pubkeyHexes) {
+            sigsArr.push_back(pkHex);
+        }
+        UniValue inSigs(UniValue::VOBJ);
+        inSigs.push_back(Pair("name", "Signatures"));
+        inSigs.push_back(Pair("type", "array"));
+        inSigs.push_back(Pair("value", sigsArr));
+        inputs.push_back(inSigs);
+
+        block.push_back(Pair("inputs", inputs));
+        state.stack.push_back(block);
+    };
+
+    auto BuildCheckSigBlock = [&](const std::vector<unsigned char>& pkBytes, bool verify) {
+        UniValue block(UniValue::VOBJ);
+        block.push_back(Pair("type", "basic"));
+        block.push_back(Pair("name", std::string(verify ? "check-sig-verify-" : "check-sig-") + std::to_string(basicCount++)));
+        block.push_back(Pair("role", "check-signature-verification"));
+        block.push_back(Pair("verify", verify));
+        UniValue inputs(UniValue::VARR);
+        UniValue input(UniValue::VOBJ);
+        input.push_back(Pair("type", "pubkey"));
+        input.push_back(Pair("name", "Pubkey"));
+        input.push_back(Pair("value", HexStr(pkBytes.begin(), pkBytes.end())));
+        inputs.push_back(input);
+        block.push_back(Pair("inputs", inputs));
+        state.stack.push_back(block);
+    };
 
     // Helper to peek/match script patterns
     auto MatchPattern = [&](CScript::const_iterator& temp_pc, const std::vector<opcodetype>& pattern, std::vector<std::vector<unsigned char>>& pushedData) -> bool {
@@ -630,21 +740,9 @@ UniValue CMescal::Decompile(const CScript& script, std::string& errorStr, int de
             continue;
         }
 
-        // Pattern: Multi-Signature (<m> <pubkey_1> ... <pubkey_n> <n> OP_CHECKMULTISIG)
+        // Pattern: Legacy Multi-Signature (<m> <pubkey_1> ... <pubkey_n> <n> OP_CHECKMULTISIG)
         next_pc = pc;
         {
-            auto DecodeScriptInt = [](opcodetype op, const std::vector<unsigned char>& data, int& outVal) -> bool {
-                if (op == OP_0) { outVal = 0; return true; }
-                if (op >= OP_1 && op <= OP_16) { outVal = CScript::DecodeOP_N(op); return true; }
-                if (op > 0 && op <= OP_PUSHDATA4 && !data.empty() && data.size() <= 4) {
-                    try {
-                        outVal = CScriptNum(data, true).getint();
-                        return true;
-                    } catch (...) { return false; }
-                }
-                return false;
-            };
-
             opcodetype opM;
             std::vector<unsigned char> dataM;
             int mVal = 0;
@@ -669,36 +767,52 @@ UniValue CMescal::Decompile(const CScript& script, std::string& errorStr, int de
                     nVal == (int)pubkeyHexes.size() && mVal <= nVal &&
                     script.GetOp(next_pc, opCheck, dataCheck) && opCheck == OP_CHECKMULTISIG) {
                     pc = next_pc;
-                    UniValue block(UniValue::VOBJ);
-                    block.push_back(Pair("type", "basic"));
-                    block.push_back(Pair("name", "multi-sig-" + std::to_string(basicCount++)));
-                    block.push_back(Pair("role", "multi-signature"));
-                    UniValue inputs(UniValue::VARR);
+                    BuildMultiSigBlock(mVal, nVal, pubkeyHexes);
+                    continue;
+                }
+            }
+        }
 
-                    UniValue inM(UniValue::VOBJ);
-                    inM.push_back(Pair("name", "m"));
-                    inM.push_back(Pair("type", "number"));
-                    inM.push_back(Pair("value", mVal));
-                    inputs.push_back(inM);
+        // Pattern: Tapscript Multi-Signature (<pk_1> OP_CHECKSIG (<pk_2> OP_CHECKSIGADD ... <pk_n> OP_CHECKSIGADD) <m> OP_NUMEQUAL)
+        next_pc = pc;
+        {
+            opcodetype opFirstPk = OP_INVALIDOPCODE, opFirstSig = OP_INVALIDOPCODE;
+            std::vector<unsigned char> dataFirstPk, dataFirstSig;
+            if (script.GetOp(next_pc, opFirstPk, dataFirstPk) &&
+                opFirstPk > 0 && opFirstPk <= OP_PUSHDATA4 &&
+                (IsPubKey(dataFirstPk) || IsXOnlyPubKey(dataFirstPk)) &&
+                script.GetOp(next_pc, opFirstSig, dataFirstSig) &&
+                opFirstSig == OP_CHECKSIG) {
+                std::vector<std::string> pubkeyHexes;
+                pubkeyHexes.push_back(HexStr(dataFirstPk.begin(), dataFirstPk.end()));
 
-                    UniValue inN(UniValue::VOBJ);
-                    inN.push_back(Pair("name", "n"));
-                    inN.push_back(Pair("type", "number"));
-                    inN.push_back(Pair("value", nVal));
-                    inputs.push_back(inN);
-
-                    UniValue sigsArr(UniValue::VARR);
-                    for (const auto& pkHex : pubkeyHexes) {
-                        sigsArr.push_back(pkHex);
+                while (pubkeyHexes.size() < 20) {
+                    CScript::const_iterator step_pc = next_pc;
+                    opcodetype opPk = OP_INVALIDOPCODE, opAdd = OP_INVALIDOPCODE;
+                    std::vector<unsigned char> dataPk, dataAdd;
+                    if (script.GetOp(step_pc, opPk, dataPk) &&
+                        opPk > 0 && opPk <= OP_PUSHDATA4 &&
+                        (IsPubKey(dataPk) || IsXOnlyPubKey(dataPk)) &&
+                        script.GetOp(step_pc, opAdd, dataAdd) &&
+                        opAdd == OP_CHECKSIGADD) {
+                        pubkeyHexes.push_back(HexStr(dataPk.begin(), dataPk.end()));
+                        next_pc = step_pc;
+                    } else {
+                        break;
                     }
-                    UniValue inSigs(UniValue::VOBJ);
-                    inSigs.push_back(Pair("name", "Signatures"));
-                    inSigs.push_back(Pair("type", "array"));
-                    inSigs.push_back(Pair("value", sigsArr));
-                    inputs.push_back(inSigs);
+                }
 
-                    block.push_back(Pair("inputs", inputs));
-                    state.stack.push_back(block);
+                opcodetype opM = OP_INVALIDOPCODE, opNumEq = OP_INVALIDOPCODE;
+                std::vector<unsigned char> dataM, dataNumEq;
+                int mVal = 0;
+                if (script.GetOp(next_pc, opM, dataM) &&
+                    DecodeScriptInt(opM, dataM, mVal) &&
+                    mVal >= 1 && mVal <= static_cast<int>(pubkeyHexes.size()) &&
+                    script.GetOp(next_pc, opNumEq, dataNumEq) &&
+                    opNumEq == OP_NUMEQUAL) {
+                    pc = next_pc;
+                    fUsedTapscript = true;
+                    BuildMultiSigBlock(mVal, static_cast<int>(pubkeyHexes.size()), pubkeyHexes);
                     continue;
                 }
             }
@@ -743,43 +857,21 @@ UniValue CMescal::Decompile(const CScript& script, std::string& errorStr, int de
             continue;
         }
 
-        // Pattern 3: check-signature-verification (<pubkey> OP_CHECKSIGVERIFY veya <pubkey> OP_CHECKSIG)
+        // Pattern 3: check-signature-verification (<pubkey> OP_CHECKSIGVERIFY or <pubkey> OP_CHECKSIG)
         next_pc = pc;
-        bool isCheckSigVerify = MatchPattern(next_pc, {OP_PUSHDATA4, OP_CHECKSIGVERIFY}, pushes) && IsPubKey(pushes[0]);
+        bool isCheckSigVerify = MatchPattern(next_pc, {OP_PUSHDATA4, OP_CHECKSIGVERIFY}, pushes) && (IsPubKey(pushes[0]) || IsXOnlyPubKey(pushes[0]));
         if (!isCheckSigVerify) {
             next_pc = pc;
-            if (MatchPattern(next_pc, {OP_PUSHDATA4, OP_CHECKSIG}, pushes) && IsPubKey(pushes[0])) {
+            if (MatchPattern(next_pc, {OP_PUSHDATA4, OP_CHECKSIG}, pushes) && (IsPubKey(pushes[0]) || IsXOnlyPubKey(pushes[0]))) {
                 pc = next_pc;
-                UniValue block(UniValue::VOBJ);
-                block.push_back(Pair("type", "basic"));
-                block.push_back(Pair("name", "check-sig-" + std::to_string(basicCount++)));
-                block.push_back(Pair("role", "check-signature-verification"));
-                block.push_back(Pair("verify", false));
-                UniValue inputs(UniValue::VARR);
-                UniValue input(UniValue::VOBJ);
-                input.push_back(Pair("type", "pubkey"));
-                input.push_back(Pair("name", "Pubkey"));
-                input.push_back(Pair("value", HexStr(pushes[0].begin(), pushes[0].end())));
-                inputs.push_back(input);
-                block.push_back(Pair("inputs", inputs));
-                state.stack.push_back(block);
+                if (IsXOnlyPubKey(pushes[0])) fUsedTapscript = true;
+                BuildCheckSigBlock(pushes[0], false);
                 continue;
             }
         } else {
             pc = next_pc;
-            UniValue block(UniValue::VOBJ);
-            block.push_back(Pair("type", "basic"));
-            block.push_back(Pair("name", "check-sig-verify-" + std::to_string(basicCount++)));
-            block.push_back(Pair("role", "check-signature-verification"));
-            block.push_back(Pair("verify", true));
-            UniValue inputs(UniValue::VARR);
-            UniValue input(UniValue::VOBJ);
-            input.push_back(Pair("type", "pubkey"));
-            input.push_back(Pair("name", "Pubkey"));
-            input.push_back(Pair("value", HexStr(pushes[0].begin(), pushes[0].end())));
-            inputs.push_back(input);
-            block.push_back(Pair("inputs", inputs));
-            state.stack.push_back(block);
+            if (IsXOnlyPubKey(pushes[0])) fUsedTapscript = true;
+            BuildCheckSigBlock(pushes[0], true);
             continue;
         }
 
@@ -1016,12 +1108,18 @@ UniValue CMescal::Decompile(const CScript& script, std::string& errorStr, int de
                 errorStr = err;
                 return UniValue();
             }
+            if (trueDecomp.exists("target") && trueDecomp["target"].isStr() && trueDecomp["target"].get_str() == "tapscript") {
+                fUsedTapscript = true;
+            }
             condBlock.push_back(Pair("true", trueDecomp.exists("actions") ? trueDecomp["actions"] : UniValue(UniValue::VARR)));
             if (falseScript.size() > 0) {
                 UniValue falseDecomp = CMescal::Decompile(falseScript, err, depth + 1);
                 if (!err.empty()) {
                     errorStr = err;
                     return UniValue();
+                }
+                if (falseDecomp.exists("target") && falseDecomp["target"].isStr() && falseDecomp["target"].get_str() == "tapscript") {
+                    fUsedTapscript = true;
                 }
                 condBlock.push_back(Pair("false", falseDecomp.exists("actions") ? falseDecomp["actions"] : UniValue(UniValue::VARR)));
             }
@@ -1038,6 +1136,9 @@ UniValue CMescal::Decompile(const CScript& script, std::string& errorStr, int de
 
     root.push_back(Pair("type", "contract"));
     root.push_back(Pair("name", "Decompiled-Contract"));
+    if (fUsedTapscript) {
+        root.push_back(Pair("target", "tapscript"));
+    }
     root.push_back(Pair("actions", actions));
     return root;
     } catch (const std::exception& e) {
