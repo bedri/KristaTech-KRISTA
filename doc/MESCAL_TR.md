@@ -7,7 +7,7 @@
 
 ## 1. Giriş
 
-MESCAL (Minimalistically Envisioned Smart Contract Assembling Language), KristaTech (KRISTA) uyumlu blokzincirler için Akıllı Sözleşmeleri tanımlamak, birleştirmek ve serileştirmek üzere tasarlanmış JSON tabanlı bildirimsel (declarative) bir dildir. 
+MESCAL (Minimalistically Envisioned Smart Contract Assembling Language), KristaTech (KRISTA) uyumlu blokzincirler için küresel değiştirilebilir durum barındırmayan bildirimsel **durumsuz bir UTXO harcama politikası dili**dir (Bitcoin Miniscript sınıfı).
 
 Geleneksel akıllı sözleşme dilleri (Solidity veya Plutus gibi) uzman yazılımcılar, ağır çalışma zamanı sanal makineleri (VM'ler) gerektirir ve önemli güvenlik açığı yüzeyleri oluşturur. MESCAL, **KISS (Keep It Simple, Stupid - Yalın Tut, Aptalca Olsun)** prensibine bağlı kalarak bu sorunları çözer: Bitcoin benzeri yığın betiği (stack script) talimatlarının (`CScript`) üst düzey, insan tarafından okunabilir ve makine tarafından ayrıştırılabilir bir JSON temsilidir.
 
@@ -51,10 +51,10 @@ Bir `basic` bloğu, ilkel bir betik operatörünü veya statik değer sarmalayı
 
 #### Desteklenen Rol ve Opcode'lar
 * `hash160`: Önce SHA256, ardından RIPEMD160 uygular. Varsayılan olarak `<val> OP_HASH160` (`UPGRADE_HARDENING_V4` kapsamında ham girdi `MAX_SCRIPT_ELEMENT_SIZE` = `520` bayt ile sınırlandırılmıştır), `"mode": "htlc-equal"` (veya girdi `"name"`/`"type"` alanı `"hash160"` ve değeri 20 baytlık hex) olduğunda `OP_HASH160 <20-byte-hash> OP_EQUAL`, ya da `"mode": "hash-equalverify"` (Pattern 4b satır içi hash-kilit doğrulaması) verildiğinde `OP_HASH160 <20-byte-hash> OP_EQUALVERIFY` ile eşleşir.
-* `check-signature-verification`: Bir imzayı açık anahtara (public key) karşı doğrular. Varsayılan olarak `<pubkey> OP_CHECKSIGVERIFY` (`"verify": true`), `"verify": false` belirtildiğinde ise `<pubkey> OP_CHECKSIG` ile eşleşir.
+* `check-signature-verification`: Bir imzayı açık anahtara karşı doğrular (varsayılan `legacy` kipte 33/65 bayt ECDSA; `"target": "tapscript"` veya `compilemescaltotaproot` kipinde 32 bayt x-only BIP-340 Schnorr dâhil). `"verify": true` (varsayılan) ile `<pubkey> OP_CHECKSIGVERIFY`, `"verify": false` ile `<pubkey> OP_CHECKSIG` üretir.
 * `equalverify-checksig`: Açık anahtar hash'inin (public key hash) girdiyle eşleştiğini doğrular, ardından imzayı doğrular. `OP_DUP OP_HASH160 <pubkeyhash> OP_EQUALVERIFY OP_CHECKSIG` ile eşleşir.
 * `number`: Yığına sayısal bir sabit yerleştirir. Standart betik tam sayıları (örneğin `OP_1`, `OP_2` veya bayt dizileri) ile eşleşir.
-* `multi-signature`: Açık anahtarları yerleştirir ve çoklu imza (multisig) doğrulamasını zorunlu kılar. `<m> <pubkeys...> <n> OP_CHECKMULTISIG` ile eşleşir.
+* `multi-signature`: `m`-of-`n` eşik imza doğrulamasını zorunlu kılar (`1 <= m <= n <= 20`). Varsayılan `"legacy"` kipinde (`MescalCompileTarget::LEGACY`) `<m> <pk_1> ... <pk_n> <n> OP_CHECKMULTISIG`; `"target": "tapscript"` (`MescalCompileTarget::TAPSCRIPT` / `compilemescaltotaproot`) kipinde ise hem 32 bayt x-only Schnorr hem 33/65 bayt ECDSA anahtarlarını destekleyen BIP-342 `<pk_1> OP_CHECKSIG <pk_2> OP_CHECKSIGADD ... <pk_n> OP_CHECKSIGADD <m> OP_NUMEQUAL` zincirini üretir.
 * `lock-time`: İşlem harcamalarını belirli bir hedef zamana veya blok yüksekliğine kadar kilitler. `<locktime> OP_CHECKLOCKTIMEVERIFY OP_DROP` ile eşleşir (işaretsiz 32-bit `0..4294967295` aralığında katı biçimde doğrulanır).
 
 ---
@@ -638,7 +638,7 @@ Bir Taproot adresinde kilitli olan bir UTXO'yu script-path aracılığıyla (der
    Harcama girdisinin `scriptSig` alanında şu bayt dizisini oluşturun:
    `[witness_stack_items...] + [leafScript] + [controlBlock]`
    
-   *Not: KristaTech VM yorumlayıcısında, bir Taproot script-path harcaması için `scriptSig`, önce sözleşme yürütme argümanlarını alır, ardından leaf script itilmesini (push) ve ardından kontrol bloğunun (control block) itilmesini takip eder. `UPGRADE_HARDENING_V4` (Blok `1`, `SCRIPT_VERIFY_TAPROOT_BIP341` zorunlu) kapsamında `ComputeTapBranchHash`, Taproot Merkle dallarını BIP341'e uygun biçimde `std::memcmp` ile sözlüksel (lexicographical) olarak sıralar ve `SIGVERSION_TAPSCRIPT` yaprak betikleri içerisinde `OP_CHECKSIG` / `OP_CHECKSIGVERIFY` / `OP_CHECKMULTISIG` hem 32 baytlık x-only BIP340 Schnorr açık anahtarlarını (`'S'` etki alanlı sigcache kullanan `VerifySchnorrSignature`) hem de 33/65 baytlık MESCAL ECDSA açık anahtarlarını destekler — her iki anahtar türü de `m_spent_outputs_ready` (önceden hesaplanmış harcanan çıktılar) gerektiren **BIP341 Tapscript sighash (`SignatureHashTaproot(..., SIGVERSION_TAPSCRIPT, ...)`)** hesaplar (artık `SIGVERSION_BASE` doğrulamasına yönlendirilmez). Ayrıca taban `OP_CHECKSIG` üzerinde `SCRIPT_VERIFY_NULLFAIL` uygulanır.*
+   *Not: KristaTech, **SegWit'siz Taproot** (`OP_1 <32-byte Q_x>` Bech32m `kt1p...` çıktıları; betik-yolu tanıkları ve imzalar BIP-141 tanık ayrımı / `wtxid` olmaksızın `scriptSig` içinde taşınır) uygular. `EvalScript` içinde bir Taproot script-path harcamasında `scriptSig` önce yürütme argümanlarını (`OP_CHECKSIGADD` çoklu imzasında anahtarların ters sırasıyla `[sig_n, ..., sig_1]`), ardından leaf script ve kontrol bloğu itmelerini içerir. `UPGRADE_HARDENING_V4` (Blok `1`, `SCRIPT_VERIFY_TAPROOT_BIP341` zorunlu) kapsamında `ComputeTapBranchHash`, Taproot Merkle dallarını BIP341'e uygun biçimde `std::memcmp` ile sıralar; `SIGVERSION_TAPSCRIPT` içinde `OP_CHECKMULTISIG` devre dışıdır (bunun yerine `"target": "tapscript"` / `compilemescaltotaproot` ile üretilen `OP_CHECKSIG` + `OP_CHECKSIGADD` + `OP_NUMEQUAL` kullanılır), `OP_CHECKSIG` / `OP_CHECKSIGVERIFY` / `OP_CHECKSIGADD` ise hem 32 bayt x-only BIP-340 Schnorr (`'S'` etki alanlı `sigcache` ile) hem 33/65 bayt ECDSA anahtarlarını destekler — her iki anahtar türü de `m_spent_outputs_ready` gerektiren **BIP341 Tapscript sighash (`SignatureHashTaproot(..., SIGVERSION_TAPSCRIPT, ...)`)** hesaplar ve `SCRIPT_VERIFY_NULLFAIL` dayatır.*
 
 #### scriptSig Harcama Yapısı Örneği (Python)
 ```python

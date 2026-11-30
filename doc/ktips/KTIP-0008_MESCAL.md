@@ -8,7 +8,7 @@ Created: 2026-07-10
 ```
 
 ## Abstract
-This proposal specifies **MESCAL (Minimalistically Envisioned Smart Contract Assembling Language)**, a declarative JSON-based smart contract language that compiles deterministically into stateless, loop-free stack-based `CScript` bytecode and Taproot (`P2TR`, Witness v1, BIP-350 Bech32m) script-path spending leaves. To eliminate global state corruption and unauthenticated storage vulnerabilities, legacy stateful opcodes (`OP_MLOAD`, `OP_MSTORE`, `OP_SLOAD`, `OP_SSTORE`, `OP_PUBLISH`, `OP_RUN`, `OP_UPDATE_STATUS`) are permanently disabled at the script interpreter layer (`SCRIPT_ERR_DISABLED_OPCODE`).
+This proposal specifies **MESCAL (Minimalistically Envisioned Smart Contract Assembling Language)**, a **stateless UTXO spending policy language** (declarative JSON AST, Bitcoin Miniscript class) that compiles deterministically into loop-free stack-based `CScript` bytecode and **Non-SegWit Taproot** (`OP_1 <32-byte Q_x>`, BIP-340/341/342 script layer & BIP-350 Bech32m output encoding, with script-path witnesses carried in `scriptSig` rather than BIP-141 witness segregation) spending leaves. To eliminate global state corruption and unauthenticated storage vulnerabilities, legacy stateful opcodes (`OP_MLOAD`, `OP_MSTORE`, `OP_SLOAD`, `OP_SSTORE`, `OP_PUBLISH`, `OP_RUN`, `OP_UPDATE_STATUS`) are permanently disabled at the script interpreter layer (`SCRIPT_ERR_DISABLED_OPCODE`).
 
 ## Motivation
 Traditional virtual-machine smart contract platforms introduce unbounded execution loops, re-entrancy vectors, complex gas metering, and mutable global storage trees that cannot be safely rolled back during chain reorganizations without heavy state snapshots.
@@ -28,7 +28,7 @@ Supported `basic` roles compiled by `CMescal::Compile` (`CompileBasicBlock` in `
 * **`hash160`**: `<input> OP_HASH160` (raw data strictly capped at `MAX_SCRIPT_ELEMENT_SIZE = 520` bytes; or `OP_HASH160 <20-byte-hash> OP_EQUAL` when `"mode": "htlc-equal"`, or `OP_HASH160 <20-byte-hash> OP_EQUALVERIFY` when `"mode": "hash-equalverify"` for inline hash-lock Pattern 4b assertions)
 * **`check-signature-verification`**: `<pubkey> OP_CHECKSIGVERIFY` (or `<pubkey> OP_CHECKSIG` when `"verify": false`)
 * **`equalverify-checksig`**: `OP_DUP OP_HASH160 <pubkeyhash> OP_EQUALVERIFY OP_CHECKSIG`
-* **`multi-signature`**: `<m> <pubkeys...> <n> OP_CHECKMULTISIG`
+* **`multi-signature`**: `<m> <pk_1>...<pk_n> <n> OP_CHECKMULTISIG` in default `"legacy"` target, or BIP-342 `<pk_1> OP_CHECKSIG <pk_2> OP_CHECKSIGADD ... <pk_n> OP_CHECKSIGADD <m> OP_NUMEQUAL` in `"target": "tapscript"` / `compilemescaltotaproot` mode (supporting both 32-byte x-only Schnorr and 33/65-byte ECDSA pubkeys)
 * **`lock-time`**: `<locktime> OP_CHECKLOCKTIMEVERIFY OP_DROP` (strictly validated within unsigned 32-bit bounds `0..4294967295`)
 * **`number`, `add`, `sub`, `bool-and`, `bool-or`, `num-equal`, `greater-than`, `drop`**: Stack arithmetic and boolean primitives (`<int64_t>`, `OP_ADD`, `OP_SUB`, `OP_BOOLAND`, `OP_BOOLOR`, `OP_NUMEQUAL`, `OP_GREATERTHAN`, `OP_DROP`).
 * **`coin-lock-miner`**: `<minerPubKey(33B)> OP_DROP <lockHeight> OP_CHECKLOCKTIMEVERIFY OP_DROP OP_DUP OP_HASH160 <pubKeyHash> OP_EQUALVERIFY OP_CHECKSIG` (requires a `33`-byte compressed `minerPubKey`; under `UPGRADE_HARDENING_V4` Height `1`, on-chain Coin-Lock registrations prepend `<blsPubKey(48B)> <blsPoP(96B)> OP_2DROP`)
@@ -42,7 +42,7 @@ Supported `condition` role:
 ---
 
 ### 2. Taproot (`P2TR`) Compilation & BIP-350 Bech32m Encoding
-The `compilemescaltotaproot` RPC (`src/rpc/rawtransaction.cpp`, invoking `CMescal::Compile`) compiles a MESCAL JSON definition together with a 32-byte x-only `internal_pubkey` $P$ into a Witness v1 Taproot output:
+The `compilemescaltotaproot` RPC (`src/rpc/rawtransaction.cpp`, invoking `CMescal::Compile(..., MescalCompileTarget::TAPSCRIPT)`) compiles a MESCAL JSON policy definition together with a 32-byte x-only `internal_pubkey` $P$ into a **Non-SegWit Taproot** (`TX_WITNESS_V1_TAPROOT`, `OP_1 <Q_x>`) output (whose script-path spending proof and signatures are supplied in `scriptSig`):
 
 1. **Tagged Leaf Hash**:
 
@@ -70,7 +70,7 @@ The `compilemescaltotaproot` RPC (`src/rpc/rawtransaction.cpp`, invoking `CMesca
    Witness v1 addresses (`kt1p...` on Mainnet, `tk1p...` on Testnet, `ert1p...` on Regtest) use the standard BIP-350 Bech32m polymod checksum constant **`0x2bc830a3`** (`src/bech32.cpp`).
 5. **BIP-341 TapBranch, Tapscript ECDSA Sighash, Schnorr SigCache & `NULLFAIL` (`UPGRADE_HARDENING_V4`)**:
    * **Lexicographical `ComputeTapBranchHash`**: Multi-leaf Taproot branch nodes sort child hashes via byte-wise `std::memcmp(left.begin(), right.begin(), 32) < 0` in accordance with BIP-341 (fixing pre-V4 little-endian `uint256::operator<`).
-   * **ECDSA inside `SIGVERSION_TAPSCRIPT`**: When `SCRIPT_VERIFY_TAPROOT_BIP341` is set, 33/65-byte ECDSA public keys executed inside `SIGVERSION_TAPSCRIPT` compute the canonical BIP-341 Tapscript sighash (`SignatureHashTaproot(..., SIGVERSION_TAPSCRIPT, ...)` committing `tapleaf_hash` and `codesep_pos`), replacing the legacy `SIGVERSION_BASE` DER ECDSA fallback.
+   * **`OP_CHECKSIGADD` & ECDSA inside `SIGVERSION_TAPSCRIPT`**: Inside `SIGVERSION_TAPSCRIPT`, `OP_CHECKMULTISIG` is disabled in favor of `OP_CHECKSIGADD` (automatically emitted by `CMescal::Compile(..., MescalCompileTarget::TAPSCRIPT)` and `compilemescaltotaproot`), and both 32-byte x-only Schnorr and 33/65-byte ECDSA public keys compute the canonical BIP-341 Tapscript sighash (`SignatureHashTaproot(..., SIGVERSION_TAPSCRIPT, ...)` committing `tapleaf_hash` and `codesep_pos`) without falling back to `SIGVERSION_BASE`.
    * **Schnorr SigCache & Base `SCRIPT_VERIFY_NULLFAIL`**: `CachingTransactionSignatureChecker::VerifySchnorrSignature` (`src/script/sigcache.cpp`) caches BIP-340 Schnorr signatures under domain tag `'S'` (delegated through `TapscriptSignatureChecker`), and `EvalScript` rejects failed non-empty signatures with `SCRIPT_ERR_SIG_NULLFAIL` both in `SIGVERSION_TAPSCRIPT` and whenever `SCRIPT_VERIFY_NULLFAIL` is active on base `OP_CHECKSIG` scripts.
 
 ---

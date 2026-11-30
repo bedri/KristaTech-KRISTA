@@ -318,9 +318,9 @@ Bir eş düğüm (peer) İşbirlikçi bir PoS bloğu aldığında, `CheckBlock` 
 
 ---
 
-## 8. LLMQ (Long-Living Masternode Quorums) ve DKG (Distributed Key Generation)
+## 8. LLMQ (Long-Living Masternode Quorums) ve Deterministik Kurul BLS Çoklu İmzaları
 
-Standart Mod altında Versiyon 12 blok şablonlarını doğrulamak ve imzalamak için ağ, **Dağıtık Anahtar Üretimi (DKG - Distributed Key Generation)** oturumlarını yürüten **Uzun Ömürlü Masternode Kuorumlarına (LLMQ - Long-Living Masternode Quorums)** dayanır.
+Standart Mod altında Versiyon 12 blok şablonlarını doğrulamak ve imzalamak için ağ, etkileşimli Feldman/Pedersen VSS/DKG turları yerine deterministik komite seçimi (`RunDKG`) ve bireysel BLS12-381 imza birleştirmesi (`CBLSSignature::Aggregate`) kullanan **Deterministik Kurul BLS Çoklu İmzalı** **Uzun Ömürlü Masternode Kuorumlarına (LLMQ)** dayanır.
 
 > [!NOTE]
 > **Eşik Değerleri Arasındaki Fark:**
@@ -330,8 +330,8 @@ Standart Mod altında Versiyon 12 blok şablonlarını doğrulamak ve imzalamak 
 
 ### A. Kuorum Topolojisi ve Parametreleri
 * **Kuorum Boyutu ve Eşiği**: `UPGRADE_HARDENING_V1` (`src/llmq.cpp` içindeki `GetTargetQuorumSize`) ve `UPGRADE_HARDENING_V4` (`llmq::GetQuorumThreshold(N, nHeight)`) kapsamında her aktif LLMQ doğrulanmış aktif Masternode sayısına göre dinamik ölçeklenir ve **`floor(2N/3) + 1`** BFT süper çoğunluğunu uygular: `<25` MN için **`5`** (**`4-of-5`**), `25–49` için **`9`** (**`7-of-9`**), `50–99` için **`11`** (**`8-of-11`**) ve `>=100` MN için **`15`** (**`11-of-15`**) (V4 öncesi `floor(N/2)+1`: `3-of-5..8-of-15`).
-* **DKG Aralıkları ve Blok Bazlı Rotasyon**:
-  - **Başlangıç Epoch Modu**: Mainnet'te her **100 blokta** bir ve Testnet/Regtest'te her **10 blokta** bir yeni bir DKG oturumu gerçekleştirilir (`GetActiveQuorum`).
+* **Epoch Aralıkları ve Blok Bazlı Kuorum Rotasyonu**:
+  - **Başlangıç Epoch Modu**: Mainnet'te her **100 blokta** bir ve Testnet/Regtest'te her **10 blokta** bir yeni deterministik kuorum seçim dönemi çalışır (`GetActiveQuorum`).
   - **Blok Bazlı Kuorum Rotasyonu**: Kuorum rotasyonu aktifleştiğinde (Mainnet'te **1.400**, Testnet'te **1.000** ve Regtest'te **800** blok yüksekliğinde), `GetActiveQuorum` her blok yüksekliğinde `((nHeight / dkgInterval) * dkgInterval) - 1` yüksekliğindeki epoch tohumunu kullanarak `RunDKG(nHeight)` çalıştırır.
 * **Kuorum İmzası Doğrulama Eşiği (`CQuorumSignature::Verify`)**:
   - **Tüm Ağlar (Mainnet, Testnet, Regtest)**: Model D (`UPGRADE_MODELD`) aktif olduğunda, `CQuorumSignature::Verify` fonksiyonu `llmq::GetQuorumThreshold(quorum.members.size(), nSigHeight)` ile **`floor(2N/3) + 1`** BFT süper çoğunluğunu (`UPGRADE_HARDENING_V4` altında **`4-of-5`**, **`7-of-9`**, **`8-of-11`** veya **`11-of-15`**; V4 öncesi `floor(N/2)+1`: `3-of-5`, `5-of-9`, `6-of-11`, `8-of-15`) zorunlu kılar.
@@ -349,7 +349,7 @@ Tüm düğümlerin kuorum üyeliği üzerinde %100 mutabakata varmasını sağla
   $$\text{Score}_i = \text{SHA256D}\left(\text{Seed}_{\text{seedHeight}} \mathbin{\Vert} \text{collateralTxid}_i \mathbin{\Vert} \text{collateralVout}_i\right)$$
 
 - Adaylar $\text{Score}_i$ değerine göre artan sırada dizilir ve **ilk $N$** aday (`nQuorumSize` $\in \{5, 9, 11, 15\}$) aktif kuorumu oluşturur. Zincir üstü aktif Masternode sayısı 5'in altındaysa, `ElectQuorumMembers` gerçek Aktif Masternode'ları (`1..4`) korur ve yalnızca eksik koltukları `GetAdamMinerPool(nHeight - 1, pView)` içindeki kota-izoleli LLMQ yedek adaylarından (en fazla 1 Coin-Lock + en fazla 3 Fonlu PoW-Lock, ardından taşma -> Bootstrap -> Zero-Coin -> Coin-Lock yedeği — 15 koltuklu `8+2+5` Model D ADAM komitesinden ayrıdır) deterministik olarak doldurur.
-- **Epoch Tohumu ve Blok Bazlı Canlılık**: Rotasyon aktivasyonu öncesinde `GetActiveQuorum`, `nDkgHeight = max(vUpgrades[UPGRADE_POMBL].nActivationHeight, (nHeight / dkgInterval) * dkgInterval)` yüksekliğinde `seedHeight = nDkgHeight - 1` kullanarak `RunDKG(nDkgHeight)` çalıştırır. Epoch-tohum rotasyonu aktifleştiğinde ise `GetActiveQuorum`, `seedHeight = ((nHeight / dkgInterval) * dkgInterval) - 1` (`dkgInterval` Mainnet üzerinde `100`, Testnet/Regtest üzerinde `10`) yüksekliğindeki deterministik epoch tohumunu kullanarak zincir üstü Masternode canlılığını **her blok yüksekliğinde** (`RunDKG(nHeight)`) yeniden denetler; böylece dönem boyunca kararlı DKG kimliği korunurken teminatı harcanan veya 2.880 blokluk heartbeat süresi dolan düğümler anında rotasyon dışına çıkarılır:
+- **Epoch Tohumu ve Blok Bazlı Canlılık**: Rotasyon aktivasyonu öncesinde `GetActiveQuorum`, `nDkgHeight = max(vUpgrades[UPGRADE_POMBL].nActivationHeight, (nHeight / dkgInterval) * dkgInterval)` yüksekliğinde `seedHeight = nDkgHeight - 1` kullanarak `RunDKG(nDkgHeight)` çalıştırır. Epoch-tohum rotasyonu aktifleştiğinde ise `GetActiveQuorum`, `seedHeight = ((nHeight / dkgInterval) * dkgInterval) - 1` (`dkgInterval` Mainnet üzerinde `100`, Testnet/Regtest üzerinde `10`) yüksekliğindeki deterministik epoch tohumunu kullanarak zincir üstü Masternode canlılığını **her blok yüksekliğinde** (`RunDKG(nHeight)`) yeniden denetler; böylece dönem boyunca kararlı epok kuorum kimliği korunurken teminatı harcanan veya 2.880 blokluk heartbeat süresi dolan düğümler anında rotasyon dışına çıkarılır:
   - **Regtest**: Blok yüksekliği $\ge 800$
   - **Testnet**: Blok yüksekliği $\ge 1.000$
   - **Mainnet**: Blok yüksekliği $\ge 1.400$

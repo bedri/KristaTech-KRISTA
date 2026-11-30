@@ -7,7 +7,7 @@
 
 ## 1. Introduction
 
-MESCAL (Minimalistically Envisioned Smart Contract Assembling Language) is a JSON-based declarative language designed to define, assemble, and serialize Smart Contracts for KristaTech (KRISTA) compatible blockchains. 
+MESCAL (Minimalistically Envisioned Smart Contract Assembling Language) is a JSON-based declarative **stateless UTXO spending policy language** (Bitcoin Miniscript class, with no mutable global state) designed to define, assemble, and serialize spending policies for KristaTech (KRISTA) blockchains.
 
 Traditional smart contract languages (such as Solidity or Plutus) require specialized developers, heavy runtime virtual machines (VMs), and introduce substantial security attack surfaces. MESCAL solves these issues by adhering to the **KISS (Keep It Simple, Stupid)** principle: it acts as a high-level, human-readable, and machine-parsable JSON representation of Bitcoin-like stack script instructions (`CScript`).
 
@@ -51,10 +51,10 @@ A `basic` block represents a primitive script operator or static value wrapper. 
 
 #### Supported Roles & Opcodes
 * `hash160`: Performs SHA256 followed by RIPEMD160. Maps to `<val> OP_HASH160` by default (with raw input capped at `MAX_SCRIPT_ELEMENT_SIZE` = `520` bytes under `UPGRADE_HARDENING_V4`), `OP_HASH160 <20-byte-hash> OP_EQUAL` when `"mode": "htlc-equal"`, or `OP_HASH160 <20-byte-hash> OP_EQUALVERIFY` when `"mode": "hash-equalverify"` (Pattern 4b inline hash-lock assertion; or input `"name"`/`"type"` is `"hash160"` with a 20-byte hex value).
-* `check-signature-verification`: Verifies a signature against a public key. Maps to `<pubkey> OP_CHECKSIGVERIFY` by default (`"verify": true`), or `<pubkey> OP_CHECKSIG` when `"verify": false`.
+* `check-signature-verification`: Verifies a signature against a public key (33/65-byte ECDSA by default, or 32-byte x-only BIP-340 Schnorr when `"target": "tapscript"` or `compilemescaltotaproot` is used). Maps to `<pubkey> OP_CHECKSIGVERIFY` by default (`"verify": true`), or `<pubkey> OP_CHECKSIG` when `"verify": false`.
 * `equalverify-checksig`: Verifies that a public key hash matches the input, then verifies the signature. Maps to `OP_DUP OP_HASH160 <pubkeyhash> OP_EQUALVERIFY OP_CHECKSIG`.
 * `number`: Pushes a numerical constant onto the stack. Maps to standard script integers (e.g. `OP_1`, `OP_2` or byte arrays).
-* `multi-signature`: Pushes public keys and enforces multisig verification. Maps to `<m> <pubkeys...> <n> OP_CHECKMULTISIG`.
+* `multi-signature`: Enforces `m`-of-`n` threshold verification (`1 <= m <= n <= 20`). In default `"legacy"` mode (`MescalCompileTarget::LEGACY`), emits `<m> <pk_1> ... <pk_n> <n> OP_CHECKMULTISIG`; in `"target": "tapscript"` mode (`MescalCompileTarget::TAPSCRIPT` / `compilemescaltotaproot`), emits BIP-342 `<pk_1> OP_CHECKSIG <pk_2> OP_CHECKSIGADD ... <pk_n> OP_CHECKSIGADD <m> OP_NUMEQUAL` supporting both 32-byte x-only Schnorr and 33/65-byte ECDSA pubkeys.
 * `lock-time`: Locks transaction spends until a target time or height. Maps to `<locktime> OP_CHECKLOCKTIMEVERIFY OP_DROP` (validated strictly within unsigned 32-bit bounds `0..4294967295`).
 
 ---
@@ -638,7 +638,7 @@ To spend a UTXO locked at a Taproot address via the script-path (using the compi
    In the spending input's `scriptSig`, construct the byte array:
    `[witness_stack_items...] + [leafScript] + [controlBlock]`
    
-   *Note: In the KristaTech VM interpreter, the `scriptSig` for a Taproot script-path spend receives the contract execution arguments first, followed by the leaf script push, followed by the control block push. Under `UPGRADE_HARDENING_V4` (Height `1`, enforcing `SCRIPT_VERIFY_TAPROOT_BIP341`), `ComputeTapBranchHash` lexicographically sorts Taproot Merkle branches via `std::memcmp`, and inside `SIGVERSION_TAPSCRIPT` leaf scripts, `OP_CHECKSIG` / `OP_CHECKSIGVERIFY` / `OP_CHECKMULTISIG` support both 32-byte x-only BIP340 Schnorr public keys (`VerifySchnorrSignature` with `'S'`-domain sigcache) and 33/65-byte MESCAL ECDSA public keys — both compute the **BIP341 Tapscript sighash (`SignatureHashTaproot(..., SIGVERSION_TAPSCRIPT, ...)`)** requiring `m_spent_outputs_ready` (precomputed spent outputs; no longer routed to `SIGVERSION_BASE`). In addition, base `OP_CHECKSIG` enforces `SCRIPT_VERIFY_NULLFAIL`.*
+   *Note: KristaTech implements **Non-SegWit Taproot** (`OP_1 <32-byte Q_x>` Bech32m `kt1p...` outputs; script-path witnesses and signatures are carried in `scriptSig` without BIP-141 witness segregation / `wtxid`). In `EvalScript`, the `scriptSig` for a Taproot script-path spend supplies execution arguments first (in reverse key order for `OP_CHECKSIGADD` multisig, e.g. `[sig_n, ..., sig_1]`), followed by the leaf script push and the control block push. Under `UPGRADE_HARDENING_V4` (Height `1`, enforcing `SCRIPT_VERIFY_TAPROOT_BIP341`), `ComputeTapBranchHash` lexicographically sorts Taproot Merkle branches via `std::memcmp`; inside `SIGVERSION_TAPSCRIPT`, `OP_CHECKMULTISIG` is disabled (use `"target": "tapscript"` / `compilemescaltotaproot`, which emits `OP_CHECKSIG` + `OP_CHECKSIGADD` + `OP_NUMEQUAL`), and `OP_CHECKSIG` / `OP_CHECKSIGVERIFY` / `OP_CHECKSIGADD` support both 32-byte x-only BIP-340 Schnorr public keys (`VerifySchnorrSignature` with `'S'`-domain sigcache) and 33/65-byte ECDSA public keys — both compute the **BIP-341 Tapscript sighash (`SignatureHashTaproot(..., SIGVERSION_TAPSCRIPT, ...)`)** requiring `m_spent_outputs_ready` (never falling back to `SIGVERSION_BASE`) with mandatory `SCRIPT_VERIFY_NULLFAIL`.*
 
 #### Spending ScriptSig Construction Example (Python)
 ```python

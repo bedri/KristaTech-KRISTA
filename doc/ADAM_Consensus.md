@@ -319,9 +319,9 @@ When a peer receives a Cooperative PoS block, the validation rules in `CheckBloc
 
 ---
 
-## 8. LLMQ (Long-Living Masternode Quorums) & DKG (Distributed Key Generation)
+## 8. LLMQ (Long-Living Masternode Quorums) & Deterministic Quorum BLS Multi-Signatures
 
-To validate and sign Version 12 block templates under Standard Mode, the network relies on **Long-Living Masternode Quorums (LLMQs)** which execute **Distributed Key Generation (DKG)** sessions.
+To validate and sign Version 12 block templates under Standard Mode, the network relies on **Long-Living Masternode Quorums (LLMQs)** implementing a **Deterministic Quorum BLS Multi-Signature** scheme (deterministic committee selection via `RunDKG` and individual BLS12-381 signature aggregation via `CBLSSignature::Aggregate`, without interactive Feldman/Pedersen VSS/DKG rounds).
 
 > [!NOTE]
 > **Quorum Threshold Distinction:**
@@ -331,8 +331,8 @@ To validate and sign Version 12 block templates under Standard Mode, the network
 
 ### A. Quorum Topology and Parameters
 * **Quorum Size & Threshold**: Under `UPGRADE_HARDENING_V1` (`GetTargetQuorumSize` in `src/llmq.cpp`) and `UPGRADE_HARDENING_V4` (`llmq::GetQuorumThreshold(N, nHeight)`), each active LLMQ scales dynamically by verified active Masternode count and enforces a **`floor(2N/3) + 1`** BFT supermajority: **`5`** (**`4-of-5`**) for `<25` MNs, **`9`** (**`7-of-9`**) for `25–49`, **`11`** (**`8-of-11`**) for `50–99`, and **`15`** (**`11-of-15`**) for `>=100` MNs (Pre-V4 `floor(N/2)+1`: `3-of-5`, `5-of-9`, `6-of-11`, `8-of-15`).
-* **DKG Intervals & Per-Block Rotation**:
-  - **Initial Epoch Mode**: A new DKG session is executed every **100 blocks** on Mainnet and every **10 blocks** on Testnet/Regtest (`GetActiveQuorum`).
+* **Epoch Intervals & Per-Block Quorum Rotation**:
+  - **Initial Epoch Mode**: A fresh deterministic quorum selection epoch occurs every **100 blocks** on Mainnet and every **10 blocks** on Testnet/Regtest (`GetActiveQuorum`).
   - **Per-Block Quorum Rotation**: Once quorum rotation activates (at block height **1,400** on Mainnet, **1,000** on Testnet, and **800** on Regtest), `GetActiveQuorum` runs `RunDKG(nHeight)` at each block height using the epoch seed from `((nHeight / dkgInterval) * dkgInterval) - 1`.
 * **Quorum Signature Verification Threshold (`CQuorumSignature::Verify`)**:
   - **All Networks (Mainnet, Testnet, Regtest)**: Once Model D (`UPGRADE_MODELD`) is active, `CQuorumSignature::Verify` enforces `llmq::GetQuorumThreshold(quorum.members.size(), nSigHeight)`: **`floor(2N/3) + 1`** under `UPGRADE_HARDENING_V4` (**`4-of-5`**, **`7-of-9`**, **`8-of-11`**, or **`11-of-15`**; Pre-V4 `floor(N/2) + 1`: `3-of-5`, `5-of-9`, `6-of-11`, `8-of-15`).
@@ -351,7 +351,7 @@ To guarantee 100% consensus agreement on quorum membership across all nodes whil
   $$\text{Score}_i = \text{SHA256D}\left(\text{Seed}_{\text{seedHeight}} \mathbin{\Vert} \text{collateralTxid}_i \mathbin{\Vert} \text{collateralVout}_i\right)$$
 
 - Candidates are sorted in ascending order of $\text{Score}_i$, and the **top $N$** (`nQuorumSize` $\in \{5, 9, 11, 15\}$) members form the active quorum. If fewer than $N$ on-chain active Masternodes exist, `ElectQuorumMembers` strictly preserves all verified real Active Masternodes (and caps below 5 only use quota-isolated LLMQ fallback candidates in `GetAdamMinerPool(nHeight - 1, pView)` when active MNs $< 5$: at most 1 Coin-Lock + up to 3 Funded PoW-Locks, then overflow -> Bootstrap -> Zero-Coin -> Coin-Lock fallback, separate from the 15-seat `8+2+5` Model D ADAM committee).
-- **Epoch Seed & Per-Block Liveness**: Prior to rotation activation, `GetActiveQuorum` runs `RunDKG(nDkgHeight)` at `nDkgHeight = max(vUpgrades[UPGRADE_POMBL].nActivationHeight, (nHeight / dkgInterval) * dkgInterval)` using `seedHeight = nDkgHeight - 1`. Once epoch-seed rotation activates, `GetActiveQuorum` evaluates on-chain Masternode liveness at **every block height** (`RunDKG(nHeight)`) using the deterministic epoch seed at `seedHeight = ((nHeight / dkgInterval) * dkgInterval) - 1` (`dkgInterval = 100` on Mainnet, `10` on Testnet/Regtest), preserving stable epoch DKG identity while immediately rotating out any Masternode whose collateral is spent or whose 2,880-block heartbeat expires:
+- **Epoch Seed & Per-Block Liveness**: Prior to rotation activation, `GetActiveQuorum` runs `RunDKG(nDkgHeight)` at `nDkgHeight = max(vUpgrades[UPGRADE_POMBL].nActivationHeight, (nHeight / dkgInterval) * dkgInterval)` using `seedHeight = nDkgHeight - 1`. Once epoch-seed rotation activates, `GetActiveQuorum` evaluates on-chain Masternode liveness at **every block height** (`RunDKG(nHeight)`) using the deterministic epoch seed at `seedHeight = ((nHeight / dkgInterval) * dkgInterval) - 1` (`dkgInterval = 100` on Mainnet, `10` on Testnet/Regtest), preserving stable epoch quorum identity while immediately rotating out any Masternode whose collateral is spent or whose 2,880-block heartbeat expires:
   - **Regtest**: Block height $\ge 800$
   - **Testnet**: Block height $\ge 1,000$
   - **Mainnet**: Block height $\ge 1,400$

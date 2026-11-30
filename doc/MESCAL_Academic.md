@@ -8,7 +8,7 @@
 
 **Abstract**
 
-Expressive smart contract platforms commonly sacrifice static predictability for Turing completeness, exposing consensus nodes to reentrancy, unbounded state growth, gas-estimation failures, and complex static analysis barriers. Conversely, raw stack-based UTXO scripting languages achieve deterministic validation at the expense of brittle developer ergonomics and manual stack-frame engineering. We present **MESCAL** (*Minimalistically Envisioned Smart Contract Assembling Language*), the declarative smart contract compilation and Taproot commitment layer deployed in KristaTech `v2.0.0.1` (`PROTOCOL_VERSION = 71001`, specified in KTIP-0008). MESCAL adopts a human-auditable JSON abstract syntax tree (AST) compiled into strictly stateless, forward-branching Bitcoin-style opcodes (`CMescal::Compile`), paired with a prioritized pattern-matching decompiler (`CMescal::Decompile`) and native BIP-341/342/350 Taproot-MAST encapsulation (`compilemescaltotaproot`). Rather than relying solely on AST nesting depth—which remains vulnerable to exponential Directed Acyclic Graph (DAG) blowup via shared condition aliases—MESCAL enforces a global monotonic step budget (`nSteps <= 2048`) alongside a depth ceiling (`MAX_MESCAL_CONDITION_DEPTH = 32`), a `1 MB` JSON limit, a `520`-byte push cap, and a `10,000`-byte output script bound. Concurrently, KristaTech's consensus interpreter explicitly disables legacy stateful VM opcodes (`OP_MLOAD`, `OP_MSTORE`, `OP_SLOAD`, `OP_SSTORE`, `OP_PUBLISH`, `OP_RUN`, `OP_UPDATE_STATUS`) and unbounded arithmetic primitives (`OP_MUL`, `OP_DIV`, `OP_MOD`, `OP_LSHIFT`, `OP_RSHIFT`), while wallet custody isolation (`SEC-13`) restricts arbitrary MESCAL and Taproot outputs to `ISMINE_WATCH_ONLY` to preserve Proof-of-Stake (PoS) integrity. We formalize MESCAL's Extended BNF grammar and operational semantics across all `16` primitive roles and conditional combinators, prove six formal theorems establishing polynomial compilation bounds, partial round-trip invertibility, halting determinism, Taproot preimage binding, validation-weight soundness, and `SEC-13` custody separation, and illustrate four formally worked contract constructions spanning HTLC atomic swaps, mediated escrow, protocol-bound miner registration, and Taproot dead man's switches.
+Expressive smart contract platforms commonly sacrifice static predictability for Turing completeness, exposing consensus nodes to reentrancy, unbounded state growth, gas-estimation failures, and complex static analysis barriers. Conversely, raw stack-based UTXO scripting languages achieve deterministic validation at the expense of brittle developer ergonomics and manual stack-frame engineering. We present **MESCAL** (*Minimalistically Envisioned Smart Contract Assembling Language*), the declarative **stateless UTXO spending policy language** and **Non-SegWit Taproot** commitment layer (BIP-340/341/342 script & BIP-350 Bech32m output encoding with script-path witnesses carried in `scriptSig`, no BIP-141 witness segregation) deployed in KristaTech `v2.0.0.1` (`PROTOCOL_VERSION = 71001`, specified in KTIP-0008). MESCAL adopts a human-auditable JSON abstract syntax tree (AST) compiled into strictly stateless, forward-branching Bitcoin-style opcodes (`CMescal::Compile`), paired with a prioritized pattern-matching decompiler (`CMescal::Decompile`) and native BIP-341/342/350 Taproot-MAST encapsulation (`compilemescaltotaproot`). Rather than relying solely on AST nesting depth—which remains vulnerable to exponential Directed Acyclic Graph (DAG) blowup via shared condition aliases—MESCAL enforces a global monotonic step budget (`nSteps <= 2048`) alongside a depth ceiling (`MAX_MESCAL_CONDITION_DEPTH = 32`), a `1 MB` JSON limit, a `520`-byte push cap, and a `10,000`-byte output script bound. Concurrently, KristaTech's consensus interpreter explicitly disables legacy stateful VM opcodes (`OP_MLOAD`, `OP_MSTORE`, `OP_SLOAD`, `OP_SSTORE`, `OP_PUBLISH`, `OP_RUN`, `OP_UPDATE_STATUS`) and unbounded arithmetic primitives (`OP_MUL`, `OP_DIV`, `OP_MOD`, `OP_LSHIFT`, `OP_RSHIFT`), while wallet custody isolation (`SEC-13`) restricts arbitrary MESCAL and Taproot outputs to `ISMINE_WATCH_ONLY` to preserve Proof-of-Stake (PoS) integrity. We formalize MESCAL's Extended BNF grammar and operational semantics across all `16` primitive roles and conditional combinators, prove six formal theorems establishing polynomial compilation bounds, partial round-trip invertibility, halting determinism, Taproot preimage binding, validation-weight soundness, and `SEC-13` custody separation, and illustrate four formally worked contract constructions spanning HTLC atomic swaps, mediated escrow, protocol-bound miner registration, and Taproot dead man's switches.
 
 ---
 
@@ -26,7 +26,7 @@ Specifically, this paper makes five technical contributions rooted directly in t
 2. **Bounded DAG-Safe Compilation & Structural Decompilation:** We formalize KristaTech's compiler (`Algorithm 1`) and structural pattern-matching decompiler (`Algorithm 2`), proving that coupling depth ceilings (`MAX_MESCAL_CONDITION_DEPTH = 32`) with a global monotonic step counter (`++nSteps <= 2048`) prevents exponential DAG-bomb compilation attacks (**Theorem 1**), and characterizing exact vs. normalized decompilation round-trips (**Theorem 2**).
 3. **Stateless Execution & Deprecation of Stateful Opcodes:** We document how KristaTech deprecates legacy SWMP/DECENOMY stateful VM opcodes (`OP_MLOAD` through `OP_UPDATE_STATUS`) and unbounded arithmetic opcodes via `SCRIPT_ERR_DISABLED_OPCODE`, guaranteeing finite execution (**Theorem 3**).
 4. **Taproot MAST Binding & Dual-Scheme Tapscript Validation:** We formalize `compilemescaltotaproot` (**Algorithm 3**), lexicographical `ComputeTapBranchHash` commitments (**Theorem 4**), and KristaTech's `SIGVERSION_TAPSCRIPT` validation rules supporting both `32`-byte BIP-340 Schnorr signatures and `33/65`-byte ECDSA signatures with domain-`'S'` SigCache isolation and linear validation-weight accounting (**Theorem 5**).
-5. **Custody Separation & Protocol Bindings:** We analyze `SEC-13` wallet isolation (`ISMINE_WATCH_ONLY` for custom Taproot/MESCAL scripts vs. canonical `TX_CLTV_TIMELOCK` Proof-of-Stake staking, **Theorem 6**), protocol-level miner registration bindings (`coin-lock-miner`, `pow-miner`, and V4 `48B + 96B` BLS prefixes), and four worked contract specifications alongside engineering trade-offs for future `OP_CHECKSIGADD` native Tapscript code generation.
+5. **Custody Separation & Protocol Bindings:** We analyze `SEC-13` wallet isolation (`ISMINE_WATCH_ONLY` for custom Non-SegWit Taproot/MESCAL scripts vs. canonical `TX_CLTV_TIMELOCK` Proof-of-Stake staking, **Theorem 6**), protocol-level miner registration bindings (`coin-lock-miner`, `pow-miner`, and V4 `48B + 96B` BLS prefixes), dual-target `"legacy"`/`"tapscript"` (`OP_CHECKSIGADD`) compilation with round-trip decompilation, and four worked contract specifications.
 
 ---
 
@@ -140,10 +140,10 @@ The MESCAL compiler translates each `basic` role $\rho \in \mathcal{R}_{\text{ba
 | # | Role Identifier | Required / Optional Fields | Emitted `CScript` Bytecode Sequence | Contextual & Domain Constraints |
 | :-: | :--- | :--- | :--- | :--- |
 | **1** | `hash160` | `"data"` (default) OR `"mode"` + `"hash"` | Default: `<data> OP_HASH160`<br>`htlc-equal`: `OP_HASH160 <h20> OP_EQUAL`<br>`hash-equalverify`: `OP_HASH160 <h20> OP_EQUALVERIFY` | `rawData.size() <= 520` B; `h20` $\in \mathbb{B}_{20}$; **inside `expressions`, ONLY `"mode": "htlc-equal"` is permitted** |
-| **2** | `check-signature-verification` | `"pubkey"`, optional `"verify"` (bool, default `true`) | `verify=true`: `<pk> OP_CHECKSIGVERIFY`<br>`verify=false`: `<pk> OP_CHECKSIG` | `pk` $\in \mathbb{B}_{33} \cup \mathbb{B}_{65}$ (ECDSA/secp256k1 compressed or uncompressed encoding) |
+| **2** | `check-signature-verification` | `"pubkey"`, optional `"verify"` (bool, default `true`) | `verify=true`: `<pk> OP_CHECKSIGVERIFY`<br>`verify=false`: `<pk> OP_CHECKSIG` | `pk` $\in \mathbb{B}_{33} \cup \mathbb{B}_{65}$ (`legacy`), plus $\mathbb{B}_{32}$ x-only Schnorr under `"target": "tapscript"` |
 | **3** | `equalverify-checksig` | `"pubkeyhash"` | `OP_DUP OP_HASH160 <h20> OP_EQUALVERIFY OP_CHECKSIG` | `h20` $\in \mathbb{B}_{20}$; canonical P2PKH spending suffix |
 | **4** | `number` | `"value"` | `<int64_t>` (`CScriptNum`) | Signed 64-bit integer pushed with minimal script encoding |
-| **5** | `multi-signature` | `"required"` ($m$), `"pubkeys"` ($[pk_1,\dots,pk_n]$) | `<m> <pk_1> ... <pk_n> <n> OP_CHECKMULTISIG` | $1 \le m \le n$; keys $\in \mathbb{B}_{33} \cup \mathbb{B}_{65}$; legacy P2SH bound (`<= 15` sigops, up to 20 keys); see §7 for Tapscript note |
+| **5** | `multi-signature` | `"m"` ($m$), `"n"` ($n$), `"Signatures"` ($[pk_1,\dots,pk_n]$) | `legacy`: `<m> <pk_1> ... <pk_n> <n> OP_CHECKMULTISIG`<br>`tapscript`: `<pk_1> OP_CHECKSIG [<pk_2> OP_CHECKSIGADD ...] <m> OP_NUMEQUAL` | $1 \le m \le n \le 20$; `legacy`: $\mathbb{B}_{33} \cup \mathbb{B}_{65}$; `tapscript` / `compilemescaltotaproot`: $\mathbb{B}_{32} \cup \mathbb{B}_{33} \cup \mathbb{B}_{65}$ |
 | **6** | `lock-time` | `"locktime"` ($\tau$) | `<tau> OP_CHECKLOCKTIMEVERIFY OP_DROP` | $0 \le \tau \le 4294967295$ (`0xFFFFFFFF`); block height if $\tau < 500{,}000{,}000$, UNIX timestamp otherwise |
 | **7** | `add` | None | `OP_ADD` | Pops two script numbers $a, b$; pushes $a + b$ |
 | **8** | `sub` | None | `OP_SUB` | Pops two script numbers $a, b$; pushes $a - b$ |
@@ -239,16 +239,17 @@ Output: UniValue JSON contract representation or errorStr
          <nonce(1..520B)> <challenge(32B)> <pk(33B)> OP_DROP OP_DROP OP_DROP
          <tau> OP_CHECKLOCKTIMEVERIFY OP_DROP OP_DUP OP_HASH160 <h20> OP_EQUALVERIFY OP_CHECKSIG
          => emit basic role "pow-miner"
-      c. [Priority 3 — Multi-Signature]:
-         <m in 1..20> <pk_1> ... <pk_n> <n in m..20> OP_CHECKMULTISIG
-         => emit basic role "multi-signature"
+      c. [Priority 3 — Multi-Signature (Legacy & Tapscript)]:
+         - Legacy: <m in 1..20> <pk_1> ... <pk_n> <n in m..20> OP_CHECKMULTISIG
+         - Tapscript: <pk_1> OP_CHECKSIG (<pk_2..n> OP_CHECKSIGADD)* <m in 1..n> OP_NUMEQUAL
+         => emit basic role "multi-signature" (setting root "target": "tapscript" on Tapscript form)
       d. [Priority 4 — Primitive Compound & Atomic Sequences]:
          - OP_DUP OP_HASH160 <h20> OP_EQUALVERIFY OP_CHECKSIG  -> "equalverify-checksig"
          - OP_HASH160 <h20> OP_EQUALVERIFY                     -> "hash160" (mode: "hash-equalverify")
          - OP_HASH160 <h20> OP_EQUAL                           -> "hash160" (mode: "htlc-equal")
          - <data> OP_HASH160                                   -> "hash160" (default data mode)
          - <tau> OP_CHECKLOCKTIMEVERIFY OP_DROP                -> "lock-time"
-         - <pk(33B|65B)> (OP_CHECKSIGVERIFY | OP_CHECKSIG)     -> "check-signature-verification"
+         - <pk(32B|33B|65B)> (OP_CHECKSIGVERIFY | OP_CHECKSIG) -> "check-signature-verification" (marks "target": "tapscript" if 32B)
          - Singletons: OP_ADD, OP_SUB, OP_BOOLAND, OP_BOOLOR, OP_NUMEQUAL,
                        OP_GREATERTHAN, OP_DROP, small/minimal integer -> corresponding basic role
       e. [Priority 5 — Conditional Control Flow Reconstruction]:
@@ -286,7 +287,7 @@ Earlier experimental forks (SWMP/DECENOMY lineage) defined stateful virtual-mach
 
 ### 4.2 BIP-341 MAST Commitments, BIP-350 Bech32m, and `compilemescaltotaproot`
 
-Exposing complex multi-clause contracts directly on-chain degrades both privacy and blockspace efficiency: unused fallback clauses (e.g., timelocked inheritance paths or mediator overrides) are unnecessarily broadcast even during cooperative execution. To overcome this, KristaTech implements BIP-341 Taproot key tweaking and BIP-350 Bech32m SegWit v1 output encoding via the `compilemescaltotaproot` primitive (`src/rpc/rawtransaction.cpp`, `doc/ktips/KTIP-0008_MESCAL.md`).
+Exposing complex multi-clause contracts directly on-chain degrades both privacy and blockspace efficiency: unused fallback clauses (e.g., timelocked inheritance paths or mediator overrides) are unnecessarily broadcast even during cooperative execution. To overcome this, KristaTech implements **Non-SegWit Taproot** — BIP-341 key tweaking and BIP-350 Bech32m `OP_1 <Q_x>` output encoding (`TX_WITNESS_V1_TAPROOT`, with script-path proofs transported in `scriptSig` without BIP-141 witness segregation) — via the `compilemescaltotaproot` primitive (`src/rpc/rawtransaction.cpp`, `doc/ktips/KTIP-0008_MESCAL.md`).
 
 Given a compiled MESCAL leaf script (or policy tree) $S$ and an internal x-only public key $P \in \mathbb{B}_{32}$ (defaulting to a NUMS (*Nothing Up My Sleeve*) unspendable point or cooperative MuSig/Schnorr aggregate key), BIP-341 domain-separated tagged hashes `TaggedHash(tag, m) = SHA256(SHA256(tag) || SHA256(tag) || m)` construct the Taproot commitment as formalized in Algorithm 3:
 
@@ -298,7 +299,7 @@ Output: { taprootAddress (Bech32m), witnessProgram (OP_1 <32B>), outputPubKey Q_
           merkleRoot, controlBlockPrefix, compiledLeafScripts[] }
 
 1.  For each policy leaf j ∈ {1..k}:
-      S_j ← CMescal::Compile(jsonStr_j, err)   // Enforce Algorithm 1 bounds
+      S_j ← CMescal::Compile(jsonStr_j, err, TAPSCRIPT)   // BIP-342 OP_CHECKSIGADD + Algorithm 1 bounds
       h_j ← TaggedHash("TapLeaf", 0xc0 || CompactSize(|S_j|) || S_j)
 2.  Build binary Merkle tree recursively over leaves {h_1..h_k}:
       For sibling node pair (a, b):
@@ -310,7 +311,7 @@ Output: { taprootAddress (Bech32m), witnessProgram (OP_1 <32B>), outputPubKey Q_
       if t >= n_secp256k1 or P not on curve then abort
 4.  Compute tweaked output key Q = lift_x(P_x) + t · G (even-y parity adjusted per BIP-341):
       Q_x ← x_only(Q), parityBit ← y(Q) mod 2
-5.  Construct SegWit v1 scriptPubKey: OP_1 <Q_x>   // Witness version 1, 32-byte program
+5.  Construct Taproot P2TR scriptPubKey: OP_1 <Q_x>   // Non-SegWit BIP-341 witness-v1-syntax 32-byte program (spent via scriptSig)
 6.  Encode Q_x under BIP-350 Bech32m (constant 0x2bc830a3):
       Mainnet HRP "kt"  -> kt1p...
       Testnet HRP "tk"  -> tk1p...
@@ -334,9 +335,9 @@ KristaTech's `SIGVERSION_TAPSCRIPT` implementation (`src/script/interpreter.cpp`
 
 | Consensus Parameter / Mechanism | Exact Constant / Behavior | Source Location / Standard | Security Role |
 | :--- | :--- | :--- | :--- |
-| **Mandatory Script Flags** | `P2SH \| DERSIG \| TAPROOT \| TAPROOT_BIP341` | `src/script/interpreter.cpp`, `src/policy/policy.h` | Enforces SegWit v1 Taproot, Tapscript & strict DER everywhere |
+| **Mandatory Script Flags** | `P2SH \| DERSIG \| TAPROOT \| TAPROOT_BIP341` | `src/script/interpreter.cpp`, `src/policy/policy.h` | Enforces Non-SegWit Taproot, `SIGVERSION_TAPSCRIPT` & strict DER everywhere |
 | **Disabled VM Opcodes** | `OP_MLOAD`, `OP_MSTORE`, `OP_SLOAD`, `OP_SSTORE`, `OP_PUBLISH`, `OP_RUN`, `OP_UPDATE_STATUS`, `OP_MUL`, `OP_DIV`, `OP_MOD`, `OP_LSHIFT`, `OP_RSHIFT` | `src/script/interpreter.cpp` | `SCRIPT_ERR_DISABLED_OPCODE`; guarantees stateless UTXO determinism |
-| **Bech32m Encoding** | Constant `0x2bc830a3`; HRPs `kt` / `tk` / `ert` (`kt1p...`) | `src/bech32.cpp`, BIP-350 | Detects up to 4 substitution errors on SegWit v1+ addresses |
+| **Bech32m Encoding** | Constant `0x2bc830a3`; HRPs `kt` / `tk` / `ert` (`kt1p...`) | `src/bech32.cpp`, BIP-350 | Detects up to 4 substitution errors on P2TR `OP_1 <32B>` addresses |
 | **Tapscript Leaf Version** | `0xc0` (`TAPROOT_LEAF_TAPSCRIPT`) | `src/script/interpreter.cpp`, BIP-341 | Domain separation of TapLeaf hash (`TaggedHash("TapLeaf", ...)`) |
 | **SigCache Schnorr Isolation** | Explicit domain tag `'S'` in cache tuple | `src/script/sigcache.cpp` | Prevents ECDSA vs. BIP-340 Schnorr cache entry collision |
 | **Tapscript Validation Budget** | `nValidationWeightBudget = 50 + scriptSig.size()`, cost `50` / non-empty sig | `src/script/interpreter.cpp`, BIP-342 | Caps signature verification CPU cost strictly linearly in witness bytes |
@@ -523,11 +524,11 @@ MESCAL integrates across KristaTech's RPC layer (`src/rpc/rawtransaction.cpp`, `
 
 **Intentional Design Trade-Offs and Tapscript Migration Path.** Rigorous academic transparency requires stating three architectural boundaries inherent in KristaTech `v2.0.0.1`'s implementation:
 
-1. **`multi-signature` Codegen in Tapscript (`OP_CHECKMULTISIG` vs. `OP_CHECKSIGADD`):** At present, the `multi-signature` role in `src/script/mescal.cpp` emits legacy `<m> <pk_1>...<pk_n> <n> OP_CHECKMULTISIG` targeting bare or P2SH outputs (`<= 15` sigops). Inside `SIGVERSION_TAPSCRIPT`, however, BIP-342 disables `OP_CHECKMULTISIG` in favor of `OP_CHECKSIGADD` (`0xba`). Consequently, multi-party contracts targeting `compilemescaltotaproot` Tapscript leaves should either compose parallel `check-signature-verification` branches joined with `if-condition` / `add` arithmetic, or adopt a dedicated Tapscript-targeted `multi-signature` emission pass generating `k`-of-`n` `<pk_1> OP_CHECKSIG <pk_2> OP_CHECKSIGADD ... <pk_n> OP_CHECKSIGADD <m> OP_NUMEQUAL` chains in a future minor compiler revision.
+1. **Dual-Target `multi-signature` Emission (`legacy` vs. `tapscript` `OP_CHECKSIGADD`):** Because `SIGVERSION_TAPSCRIPT` disables `OP_CHECKMULTISIG` under BIP-342, `CMescal::Compile` supports `MescalCompileTarget` (root JSON `"target": "legacy" | "tapscript"`, defaulting to `LEGACY` for P2SH compatibility and automatically selecting `TAPSCRIPT` in `compilemescaltotaproot`): in `TAPSCRIPT` mode `multi-signature` emits canonical BIP-342 `<pk_1> OP_CHECKSIG [<pk_2> OP_CHECKSIGADD ...] <m> OP_NUMEQUAL` chains accepting both `32`-byte x-only Schnorr and `33/65`-byte ECDSA keys, and `CMescal::Decompile` reconstructs `"target": "tapscript"` for exact round-trip invertibility.
 2. **Canonical Normalization vs. Bit-Exact Round-Tripping in `Decompile`:** Because distinct named `"basic"` labels and redundant stack markers (`drop`, trivial numeric expressions) can collapse or normalize into prioritized templates during compilation, `CMescal::Decompile` guarantees semantic equivalence ($\equiv_{\text{sem}}$) and canonical AST structure rather than bit-for-bit preservation of original identifier strings or dead `contract` dictionary labels not active in `active_contract`.
 3. **Statelessness vs. Cross-Transaction Shared Mutable State:** By disabling `OP_MLOAD`..`OP_UPDATE_STATUS`, MESCAL deliberately relinquishes arbitrary global shared mutable state (such as open AMM liquidity pools with uncoordinated concurrent writers) in favor of pure UTXO determinism, bounded verification (`MAX_OPS_PER_SCRIPT = 201`), and effortless parallel validation across blocks.
 
-**Formal Verification Roadmap.** The explicit EBNF grammar (§2.3), finite `16`-role primitive set (Table 2), and absence of backwards jumps make MESCAL an ideal target for machine-checked verification: (i) translating `CMescal::Compile` and `CMescal::Decompile` semantics into Coq or Lean 4 to machine-check **Theorems 1–2** across every role boundary condition; (ii) connecting SMT-backed symbolic execution over compiled `CScript` outputs in `VisualDesignerDialog` to verify witness non-deadlock (proving every contract possesses at least one satisfiable branch prior to funding); and (iii) extending `CMescal::Compile` with an explicit `"target": "tapscript"` codegen mode emitting native `OP_CHECKSIGADD` (`0xba`) multisig thresholds for Taproot leaves.
+**Formal Verification Roadmap.** The explicit EBNF grammar (§2.3), finite `16`-role primitive set (Table 2), and absence of backwards jumps make MESCAL an ideal target for machine-checked verification: (i) translating `CMescal::Compile` and `CMescal::Decompile` semantics into Coq or Lean 4 to machine-check **Theorems 1–2** across every role boundary condition; (ii) connecting SMT-backed symbolic execution over compiled `CScript` outputs in `VisualDesignerDialog` to verify witness non-deadlock (proving every contract possesses at least one satisfiable branch prior to funding); note that native `"target": "tapscript"` (`OP_CHECKSIGADD`) compilation and round-trip decompilation have now been realized directly in `CMescal` (`src/script/mescal.{h,cpp}`).
 
 **Conclusion.** MESCAL demonstrates that UTXO blockchains need not choose between the auditability hazards of Turing-complete mutable VMs and the fragility of hand-crafted raw stack assembly. Through a compact declarative JSON AST bounded by global DAG step accounting (`nSteps <= 2048`), pattern-prioritized decompilation, deprecation of legacy stateful VM opcodes, BIP-341/342/350 Taproot-MAST encapsulation with `SIGVERSION_TAPSCRIPT` validation-weight bounds, and `SEC-13` wallet custody isolation, KristaTech `v2.0.0.1` provides a mathematically disciplined foundation for safe, verifiable smart contracts and protocol-bound mining commitments.
 
