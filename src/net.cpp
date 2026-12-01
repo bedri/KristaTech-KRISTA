@@ -43,6 +43,7 @@
 #include <math.h>
 #include <random>
 #include <algorithm>
+#include <unordered_map>
 
 // Dump addresses to peers.dat and banlist.dat every 15 minutes (900s)
 #define DUMP_ADDRESSES_INTERVAL 900
@@ -1519,6 +1520,89 @@ void CConnman::ThreadSocketHandler()
         //
         // Find which sockets have data to receive
         //
+#ifdef USE_POLL
+        std::vector<pollfd> pfds;
+        std::unordered_map<SOCKET, short> mapRevents;
+        {
+            LOCK(cs_vNodes);
+            pfds.reserve(vhListenSocket.size() + vNodes.size());
+            for (const ListenSocket& hListenSocket : vhListenSocket) {
+                if (hListenSocket.socket != INVALID_SOCKET) {
+                    pollfd pfd;
+                    pfd.fd = static_cast<int>(hListenSocket.socket);
+                    pfd.events = POLLIN;
+                    pfd.revents = 0;
+                    pfds.push_back(pfd);
+                }
+            }
+            for (CNode* pnode : vNodes) {
+                // Implement the following logic:
+                // * If there is data to send, select() for sending data. As this only
+                //   happens when optimistic write failed, we choose to first drain the
+                //   write buffer in this case before receiving more. This avoids
+                //   needlessly queueing received data, if the remote peer is not themselves
+                //   receiving data. This means properly utilizing TCP flow control signalling.
+                // * Otherwise, if there is space left in the receive buffer, select() for
+                //   receiving data.
+                // * Hand off all complete messages to the processor, to be handled without
+                //   blocking here.
+
+                bool select_recv = !pnode->fPauseRecv;
+                bool select_send;
+                {
+                    LOCK(pnode->cs_vSend);
+                    select_send = !pnode->vSendMsg.empty();
+                }
+
+                LOCK(pnode->cs_hSocket);
+                if (pnode->hSocket == INVALID_SOCKET)
+                    continue;
+
+                pollfd pfd;
+                pfd.fd = static_cast<int>(pnode->hSocket);
+                pfd.events = static_cast<short>(select_send ? POLLOUT : (select_recv ? POLLIN : 0));
+                pfd.revents = 0;
+                pfds.push_back(pfd);
+            }
+        }
+
+        if (pfds.empty()) {
+            if (!interruptNet.sleep_for(std::chrono::milliseconds(50)))
+                return;
+        } else {
+            int nPoll = poll(pfds.data(), static_cast<nfds_t>(pfds.size()), 50);
+            if (interruptNet)
+                return;
+
+            if (nPoll == SOCKET_ERROR) {
+                int nErr = WSAGetLastError();
+                if (nErr != WSAEINTR) {
+                    LogPrintf("socket poll error %s\n", NetworkErrorString(nErr));
+                }
+                if (!interruptNet.sleep_for(std::chrono::milliseconds(50)))
+                    return;
+            } else if (nPoll > 0) {
+                mapRevents.reserve(static_cast<size_t>(nPoll));
+                for (const pollfd& pfd : pfds) {
+                    if (pfd.revents != 0) {
+                        mapRevents[static_cast<SOCKET>(pfd.fd)] = pfd.revents;
+                    }
+                }
+            }
+        }
+
+        //
+        // Accept new connections
+        //
+        for (const ListenSocket& hListenSocket : vhListenSocket) {
+            if (hListenSocket.socket != INVALID_SOCKET) {
+                auto itRev = mapRevents.find(hListenSocket.socket);
+                if (itRev != mapRevents.end() && (itRev->second & POLLIN)) {
+                    AcceptConnection(hListenSocket);
+                }
+            }
+        }
+#else
         struct timeval timeout;
         timeout.tv_sec = 0;
         timeout.tv_usec = 50000; // frequency to poll pnode->vSend
@@ -1603,6 +1687,7 @@ void CConnman::ThreadSocketHandler()
                 AcceptConnection(hListenSocket);
             }
         }
+#endif
 
         //
         // Service each socket
@@ -1628,9 +1713,17 @@ void CConnman::ThreadSocketHandler()
                 LOCK(pnode->cs_hSocket);
                 if (pnode->hSocket == INVALID_SOCKET)
                     continue;
+#ifdef USE_POLL
+                auto itRev = mapRevents.find(pnode->hSocket);
+                const short rev = (itRev != mapRevents.end()) ? itRev->second : 0;
+                recvSet = (rev & POLLIN) != 0;
+                sendSet = (rev & POLLOUT) != 0;
+                errorSet = (rev & (POLLERR | POLLHUP | POLLNVAL)) != 0;
+#else
                 recvSet = FD_ISSET(pnode->hSocket, &fdsetRecv);
                 sendSet = FD_ISSET(pnode->hSocket, &fdsetSend);
                 errorSet = FD_ISSET(pnode->hSocket, &fdsetError);
+#endif
             }
             if (recvSet || errorSet) {
                 {

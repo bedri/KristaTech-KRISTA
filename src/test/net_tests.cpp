@@ -229,4 +229,68 @@ BOOST_AUTO_TEST_CASE(c1_h9_m9_net_hardening_regression)
     BOOST_CHECK_GE(pnode->GetTotalRecvSize(), payload.size());
 }
 
+BOOST_AUTO_TEST_CASE(poll_selectable_socket_and_loopback_connect)
+{
+#ifdef USE_POLL
+    // Verify poll() removes the legacy 1024 FD_SETSIZE ceiling
+    BOOST_CHECK(IsSelectableSocket(static_cast<SOCKET>(FD_SETSIZE + 512)));
+#endif
+
+    SOCKET listenSock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    BOOST_REQUIRE(listenSock != INVALID_SOCKET);
+    struct SockGuard {
+        SOCKET& s;
+        explicit SockGuard(SOCKET& sock) : s(sock) {}
+        ~SockGuard() {
+            if (s != INVALID_SOCKET) CloseSocket(s);
+        }
+    };
+    SOCKET clientSock = INVALID_SOCKET;
+    SOCKET acceptedSock = INVALID_SOCKET;
+    SockGuard gListen(listenSock), gClient(clientSock), gAccepted(acceptedSock);
+
+    struct sockaddr_in addr;
+    std::memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0; // ephemeral port
+    BOOST_REQUIRE_EQUAL(bind(listenSock, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)), 0);
+    BOOST_REQUIRE_EQUAL(listen(listenSock, 4), 0);
+
+    socklen_t addrLen = sizeof(addr);
+    BOOST_REQUIRE_EQUAL(getsockname(listenSock, reinterpret_cast<struct sockaddr*>(&addr), &addrLen), 0);
+    const uint16_t port = ntohs(addr.sin_port);
+    BOOST_REQUIRE_GT(port, 0);
+
+    const CService dest(LookupNumeric("127.0.0.1", port));
+    BOOST_REQUIRE(ConnectSocket(dest, clientSock, 2000));
+    BOOST_REQUIRE(clientSock != INVALID_SOCKET);
+
+    acceptedSock = accept(listenSock, nullptr, nullptr);
+    BOOST_REQUIRE(acceptedSock != INVALID_SOCKET);
+
+#ifdef USE_POLL
+    pollfd pfdOut;
+    pfdOut.fd = static_cast<int>(clientSock);
+    pfdOut.events = POLLOUT;
+    pfdOut.revents = 0;
+    BOOST_CHECK_GT(poll(&pfdOut, 1, 1000), 0);
+    BOOST_CHECK((pfdOut.revents & POLLOUT) != 0);
+#endif
+
+    const char msg[] = "krista_poll";
+    BOOST_CHECK_EQUAL(send(clientSock, msg, sizeof(msg), 0), static_cast<ssize_t>(sizeof(msg)));
+#ifdef USE_POLL
+    pollfd pfdIn;
+    pfdIn.fd = static_cast<int>(acceptedSock);
+    pfdIn.events = POLLIN;
+    pfdIn.revents = 0;
+    BOOST_CHECK_GT(poll(&pfdIn, 1, 1000), 0);
+    BOOST_CHECK((pfdIn.revents & POLLIN) != 0);
+#endif
+    char buf[32] = {};
+    BOOST_CHECK_EQUAL(recv(acceptedSock, buf, sizeof(buf), 0), static_cast<ssize_t>(sizeof(msg)));
+    BOOST_CHECK_EQUAL(std::memcmp(buf, msg, sizeof(msg)), 0);
+}
+
 BOOST_AUTO_TEST_SUITE_END()

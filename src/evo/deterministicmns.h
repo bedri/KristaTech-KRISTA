@@ -238,7 +238,9 @@ using CDeterministicMNCPtr = std::shared_ptr<const CDeterministicMN>;
 class CDeterministicMNList {
 public:
     uint256 blockHash;
+    uint256 prevBlockHash; // Transient in-memory parent hash used for diff serialization
     int nHeight{-1};
+    uint16_t nDiffChainLen{0}; // Transient in-memory count of diffs since last full snapshot
     uint64_t nTotalRegisteredCount{0};
     std::map<uint256, CDeterministicMN> mapMNs;
     std::map<COutPoint, uint256> mapCollateralToProTx;
@@ -299,6 +301,31 @@ public:
 
 using CDeterministicMNListCPtr = std::shared_ptr<const CDeterministicMNList>;
 
+class CDeterministicMNListDiff {
+public:
+    uint256 baseBlockHash;
+    uint256 blockHash;
+    int nHeight{-1};
+    uint64_t nTotalRegisteredCount{0};
+    std::vector<CDeterministicMN> addedMNs;
+    std::vector<std::pair<uint256, CDeterministicMNState> > updatedMNs;
+    std::vector<uint256> removedMNs;
+    std::map<uint256, int> mapOpKeyHeights;
+
+    ADD_SERIALIZE_METHODS;
+    template <typename Stream, typename Operation>
+    inline void SerializationOp(Stream& s, Operation ser_action) {
+        READWRITE(baseBlockHash);
+        READWRITE(blockHash);
+        READWRITE(nHeight);
+        READWRITE(nTotalRegisteredCount);
+        READWRITE(addedMNs);
+        READWRITE(updatedMNs);
+        READWRITE(removedMNs);
+        READWRITE(mapOpKeyHeights);
+    }
+};
+
 class CDeterministicMNManager {
 private:
     static const size_t MAX_LIST_CACHE_ENTRIES = 64;
@@ -316,9 +343,13 @@ private:
     bool WriteListToDB(const uint256& blockHash, const CDeterministicMNList& list, bool fSync, const uint256& pruneBlockHash = uint256());
 
 public:
+    static const int SNAPSHOT_INTERVAL = 64;
+
     CDeterministicMNManager(size_t nCacheSize = 4 << 20, bool fMemory = false, bool fWipe = false);
 
     bool HasListForBlock(const uint256& blockHash) const;
+    bool HasSnapshotForBlock(const uint256& blockHash) const;
+    bool HasDiffForBlock(const uint256& blockHash) const;
     uint256 GetTipBlockHash() const;
     bool SetTipBlockHash(const uint256& blockHash);
     bool CheckSpecialTx(const CTransaction& tx, const CBlockIndex* pindexPrev, CValidationState& state, const CCoinsViewCache& view, const CDeterministicMNList* pOverrideList = nullptr) const;

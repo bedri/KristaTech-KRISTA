@@ -285,6 +285,17 @@ static IntrRecvError InterruptibleRecv(char* data, size_t len, int timeout, SOCK
         } else { // Other error or blocking
             int nErr = WSAGetLastError();
             if (nErr == WSAEINPROGRESS || nErr == WSAEWOULDBLOCK || nErr == WSAEINVAL) {
+#ifdef USE_POLL
+                pollfd pfd;
+                pfd.fd = static_cast<int>(hSocket);
+                pfd.events = POLLIN;
+                pfd.revents = 0;
+                const int timeoutMs = static_cast<int>(std::min(endTime - curTime, maxWait));
+                int nRet = poll(&pfd, 1, timeoutMs);
+                if (nRet == SOCKET_ERROR && WSAGetLastError() != WSAEINTR) {
+                    return IntrRecvError::NetworkError;
+                }
+#else
                 if (!IsSelectableSocket(hSocket)) {
                     return IntrRecvError::NetworkError;
                 }
@@ -296,6 +307,7 @@ static IntrRecvError InterruptibleRecv(char* data, size_t len, int timeout, SOCK
                 if (nRet == SOCKET_ERROR) {
                     return IntrRecvError::NetworkError;
                 }
+#endif
             } else {
                 return IntrRecvError::NetworkError;
             }
@@ -506,6 +518,23 @@ bool static ConnectSocketDirectly(const CService& addrConnect, SOCKET& hSocketRe
         int nErr = WSAGetLastError();
         // WSAEINVAL is here because some legacy version of winsock uses it
         if (nErr == WSAEINPROGRESS || nErr == WSAEWOULDBLOCK || nErr == WSAEINVAL) {
+#ifdef USE_POLL
+            pollfd pfd;
+            pfd.fd = static_cast<int>(hSocket);
+            pfd.events = POLLOUT;
+            pfd.revents = 0;
+            int nRet = poll(&pfd, 1, nTimeout);
+            if (nRet == 0) {
+                LogPrint(BCLog::NET, "connection to %s timeout\n", addrConnect.ToString());
+                CloseSocket(hSocket);
+                return false;
+            }
+            if (nRet == SOCKET_ERROR) {
+                LogPrintf("poll() for %s failed: %s\n", addrConnect.ToString(), NetworkErrorString(WSAGetLastError()));
+                CloseSocket(hSocket);
+                return false;
+            }
+#else
             struct timeval timeout = MillisToTimeval(nTimeout);
             fd_set fdset;
             FD_ZERO(&fdset);
@@ -521,6 +550,7 @@ bool static ConnectSocketDirectly(const CService& addrConnect, SOCKET& hSocketRe
                 CloseSocket(hSocket);
                 return false;
             }
+#endif
             socklen_t nRetSize = sizeof(nRet);
 #ifdef WIN32
             if (getsockopt(hSocket, SOL_SOCKET, SO_ERROR, (char*)(&nRet), &nRetSize) == SOCKET_ERROR)

@@ -5,8 +5,14 @@
 // Distributed under the MIT/X11 software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#if defined(HAVE_CONFIG_H)
+#include "config/kristatech-config.h"
+#endif
+
+#include "compat/cpuid.h"
 #include "crypto/aes.h"
 #include "crypto/bls.h"
+#include "crypto/common.h"
 #include "crypto/rfc6979_hmac_sha256.h"
 #include "crypto/chacha20.h"
 #include "crypto/ripemd160.h"
@@ -15,11 +21,34 @@
 #include "crypto/sha512.h"
 #include "crypto/hmac_sha256.h"
 #include "crypto/hmac_sha512.h"
+#include "hash.h"
 #include "random.h"
 #include "utilstrencodings.h"
 #include "test/test_kristatech.h"
 
+#include <cstring>
 #include <vector>
+
+#if defined(ENABLE_SSE41) && (defined(__x86_64__) || defined(__amd64__) || defined(__i386__))
+namespace sha256d64_sse41 {
+void Transform_4way(unsigned char* out, const unsigned char* in);
+}
+#endif
+
+#if defined(ENABLE_AVX2) && (defined(__x86_64__) || defined(__amd64__) || defined(__i386__))
+namespace sha256d64_avx2 {
+void Transform_8way(unsigned char* out, const unsigned char* in);
+}
+#endif
+
+#if defined(ENABLE_SHANI) && (defined(__x86_64__) || defined(__amd64__) || defined(__i386__))
+namespace sha256_shani {
+void Transform(uint32_t* s, const unsigned char* chunk, size_t blocks);
+}
+namespace sha256d64_shani {
+void Transform_2way(unsigned char* out, const unsigned char* in);
+}
+#endif
 
 #include <boost/assign/list_of.hpp>
 #include <boost/test/unit_test.hpp>
@@ -665,6 +694,200 @@ BOOST_AUTO_TEST_CASE(bls_tests)
         BOOST_CHECK(!PinBLSPubKey(ecdsaKeyOther.GetPubKey(), pk, 11));
         ClearPinnedBLSPubKeys();
     }
+}
+
+namespace {
+
+inline uint32_t RefRotR(uint32_t x, int n) { return (x >> n) | (x << (32 - n)); }
+
+void ScalarSha256TransformRef(uint32_t* s, const unsigned char* chunk)
+{
+    static const uint32_t K[64] = {
+        0x428a2f98u, 0x71374491u, 0xb5c0fbcfull, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
+        0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
+        0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
+        0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
+        0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
+        0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
+        0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
+        0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u,
+    };
+    uint32_t w[64];
+    for (int i = 0; i < 16; ++i) {
+        w[i] = ReadBE32(chunk + i * 4);
+    }
+    for (int i = 16; i < 64; ++i) {
+        const uint32_t s0 = RefRotR(w[i - 15], 7) ^ RefRotR(w[i - 15], 18) ^ (w[i - 15] >> 3);
+        const uint32_t s1 = RefRotR(w[i - 2], 17) ^ RefRotR(w[i - 2], 19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+    uint32_t a = s[0], b = s[1], c = s[2], d = s[3], e = s[4], f = s[5], g = s[6], h = s[7];
+    for (int i = 0; i < 64; ++i) {
+        const uint32_t S1 = RefRotR(e, 6) ^ RefRotR(e, 11) ^ RefRotR(e, 25);
+        const uint32_t ch = (e & f) ^ ((~e) & g);
+        const uint32_t t1 = h + S1 + ch + K[i] + w[i];
+        const uint32_t S0 = RefRotR(a, 2) ^ RefRotR(a, 13) ^ RefRotR(a, 22);
+        const uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+        const uint32_t t2 = S0 + maj;
+        h = g; g = f; f = e; e = d + t1;
+        d = c; c = b; b = a; a = t1 + t2;
+    }
+    s[0] += a; s[1] += b; s[2] += c; s[3] += d;
+    s[4] += e; s[5] += f; s[6] += g; s[7] += h;
+}
+
+void ScalarSha256Ref(unsigned char* out32, const unsigned char* msg, size_t len)
+{
+    uint32_t s[8] = {
+        0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
+        0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u,
+    };
+    std::vector<unsigned char> padded(msg, msg + len);
+    padded.push_back(0x80);
+    while ((padded.size() % 64) != 56) {
+        padded.push_back(0x00);
+    }
+    unsigned char lenBe[8];
+    WriteBE64(lenBe, static_cast<uint64_t>(len) * 8);
+    padded.insert(padded.end(), lenBe, lenBe + 8);
+    for (size_t off = 0; off < padded.size(); off += 64) {
+        ScalarSha256TransformRef(s, padded.data() + off);
+    }
+    for (int i = 0; i < 8; ++i) {
+        WriteBE32(out32 + i * 4, s[i]);
+    }
+}
+
+void ScalarDoubleSha25664Ref(unsigned char* out32, const unsigned char* in64)
+{
+    unsigned char mid[32];
+    ScalarSha256Ref(mid, in64, 64);
+    ScalarSha256Ref(out32, mid, 32);
+}
+
+} // namespace
+
+BOOST_AUTO_TEST_CASE(sha256_simd_and_d64_equivalence_test)
+{
+    const std::string impl = SHA256AutoDetect();
+    BOOST_CHECK(!impl.empty());
+
+    // 1. Test CSHA256 across unaligned offsets and multi-block lengths (0..513 bytes)
+    std::vector<unsigned char> rawBuf(600);
+    for (size_t i = 0; i < rawBuf.size(); ++i) {
+        rawBuf[i] = static_cast<unsigned char>((i * 199 + 41) & 0xFF);
+    }
+    for (size_t offset = 0; offset < 4; ++offset) {
+        const size_t lengths[] = {0, 1, 55, 56, 63, 64, 65, 127, 128, 129, 192, 255, 256, 513};
+        for (size_t len : lengths) {
+            unsigned char ref[32], got[32];
+            ScalarSha256Ref(ref, rawBuf.data() + offset, len);
+            CSHA256().Write(rawBuf.data() + offset, len).Finalize(got);
+            BOOST_CHECK_EQUAL(std::memcmp(ref, got, 32), 0);
+        }
+    }
+
+    // 2. Test SHA256D64 out-of-place and in-place across all tail boundaries
+    static const size_t MAX_D64_BLOCKS = 33;
+    std::vector<unsigned char> d64Input(MAX_D64_BLOCKS * 64 + 8);
+    for (size_t i = 0; i < d64Input.size(); ++i) {
+        d64Input[i] = static_cast<unsigned char>((i * 149 + 93) & 0xFF);
+    }
+    std::vector<unsigned char> refD64(MAX_D64_BLOCKS * 32);
+    for (size_t b = 0; b < MAX_D64_BLOCKS; ++b) {
+        ScalarDoubleSha25664Ref(refD64.data() + b * 32, d64Input.data() + b * 64);
+    }
+
+    const size_t blockCounts[] = {0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 33};
+    for (size_t nBlocks : blockCounts) {
+        std::vector<unsigned char> out(nBlocks * 32, 0xAA);
+        SHA256D64(out.data(), d64Input.data(), nBlocks);
+        if (nBlocks > 0) {
+            BOOST_CHECK_EQUAL(std::memcmp(out.data(), refD64.data(), nBlocks * 32), 0);
+        }
+        std::vector<unsigned char> inPlace(d64Input.begin(), d64Input.begin() + nBlocks * 64);
+        SHA256D64(inPlace.data(), inPlace.data(), nBlocks);
+        if (nBlocks > 0) {
+            BOOST_CHECK_EQUAL(std::memcmp(inPlace.data(), refD64.data(), nBlocks * 32), 0);
+        }
+    }
+
+    // 3. Directly verify each SIMD backend supported by the running CPU (safe CPUID guards)
+#if (defined(__x86_64__) || defined(__amd64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__))
+    uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0;
+    GetCPUID(0, 0, eax, ebx, ecx, edx);
+    const uint32_t maxLeaf = eax;
+    bool sse41 = false, avx2 = false, shani = false;
+    if (maxLeaf >= 1) {
+        GetCPUID(1, 0, eax, ebx, ecx, edx);
+        sse41 = (ecx & (1u << 19)) != 0;
+        const bool avx = (ecx & (1u << 28)) != 0;
+        const bool osxsave = (ecx & (1u << 27)) != 0;
+        bool os_avx = false;
+        if (osxsave && avx) {
+            uint32_t xcr0_eax = 0, xcr0_edx = 0;
+            __asm__ __volatile__("xgetbv" : "=a"(xcr0_eax), "=d"(xcr0_edx) : "c"(0));
+            os_avx = (xcr0_eax & 6u) == 6u;
+        }
+        if (maxLeaf >= 7) {
+            GetCPUID(7, 0, eax, ebx, ecx, edx);
+            avx2 = os_avx && ((ebx & (1u << 5)) != 0);
+            shani = sse41 && ((ebx & (1u << 29)) != 0);
+        }
+    }
+
+#if defined(ENABLE_SSE41)
+    if (sse41) {
+        std::vector<unsigned char> out4(4 * 32, 0);
+        sha256d64_sse41::Transform_4way(out4.data(), d64Input.data());
+        BOOST_CHECK_EQUAL(std::memcmp(out4.data(), refD64.data(), 4 * 32), 0);
+
+        std::vector<unsigned char> inPlace4(d64Input.begin(), d64Input.begin() + 4 * 64);
+        sha256d64_sse41::Transform_4way(inPlace4.data(), inPlace4.data());
+        BOOST_CHECK_EQUAL(std::memcmp(inPlace4.data(), refD64.data(), 4 * 32), 0);
+    }
+#endif
+
+#if defined(ENABLE_AVX2)
+    if (avx2 && sse41) {
+        std::vector<unsigned char> out8(8 * 32, 0);
+        sha256d64_avx2::Transform_8way(out8.data(), d64Input.data());
+        BOOST_CHECK_EQUAL(std::memcmp(out8.data(), refD64.data(), 8 * 32), 0);
+
+        std::vector<unsigned char> inPlace8(d64Input.begin(), d64Input.begin() + 8 * 64);
+        sha256d64_avx2::Transform_8way(inPlace8.data(), inPlace8.data());
+        BOOST_CHECK_EQUAL(std::memcmp(inPlace8.data(), refD64.data(), 8 * 32), 0);
+    }
+#endif
+
+#if defined(ENABLE_SHANI)
+    if (shani) {
+        BOOST_CHECK_EQUAL(impl, "shani(1way,2way)");
+
+        uint32_t sRef[8] = {
+            0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
+            0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u,
+        };
+        uint32_t sShani[8] = {
+            0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
+            0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u,
+        };
+        for (size_t blk = 0; blk < 5; ++blk) {
+            ScalarSha256TransformRef(sRef, d64Input.data() + blk * 64);
+        }
+        sha256_shani::Transform(sShani, d64Input.data(), 5);
+        BOOST_CHECK_EQUAL(std::memcmp(sRef, sShani, sizeof(sRef)), 0);
+
+        std::vector<unsigned char> out2(2 * 32, 0);
+        sha256d64_shani::Transform_2way(out2.data(), d64Input.data());
+        BOOST_CHECK_EQUAL(std::memcmp(out2.data(), refD64.data(), 2 * 32), 0);
+
+        std::vector<unsigned char> inPlace2(d64Input.begin(), d64Input.begin() + 2 * 64);
+        sha256d64_shani::Transform_2way(inPlace2.data(), inPlace2.data());
+        BOOST_CHECK_EQUAL(std::memcmp(inPlace2.data(), refD64.data(), 2 * 32), 0);
+    }
+#endif
+#endif
 }
 
 BOOST_AUTO_TEST_SUITE_END()

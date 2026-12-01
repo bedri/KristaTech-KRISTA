@@ -1740,4 +1740,202 @@ BOOST_AUTO_TEST_CASE(dip3_lru_and_ptr_zero_copy)
     BOOST_CHECK(pReload1->GetMN(txReg.GetHash()) != nullptr);
 }
 
+BOOST_AUTO_TEST_CASE(dip3_evodb_diff_storage_and_snapshot_reload)
+{
+    dip3::CDeterministicMNManager mgr(1 << 20, /*fMemory=*/true, /*fWipe=*/true);
+
+    CCoinsView coinsDummy;
+    CCoinsViewCache view(&coinsDummy);
+
+    CKey owner1, owner2, opPayKey;
+    owner1.MakeNewKey(true);
+    owner2.MakeNewKey(true);
+    opPayKey.MakeNewKey(true);
+
+    CBLSSecretKey opSk1, opSk1New, opSk2;
+    opSk1.MakeNewKey();
+    opSk1New.MakeNewKey();
+    opSk2.MakeNewKey();
+
+    const CAmount colAmt = CMasternode::GetMasternodeNodeCollateral(20);
+    const COutPoint col1(GetRandHash(), 0);
+    const COutPoint col2(GetRandHash(), 0);
+    const COutPoint fee1(GetRandHash(), 1);
+    const COutPoint fee2(GetRandHash(), 1);
+    const COutPoint fee3(GetRandHash(), 1);
+    const COutPoint fee4(GetRandHash(), 1);
+    const COutPoint fee5(GetRandHash(), 1);
+    const CScript spk1 = GetScriptForDestination(owner1.GetPubKey().GetID());
+    const CScript spk2 = GetScriptForDestination(owner2.GetPubKey().GetID());
+    const CScript spkOpPay = GetScriptForDestination(opPayKey.GetPubKey().GetID());
+
+    view.AddCoin(col1, Coin(CTxOut(colAmt, spk1), 1, false, false), false);
+    view.AddCoin(col2, Coin(CTxOut(colAmt, spk2), 1, false, false), false);
+    for (const COutPoint* f : {&fee1, &fee2, &fee3, &fee4, &fee5}) {
+        view.AddCoin(*f, Coin(CTxOut(1 * COIN, spk1), 1, false, false), false);
+    }
+
+    // Seed blocks 19..245 (spanning snapshots at 64, 128, 192 and evicting earlier blocks from 64-entry LRU)
+    const int nStartH = 19;
+    const int nEndH = 245;
+    std::vector<uint256> vHashes(nEndH + 1);
+    std::vector<CBlockIndex> vIndices(nEndH + 1);
+
+    auto initIndex = [&](int h) {
+        vHashes[h] = GetRandHash();
+        vIndices[h].nHeight = h;
+        vIndices[h].pprev = (h > nStartH) ? &vIndices[h - 1] : nullptr;
+        vIndices[h].phashBlock = &vHashes[h];
+    };
+
+    const CTransaction txReg1 = BuildProRegTransaction(col1, LookupNumeric("198.51.100.10", 27999), owner1, opSk1, spk1, fee1);
+    const CTransaction txReg2 = BuildProRegTransaction(col2, LookupNumeric("198.51.100.11", 27999), owner2, opSk2, spk2, fee2);
+
+    // Build ProUpServ for MN1
+    CMutableTransaction mtxUpServ;
+    mtxUpServ.vin.push_back(CTxIn(fee3));
+    dip3::CProUpServTx upServ;
+    upServ.nVersion = 1;
+    upServ.proTxHash = txReg1.GetHash();
+    upServ.addr = LookupNumeric("198.51.100.12", 27999);
+    upServ.scriptOperatorPayout = spkOpPay;
+    upServ.inputsHash = dip3::CalcProTxInputsHash(CTransaction(mtxUpServ));
+    BOOST_REQUIRE(upServ.blsSig.Sign(opSk1, upServ.GetSignHash(), GetBLSDomainTag(BLSDomain::PROTX_UPSERV)));
+    mtxUpServ.vout.push_back(CTxOut(0, dip3::BuildProTxScript(dip3::PROTX_UPSERV, upServ)));
+    const CTransaction txUpServ(mtxUpServ);
+
+    // Build ProUpRev for MN1
+    CMutableTransaction mtxUpRev;
+    mtxUpRev.vin.push_back(CTxIn(fee4));
+    dip3::CProUpRevTx upRev;
+    upRev.nVersion = 1;
+    upRev.proTxHash = txReg1.GetHash();
+    upRev.nReason = 2;
+    upRev.inputsHash = dip3::CalcProTxInputsHash(CTransaction(mtxUpRev));
+    BOOST_REQUIRE(upRev.blsSig.Sign(opSk1, upRev.GetSignHash(), GetBLSDomainTag(BLSDomain::PROTX_UPREV)));
+    mtxUpRev.vout.push_back(CTxOut(0, dip3::BuildProTxScript(dip3::PROTX_UPREV, upRev)));
+    const CTransaction txUpRev(mtxUpRev);
+
+    // Build ProUpReg for MN1 (applied at h=168 > 100 blocks after h=20)
+    CMutableTransaction mtxUpReg;
+    mtxUpReg.vin.push_back(CTxIn(fee5));
+    dip3::CProUpRegTx upReg;
+    upReg.nVersion = 2;
+    upReg.proTxHash = txReg1.GetHash();
+    upReg.blsPubKeyOperator = CBLSPubKey(opSk1New);
+    BOOST_REQUIRE(upReg.blsPoP.SignPoP(opSk1New));
+    upReg.keyIDVoting = owner1.GetPubKey().GetID();
+    upReg.scriptPayout = spkOpPay;
+    upReg.inputsHash = dip3::CalcProTxInputsHash(CTransaction(mtxUpReg));
+    BOOST_REQUIRE(owner1.Sign(upReg.GetSignHash(), upReg.vchSig));
+    mtxUpReg.vout.push_back(CTxOut(0, dip3::BuildProTxScript(dip3::PROTX_UPREG, upReg)));
+    const CTransaction txUpReg(mtxUpReg);
+
+    // Collateral spend for MN2 at h=175
+    CMutableTransaction mtxSpend2;
+    mtxSpend2.vin.push_back(CTxIn(col2));
+    mtxSpend2.vout.push_back(CTxOut(colAmt - 1000, spk2));
+    const CTransaction txSpend2(mtxSpend2);
+
+    for (int h = nStartH; h <= nEndH; ++h) {
+        initIndex(h);
+        CBlock blk;
+        if (h == 20) blk.vtx.push_back(txReg1);
+        else if (h == 65) blk.vtx.push_back(txReg2);
+        else if (h == 66) blk.vtx.push_back(txUpServ);
+        else if (h == 67) blk.vtx.push_back(txUpRev);
+        else if (h == 168) blk.vtx.push_back(txUpReg);
+        else if (h == 175) blk.vtx.push_back(txSpend2);
+
+        CValidationState st;
+        BOOST_REQUIRE(mgr.ProcessBlock(blk, &vIndices[h], st, view, false));
+
+        if (h == nStartH || (h % dip3::CDeterministicMNManager::SNAPSHOT_INTERVAL) == 0) {
+            BOOST_CHECK(mgr.HasSnapshotForBlock(vHashes[h]));
+            BOOST_CHECK(!mgr.HasDiffForBlock(vHashes[h]));
+        } else {
+            BOOST_CHECK(!mgr.HasSnapshotForBlock(vHashes[h]));
+            BOOST_CHECK(mgr.HasDiffForBlock(vHashes[h]));
+        }
+    }
+
+    // Earlier blocks (65, 67, 168, 175) are now evicted from the 64-entry RAM LRU -> verify cold DB diff reconstruction!
+    {
+        dip3::CDeterministicMNListCPtr l65 = mgr.GetListForBlockPtr(&vIndices[65]);
+        BOOST_REQUIRE(l65 != nullptr);
+        BOOST_CHECK_EQUAL(l65->GetAllMNsCount(), 2U);
+        BOOST_CHECK_EQUAL(l65->GetValidMNsCount(), 2U);
+        BOOST_CHECK(l65->GetMNByCollateral(col2) != nullptr);
+
+        dip3::CDeterministicMNListCPtr l67 = mgr.GetListForBlockPtr(&vIndices[67]);
+        BOOST_REQUIRE(l67 != nullptr);
+        const dip3::CDeterministicMN* mn1At67 = l67->GetMN(txReg1.GetHash());
+        BOOST_REQUIRE(mn1At67 != nullptr);
+        BOOST_CHECK(mn1At67->state.IsRevoked());
+        BOOST_CHECK_EQUAL(mn1At67->state.nRevocationReason, 2U);
+        BOOST_CHECK_EQUAL(mn1At67->state.nOperatorKeyHeight, 20);
+        BOOST_CHECK(mn1At67->state.addr == upServ.addr);
+
+        dip3::CDeterministicMNListCPtr l168 = mgr.GetListForBlockPtr(&vIndices[168]);
+        BOOST_REQUIRE(l168 != nullptr);
+        const dip3::CDeterministicMN* mn1At168 = l168->GetMN(txReg1.GetHash());
+        BOOST_REQUIRE(mn1At168 != nullptr);
+        BOOST_CHECK(!mn1At168->state.IsRevoked());
+        BOOST_CHECK(mn1At168->state.blsPubKeyOperator == CBLSPubKey(opSk1New));
+        BOOST_CHECK_EQUAL(mn1At168->state.nOperatorKeyHeight, 168);
+        BOOST_CHECK(l168->GetMNByOperator(CBLSPubKey(opSk1New)) == mn1At168);
+        BOOST_CHECK(mn1At168->state.scriptPayout == spkOpPay);
+
+        dip3::CDeterministicMNListCPtr l175 = mgr.GetListForBlockPtr(&vIndices[175]);
+        BOOST_REQUIRE(l175 != nullptr);
+        BOOST_CHECK_EQUAL(l175->GetAllMNsCount(), 1U);
+        BOOST_CHECK(l175->GetMNByCollateral(col2) == nullptr);
+        BOOST_CHECK_EQUAL(l175->nTotalRegisteredCount, 2U);
+    }
+
+    // Test CommitBlockList with PoSe mutation at diff height 246 + cold reload + UndoBlock
+    {
+        const uint256 h246 = GetRandHash();
+        CBlockIndex idx246;
+        idx246.nHeight = 246;
+        idx246.pprev = &vIndices[245];
+        idx246.phashBlock = &h246;
+
+        dip3::CDeterministicMNList tipMut = *mgr.GetListAtChainTipPtr();
+        tipMut.prevBlockHash = vHashes[245];
+        tipMut.blockHash = h246;
+        tipMut.nHeight = 246;
+        mgr.ApplyPoSePunishment(tipMut, txReg1.GetHash(), 25, 246);
+        BOOST_REQUIRE(mgr.CommitBlockList(h246, tipMut, uint256()));
+        BOOST_CHECK(mgr.HasDiffForBlock(h246));
+        BOOST_CHECK(!mgr.HasSnapshotForBlock(h246));
+
+        // Force LRU eviction of h246 by reading 65 historical heights
+        for (int h = 128; h < 194; ++h) {
+            BOOST_REQUIRE(mgr.GetListForBlockPtr(&vIndices[h]) != nullptr);
+        }
+        dip3::CDeterministicMNListCPtr l246 = mgr.GetListForBlockPtr(&idx246);
+        BOOST_REQUIRE(l246 != nullptr);
+        BOOST_REQUIRE(l246->GetMN(txReg1.GetHash()) != nullptr);
+        BOOST_CHECK_EQUAL(l246->GetMN(txReg1.GetHash())->state.nPoSePenalty, 25);
+
+        BOOST_REQUIRE(mgr.UndoBlock(CBlock(), &idx246));
+        BOOST_CHECK(!mgr.HasListForBlock(h246));
+        BOOST_CHECK(mgr.GetTipBlockHash() == vHashes[245]);
+        BOOST_CHECK_EQUAL(mgr.GetListAtChainTipPtr()->GetMN(txReg1.GetHash())->state.nPoSePenalty, 0);
+    }
+
+    // Epoch-aligned PruneLists preserves snapshot 64 and reconstructs diff 67 from snapshot 64
+    std::vector<uint256> vPrune;
+    for (int h = nStartH; h < 64; ++h) {
+        vPrune.push_back(vHashes[h]);
+    }
+    BOOST_REQUIRE(mgr.PruneLists(vPrune));
+    BOOST_CHECK(!mgr.HasListForBlock(vHashes[20]));
+    BOOST_CHECK(mgr.HasSnapshotForBlock(vHashes[64]));
+    dip3::CDeterministicMNListCPtr l67PostPrune = mgr.GetListForBlockPtr(&vIndices[67]);
+    BOOST_REQUIRE(l67PostPrune != nullptr);
+    BOOST_CHECK_EQUAL(l67PostPrune->GetMN(txReg1.GetHash())->state.nOperatorKeyHeight, 20);
+}
+
 BOOST_AUTO_TEST_SUITE_END()

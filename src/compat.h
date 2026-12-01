@@ -46,11 +46,13 @@
 #include <net/if.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/fcntl.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <unistd.h>
+#define USE_POLL 1
 #endif
 
 #ifdef WIN32
@@ -102,7 +104,8 @@ size_t strnlen( const char *start, size_t max_len);
 
 bool static inline IsSelectableSocket(SOCKET s)
 {
-#ifdef WIN32
+#if defined(USE_POLL) || defined(WIN32)
+    (void)s;
     return true;
 #else
     return (s < FD_SETSIZE);

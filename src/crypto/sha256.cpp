@@ -4,12 +4,40 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#if defined(HAVE_CONFIG_H)
+#include "config/kristatech-config.h"
+#endif
+
 #include "crypto/sha256.h"
 
+#include "compat/cpuid.h"
 #include "crypto/common.h"
 
-#include <string.h>
+#include <mutex>
 #include <stdexcept>
+#include <string.h>
+#include <vector>
+
+#if defined(ENABLE_SSE41) && (defined(__x86_64__) || defined(__amd64__) || defined(__i386__))
+namespace sha256d64_sse41 {
+void Transform_4way(unsigned char* out, const unsigned char* in);
+}
+#endif
+
+#if defined(ENABLE_AVX2) && (defined(__x86_64__) || defined(__amd64__) || defined(__i386__))
+namespace sha256d64_avx2 {
+void Transform_8way(unsigned char* out, const unsigned char* in);
+}
+#endif
+
+#if defined(ENABLE_SHANI) && (defined(__x86_64__) || defined(__amd64__) || defined(__i386__))
+namespace sha256_shani {
+void Transform(uint32_t* s, const unsigned char* chunk, size_t blocks);
+}
+namespace sha256d64_shani {
+void Transform_2way(unsigned char* out, const unsigned char* in);
+}
+#endif
 
 // Internal implementation code.
 namespace
@@ -46,11 +74,12 @@ void inline Initialize(uint32_t* s)
     s[7] = 0x5be0cd19ul;
 }
 
-/** Perform one SHA-256 transformation, processing a 64-byte chunk. */
-void Transform(uint32_t* s, const unsigned char* chunk)
+/** Perform a number of SHA-256 transformations, processing 64-byte chunks. */
+void Transform(uint32_t* s, const unsigned char* chunk, size_t blocks)
 {
-    uint32_t a = s[0], b = s[1], c = s[2], d = s[3], e = s[4], f = s[5], g = s[6], h = s[7];
-    uint32_t w0, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10, w11, w12, w13, w14, w15;
+    while (blocks--) {
+        uint32_t a = s[0], b = s[1], c = s[2], d = s[3], e = s[4], f = s[5], g = s[6], h = s[7];
+        uint32_t w0, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10, w11, w12, w13, w14, w15;
 
     Round(a, b, c, d, e, f, g, h, 0x428a2f98, w0 = ReadBE32(chunk + 0));
     Round(h, a, b, c, d, e, f, g, 0x71374491, w1 = ReadBE32(chunk + 4));
@@ -128,10 +157,259 @@ void Transform(uint32_t* s, const unsigned char* chunk)
     s[5] += f;
     s[6] += g;
     s[7] += h;
+    chunk += 64;
+    }
 }
 
 } // namespace sha256
+
+namespace sha256d64 {
+
+static void Transform(unsigned char* out, const unsigned char* in, size_t blocks)
+{
+    static const unsigned char pad1[64] = {
+        0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x00
+    };
+    while (blocks > 0) {
+        uint32_t s[8];
+        sha256::Initialize(s);
+        sha256::Transform(s, in, 1);
+        sha256::Transform(s, pad1, 1);
+
+        unsigned char block2[64] = {};
+        for (int i = 0; i < 8; ++i) {
+            WriteBE32(block2 + i * 4, s[i]);
+        }
+        block2[32] = 0x80;
+        block2[62] = 0x01;
+        block2[63] = 0x00;
+
+        sha256::Initialize(s);
+        sha256::Transform(s, block2, 1);
+        for (int i = 0; i < 8; ++i) {
+            WriteBE32(out + i * 4, s[i]);
+        }
+        in += 64;
+        out += 32;
+        --blocks;
+    }
+}
+
+} // namespace sha256d64
+
+void (*Transform)(uint32_t* s, const unsigned char* chunk, size_t blocks) = sha256::Transform;
+void (*TransformD64)(unsigned char* out, const unsigned char* in, size_t blocks) = sha256d64::Transform;
+
+#if defined(ENABLE_SHANI) && (defined(__x86_64__) || defined(__amd64__) || defined(__i386__))
+static void TransformD64_2way(unsigned char* out, const unsigned char* in, size_t blocks)
+{
+    while (blocks >= 2) {
+        sha256d64_shani::Transform_2way(out, in);
+        out += 64;
+        in += 128;
+        blocks -= 2;
+    }
+    if (blocks == 1) {
+        uint32_t s[8];
+        static const unsigned char pad1[64] = {
+            0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x00
+        };
+        sha256::Initialize(s);
+        sha256_shani::Transform(s, in, 1);
+        sha256_shani::Transform(s, pad1, 1);
+        unsigned char block2[64] = {};
+        for (int i = 0; i < 8; ++i) {
+            WriteBE32(block2 + i * 4, s[i]);
+        }
+        block2[32] = 0x80;
+        block2[62] = 0x01;
+        block2[63] = 0x00;
+        sha256::Initialize(s);
+        sha256_shani::Transform(s, block2, 1);
+        for (int i = 0; i < 8; ++i) {
+            WriteBE32(out + i * 4, s[i]);
+        }
+    }
+}
+#endif
+
+#if defined(ENABLE_SSE41) && (defined(__x86_64__) || defined(__amd64__) || defined(__i386__))
+static void TransformD64_4way(unsigned char* out, const unsigned char* in, size_t blocks)
+{
+    while (blocks >= 4) {
+        sha256d64_sse41::Transform_4way(out, in);
+        out += 128;
+        in += 256;
+        blocks -= 4;
+    }
+    if (blocks > 0) {
+        sha256d64::Transform(out, in, blocks);
+    }
+}
+#endif
+
+#if defined(ENABLE_AVX2) && (defined(__x86_64__) || defined(__amd64__) || defined(__i386__))
+static void TransformD64_8way(unsigned char* out, const unsigned char* in, size_t blocks)
+{
+    while (blocks >= 8) {
+        sha256d64_avx2::Transform_8way(out, in);
+        out += 256;
+        in += 512;
+        blocks -= 8;
+    }
+#if defined(ENABLE_SSE41)
+    if (blocks >= 4) {
+        sha256d64_sse41::Transform_4way(out, in);
+        out += 128;
+        in += 256;
+        blocks -= 4;
+    }
+#endif
+    if (blocks > 0) {
+        sha256d64::Transform(out, in, blocks);
+    }
+}
+#endif
+
+static bool SelfTest()
+{
+    // Verify multi-block SHA256 against scalar reference
+    static const size_t kMsgLen = 200;
+    unsigned char msg[kMsgLen];
+    for (size_t i = 0; i < kMsgLen; ++i) {
+        msg[i] = static_cast<unsigned char>((i * 73 + 19) & 0xFF);
+    }
+    unsigned char refSingle[32] = {};
+    {
+        uint32_t s[8];
+        sha256::Initialize(s);
+        sha256::Transform(s, msg, 3);
+        unsigned char rem[64] = {};
+        memcpy(rem, msg + 192, 8);
+        rem[8] = 0x80;
+        WriteBE64(rem + 56, static_cast<uint64_t>(kMsgLen) * 8);
+        sha256::Transform(s, rem, 1);
+        for (int i = 0; i < 8; ++i) {
+            WriteBE32(refSingle + i * 4, s[i]);
+        }
+    }
+    unsigned char gotSingle[32] = {};
+    CSHA256().Write(msg, kMsgLen).Finalize(gotSingle);
+    if (memcmp(gotSingle, refSingle, 32) != 0) {
+        return false;
+    }
+
+    // Verify 1..9 block SHA256D64 out-of-place and in-place against scalar reference
+    static const size_t kMaxBlocks = 9;
+    std::vector<unsigned char> in(kMaxBlocks * 64);
+    for (size_t i = 0; i < in.size(); ++i) {
+        in[i] = static_cast<unsigned char>((i * 131 + 7) & 0xFF);
+    }
+    std::vector<unsigned char> refOut(kMaxBlocks * 32);
+    sha256d64::Transform(refOut.data(), in.data(), kMaxBlocks);
+
+    for (size_t b = 1; b <= kMaxBlocks; ++b) {
+        std::vector<unsigned char> gotOut(b * 32, 0);
+        TransformD64(gotOut.data(), in.data(), b);
+        if (memcmp(gotOut.data(), refOut.data(), b * 32) != 0) {
+            return false;
+        }
+        std::vector<unsigned char> inPlace(in.begin(), in.begin() + b * 64);
+        TransformD64(inPlace.data(), inPlace.data(), b);
+        if (memcmp(inPlace.data(), refOut.data(), b * 32) != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
 } // namespace
+
+std::string SHA256AutoDetect()
+{
+    static std::once_flag g_sha256_init_once;
+    static std::string g_sha256_impl = "standard";
+
+    std::call_once(g_sha256_init_once, []() {
+        std::string ret = "standard";
+        bool have_sse41 = false;
+        bool have_avx2 = false;
+        bool have_shani = false;
+
+#if (defined(__x86_64__) || defined(__amd64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__))
+        uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0;
+        GetCPUID(0, 0, eax, ebx, ecx, edx);
+        const uint32_t maxLeaf = eax;
+        if (maxLeaf >= 1) {
+            GetCPUID(1, 0, eax, ebx, ecx, edx);
+            have_sse41 = (ecx & (1u << 19)) != 0;
+            const bool have_avx = (ecx & (1u << 28)) != 0;
+            const bool have_osxsave = (ecx & (1u << 27)) != 0;
+            bool os_avx = false;
+            if (have_osxsave && have_avx) {
+                uint32_t xcr0_eax = 0, xcr0_edx = 0;
+                __asm__ __volatile__("xgetbv" : "=a"(xcr0_eax), "=d"(xcr0_edx) : "c"(0));
+                os_avx = (xcr0_eax & 6u) == 6u;
+            }
+            if (maxLeaf >= 7) {
+                GetCPUID(7, 0, eax, ebx, ecx, edx);
+                have_avx2 = os_avx && ((ebx & (1u << 5)) != 0);
+                have_shani = have_sse41 && ((ebx & (1u << 29)) != 0);
+            }
+        }
+#endif
+
+#if defined(ENABLE_SHANI) && (defined(__x86_64__) || defined(__amd64__) || defined(__i386__))
+        if (have_shani) {
+            Transform = sha256_shani::Transform;
+            TransformD64 = TransformD64_2way;
+            ret = "shani(1way,2way)";
+        } else
+#endif
+#if defined(ENABLE_AVX2) && (defined(__x86_64__) || defined(__amd64__) || defined(__i386__))
+        if (have_avx2 && have_sse41) {
+            Transform = sha256::Transform;
+            TransformD64 = TransformD64_8way;
+            ret = "avx2(1way,8way)";
+        } else
+#endif
+#if defined(ENABLE_SSE41) && (defined(__x86_64__) || defined(__amd64__) || defined(__i386__))
+        if (have_sse41) {
+            Transform = sha256::Transform;
+            TransformD64 = TransformD64_4way;
+            ret = "sse41(1way,4way)";
+        } else
+#endif
+        {
+            (void)have_sse41;
+            (void)have_avx2;
+            (void)have_shani;
+            Transform = sha256::Transform;
+            TransformD64 = sha256d64::Transform;
+            ret = "standard";
+        }
+
+        if (!SelfTest()) {
+            Transform = sha256::Transform;
+            TransformD64 = sha256d64::Transform;
+            ret = "standard";
+        }
+        g_sha256_impl = ret;
+    });
+
+    return g_sha256_impl;
+}
+
+void SHA256D64(unsigned char* output, const unsigned char* input, size_t blocks)
+{
+    TransformD64(output, input, blocks);
+}
 
 
 ////// SHA-256
@@ -150,14 +428,14 @@ CSHA256& CSHA256::Write(const unsigned char* data, size_t len)
         memcpy(buf + bufsize, data, 64 - bufsize);
         bytes += 64 - bufsize;
         data += 64 - bufsize;
-        sha256::Transform(s, buf);
+        Transform(s, buf, 1);
         bufsize = 0;
     }
-    while (end >= data + 64) {
-        // Process full chunks directly from the source.
-        sha256::Transform(s, data);
-        bytes += 64;
-        data += 64;
+    if (end >= data + 64) {
+        size_t blocks = (end - data) / 64;
+        Transform(s, data, blocks);
+        bytes += blocks * 64;
+        data += blocks * 64;
     }
     if (end > data) {
         // Fill the buffer with what remains.

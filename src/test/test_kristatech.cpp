@@ -10,6 +10,7 @@
 #include "test_kristatech.h"
 
 #include "main.h"
+#include "crypto/sha256.h"
 #include "evo/rewardledger.h"
 #include "random.h"
 #include "script/scriptdb.h"
@@ -31,6 +32,7 @@ extern void noui_connect();
 
 BasicTestingSetup::BasicTestingSetup()
 {
+        SHA256AutoDetect();
         RandomInit();
         ECC_Start();
         SetupEnvironment();

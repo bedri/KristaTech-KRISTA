@@ -2657,23 +2657,32 @@ bool FlushStateToDisk(CValidationState& state, FlushStateMode mode)
                 const int nRetain = std::max(2000, (int)std::min<int64_t>(1000000, GetArg("-checkblocks", DEFAULT_CHECKBLOCKS)) + 100);
                 const int nTipH = chainActive.Height();
                 if (nTipH > nRetain) {
-                    const int nPruneUpTo = nTipH - nRetain;
-                    if (nLastEvodbPrunedHeight <= 0) {
-                        nLastEvodbPrunedHeight = std::max(0, nPruneUpTo - 500);
+                    const int nRawPruneUpTo = nTipH - nRetain;
+                    const int nSnapStep = dip3::CDeterministicMNManager::SNAPSHOT_INTERVAL;
+                    const int nAnchorHeight = (nRawPruneUpTo / nSnapStep) * nSnapStep;
+                    int nPruneUpTo = 0;
+                    if (nAnchorHeight > 0 && chainActive[nAnchorHeight] && chainActive[nAnchorHeight]->phashBlock &&
+                        deterministicMNManager->HasSnapshotForBlock(chainActive[nAnchorHeight]->GetBlockHash())) {
+                        nPruneUpTo = nAnchorHeight - 1;
                     }
-                    if (nPruneUpTo > nLastEvodbPrunedHeight) {
-                        std::vector<uint256> vPruneHashes;
-                        vPruneHashes.reserve(nPruneUpTo - nLastEvodbPrunedHeight);
-                        for (int h = nLastEvodbPrunedHeight + 1; h <= nPruneUpTo; ++h) {
-                            if (chainActive[h] && chainActive[h]->phashBlock) {
-                                vPruneHashes.push_back(chainActive[h]->GetBlockHash());
-                            }
+                    if (nPruneUpTo > 0 && nPruneUpTo > nLastEvodbPrunedHeight) {
+                        if (nLastEvodbPrunedHeight <= 0) {
+                            nLastEvodbPrunedHeight = std::max(0, nPruneUpTo - 500);
                         }
-                        if (deterministicMNManager->PruneLists(vPruneHashes)) {
-                            if (rewardLedgerManager) {
-                                rewardLedgerManager->PruneUndos(vPruneHashes);
+                        if (nPruneUpTo > nLastEvodbPrunedHeight) {
+                            std::vector<uint256> vPruneHashes;
+                            vPruneHashes.reserve(nPruneUpTo - nLastEvodbPrunedHeight);
+                            for (int h = nLastEvodbPrunedHeight + 1; h <= nPruneUpTo; ++h) {
+                                if (chainActive[h] && chainActive[h]->phashBlock) {
+                                    vPruneHashes.push_back(chainActive[h]->GetBlockHash());
+                                }
                             }
-                            nLastEvodbPrunedHeight = nPruneUpTo;
+                            if (deterministicMNManager->PruneLists(vPruneHashes)) {
+                                if (rewardLedgerManager) {
+                                    rewardLedgerManager->PruneUndos(vPruneHashes);
+                                }
+                                nLastEvodbPrunedHeight = nPruneUpTo;
+                            }
                         }
                     }
                 }

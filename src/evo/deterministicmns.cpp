@@ -285,6 +285,88 @@ void CDeterministicMNManager::EraseCacheLocked(const uint256& blockHash) const {
     }
 }
 
+static bool MNStatesEqual(const CDeterministicMNState& a, const CDeterministicMNState& b) {
+    return a.nRegisteredHeight == b.nRegisteredHeight &&
+           a.nOperatorKeyHeight == b.nOperatorKeyHeight &&
+           a.nLastPaidHeight == b.nLastPaidHeight &&
+           a.nPoSePenalty == b.nPoSePenalty &&
+           a.nPoSeRevivedHeight == b.nPoSeRevivedHeight &&
+           a.nPoSeBanHeight == b.nPoSeBanHeight &&
+           a.nRevocationReason == b.nRevocationReason &&
+           a.addr == b.addr &&
+           a.pubKeyOwner == b.pubKeyOwner &&
+           a.blsPubKeyOperator == b.blsPubKeyOperator &&
+           a.keyIDVoting == b.keyIDVoting &&
+           a.nOperatorReward == b.nOperatorReward &&
+           a.scriptPayout == b.scriptPayout &&
+           a.scriptOperatorPayout == b.scriptOperatorPayout;
+}
+
+static void BuildListDiff(const CDeterministicMNList& base, const CDeterministicMNList& target, CDeterministicMNListDiff& diffOut) {
+    diffOut.baseBlockHash = base.blockHash;
+    diffOut.blockHash = target.blockHash;
+    diffOut.nHeight = target.nHeight;
+    diffOut.nTotalRegisteredCount = target.nTotalRegisteredCount;
+    diffOut.addedMNs.clear();
+    diffOut.updatedMNs.clear();
+    diffOut.removedMNs.clear();
+    diffOut.mapOpKeyHeights.clear();
+
+    for (const auto& kv : base.mapMNs) {
+        if (!target.mapMNs.count(kv.first)) {
+            diffOut.removedMNs.push_back(kv.first);
+        }
+    }
+    for (const auto& kv : target.mapMNs) {
+        auto itBase = base.mapMNs.find(kv.first);
+        if (itBase == base.mapMNs.end()) {
+            diffOut.addedMNs.push_back(kv.second);
+            if (kv.second.state.nOperatorKeyHeight >= 0) {
+                diffOut.mapOpKeyHeights.emplace(kv.first, kv.second.state.nOperatorKeyHeight);
+            }
+        } else if (itBase->second.internalId != kv.second.internalId ||
+                   itBase->second.collateralOutpoint != kv.second.collateralOutpoint) {
+            diffOut.removedMNs.push_back(kv.first);
+            diffOut.addedMNs.push_back(kv.second);
+            if (kv.second.state.nOperatorKeyHeight >= 0) {
+                diffOut.mapOpKeyHeights.emplace(kv.first, kv.second.state.nOperatorKeyHeight);
+            }
+        } else if (!MNStatesEqual(itBase->second.state, kv.second.state)) {
+            diffOut.updatedMNs.emplace_back(kv.first, kv.second.state);
+            if (kv.second.state.nOperatorKeyHeight >= 0) {
+                diffOut.mapOpKeyHeights.emplace(kv.first, kv.second.state.nOperatorKeyHeight);
+            }
+        }
+    }
+}
+
+static bool ApplyDiffToList(CDeterministicMNList& list, const CDeterministicMNListDiff& diff) {
+    if (list.blockHash != diff.baseBlockHash) {
+        return false;
+    }
+    list.prevBlockHash = diff.baseBlockHash;
+    list.blockHash = diff.blockHash;
+    list.nHeight = diff.nHeight;
+
+    for (const uint256& remHash : diff.removedMNs) {
+        list.RemoveMN(remHash);
+    }
+    for (CDeterministicMN mn : diff.addedMNs) {
+        auto itH = diff.mapOpKeyHeights.find(mn.proTxHash);
+        mn.state.nOperatorKeyHeight = (itH != diff.mapOpKeyHeights.end()) ? itH->second : -1;
+        list.AddMN(mn);
+    }
+    for (const auto& upd : diff.updatedMNs) {
+        CDeterministicMNState st = upd.second;
+        auto itH = diff.mapOpKeyHeights.find(upd.first);
+        st.nOperatorKeyHeight = (itH != diff.mapOpKeyHeights.end()) ? itH->second : -1;
+        list.UpdateMN(upd.first, st);
+    }
+    list.nTotalRegisteredCount = diff.nTotalRegisteredCount;
+    ++list.nDiffChainLen;
+    return true;
+}
+
 CDeterministicMNListCPtr CDeterministicMNManager::ReadListPtrFromDB(const uint256& blockHash) const {
     if (blockHash.IsNull()) {
         return CDeterministicMNListCPtr();
@@ -297,13 +379,59 @@ CDeterministicMNListCPtr CDeterministicMNManager::ReadListPtrFromDB(const uint25
     if (!db) {
         return CDeterministicMNListCPtr();
     }
-    std::shared_ptr<CDeterministicMNList> loaded(new CDeterministicMNList());
-    if (db->Read(std::make_pair('L', blockHash), *loaded)) {
-        CDeterministicMNListCPtr constPtr(loaded);
-        TouchCacheLocked(blockHash, constPtr);
-        return constPtr;
+
+    static const size_t MAX_DIFF_CHAIN_WALK = 256;
+    std::vector<CDeterministicMNListDiff> vDiffs;
+    std::set<uint256> seenHashes;
+    CDeterministicMNListCPtr basePtr;
+    uint256 curHash = blockHash;
+
+    while (!curHash.IsNull()) {
+        auto itCache = mapListCache.find(curHash);
+        if (itCache != mapListCache.end()) {
+            listCacheOrder.splice(listCacheOrder.begin(), listCacheOrder, itCache->second.second);
+            basePtr = itCache->second.first;
+            if (vDiffs.empty()) {
+                return basePtr;
+            }
+            break;
+        }
+
+        std::shared_ptr<CDeterministicMNList> loaded(new CDeterministicMNList());
+        if (db->Read(std::make_pair('L', curHash), *loaded)) {
+            loaded->nDiffChainLen = 0;
+            basePtr = CDeterministicMNListCPtr(loaded);
+            if (vDiffs.empty()) {
+                TouchCacheLocked(curHash, basePtr);
+                return basePtr;
+            }
+            break;
+        }
+
+        if (vDiffs.size() >= MAX_DIFF_CHAIN_WALK || !seenHashes.insert(curHash).second) {
+            return CDeterministicMNListCPtr();
+        }
+        CDeterministicMNListDiff diff;
+        if (!db->Read(std::make_pair('D', curHash), diff) || diff.baseBlockHash.IsNull()) {
+            return CDeterministicMNListCPtr();
+        }
+        curHash = diff.baseBlockHash;
+        vDiffs.push_back(std::move(diff));
     }
-    return CDeterministicMNListCPtr();
+
+    if (!basePtr) {
+        return CDeterministicMNListCPtr();
+    }
+
+    std::shared_ptr<CDeterministicMNList> rebuilt(new CDeterministicMNList(*basePtr));
+    for (auto itRev = vDiffs.rbegin(); itRev != vDiffs.rend(); ++itRev) {
+        if (!ApplyDiffToList(*rebuilt, *itRev)) {
+            return CDeterministicMNListCPtr();
+        }
+    }
+    CDeterministicMNListCPtr finalPtr(rebuilt);
+    TouchCacheLocked(blockHash, finalPtr);
+    return finalPtr;
 }
 
 bool CDeterministicMNManager::ReadListFromDB(const uint256& blockHash, CDeterministicMNList& listOut) const {
@@ -323,7 +451,23 @@ bool CDeterministicMNManager::HasListForBlock(const uint256& blockHash) const {
     if (mapListCache.count(blockHash) > 0) {
         return true;
     }
+    return db && (db->Exists(std::make_pair('L', blockHash)) || db->Exists(std::make_pair('D', blockHash)));
+}
+
+bool CDeterministicMNManager::HasSnapshotForBlock(const uint256& blockHash) const {
+    if (blockHash.IsNull()) {
+        return false;
+    }
+    LOCK(cs);
     return db && db->Exists(std::make_pair('L', blockHash));
+}
+
+bool CDeterministicMNManager::HasDiffForBlock(const uint256& blockHash) const {
+    if (blockHash.IsNull()) {
+        return false;
+    }
+    LOCK(cs);
+    return db && db->Exists(std::make_pair('D', blockHash));
 }
 
 uint256 CDeterministicMNManager::GetTipBlockHash() const {
@@ -350,19 +494,52 @@ bool CDeterministicMNManager::SetTipBlockHash(const uint256& blockHash) {
 }
 
 bool CDeterministicMNManager::WriteListToDB(const uint256& blockHash, const CDeterministicMNList& list, bool fSync, const uint256& pruneBlockHash) {
-    CDeterministicMNListCPtr listPtr(new CDeterministicMNList(list));
-    TouchCacheLocked(blockHash, listPtr);
-    tipBlockHash = blockHash;
+    std::shared_ptr<CDeterministicMNList> storedList(new CDeterministicMNList(list));
+    storedList->blockHash = blockHash;
+    storedList->nDiffChainLen = 0;
+
     if (!db) {
+        CDeterministicMNListCPtr listPtr(storedList);
+        TouchCacheLocked(blockHash, listPtr);
+        tipBlockHash = blockHash;
         return true;
     }
+
     CDBBatch batch;
-    batch.Write(std::make_pair('L', blockHash), *listPtr);
+    bool fWroteDiff = false;
+    const bool fPeriodicSnapshot = (storedList->nHeight <= 0) || ((storedList->nHeight % SNAPSHOT_INTERVAL) == 0);
+    if (!fPeriodicSnapshot && !storedList->prevBlockHash.IsNull()) {
+        const bool fParentOnDisk = db->Exists(std::make_pair('L', storedList->prevBlockHash)) ||
+                                   db->Exists(std::make_pair('D', storedList->prevBlockHash));
+        if (fParentOnDisk) {
+            CDeterministicMNListCPtr parentPtr = ReadListPtrFromDB(storedList->prevBlockHash);
+            if (parentPtr &&
+                parentPtr->blockHash == storedList->prevBlockHash &&
+                (parentPtr->nDiffChainLen + 1) < SNAPSHOT_INTERVAL) {
+                CDeterministicMNListDiff diff;
+                BuildListDiff(*parentPtr, *storedList, diff);
+                storedList->nDiffChainLen = static_cast<uint16_t>(parentPtr->nDiffChainLen + 1);
+                batch.Write(std::make_pair('D', blockHash), diff);
+                batch.Erase(std::make_pair('L', blockHash));
+                fWroteDiff = true;
+            }
+        }
+    }
+    if (!fWroteDiff) {
+        storedList->nDiffChainLen = 0;
+        batch.Write(std::make_pair('L', blockHash), *storedList);
+        batch.Erase(std::make_pair('D', blockHash));
+    }
     batch.Write('T', blockHash);
     if (!pruneBlockHash.IsNull() && pruneBlockHash != blockHash) {
         EraseCacheLocked(pruneBlockHash);
         batch.Erase(std::make_pair('L', pruneBlockHash));
+        batch.Erase(std::make_pair('D', pruneBlockHash));
     }
+
+    CDeterministicMNListCPtr listPtr(storedList);
+    TouchCacheLocked(blockHash, listPtr);
+    tipBlockHash = blockHash;
     return db->WriteBatch(batch, fSync);
 }
 
@@ -830,7 +1007,7 @@ bool CDeterministicMNManager::ProcessBlock(const CBlock& block,
     // Compute sync mode, primary committee/coordinator, and LLMQ BEFORE acquiring `cs` (avoid cs -> cs_main lock order inversion).
     const bool fSync = !fJustCheck && !pPreparedListOut && !IsInitialBlockDownload();
     uint256 pruneHash;
-    if ((!fJustCheck || pPruneHashOut != nullptr) && pindex->nHeight > 2000) {
+    if (pPruneHashOut != nullptr && pindex->nHeight > 2000) {
         const CBlockIndex* pPrune = pindex->GetAncestor(pindex->nHeight - 2000);
         if (pPrune && pPrune->phashBlock) {
             pruneHash = pPrune->GetBlockHash();
@@ -894,21 +1071,27 @@ bool CDeterministicMNManager::ProcessBlock(const CBlock& block,
     }
     LOCK(cs);
     CDeterministicMNList newList;
+    uint256 parentHash;
+    uint16_t nextDiffLen = 0;
     if (pindex->pprev && pindex->pprev->phashBlock) {
         const bool fParentHadDip3 = (pindex->pprev->nHeight > 0);
-        CDeterministicMNListCPtr parentPtr = ReadListPtrFromDB(pindex->pprev->GetBlockHash());
+        parentHash = pindex->pprev->GetBlockHash();
+        CDeterministicMNListCPtr parentPtr = ReadListPtrFromDB(parentHash);
         if (!parentPtr) {
             if (fParentHadDip3) {
                 return state.Error(strprintf("evodb missing deterministic MN list for parent block %s (height %d); restart with -reindex",
-                    pindex->pprev->GetBlockHash().ToString(), pindex->pprev->nHeight));
+                    parentHash.ToString(), pindex->pprev->nHeight));
             }
         } else {
             newList = *parentPtr;
+            nextDiffLen = static_cast<uint16_t>(parentPtr->nDiffChainLen + 1);
         }
     }
     const uint256 blockHash = pindex->phashBlock ? pindex->GetBlockHash() : block.GetHash();
     newList.blockHash = blockHash;
+    newList.prevBlockHash = parentHash;
     newList.nHeight = pindex->nHeight;
+    newList.nDiffChainLen = nextDiffLen;
 
     // 1. Collect all spent outpoints and remove any existing MN whose collateral UTXO was spent in this block
     std::set<COutPoint> spentOutpointsInBlock;
@@ -1041,8 +1224,28 @@ bool CDeterministicMNManager::ProcessBlock(const CBlock& block,
         return true;
     }
     if (!fJustCheck) {
-        if (!WriteListToDB(blockHash, newList, fSync, pruneHash)) {
+        std::vector<uint256> vEpochPruneHashes;
+        if (pindex->nHeight > 2000) {
+            const int nPruneAnchorH = pindex->nHeight - 2000;
+            if ((nPruneAnchorH % SNAPSHOT_INTERVAL) == 0) {
+                const CBlockIndex* pAnchor = pindex->GetAncestor(nPruneAnchorH);
+                if (pAnchor && pAnchor->phashBlock && db &&
+                    db->Exists(std::make_pair('L', pAnchor->GetBlockHash()))) {
+                    const CBlockIndex* pWalk = pAnchor->pprev;
+                    for (int k = 0; k < SNAPSHOT_INTERVAL && pWalk && pWalk->nHeight > 0; ++k) {
+                        if (pWalk->phashBlock) {
+                            vEpochPruneHashes.push_back(pWalk->GetBlockHash());
+                        }
+                        pWalk = pWalk->pprev;
+                    }
+                }
+            }
+        }
+        if (!WriteListToDB(blockHash, newList, fSync, uint256())) {
             return state.Error("Failed to write deterministic MN list to evodb");
+        }
+        if (!vEpochPruneHashes.empty() && !PruneLists(vEpochPruneHashes)) {
+            return state.Error("Failed to prune old deterministic MN lists from evodb");
         }
     }
     return true;
@@ -1073,6 +1276,7 @@ bool CDeterministicMNManager::PruneLists(const std::vector<uint256>& pruneHashes
         if (!h.IsNull() && h != tipBlockHash) {
             EraseCacheLocked(h);
             batch.Erase(std::make_pair('L', h));
+            batch.Erase(std::make_pair('D', h));
             fAny = true;
         }
     }
@@ -1095,6 +1299,7 @@ bool CDeterministicMNManager::UndoBlock(const CBlock& block, const CBlockIndex* 
     if (db) {
         CDBBatch batch;
         batch.Erase(std::make_pair('L', blockHash));
+        batch.Erase(std::make_pair('D', blockHash));
         batch.Write('T', tipBlockHash);
         return db->WriteBatch(batch, fSync);
     }
