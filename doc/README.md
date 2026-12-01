@@ -72,58 +72,57 @@ KristaTech Improvement Proposals (KTIPs)
 - **KTIP-0003 (PoMPA Weight & Dual Mining)**: [English](ktips/KTIP-0003_PoMPA_Dual_Mining.md) or [Turkish (TR)](ktips/KTIP-0003_PoMPA_Dual_Mining_TR.md)
 - **KTIP-0004 (PoMBL Dual-Signature Validation)**: [English](ktips/KTIP-0004_PoMBL.md) or [Turkish (TR)](ktips/KTIP-0004_PoMBL_TR.md)
 - **KTIP-0005 (PoBLS Hybrid ECDSA/BLS12-381 Signatures)**: [English](ktips/KTIP-0005_PoBLS.md) or [Turkish (TR)](ktips/KTIP-0005_PoBLS_TR.md)
-- **KTIP-0006 (Model D Network Upgrade)**: [English](ktips/KTIP-0006_Model_D.md) or [Turkish (TR)](ktips/KTIP-0006_Model_D_TR.md)
+- **KTIP-0006 (Model D Network Upgrade)**: [English](ktips/KTIP-0006_Model_D.md) or [Turkish (TR)](ktips/KTIP-0006_Model_D_TR.md) *(economic splits updated in `KTIP-0016`)*
 - **KTIP-0007 (Protocol Scaling Upgrade & BIP152)**: [English](ktips/KTIP-0007_Scaling_Upgrade.md) or [Turkish (TR)](ktips/KTIP-0007_Scaling_Upgrade_TR.md)
 - **KTIP-0008 (MESCAL Smart Contracts & Taproot P2TR)**: [English](ktips/KTIP-0008_MESCAL.md) or [Turkish (TR)](ktips/KTIP-0008_MESCAL_TR.md)
-- **KTIP-0009 (Dual-Path Miner Registration & Dual-Track Quotas: 7+1+3 Pre-Model D / 8+2+5 Balanced Model D)**: [English](ktips/KTIP-0009_Miner_Registration_Dual_Track.md) or [Turkish (TR)](ktips/KTIP-0009_Miner_Registration_Dual_Track_TR.md)
+- **KTIP-0009 (Dual-Path Miner Registration — Partially Superseded by `KTIP-0016`)**: [English](ktips/KTIP-0009_Miner_Registration_Dual_Track.md) or [Turkish (TR)](ktips/KTIP-0009_Miner_Registration_Dual_Track_TR.md) *(historical `7+1+3` / `8+2+5`; active `v2.3.0.0` uses `10`-seat `6` Coin-Lock + `4` Free Entry with `10 KRISTA` PoW-Lock removed)*
 - **KTIP-0010 (KTDIP3 Activity, Standby Handover, Relaxed Quorum & Equal-Work Incentives)**: [English](ktips/KTIP-0010_Consensus_Liveness_Incentives.md) or [Turkish (TR)](ktips/KTIP-0010_Consensus_Liveness_Incentives_TR.md)
 - **KTIP-0011 (Sentry Relay Topology & LLMQ Treasury Governance; Future Blocks Queue retired in 71001)**: [English](ktips/KTIP-0011_Sentry_FutureBlocks_Treasury.md) or [Turkish (TR)](ktips/KTIP-0011_Sentry_FutureBlocks_Treasury_TR.md)
 - **KTIP-0012 (Taproot/CSV/BIP68 Consensus, P2P/RPC DoS Hardening, BIP324, HeadersSyncState & PSBT)**: [English](ktips/KTIP-0012_Security_BIP324_HeadersSync_PSBT.md) or [Turkish (TR)](ktips/KTIP-0012_Security_BIP324_HeadersSync_PSBT_TR.md)
 - **KTIP-0013 (Trustless Shared Masternodes — Deferred — Post-Maturity Roadmap)**: [English](ktips/KTIP-0013_Trustless_Shared_Masternodes.md) or [Turkish (TR)](ktips/KTIP-0013_Trustless_Shared_Masternodes_TR.md)
 - **KTIP-0014 (Deterministic On-Chain Masternodes — KTDIP3)**: [English](ktips/KTIP-0014_Deterministic_Masternodes.md) or [Turkish (TR)](ktips/KTIP-0014_Deterministic_Masternodes_TR.md)
+- **KTIP-0015 (Deterministic Accrued Reward Ledger — `rewarddb`, Block 1+ under `BASE_NETWORK`)**: [English](ktips/KTIP-0015_Reward_Ledger.md) or [Turkish (TR)](ktips/KTIP-0015_Reward_Ledger_TR.md)
+- **KTIP-0016 (`v2.3.0.0`, `71008` — 3-Tier Role Separation, 3-Enum `UpgradeIndex` Consolidation & `50/30/20` Model D)**: [English](ktips/KTIP-0016_Role_Separation_Simplification.md) or [Turkish (TR)](ktips/KTIP-0016_Role_Separation_Simplification_TR.md)
 
-Mainnet vs Testnet Parameter Comparison
+Mainnet vs Testnet Parameter Comparison (`v2.3.0.0`, `PROTOCOL_VERSION = 71008`)
 ---------------------
-To ensure consistency across network configurations, the differences between Mainnet and Testnet are detailed below:
+To ensure consistency across network configurations, the active `v2.3.0.0` parameters and consolidated 3-enum `Consensus::UpgradeIndex` layout across Mainnet and Testnet are detailed below (Genesis hash, `pszTimestamp`, `pchMessageStart`, and `strTreasuryPubKey` remain strictly unchanged):
 
 | Parameter | Mainnet Value | Testnet Value |
 | --- | --- | --- |
-| **P2P Port** | 27999 | 27989 |
-| **RPC Port** | 27979 | 27919 |
-| **Protocol Version (`PROTOCOL_VERSION` / `MIN_PEER_PROTO_VERSION`)** | `71002` (`NODE_WITNESS`) | `71002` (`NODE_WITNESS`) |
+| **P2P Port** | 27999 | 27989 (`27939` Regtest) |
+| **RPC Port** | 27979 | 27919 (`27929` Regtest) |
+| **Protocol Version (`PROTOCOL_VERSION` / `MIN_PEER_PROTO_VERSION`)** | `71008` (`NODE_WITNESS`, `v2.3.0.0`) | `71008` (`NODE_WITNESS`, `v2.3.0.0`) |
 | **Base58 Address Prefix** | `KT...` (starts with KT) | `kt...` (starts with kt) |
 | **Bech32 / Bech32m Address HRP** | `kt` (`kt1q...` SegWit v0, `kt1p...` Taproot v1) | `tk` (`tk1q...` / `tk1p...`; Regtest `ktrt1q...` / `ktrt1p...`) |
-| **Target Block Spacing** | 30 seconds | 30 seconds |
+| **Target Block Spacing** | 30 seconds | 30 seconds (`10` seconds Regtest) |
 | **Time Slot Length** | 15 seconds | 15 seconds |
 | **Block Weight / Size Limits** | `8,000,000` weight units (`MAX_BLOCK_WEIGHT`; `600,000` std tx weight; `160,000` sigop cost) | `8,000,000` weight units (`MAX_BLOCK_WEIGHT`; `600,000` std tx weight; `160,000` sigop cost) |
 | **Compact Blocks** | BIP152 v2 `wtxid` Activated (`MSG_CMPCT_BLOCK = 20`) | BIP152 v2 `wtxid` Activated (`MSG_CMPCT_BLOCK = 20`) |
-| **Bootstrap Limit (nAdamBootstrapLimit)** | 2,500 blocks (under `UPGRADE_FAIRNESS`; legacy 44,850) | 100,000 blocks |
-| **Threshold Bootstrap Limit (nAdamThresholdBootstrapLimit)** | 50,000 blocks (Model D + `UPGRADE_HARDENING_V4` enforces threshold `8` immediately once `>= 8` active MNs exist) | 100,000 blocks |
-| **Dual-Track Quota Height (nAdamDualTrackHeight)** | block 200 (`UPGRADE_ADAM`) | block 200 (`UPGRADE_ADAM`) |
-| **VRF Key Maturity (`ADAM_VRF_KEY_MATURITY`)** | 100 blocks | 100 blocks |
-| **Operator BLS Rotation Cooldown (`nProUpRegCooldownBlocks`)** | 100 blocks (`bad-proupreg-cooldown`) | 100 blocks (`bad-proupreg-cooldown`) |
-| **LLMQ BFT Quorum Threshold (`llmq::GetQuorumThreshold`)** | `floor(2N/3) + 1`: `4-of-5`, `7-of-9`, `8-of-11`, `11-of-15` (`UPGRADE_HARDENING_V4`; pre-V4 `3-of-5..8-of-15`) | `floor(2N/3) + 1`: `4-of-5`, `7-of-9`, `8-of-11`, `11-of-15` (`UPGRADE_HARDENING_V4`; pre-V4 `3-of-5..8-of-15`) |
-| **Coinbase Maturity** | 100 blocks | 15 blocks |
-| **Stake Min Age** | 1 hour (3600 seconds) | 0 seconds |
-| **Stake Min Depth** | 100 blocks | 30 blocks |
-| **Stake Min Depth V2 (`UPGRADE_STAKE_MIN_DEPTH_V2`)** | 600 blocks (from block 200; Block 2+ coins stake-eligible at #601+) | 30 blocks (from block 200) |
+| **Upgrade 1: `BASE_NETWORK` (`"Base"`)** | `ALWAYS_ACTIVE = 0` (Base + permanent Block-1 rules: SegWit/Taproot, UTXO Hygiene `OP_RETURN <"KTBRN">` & `240`-block epoch treasury, Adaptive Registration PoW `HashX11KVS`, KTDIP3, KTIP-0015 `rewarddb`) | `ALWAYS_ACTIVE = 0` (and `0` Regtest; same permanent Block-1 rules) |
+| **Upgrade 2: `UPGRADE_MODELD` (`"ModelD"`)** | **block `200`** (Unified Hybrid Transition Epoch: PoS/PoL `v12`, `BIP65` CLTV, Time Protocol v2, P2PKH block signatures, Stake Min Depth v2, `10`-seat ADAM/PoMBL, PoBLS coordinator handover, KTIP-0016 `50/30/20` Model D; lag-1 `"KTLQ"` receipts auto-activate at `201`) | **block `200`** (and `200` Regtest; lag-1 `"KTLQ"` receipts auto-activate at `201`) |
+| **Upgrade 3: `UPGRADE_TESTDUMMY` (`"Test_dummy"`)** | `NO_ACTIVATION_HEIGHT = -1` (test/upgrade harness placeholder) | `NO_ACTIVATION_HEIGHT = -1` |
+| **3-Tier Role Separation (`KTIP-0016`)** | `4,200 KRISTA` MNs excluded from ADAM miner committee (`SelectAdamNodes`, LLMQ/Passive/Coordinator only); `10`-seat ADAM (`6` Coin-Lock `250 KRISTA` CLTV + `4` Free Entry `0 KRISTA` PoW); `10 KRISTA PoW-Lock` rejected (`"bad-txns-powlock-deprecated"`) | Same (`4,200 KRISTA` MN / `250 KRISTA` Coin-Lock / `0 KRISTA` Free Entry; `10 KRISTA PoW-Lock` rejected) |
+| **ADAM Miner Committee & Threshold (`nAdamThresholdModelD`)** | `10` seats (`6` Coin-Lock + `4` Free Entry, bidirectional spillover); threshold **`5`**, relaxing by `1` every `60s` after `120s` down to `3` (`ADAM_MODELD_MIN_RELAXED_THRESHOLD`) | `10` seats (`6` Coin-Lock + `4` Free Entry); threshold **`3`** (`5` -> `3` Regtest) |
+| **Adaptive Registration PoW (`HashX11KVS`, Block 1+)** | `15–19 bit` (`20`-block challenge freshness, `240`-block lease, cap `240`) | `12–16 bit` (`8–12 bit` Regtest; `20`-block challenge, `50`-block lease from `200`, cap `240`) |
+| **PoBLS Coordinator & LLMQ Fallback** | `Primary` uniformly over matured Active MNs (`SHA256D(adamSeed \|\| "ADAM_MN_COORD_V6")`), `45s` XOR fallback over Active MNs (`>= 2` MNs); `< 5` MNs LLMQ bootstrap caps Coin-Lock seats at `2` (`LLMQ_FALLBACK_COIN_LOCK_CAP`) | Same (`Primary` + `45s` XOR fallback over Active MNs; `LLMQ_FALLBACK_COIN_LOCK_CAP = 2`) |
+| **Bootstrap Limit (`nAdamBootstrapLimit`)** | `2,500` blocks | `100,000` blocks (`1,000` Regtest) |
+| **ADAM Quorum Enforcement (`nAdamQuorumEnforcementHeight`)** | block `200` | block `0` (and `0` Regtest) |
+| **VRF Key Maturity (`ADAM_VRF_KEY_MATURITY`)** | `100` blocks | `100` blocks |
+| **Operator BLS Rotation Cooldown (`nProUpRegCooldownBlocks`)** | `100` blocks (`bad-proupreg-cooldown`) | `100` blocks (`bad-proupreg-cooldown`) |
+| **PoSe Revive Cooldown & Scoring (`nPoseReviveCooldownBlocks`)** | `120` blocks; `-5` recovery for `"KTLQ"` signers & active Coordinator, `+5` only for missed primary Coordinator replaced on-chain, `0` for LLMQ non-signers | `12` blocks (`12` Regtest); same `-5` / `+5` / `0` scoring |
+| **LLMQ BFT Quorum Threshold (`llmq::GetQuorumThreshold`)** | `floor(2N/3) + 1`: `4-of-5`, `7-of-9`, `8-of-11`, `11-of-15` (`5 -> 9 -> 11 -> 15`) | `floor(2N/3) + 1`: `4-of-5`, `7-of-9`, `8-of-11`, `11-of-15` |
+| **Model D Net Pool Split (`93%` after `7%` Base Treasury)** | `10%` Passive MN (`1.5810`) / `40%` Signer-Only `"KTLQ"` LLMQ (`6.3240`) / `30%` 10-Seat ADAM Miners (`4.7430`: `18%` CL + `12%` Free, `0.4743`/seat) / `20%` Producer (`3.1620`; PoS `17%` Staker + `3%` Coordinator); unclaimed `50%` Burn (`OP_RETURN <"KTBRN">`) + `50%` Accrued Treasury | Same `50 / 30 / 20` (`10 / 40 / 30 / 20`) net pool split |
+| **KTIP-0015 `rewarddb` Auto-Flush (`Block 1+`)** | `21 / 85` (`4.20000000 KRISTA` Period 0, floor `0.01`), `2,880`-block inactivity flush (`>= 0.0001 KRISTA`), `259,200`-block dust prune, max `16`/block FIFO | `1 / 10` (`1.70000000 KRISTA` Period 0, floor `0.01`), `60`-block inactivity (`20` Regtest), `1,000`-block dust prune (`200` Regtest), max `16`/block FIFO |
+| **Base Treasury Epoch Interval (`nTreasuryPayoutInterval`)** | `240` blocks (`2h`, stateless `7%` epoch payout) | `20` blocks (`10` Regtest) |
+| **Coinbase Maturity** | `100` blocks | `15` blocks (`10` Regtest) |
+| **Stake Min Age** | `1` hour (`3,600` seconds) | `0` seconds |
+| **Stake Min Depth** | `100` blocks | `30` blocks (`2` Regtest) |
+| **Stake Min Depth V2 (`nStakeMinDepthV2`, `UPGRADE_MODELD`)** | `600` blocks (from block `200`; Block `2+` coins stake-eligible at `#601+`) | `30` blocks (from block `200`; `2` Regtest) |
 | **Developer Fund Address** | `KTeRC2Kj8hXcuzRohxPp2LtYFRJm2BceRoP` | `ktEooARF3HdV8w59LUc5jaHrS7GBL7974Uy` |
-| **Treasury Governance Spend Height (`nTreasuryGovernanceStartHeight`)** | block 200 (7% allocation active from block 2) | block 200 (7% allocation active from block 2) |
-| **UPGRADE_HARDENING_V1 Activation** | block 1 | block 1 (and block 1 Regtest) |
-| **UPGRADE_HARDENING_V2 Activation** | block 1 | block 1 (and block 1 Regtest) |
-| **UPGRADE_DIP3 Activation (KTDIP3, Hot/Cold BLS & Payouts)** | block 1 | block 1 |
-| **UPGRADE_FAIRNESS Activation (Equal Work → Equal Pay & Fair PoS/PoL)** | block 1 | block 1 (and block 1 Regtest) |
-| **UPGRADE_HARDENING_V3 Activation (`"Hardening_v3"`)** | block 1 | block 1 (and block 1 Regtest) |
-| **UPGRADE_HARDENING_V4 Activation (`"Hardening_v4"`)** | block 1 | block 1 (and block 1 Regtest) |
-| **UPGRADE_SEGWIT Activation (`"SegWit"`, BIP-141/143/144/341/350)** | block 1 | block 1 (and block 1 Regtest) |
-| **Coordinator V4 Capital Weights (`ADAM_FAIR_COORD_V4`, `4200:250:10`, 75% MN Floor Pre-Model D)** | block 1 (superseded by V5 at block 200) | block 1 (superseded by V5 at block 200) |
-| **Coordinator V5 Capital Weights (`ADAM_FAIR_COORD_V5`, `4200:250:10`, 55% MN Floor)** | block 200 (`UPGRADE_MODELD`) | block 200 (`UPGRADE_MODELD`) |
-| **Permanent 0-KRISTA Free Entry (`nAdamOpenEntryHeight`: 2 seats Model D)** | block 1 | block 1 |
-| **UPGRADE_POS Activation** | block 200 | block 200 |
-| **UPGRADE_ADAM Activation** | block 200 | block 200 |
-| **UPGRADE_ADAM_V2 Activation**| block 200 | block 200 |
-| **UPGRADE_POMBL Activation** | block 200 | block 200 |
-| **UPGRADE_MODELD Activation (Balanced Model D: 5/10/60/25, 15 Seats 8+2+5, Threshold 8, PoBLS)** | block 200 | block 200 |
+| **Treasury Governance Spend Height (`nTreasuryGovernanceStartHeight`)** | block `200` (`7%` allocation active from block `2`) | block `200` (`100` Regtest; `7%` allocation active from block `2`) |
+
+> Note: Prior to `v2.3.0.0`, KristaTech tracked 15–22 granular `UpgradeIndex` flags (`UPGRADE_HARDENING_V1..V4`, `UPGRADE_ADAM_V2`, `UPGRADE_DIP3`, `UPGRADE_FAIRNESS`, `UPGRADE_SEGWIT`, `UPGRADE_UTXO_HYGIENE`, `UPGRADE_ADAPTIVE_POW`, `UPGRADE_REWARD_LEDGER`, `UPGRADE_LLMQ_RECEIPT`, `UPGRADE_POS`, `UPGRADE_BIP65`, `UPGRADE_TIME_PROTOCOL_V2`, `UPGRADE_P2PKH_BLOCK_SIGNATURES`, `UPGRADE_STAKE_MIN_DEPTH_V2`, `UPGRADE_ADAM`, `UPGRADE_POMBL`). All active rules from those flags were consolidated cleanly into `BASE_NETWORK`, `UPGRADE_MODELD`, and `UPGRADE_TESTDUMMY` without changing historical block validity.
 
 
 Development

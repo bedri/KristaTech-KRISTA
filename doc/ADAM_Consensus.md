@@ -1,5 +1,7 @@
 # ADAM (A Decentralized Approach Model) Cooperative Consensus
 
+> **Current Consensus Baseline (`v2.3.0.0`):** `PROTOCOL_VERSION = 71008`, `MIN_PEER_PROTO_VERSION = 71008`. Genesis hash, `pszTimestamp`, `pchMessageStart`, and `strTreasuryPubKey` remain strictly unchanged (zero chain reset).
+
 ## 1. Introduction and Background
 
 The **ADAM (A Decentralized Approach Model)** consensus mechanism is a cooperative hybrid consensus model designed to harden the blockchain against mining centralization, selfish mining, block grinding, and targeted Denial-of-Service (DoS) attacks on block leaders. 
@@ -9,134 +11,157 @@ Traditional Proof-of-Work (PoW) and Proof-of-Stake (PoS) protocols suffer from d
 * In PoS, the richest staking wallets have a disproportionate chance of producing blocks.
 * In both models, if the identity of the next block producer is known beforehand (pre-elected), they become targets for DoS attacks or bribery. If block contents can be manipulated to alter the next block's randomness, miners can perform *grinding attacks* to skew future leader elections.
 
-ADAM addresses these issues by splitting the block production process into a **Cooperative Hybrid Round**:
-1. **Election Phase**: For each block slot, a pseudo-random seed deterministically elects a pool of **$N$ Miners** and **1 Coordinator**.
-2. **Solving Phase**: The elected Miners compile and solve lightweight, parallelized PoW puzzles (partial solutions) based on the current block's target.
-3. **Aggregation Phase**: The elected Coordinator collects the partial solutions, verifies them, packages them into a block template, signs the final block header using their private key, and broadcasts it to the network.
+ADAM addresses these issues under **KTIP-0016 strict 3-tier role separation (`0 -> 250 -> 4,200 KRISTA`)** by splitting block production into a **Cooperative Hybrid Round**:
+1. **Election Phase**: For each block slot, a rolling VRF seed deterministically elects **1 Coordinator** (uniformly over matured Active KTDIP3 Masternodes when present) and a **10-seat non-Masternode Miner Committee** (`6` Coin-Lock + `4` Free Entry seats with bidirectional spillover).
+2. **Solving Phase**: The elected Miners compile and solve lightweight, parallelized 3-permutation PoW puzzles (partial solutions) based on the current block's target.
+3. **Aggregation & Quorum Signing Phase**: The elected Coordinator collects the partial solutions, verifies them, packages them into a block template (embedding the lag-1 `"KTLQ"` LLMQ receipt from block `H-1`), collects a BFT BLS12-381 LLMQ quorum signature (`vQuorumSig`), signs the final block header (`vAdamCoordinatorSig`), and broadcasts it to the network.
 
 ---
 
 ## 2. Consensus Architecture & Parameters
 
-ADAM consensus is activated conditionally based on block height. The core parameters are defined in `src/consensus/params.h` and configured per network in `src/chainparams.cpp`.
+ADAM consensus is activated deterministically based on block height. Core parameters are defined in `src/consensus/params.h`, `src/consensus/adam_state_machine.h`, and `src/adam.h`, and configured per network in `src/chainparams.cpp`.
 
-To allow the network to bootstrap smoothly when the active masternode count is low, ADAM transitions deterministically across two block-version modes governed by consensus upgrade heights.
+### A. Consolidated 3-Epoch Upgrade Architecture (`Consensus::UpgradeIndex`)
+In `v2.3.0.0` (`PROTOCOL_VERSION = 71008`), KristaTech consolidates its network upgrade state machine from 15 historical `UpgradeIndex` entries down to **3 entries** (`src/consensus/params.h` / `src/consensus/upgrades.cpp`):
 
-### A. Fallback Mode (Block Version 11)
-Fallback Mode is designed for the bootstrap phase of the network (`UPGRADE_ADAM` $\le H <$ `UPGRADE_POMBL`). It operates without requiring active Masternode registration and is fully self-contained.
-* **Miners Count ($N$)**: Dynamically determined by the size of the key pool $K-1$, where `vAdamMiners.size()` lies between `threshold` and `GetAdamMinersCount(nHeight) + 3` ($11 \le K \le 14$ Pre-Model D on Mainnet/Testnet, or up to $18$ if Model D is active prior to `UPGRADE_POMBL` as in Regtest `200..299`; keys are deterministic and the elected Coordinator is appended as the last element of `vAdamMiners`).
-* **Consensus Threshold ($T$)**: Governed by `GetAdamThreshold(nHeight, nActiveMasternodes)` (`5` below `nAdamThresholdBootstrapLimit` while active Masternodes `< 8`, or immediately **`nAdamThresholdModelD = 8`** [`> 7` non-MN seats] under Model D + `UPGRADE_HARDENING_V4` as soon as `nActiveMasternodes >= 8`; post-bootstrap **`8`** under Model D [`nAdamThreshold = 7` Pre-Model D] on Mainnet/Regtest and **`3`** on Testnet).
-* **Self-Contained Header Layout**: `vAdamMiners` stores all $K$ public keys (first $K-1$ elected miners, last key is the coordinator). `vAdamSolutions` stores the $K-1$ partial solutions.
+1. **`Consensus::BASE_NETWORK` (`"Base"`, `ALWAYS_ACTIVE = 0`)**: Base network + permanent Block-1 rules (`nHeight >= 1` directly):
+   * **SegWit & Native Taproot**: BIP-141/143/144/173/341/350, `NODE_WITNESS = (1 << 3)`, `MAX_BLOCK_WEIGHT = 8000000` (`WITNESS_SCALE_FACTOR = 4`), `wtxid` serialization, and BIP-152 v2 compact blocks.
+   * **UTXO Hygiene**: Zero-UTXO `OP_RETURN <"KTBRN">` protocol burns and stateless `240`-block epoch base treasury settlement on Mainnet (`20` Testnet, `10` Regtest).
+   * **Adaptive Registration PoW**: `HashX11KVS` (`15–19` bit Mainnet / `12–16` Testnet / `8–12` Regtest), `20`-block challenge freshness (`ADAM_ZEROCOIN_CHALLENGE_WINDOW_V3 = 20`), `240`-block lease (`50` post-Model D on Testnet/Regtest), and `240` active miner cap (`MAX_ZEROCOIN_BOOTSTRAP_MINERS_FAIRNESS = 240`).
+   * **KTDIP3 Deterministic Masternodes**: On-chain `protx` registration/updates in `evodb` with BLS12-381 operator separation (`4,200 KRISTA` collateral).
+   * **KTIP-0015 Deterministic Accrued Reward Ledger (`rewarddb`)**: Active from Block `1` for 1-block-lag FIFO reward accrual and threshold/inactivity flushing.
+2. **`Consensus::UPGRADE_MODELD` (`"ModelD"`, height `200` across Mainnet, Testnet, and Regtest)**: Unified Block-200 Hybrid Transition Epoch absorbing PoS/PoL (`nVersion = 12`), `BIP65` CLTV, Time Protocol v2 (`15s` slots), P2PKH block signatures, Stake Min Depth v2 (`600` confs Mainnet $\to$ PoS live at `#601+`; `30` Testnet; `2` Regtest), `10`-seat ADAM/PoMBL 3-permutation cooperative mining, PoBLS coordinator handover, and KTIP-0016 Model D (`50/30/20`) economics.
+   * **Lag-1 `"KTLQ"` LLMQ Receipts**: Auto-activate at `UPGRADE_MODELD + 1` (**Block `201`**) via `IsModelDActive(nHeight - 1)` whenever `>= 5` valid KTDIP3 Masternodes exist at `H-2` (and `RegTest || (H-1) > nAdamQuorumEnforcementHeight`).
+   * **Governance & Enforcement Heights**: `nAdamQuorumEnforcementHeight = 200` (Mainnet; `0` Testnet/Regtest) and `nTreasuryGovernanceStartHeight = 200` (Mainnet/Testnet; `100` Regtest).
+3. **`Consensus::UPGRADE_TESTDUMMY` (`"Test_dummy"`, `NO_ACTIVATION_HEIGHT = -1`)**: Standard test/upgrade harness placeholder.
 
-### B. Standard Mode (Block Version 12)
-Standard Mode represents the full cooperative Multi-Proof-Algorithm (PoMBL) consensus state with 3-permutation puzzle hashing.
-* **Miners Count ($N$)**: Configured via `GetAdamMinersCount(nHeight)` (defined in `src/consensus/params.h` and initialized in `src/chainparams.cpp` to **`ADAM_MODELD_MINERS_COUNT = 15`** once `UPGRADE_MODELD` activates at **Block `200`** across Mainnet, Testnet, and Regtest, with fallback support for `nAdamMinersCount = 11` Pre-Model D).
-* **Consensus Threshold ($T$)**: Governed by `GetAdamThreshold(nHeight, nActiveMasternodes)` (`5` below `nAdamThresholdBootstrapLimit` while active Masternodes `< 8`, jumping immediately to **`nAdamThresholdModelD = 8`** [`> 7` non-MN seats] under Model D + `UPGRADE_HARDENING_V4` once `nActiveMasternodes >= 8`; post-bootstrap **`8`** on Mainnet/Regtest under Model D [`nAdamThreshold = 7` Pre-Model D] or **`3`** on Testnet).
-* **Elected Coordinator**: Under `UPGRADE_FAIRNESS` (Block `1`, `SelectAdamNodes`), the primary Coordinator is elected across all funded validators via proportional locked-capital VRF without per-track representative caps (**`4,200` per Active MN, `250` per `Coin-Lock`, and `10` per `Funded PoW-Lock`**), enforcing an **exact `>= 55%` Active MN security floor via `ADAM_FAIR_COORD_V5`** whenever `11 * sumNonMN > 9 * sumMN` under `UPGRADE_MODELD` (and preserving **`ADAM_FAIR_COORD_V4`** with an exact **`>= 75%` Active MN floor** whenever `3 * sumNonMN > sumMN` Pre-Model D; replacing the legacy `65 : 8 : 2` V2 caps and falling back to Bootstrap $\rightarrow$ Zero-Coin VRF only when no funded validators exist), and is distinct from the `15` (or `11` Pre-Model D) `vAdamMiners` entries.
+> [!NOTE]
+> **Historical `UpgradeIndex` Consolidation (`v2.3.0.0`):** Legacy intermediate `UpgradeIndex` enum entries (`UPGRADE_HARDENING_V1..V4`, `UPGRADE_ADAM_V2`, `UPGRADE_DIP3`, `UPGRADE_FAIRNESS`, `UPGRADE_SEGWIT`, `UPGRADE_UTXO_HYGIENE`, `UPGRADE_ADAPTIVE_POW`, `UPGRADE_REWARD_LEDGER`, `UPGRADE_LLMQ_RECEIPT`, `UPGRADE_POS`, `UPGRADE_BIP65`, `UPGRADE_TIME_PROTOCOL_V2`, `UPGRADE_P2PKH_BLOCK_SIGNATURES`, `UPGRADE_STAKE_MIN_DEPTH_V2`, `UPGRADE_ADAM`, `UPGRADE_POMBL`) and legacy **Block Version 11 Fallback Mode** were removed and unified into `BASE_NETWORK` and `UPGRADE_MODELD`.
+> * **Pre-Model D (`1 <= nHeight < 200`)**: Classic `nVersion = 3` (`HashX11KVS`) PoW bootstrap blocks without ADAM headers.
+> * **Hybrid Cooperative Standard Mode (`nHeight >= 200`)**: `CreateNewBlock` produces strictly **`nVersion = 12`** blocks, and `ContextualCheckBlockHeader`, `CheckAdamBlockConsensus`, and `CheckAdamBlockLlmqRules` reject any block with `block.nVersion != 12` (`bad-version`).
 
-### C. Deterministic Height-Gated Activation (`Consensus::UPGRADE_POMBL`)
-The transition between Fallback Mode (Version 11) and Standard Mode (Version 12) is strictly height-gated by `Consensus::UPGRADE_POMBL` (`vUpgrades[Consensus::UPGRADE_POMBL].nActivationHeight` in `src/chainparams.cpp`), purely deterministic by block height:
-* **Activation Heights**: Block **`200`** on Mainnet, Block **`200`** on Testnet, and Block **`300`** on Regtest.
-* **Behavior**:
-  - For `UPGRADE_ADAM <= nHeight < UPGRADE_POMBL`: blocks are built and validated as **Version 11** under Fallback Mode rules.
-  - For `nHeight >= UPGRADE_POMBL`: `ComputeBlockVersion` produces **Version 12** blocks, and both `ContextualCheckBlockHeader` and `CheckBlock` strictly reject any block with `nVersion < 12` (`bad-version`).
+### B. KTIP-0016 Strict 3-Tier Role Separation & Committee Parameters
+Under `UPGRADE_MODELD` (`nVersion = 12`), consensus enforces strict economic and operational separation across three non-overlapping tiers (`0 -> 250 -> 4,200 KRISTA`):
 
-### Network Configurations & Activation Heights
-The transition of the cooperative consensus framework and deterministic Masternode layer consists of the following activation heights (`src/chainparams.cpp`):
-1. **`Consensus::UPGRADE_DIP3`**: Activates KTDIP3 deterministic Masternodes in `evodb` along with Hot/Cold pure operator BLS separation and payout routing.
-2. **`Consensus::UPGRADE_ADAM`**: Activates ADAM Fallback Mode (Block Version 11) and Dual-Track validator quotas.
-3. **`Consensus::UPGRADE_POMBL`**: Activates ADAM Standard Mode / Multi-Proof-Algorithm (Block Version 12).
-4. **`Consensus::UPGRADE_MODELD` & `UPGRADE_STAKE_MIN_DEPTH_V2`**: Enforces Model D reward splits / PoBLS consensus and increases Mainnet minimum PoS stake depth (`100 -> 600` blocks).
-5. **`Consensus::UPGRADE_HARDENING_V4` (`"Hardening_v4"`, Height `1` across Mainnet / Testnet / Regtest)**: Activates VRF key maturity (`ADAM_VRF_KEY_MATURITY = 100`), `nProUpRegCooldownBlocks = 100`, mandatory `<blsPubKey(48B)> <blsPoP(96B)> OP_2DROP` miner registration pinning (`"POWLKv4"`/`"SYBILV4"`), Model D bootstrap threshold `8` at `>= 8` MNs, LLMQ `floor(2N/3) + 1` BFT supermajority (`4-of-5..11-of-15`) & slot-aligned anti-equivocation (`QUORUM_EQUIVOCATION_GUARD_SECS = 25`, `QUORUM_MIN_SLOT_SETTLE_SECS = 15`), PoW `CoinStake` ban (`bad-cs-in-pow`), `M-4` PoSe fairness, R35-1 `5s` primary omission veto, and strict `PoM` uptime (`std::max(nRegisteredHeight, nPoSeRevivedHeight)`).
-6. **`v1.6.0.0` Pre-Launch Hardening (`PROTOCOL_VERSION = 70984`, `MIN_PEER_PROTO_VERSION = 70984`)**: Permanently removes legacy centralized Spork infrastructure (`spork.*`, `sporkdb.*`, `rpc/spork.cpp`), fixes `consensus.strTreasuryPubKey` in chain parameters, unifies Mainnet & Testnet upgrades at Block `200`, and resolves fallback quorum livelock via `ComputeQuorumProposalSlot`, `25s` guard / `15s` slot settle, `ActiveProposalGuard::MarkBroadcastAttempted()`, and authoritative fallback coordinator handover.
+1. **Tier 1 — Deterministic Masternodes (`4,200 KRISTA`, KTDIP3)**:
+   * **Committee Exclusion**: Masternodes are strictly excluded from the ADAM miner committee (`SelectAdamNodes` strips all `masternodeKeys` from `minerPool`).
+   * **Exclusive Duties**: Active MNs perform dynamic `5 -> 9 -> 11 -> 15` BFT BLS12-381 LLMQ block signing (`floor(2N/3)+1`: `4-of-5`, `7-of-9`, `8-of-11`, `11-of-15`, paid `40%` net pool signer-only via lag-1 `"KTLQ"` receipts), Passive MN lottery (`10%` net pool), and PoBLS Coordinator leadership (`Primary` drawn uniformly over matured Active MNs via `SHA256D(adamSeed || "ADAM_MN_COORD_V6")`, `45s` XOR-ranked fallback `GetAdamFallbackCoordinatorCandidates` over Active MNs when `>= 2` MNs exist; PoS Coordinator share `3%`).
+2. **Tier 2 — Coin-Lock Miners (`250 KRISTA` CLTV)**:
+   * **Registration Rules**: Requires `MINER_REGISTRATION_LOCK_AMOUNT = 250 KRISTA` CLTV output locked for the registration period (`2,880` blocks Mainnet; `100` Testnet/Regtest post-Model D), `100+` confirmation inputs (`ADAM_COIN_LOCK_MIN_INPUT_DEPTH = 100`), max `1` Coin-Lock transaction per block (`ADAM_MAX_COIN_LOCK_TX_PER_BLOCK = 1`), and `1` Coin-Lock output per transaction, with `<blsPubKey(48B)> <blsPoP(96B)> OP_2DROP` BLS pinning.
+   * **Committee Quota**: **`6` dedicated seats** (`ADAM_MODELD_COIN_LOCK_TRACK_QUOTA = 6`) in the `10`-seat ADAM miner committee (`18%` net pool = `6 * 3.00%` = `0.47430000 KRISTA` per solved seat in Period 0).
+3. **Tier 3 — Free Entry Miners (`0 KRISTA`, Adaptive PoW)**:
+   * **Registration Rules**: Always open and permissionless via single-input (`0x01:0` sentinel), single-output `0 KRISTA` `IsZeroCoinPoWTransaction` solving `HashX11KVS` (`15–19` bit Mainnet / `12–16` Testnet / `8–12` Regtest, `20`-block challenge window, `240`-block lease [`50` Testnet/Regtest post-Model D], cap `240`), bound to `<blsPubKey(48B)> <blsPoP(96B)> OP_2DROP` (`"KRZC"`/`"SYBILV4"`).
+   * **Committee Quota**: **`4` permanent permissionless seats** (`ADAM_MODELD_FREE_TRACK_QUOTA = 4`) in the `10`-seat ADAM miner committee (`12%` net pool = `4 * 3.00%` = `0.47430000 KRISTA` per solved seat in Period 0).
+4. **Deprecated `10 KRISTA PoW-Lock` Removal**:
+   * Funded `10 KRISTA PoW-Lock` registrations are permanently deprecated and removed. Any non-zero `MatchPoWLockRegistration` output is rejected unconditionally with **`"bad-txns-powlock-deprecated"`** across consensus, mempool, block assembly, RPC, and Qt (`MatchPoWLockRegistration` is retained solely for `0 KRISTA` Free Entry transactions).
 
-| Network | `UPGRADE_DIP3` / `HARDENING_V4` | `UPGRADE_ADAM` / `nAdamCoordWeightV2Height` | `UPGRADE_ADAM_V2` / `nAdamOpenEntryHeight` | `UPGRADE_POMBL` (Std V12) | `UPGRADE_MODELD` / `STAKE_DEPTH_V2` | Target Spacing |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Mainnet** | Block 1 / Block 1 | Block 200 (`DualTrack = 200`) / Block 1 | Block 200 / Block 1 | Block 200 | Block 200 / Block 200 (`600` confs -> `#601+`) | 30 seconds |
-| **Testnet** | Block 1 / Block 1 | Block 200 (`DualTrack = 200`) / Block 1 | Block 200 / Block 1 | Block 200 | Block 200 / Block 200 (`30` confs) | 30 seconds |
-| **Regtest** | Block 1 / Block 1 | Block 200 (`DualTrack = 1`) / Block 1 | Block 200 / Block 1 | Block 300 | Block 200 / Disabled | 10 seconds |
+* **Committee Size & Spillover**: `GetAdamMinersCount(nHeight)` returns **`ADAM_MODELD_MINERS_COUNT = 10`**. `ElectDualTrackValidators` fills `6` Coin-Lock + `4` Free Entry seats with **bidirectional spillover** up to `10` seats whenever one track has fewer candidates than its quota.
+* **Consensus Threshold ($T$)**: `GetAdamThreshold(nHeight)` returns **`nAdamThresholdModelD = 5`** on Mainnet and Regtest (**`3`** on Testnet). After `120s` (`ADAM_THRESHOLD_RELAXATION_TIMEOUT_SECS = 120`), `GetAdamEffectiveThreshold` relaxes $T$ by `1` every `60s` (`ADAM_THRESHOLD_RELAXATION_SLOT_SECS = 60`) down to **`ADAM_MODELD_MIN_RELAXED_THRESHOLD = 3`**.
+
+### C. Network Configurations & Activation Heights
+
+| Network | `BASE_NETWORK` (Block-1 Rules) | `UPGRADE_MODELD` (v12 / ADAM / PoS) | Lag-1 `"KTLQ"` / `nAdamQuorumEnforcementHeight` | ADAM Threshold ($T$) | `nStakeMinDepthV2` | `nTreasuryPayoutInterval` | `nPoseReviveCooldownBlocks` | Target Spacing |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **Mainnet** | `0` (`>= 1` permanent) | Block `200` | Block `201` / `200` | `5` ($\to 3$ at $\ge 120\text{s}$) | `600` confs (`#601+`) | `240` blocks | `120` blocks | `30` seconds |
+| **Testnet** | `0` (`>= 1` permanent) | Block `200` | Block `201` / `0` | `3` | `30` confs | `20` blocks | `12` blocks | `30` seconds |
+| **Regtest** | `0` (`>= 1` permanent) | Block `200` | Block `201` (if $\ge 5$ MNs) / `0` | `5` ($\to 3$ at $\ge 120\text{s}$) | `2` confs | `10` blocks | `12` blocks | `10` seconds |
 
 ### D. Puzzle Difficulty Bit-Shift Parameters
-To prevent a "false-positive flood" of puzzle solutions on the network while maintaining dynamic and configurable difficulty scaling across different block heights, ADAM applies difficulty bit-shifts defined in `Consensus::Params` (`src/adam.cpp` and `src/rpc/mining.cpp`):
-* **V1 Difficulty Shift (`nAdamDifficultyShiftV1`)**: Bit-shift multiplier relaxing target difficulty in Fallback Mode (`nVersion == 11` or prior to `Consensus::UPGRADE_MODELD`). Value: `10` (on Mainnet, Testnet, and Regtest).
-* **V2 Difficulty Shift (`nAdamDifficultyShiftV2`)**: Bit-shift multiplier relaxing target difficulty in Standard Mode (`nVersion >= 12`) once both `Consensus::UPGRADE_ADAM_V2` and `Consensus::UPGRADE_MODELD` are active. Value: `6` (on Mainnet, Testnet, and Regtest).
-* **Effective Transition Height**: Because `fFallbackMode` remains active while `nVersion == 11` or `!NetworkUpgradeActive(nHeight, Consensus::UPGRADE_MODELD)`, `activeShift` transitions from `10` (`V1`) to `6` (`V2`) in production at **Block 200** on Mainnet and **Block 200** on Testnet (while Regtest skips puzzle target bounds in `VerifyAdamSolution` and sets `scaledTarget = ~UINT256_ZERO` for deterministic automated test solving).
+To prevent a "false-positive flood" of puzzle solutions on the network while maintaining dynamic difficulty scaling across heights, ADAM applies `nAdamDifficultyShiftV2` defined in `Consensus::Params` (`src/adam/adam_puzzle.cpp` and `src/rpc/mining.cpp`):
+* **Standard Mode Difficulty Shift (`nAdamDifficultyShiftV2`)**: Bit-shift multiplier relaxing target difficulty in Standard Mode (`nVersion >= 12`). Value: **`6`** on Mainnet, Testnet, and Regtest.
+* **Regtest Target Bypass**: Regtest skips puzzle target bounds in `VerifyAdamSolution` and sets `scaledTarget = ~UINT256_ZERO` in `getblocktemplate` for deterministic automated test solving.
 
-During puzzle verification on Mainnet and Testnet, `scaledTarget` is derived by shifting the consensus target (`Target`) by `activeShift` and clamping to `powLimit`:
+During puzzle verification on Mainnet and Testnet, `scaledTarget` is derived by shifting the consensus target (`Target`) by `nAdamDifficultyShiftV2 = 6` and clamping to `powLimit`:
 
-$$\text{scaledTarget} = \min\left(\text{Target} \ll \text{activeShift}, \text{powLimit}\right)$$
-
-* $\text{activeShift} = \text{nAdamDifficultyShiftV1}$ (`10`) when `nVersion == 11`, `!NetworkUpgradeActive(nHeight, Consensus::UPGRADE_MODELD)`, or `!NetworkUpgradeActive(nHeight, Consensus::UPGRADE_ADAM_V2)`.
-* $\text{activeShift} = \text{nAdamDifficultyShiftV2}$ (`6`) when `nVersion >= 12` and both `Consensus::UPGRADE_MODELD` and `Consensus::UPGRADE_ADAM_V2` are active.
+$$\text{scaledTarget} = \min\left(\text{Target} \ll \text{nAdamDifficultyShiftV2}, \text{powLimit}\right)$$
 
 ### E. Starting Difficulty Limit (powLimit)
-To prevent blocks 1–199 from being mined too quickly (which led to split forks and quorum deadlocks), the starting difficulty target `powLimit` is set to:
+To prevent blocks 1–199 (pre-`UPGRADE_MODELD`) from being mined too quickly (which could induce split forks during initial peer discovery), the starting difficulty target `powLimit` is set to:
 
 $$
 \text{powLimit} = ({\sim}\text{UINT256}\underline{\hspace{0.4em}}\text{ZERO}) \gg 20
 $$
 
-On Mainnet and Testnet, this is exactly `1/2^20` (equivalent to the genesis block's `nBits` of `0x1e0ffff0`). It ensures blocks are naturally spaced out at approximately 30 seconds from genesis, allowing nodes to establish stable P2P connections and maintain a unified chain tip.
+On Mainnet and Testnet, this is exactly `1/2^20` (equivalent to the genesis block's `nBits` of `0x1e0ffff0`). It ensures blocks are naturally spaced out at approximately 30 seconds from genesis, allowing nodes to establish stable P2P connections and maintain a unified chain tip prior to Block `200`.
 
 ---
 
-## 3. Verifiable Random Function (VRF) & Rolling Seeds
+## 3. Verifiable Random Function (VRF), Rolling Seeds & Committee Election
 
 To prevent **grinding attacks** (where miners alter transactions or nonces to manipulate the hash of block $H$, thereby skewing the leader election for block $H+1$), ADAM implements a **Verifiable Random Function (VRF) Rolling Seed** model.
 
 ### Mathematical Formulation
-For any block height $H$ where the ADAM network upgrade (`Consensus::UPGRADE_ADAM`) is active:
+For any block height $H$ where `Consensus::UPGRADE_MODELD` (`nHeight >= 200`, `nVersion = 12`) is active:
 
 $$\text{Seed}_H = \text{Hash}\left(\text{Seed}_{H-1} \mathbin{\Vert} \text{VRFProof}_{H-1}\right)$$
 
 Where:
-* The election seed $\text{Seed}$ at height $H$ is used to determine the leaders for block $H+1$.
-* The VRF proof $\text{VRFProof}$ at height $H-1$ is the deterministic signature generated by the elected **Coordinator** of block $H-1$ on the previous seed at height $H-2$: registered **KTDIP3** Masternodes (`UPGRADE_DIP3 = 1` Mainnet & Testnet) sign purely with their on-chain `blsPubKeyOperator` (`SignBLSOperatorOnly` / `VerifyAdamOrDip3Signature` with empty `ecdsaSig`), whereas pre-DIP3/non-MN validators use hybrid BLS12-381 + ECDSA fallback (`SignBLSWithECDSAFallback` / `VerifyBLSWithECDSAFallback`). Under `UPGRADE_HARDENING_V4` (`Height 1`), all Coin-Lock, Funded PoW-Lock, and Zero-Coin miner registrations MUST prepend `<blsPubKey(48B)> <blsPoP(96B)> OP_2DROP` (`bad-txns-minerreg-missing-bls`, `bad-txns-minerreg-bls-pop`, `bad-txns-minerreg-dup-bls`), `VerifyAdamOrDip3Signature` enforces signing solely with that registration-pinned BLS key, and **`ADAM_VRF_KEY_MATURITY = 100` blocks** (`src/adam.h`) plus `consensus.nProUpRegCooldownBlocks = 100` (`bad-proupreg-cooldown` on `ProUpRegTx` operator key rotations via `nOperatorKeyHeight`) prevent newly registered or rotated keys from influencing Coordinator VRF / PoBLS fallback priority before maturation.
-* Under the hybrid non-MN/pre-DIP3 scheme, the Coordinator signs the BLS public key using their ECDSA private key (and pins the `48`-byte BLS key + `96`-byte PoP directly in the V4 registration output and fork-aware `PinnedBLSEntry` tracking `blockHash` + active-chain predicate), while KTDIP3 binds `blsPubKeyOperator` directly in `ProRegTx` / `evodb`. Both paths yield a unique deterministic BLS signature per seed, making the rolling seed completely immutable and unpredictable until the Coordinator signs and broadcasts it.
+* The election seed $\text{Seed}$ at height $H$ is used to determine the Coordinator and miner committee for block $H+1$.
+* The VRF proof $\text{VRFProof}$ at height $H-1$ is the deterministic signature generated by the elected **Coordinator** of block $H-1$ on the previous seed at height $H-2$: registered **KTDIP3** Masternodes (`evodb`) sign purely with their on-chain `blsPubKeyOperator` (`SignBLSOperatorOnly` / `VerifyAdamOrDip3Signature` with empty `ecdsaSig`), whereas non-MN fallback coordinators/miners use hybrid BLS12-381 + ECDSA fallback (`SignBLSWithECDSAFallback` / `VerifyBLSWithECDSAFallback`).
+* Under permanent Block-1 registration rules (`BASE_NETWORK`), all `250 KRISTA` Coin-Lock and `0 KRISTA` Free Entry (`IsZeroCoinPoWTransaction`, `"KRZC"`/`"SYBILV4"`) miner registrations MUST prepend `<blsPubKey(48B)> <blsPoP(96B)> OP_2DROP` (`bad-txns-minerreg-missing-bls`, `bad-txns-minerreg-bls-pop`, `bad-txns-minerreg-dup-bls`), `VerifyAdamOrDip3Signature` enforces signing solely with that registration-pinned BLS key (backed by LevelDB `"adamregcache_v4"` and fork-aware `PinnedBLSEntry`), and **`ADAM_VRF_KEY_MATURITY = 100` blocks** (`src/adam.h`) plus `consensus.nProUpRegCooldownBlocks = 100` (`bad-proupreg-cooldown` on `ProUpRegTx` operator key rotations via `nOperatorKeyHeight`) prevent newly registered or rotated keys from influencing Coordinator VRF / PoBLS fallback priority before maturation.
+* Under the hybrid non-MN scheme, the signer signs the BLS public key using their ECDSA private key and pins the `48`-byte BLS key + `96`-byte PoP directly in the registration output, while KTDIP3 binds `blsPubKeyOperator` directly in `ProRegTx` / `evodb`. Both paths yield a unique deterministic BLS signature per seed, making the rolling seed completely immutable and unpredictable until the Coordinator signs and broadcasts it.
 
-### Node Selection (SSLE)
-The election of miners and coordinator is performed by `SelectAdamNodes()` inside `src/adam.cpp`:
-1. Compile the active node pool (the registered Masternode list and active registered miners via Coin-Lock or PoW-Lock).
-2. The selection pool is network-dependent:
-   * **Mainnet & Testnet**: The pool is constructed dynamically from active Masternodes and active registered miners. However, to ensure stable block production before active masternodes or registrations are established, as long as the block height is below the bootstrap limit (`nAdamBootstrapLimit` = **2,500** on Mainnet under `UPGRADE_FAIRNESS` [legacy `44,850`], or `100,000` on Testnet), the network automatically scans the block producers (coinbase outputs) from blocks 1 to 199 and adds their public keys to the selection pool. This prevents chain stalls before active masternodes or registrations are established.
-   * **Regtest**: The pool automatically bypasses external registrations and includes 20 deterministic bootstrap public keys (`0..19`) to facilitate automated testing across the 15-seat Model D committee, Coordinator, and standby slots:
+### Node Selection & Role Separation (`SelectAdamNodes`)
+The election of the Coordinator and `10`-seat miner committee is performed by `SelectAdamNodes()` (`src/adam/adam_election.cpp`):
 
-     $$
-     \text{Pool}_{\text{bootstrap}} = \lbrace \text{DeterministicPubKey}_0, \dots, \text{DeterministicPubKey}_{19} \rbrace
-     $$
+1. **Compile Candidate Pool (`GetAdamMinerPool`)**:
+   * **Mainnet & Testnet**: Collects active valid KTDIP3 Masternodes (`masternodeKeys`), active `250 KRISTA` Coin-Lock registrations (`coinLockKeys`, `2,880`-block registration window on Mainnet; `100` on Testnet/Regtest post-Model D), and active `0 KRISTA` Free Entry Zero-Coin PoW keys (`MAX_ZEROCOIN_BOOTSTRAP_MINERS_FAIRNESS = 240`, `240`-block lease [`50` Testnet/Regtest post-Model D], `20`-block challenge freshness, `HashX11KVS` `15–19` bit adaptive Mainnet / `12–16` bit Testnet). While `nHeight < nAdamBootstrapLimit` (`2,500` Mainnet / `100,000` Testnet / `1,000` Regtest) and non-MN keys remain below `GetAdamMinersCount(H) + 2` (`12`), block producers (`vout[0]` coinbase pubkeys) from blocks `1..199` are included as `bootstrapKeys` (with reorg-safe block-hash-keyed lookup) to prevent chain stalls before explicit miner registrations accumulate.
+   * **Regtest**: Injects 20 deterministic bootstrap public keys (`0..19`) alongside registered validators:
 
-3. **Compute a unique hash rank for each node in the selection pool based on the rolling seed**:
+     $$\text{Pool}_{\text{bootstrap}} = \lbrace \text{DeterministicPubKey}_0, \dots, \text{DeterministicPubKey}_{19} \rbrace$$
 
-   $$\text{Rank}_i = \text{Hash}\left(\text{Seed}_H \mathbin{\Vert} \text{PubKey}_i\right)$$
+2. **Strict Masternode Exclusion from Miner Pool**:
+   * Under KTIP-0016 strict 3-tier role separation, `SelectAdamNodes` unconditionally removes all `masternodeKeys` (`4,200 KRISTA`) from `minerPool` before selecting the ADAM miner committee (`minerPool.size() >= threshold` required). Masternodes never occupy `vAdamMiners` miner seats.
 
-4. **Sort the pool in ascending order of their $\text{Rank}_i$**.
-5. **Dual-Track Committee Election (`8 + 2 + 5` Balanced Model D vs `7 + 1 + 3` Pre-Model D; `nAdamDualTrackHeight` = 200 on Mainnet/Testnet, 1 on Regtest; must always be set to a future block height $\ge$ `UPGRADE_ADAM` when activated on an existing chain)**:
-   When `IsAdamDualTrackActive(H)` is true (`H >= consensus.nAdamDualTrackHeight`), the $M = \text{GetAdamMinersCount}(H)$ validator seats (`15` under Balanced Model D from `UPGRADE_MODELD`; `11` Pre-Model D) are partitioned into two tracks via `ElectDualTrackValidators()` with strict quota isolation and ordered spillover:
-   * **Track 1 — Collateralized Track (`ADAM_MODELD_COLLATERALIZED_TRACK_QUOTA = 10` seats under Model D; `ADAM_COLLATERALIZED_TRACK_QUOTA = 8` Pre-Model D)**:
-     - **Sub-Track 1A (Active Masternodes — `8` seats Model D [`32%` validator share]; `7` seats Pre-Model D)**: Reserved for **Active Masternodes (`4,200 KRISTA` collateral)**. Enforced at compile time via `static_assert(ADAM_MODELD_MASTERNODE_TRACK_QUOTA >= ADAM_MODELD_MAX_CONSENSUS_THRESHOLD)` (`8 >= 8`) and Pre-Model D `static_assert(ADAM_MASTERNODE_TRACK_QUOTA >= 7)` so Active Masternodes alone can always form a post-bootstrap quorum (`GetAdamThreshold = 8` Model D / `7` Pre-Model D).
-     - **Sub-Track 1B (Coin-Lock — `2` isolated seats Model D [`8%`]; `1` seat Pre-Model D)**: Strictly isolated to **`2` `250 KRISTA` Coin-Lock** validators under Model D (`ADAM_MODELD_COIN_LOCK_TRACK_QUOTA = 2`; `1` Pre-Model D via `ADAM_COIN_LOCK_TRACK_QUOTA = 1`). When fewer than the quota of `Coin-Lock` validators exist, vacant seats immediately spill over to remaining Active Masternodes (`4,200 KRISTA`). `AutoRegisterMiner` likewise checks `< 2` Coin-Lock seats under Model D (`< 1` Pre-Model D) after Funded PoW-Locks are populated.
-   * **Track 2 — Open PoW Track (`ADAM_MODELD_OPEN_POW_TRACK_QUOTA = 5` seats [`20%` total] under Model D; `ADAM_OPEN_POW_TRACK_QUOTA = 3` Pre-Model D)**: Reserved for Open PoW miners (`PoW-Lock` with `10 KRISTA` CLTV lock, `Block 1..199` bootstrap keys, and `Zero-Coin PoW`). Under `UPGRADE_HARDENING_V2`, `UPGRADE_FAIRNESS`, `UPGRADE_HARDENING_V4` (`nActivationHeight = 1`), and **`UPGRADE_ADAPTIVE_POW` (`1` Mainnet/Testnet, `800` Regtest)**, `ElectDualTrackValidators` enforces strict economic priority within Track 2 (`Tier 2A: Funded 10 KRISTA PoW-Lock competing by VRF -> Tier 2B: Block 1..199 Bootstrap -> Tier 2C: 0 KRISTA Zero-Coin PoW`, gated at `< GetAdamMinersCount(h) + 2` funded keys [`< 17` Model D / `< 13` Pre-Model D] prior to `nAdamOpenEntryHeight` and expanded under `UPGRADE_FAIRNESS` to `MAX_ZEROCOIN_BOOTSTRAP_MINERS_FAIRNESS = 240` active keys with `HashX11KVS` 15-bit Mainnet baseline scaling adaptively to `19-bit` Zero-Coin [`0/20/40/80/160`] and `20-bit` Funded PoW-Lock [`0/30/60/120/240/480`] anchored at `pindexChallenge` under `"POWLKv4"`/`"SYBILV4"` binding `Hash(challenge || blsPubKey)`, `<blsPubKey(48B)> <blsPoP(96B)> OP_2DROP` pinning, LevelDB `"adamregcache_v4"` with reorg-safe block-hash-keyed bootstrap lookup, `20`-block Zero-Coin challenge window [`10` pre-upgrade], and `240`-block lease TTL [`50` post-Model-D on Testnet/Regtest]), and from **`nAdamOpenEntryHeight`** (`1` across Mainnet, Testnet, and Regtest) onward permanently reserves **2 of the 5 Track 2 seats (`8%`) as Open-Entry slots** under Model D (`ADAM_MODELD_ZERO_COIN_OPEN_SEATS = 2`, `1` Pre-Model D fallback) for `0 KRISTA` `Zero-Coin PoW` newcomers (`0` Coordinator weight, spilling to `Funded PoW-Lock` / `Bootstrap` if vacant), while the remaining **3 Track 2 seats (`12%`)** (`2` Pre-Model D) go to `10 KRISTA` `Funded PoW-Lock` / `Bootstrap`. Unselected `Coin-Lock` keys are strictly excluded from `Tier 2A`.
-   * **Ordered Empty-Seat Spillover & Standby Priority**: If any seats remain vacant across the `15`-validator committee (`11` Pre-Model D), they are filled in strict priority order: **Active Masternodes (`4,200 KRISTA`) $\to$ Open PoW (`10 KRISTA` `PoW-Lock` $\to$ `Bootstrap` $\to$ `Zero-Coin PoW`) $\to$ unselected `Coin-Lock` (`250 KRISTA`, last-resort liveness fallback)**. Standby queues follow the exact same `Active MN -> Open PoW -> Coin-Lock` priority.
-   * This guarantees that all `15` Model D validator seats (`11` Pre-Model D) are always filled while protecting `4,200 KRISTA` Active Masternodes (`8` validator seats + `>= 55%` Coordinator VRF floor under Model D), giving `250 KRISTA` Coin-Locks a dedicated `2`-seat sub-track without permitting multi-seat domination, and guaranteeing Open PoW `5` seats (`3` Funded + `2` Free Entry).
-   * **Grace Windows, Standby Validator Handover ($t \ge 60\text{s}$), & Equal Work → Equal Pay (`UPGRADE_FAIRNESS`)**:
-     - Under `UPGRADE_FAIRNESS` (non-Regtest), block templates wait up to **`ADAM_SOLUTION_GRACE_WINDOW_MS = 3,000 ms`** (`CreateNewBlock`) after reaching quorum threshold so slower committee peers can deliver up to `15/15` solutions under Model D (`11/11` Pre-Model D), plus up to **`LLMQ_SIG_GRACE_WINDOW_MS = 1,000 ms`** during LLMQ signature collection before sealing `vQuorumSig`.
-     - If a block is delayed by $\ge 60\text{s}$ (`ADAM_COMMITTEE_FALLBACK_TIMEOUT_SECS = 60`, advancing in `ADAM_COMMITTEE_FALLBACK_SLOT_SECS = 30` slots), any silent seat in the `15`-validator committee (`11` Pre-Model D) that has not submitted a solution may be filled ONLY by a **same-track** standby validator (`MN -> MN`, `Coin-Lock -> Coin-Lock`, `Open PoW -> Open PoW`, using standby `poolIdx` slots `m >= 15` under Model D vs `m = 11..16` Pre-Model D) from `vStandbyMiners` in strict sequential rank order within that track (`k_t > prevStandbyIdxInTrack[t]` and `k_t < nReplacedInTrack[t] + nSlot`), without displacing any honest primary validator that already solved its puzzle. Both `ResolveAdamCommitteeForTime` and `ValidateAdamCommitteeForTime` resolve validator tracks against the block's `CCoinsViewCache* pView` so reorg and initial-sync validation match `SelectAdamNodes` identically.
-     - Under **`UPGRADE_FAIRNESS` & `UPGRADE_HARDENING_V4` (Block 1)**: Starting at Block `200`, Balanced Model D (`200+` Mainnet / Testnet / Regtest) activates immediately and distributes **`5%` Passive MN (`0.7905 KRISTA`) / `10%` Signer-Only LLMQ (1-block lag, V4 `M-4` PoSe fairness: `-5` recovery on signing with no `+5` penalty on LLMQ non-signing, `1.5810 KRISTA`) / `25%` Producer (`3.9525 KRISTA`: `25% + nFees` Coordinator in PoW; `22%` Staker [`3.4782 KRISTA` + `100%` `nFees`] + `3%` Signing Coordinator [`0.4743 KRISTA`] in PoS) / `60%` Active Validators (`9.4860 KRISTA` across `15` seats = exact `4.00%` / `0.6324 KRISTA` per solved seat, `0` remainder when `15/15` solve)** (while legacy fallback configurations with `UPGRADE_MODELD > 200` distribute `25%` Producer / `75%` across `11` seats [`~6.818%` / `1.07795454 KRISTA`] via `IsAdamValidatorSplitActive`). **Equal Work → Equal Pay** pays EVERY solved seat (`!vAdamSolutions[i].empty()`, mandatory 33B compressed pubkey) the exact same `nPartSplitTotal / GetAdamMinersCount(nHeight)` share regardless of MN, Coin-Lock, or Open-PoW track (remainder awarded only when all `15/15` [or `11/11` Pre-Model D] seats solve). Unsolved seats receive `0%`, and all unclaimed validator/LLMQ shares (`nUnclaimedPartSplit`) split **50% Automatic Protocol Burn + 50% Developer Treasury** while the Coordinator retains its full producer share (`25%` in PoW, `3%` Model D / `5%` Pre-Model D in PoS) when rescuing a stalled block (under `M-4`, silent primary ADAM committee members displaced by standby substitution accrue `+5` PoSe penalty alongside missed primary coordinators `+5`). Furthermore, during LLMQ block proposal validation (`qblockprop`, evaluated only when the node's current tip matches `msg.block.hashPrevBlock`), alongside the $t \ge 60\text{s}$ anti-substitution veto when a primary seat $i$ is replaced (`vAdamMiners[i] != vExpectedMiners[i]`) despite a valid cached primary solution, under V4 (R35-1) LLMQ members also veto any proposal omitting a primary validator's solution (`vAdamMiners[i] == vExpectedMiners[i] && vAdamSolutions[i].empty()`) if a valid solution is locally cached for **`>= 5s`** (`mapAdamSolutionFirstSeen`), refusing to sign `QUORUMSIGSHARE`.
-     - If a block remains stalled for $\ge 120\text{s}$ (`ADAM_THRESHOLD_RELAXATION_TIMEOUT_SECS = 120`), `GetAdamEffectiveThreshold(nHeight, nTimeElapsed, nActiveMasternodes)` relaxes the required quorum threshold by `1` every `60s` (`ADAM_THRESHOLD_RELAXATION_SLOT_SECS = 60`): under Balanced Model D (`UPGRADE_MODELD`) + `UPGRADE_HARDENING_V4`, `GetAdamThreshold(nHeight, nActiveMasternodes)` enforces **`8`** (`> 2 Coin-Lock + 5 Open PoW = 7` non-MN seats and `<= 8` MN seats) immediately during bootstrap (`nHeight < nAdamThresholdBootstrapLimit`) as soon as `nActiveMasternodes >= 8` — keeping the relaxed floor at **`ADAM_MODELD_MIN_RELAXED_THRESHOLD = 8`** so at least `1` Active Masternode is always required whenever `>= 8` MNs exist (falling back to `5` relaxing to `ADAM_MIN_RELAXED_THRESHOLD_BOOTSTRAP = 3` only while active MNs `< 8`). Pre-Model D uses `ADAM_MIN_RELAXED_THRESHOLD = 5` (`> 1 Coin-Lock + 3 Open PoW = 4` non-MN seats) whenever post-bootstrap OR active MNs $\ge 7$, relaxing to `ADAM_MIN_RELAXED_THRESHOLD_BOOTSTRAP = 3` only during sparse bootstrap when active MNs $< 7$. Header-only validation (`ContextualCheckBlockHeader`) passes `0` for `nActiveMasternodes` (since the block's UTXO view is not yet available at header check time, avoiding false bans during sync/reorg), while full block validation (`CheckFormsOfWork`) strictly enforces `GetActiveMasternodePoolCount(nHeight - 1, pView)` against the block's actual UTXO view.
-     - Node-wide version-independent single-block-per-parent guard (`ActiveProposalGuard` in `src/miner.cpp`) prevents any node from concurrently or sequentially producing both a PoW block and a PoS block for the same `(parentHash, coordinatorKey)` across all block versions (`v11` and `v12`).
-6. **Proportional Locked-Capital Coordinator VRF (`SelectAdamNodes` under `UPGRADE_FAIRNESS` & `UPGRADE_HARDENING_V4`)**:
-   * **Funded Pool Active (`totalFundedWeight > 0`)**: Under `UPGRADE_FAIRNESS`, `SelectAdamNodes` assigns proportional capital weights without per-track representative caps (**`4,200` per Active MN, `250` per `Coin-Lock`, and `10` per `Funded PoW-Lock`**), scaling MN weights proportionally in exact 256-bit `arith_uint256`:
-     - **VRF Key Maturity (`UPGRADE_HARDENING_V4`, `ADAM_VRF_KEY_MATURITY = 100` blocks)**: Newly registered or operator-rotated validator keys must remain continuously registered/unrotated for at least **`100` blocks** before entering `maturedCandidates` (`totalMaturedWeight > 0`). `SelectAdamNodes` draws the primary Coordinator strictly from `maturedCandidates`, falling back to `weightedCandidates` only when zero funded candidates have reached `100`-block maturity.
-     - **Balanced Model D (`ADAM_FAIR_COORD_V5`, active when `IsModelDActive(height)`)**: Enforces an **exact `>= 55%` Active MN security floor** whenever `11 * sumNonMN > 9 * sumMN` (scaling MN weight by `11 * sumNonMN` and non-MN weights by `9 * sumMN`), hashed via `Hash(Seed_H, "ADAM_FAIR_COORD_V5") mod drawTotalWeight`.
-     - **Pre-Model D Fallback (`ADAM_FAIR_COORD_V4`, when `UPGRADE_MODELD` is not yet active)**: Enforces an **exact `>= 75%` Active MN security floor** whenever `3 * sumNonMN > sumMN` (scaling MN weight by `3 * sumNonMN` vs `1 * sumMN`), hashed via `Hash(Seed_H, "ADAM_FAIR_COORD_V4") mod drawTotalWeight`.
-     Both epochs replace the legacy `65:8:2` (`ADAM_QUAD_COORD_V3`) scheme while preserving `0` Coordinator weight for `0-KRISTA` Open-Entry miners whenever any funded validator exists.
-   * **Bootstrap / Zero-Coin Fallback (`totalFundedWeight == 0`)**: Only when zero funded validators exist in the pool is the primary **Coordinator** elected from the highest VRF-ranked `Block 1..199` Bootstrap key (or `Zero-Coin PoW` key if Bootstrap is also empty), ensuring `Zero-Coin PoW` keys can never win Coordinator while any funded or bootstrap validator exists.
+3. **Uniform Masternode Coordinator VRF (`"ADAM_MN_COORD_V6"`)**:
+   * **Active Masternodes Present (`!masternodeKeys.empty()`)**: `SelectAdamNodes` collects matured Active Masternodes (`vrfMaturedKeys`, `ADAM_VRF_KEY_MATURITY = 100` blocks; falling back to all `masternodeKeys` only if zero MNs have reached maturity) and elects the primary Coordinator **uniformly** over `drawMns`:
+
+     $$\text{ticket} = \text{SHA256D}\left(\text{Seed}_H \mathbin{\Vert} \text{"ADAM\_MN\_COORD\_V6"}\right) \pmod{\lvert\text{drawMns}\rvert}$$
+
+   * **Cold-Start / Regtest Fallback (`masternodeKeys.empty()`)**: Only when zero Active Masternodes exist does `SelectAdamNodes` rank `minerPool` by $\text{Hash}(\text{Seed}_H \mathbin{\Vert} \text{PubKey}_i)$ and elect the primary Coordinator in strict priority: matured `Coin-Lock` $\to$ any `Coin-Lock` $\to$ Block `1..199` `Bootstrap` $\to$ lowest-ranked `Free Entry` key (excluding that Coordinator from `minerPool` if `minerPool.size() > 10`).
+
+4. **10-Seat Dual-Track Committee Election (`6` Coin-Lock + `4` Free Entry, Bidirectional Spillover)**:
+   * `ElectDualTrackValidators()` computes each non-MN miner's deterministic rank:
+
+     $$\text{Rank}_i = \text{Hash}\left(\text{Seed}_H \mathbin{\Vert} \text{PubKey}_i\right)$$
+
+   * Candidates are sorted in ascending order of $\text{Rank}_i$ and partitioned into **`Coin-Lock`** (`250 KRISTA`) and **`Free Entry`** (`0 KRISTA` Zero-Coin PoW / Bootstrap / Regtest).
+   * Up to **`ADAM_MODELD_COIN_LOCK_TRACK_QUOTA = 6`** seats are filled from `Coin-Lock` and up to **`ADAM_MODELD_FREE_TRACK_QUOTA = 4`** seats are filled from `Free Entry`.
+   * Any unfilled seats up to **`ADAM_MODELD_MINERS_COUNT = 10`** spill over **bidirectionally** (remaining `Coin-Lock` candidates first, then remaining `Free Entry` candidates).
+   * The elected `10` seats are sorted in ascending $\text{Rank}_i$ order into `vSelectedMinersOut` (`vAdamMiners`), and unselected `Coin-Lock` followed by unselected `Free Entry` miners populate `vStandbyMiners`.
+
+5. **Grace Windows, Same-Track Standby Handover ($t \ge 60\text{s}$), & Threshold Relaxation ($t \ge 120\text{s}$)**:
+   * **Grace Windows**: Non-Regtest block assembly (`CreateNewBlock`) waits up to **`ADAM_SOLUTION_GRACE_WINDOW_MS = 3,000 ms`** (`src/miner.cpp`) so slower committee miners can deliver up to `10/10` partial solutions, plus up to **`1,000 ms`** (`40 × 25 ms` polls after meeting BFT threshold) during LLMQ share collection before sealing `vQuorumSig`.
+   * **Standby Handover ($t \ge 60\text{s}$)**: If a block is delayed by $\ge 60\text{s}$ (`ADAM_COMMITTEE_FALLBACK_TIMEOUT_SECS = 60`, advancing every `ADAM_COMMITTEE_FALLBACK_SLOT_SECS = 30`), `ResolveAdamCommitteeForTime` / `ValidateAdamCommitteeForTime` (`src/adam/adam_election.cpp`) allow silent seats in `vAdamMiners` to be filled **only** by **same-track** standby validators (`Coin-Lock -> Coin-Lock`, `Free Entry -> Free Entry`, evaluating solutions at either seat index `i` or `standbyPoolIdx = 10 + globalStandbyIdx`) in strict sequential track order (`k_t > prevStandbyIdxInTrack[t]` and `k_t < nReplacedInTrack[t] + nSlot`), without displacing any honest primary miner that solved its puzzle. Both helpers resolve tracks against `CCoinsViewCache* pView` so IBD and reorg validation match `SelectAdamNodes`.
+   * **Proposal Vetoes & Single-Block Guard**: `ActiveProposalGuard` (`src/miner.cpp`) prevents any node from producing competing PoW and PoS blocks for the same `(parentHash, coordinatorKey)`. During `qblockprop` validation (`src/net_processing.cpp`), LLMQ signers veto proposals that substitute a primary seat despite a valid cached primary solution or omit a primary validator's solution (`vAdamSolutions[i].empty()`) cached locally for **`>= 5s`** (`mapAdamSolutionFirstSeen`), as well as proposals whose `"KTLQ"` receipt omits a locally `>= 5s`-seen `H-1` LLMQ signer (`>= 90s` block-gap bypass).
+   * **Threshold Relaxation ($t \ge 120\text{s}$)**: When `nBlockTimeDiff >= ADAM_THRESHOLD_RELAXATION_TIMEOUT_SECS` (`120s`), `GetAdamEffectiveThreshold(nHeight, nBlockTimeDiff)` relaxes `nAdamThresholdModelD` (`5` on Mainnet/Regtest, `3` on Testnet) by `1` every `60s` (`ADAM_THRESHOLD_RELAXATION_SLOT_SECS = 60`) down to **`ADAM_MODELD_MIN_RELAXED_THRESHOLD = 3`**.
+
+6. **KTIP-0016 Model D (`50/30/20`) Economics, KTIP-0015 `rewarddb`, & On-Chain PoSe Scoring**:
+   * **Gross & Net Pool (Period 0)**: Gross block subsidy is **`17.00000000 KRISTA`** (`H >= 2`, decaying `-2.15%` every `259,200` blocks; `2,880` blocks/day on Mainnet). After withholding **`7%`** (`1.19000000 KRISTA`) for the **stateless `240`-block epoch Base Treasury** (`GetEpochBaseTreasuryPayout`), the **`93%` Net Pool (`15.81000000 KRISTA`)** distributes **`50 / 30 / 20`** (`src/masternode-payments.cpp`):
+
+     | Recipient Tier | Net Pool Share | Period 0 / Block | Period 0 / Day (`2,880` blk) | Settlement & Accrual Mechanism |
+     | :--- | :--- | :--- | :--- | :--- |
+     | **Passive Masternode** (`1` deterministic MN winner) | **`10.00%`** | `1.58100000 KRISTA` | `4,553.28 KRISTA` | Accrued in **`rewarddb`** (`KTDIP3` `scriptPayout` / operator split) |
+     | **Signer-Only LLMQ Quorum** (`40% / N` per `"KTLQ"` signer) | **`40.00%`** | `6.32400000 KRISTA` | `18,213.12 KRISTA` | Accrued in **`rewarddb`** (`H-1` lag-1 `"KTLQ"` `nSignerMask` signers) |
+     | **ADAM Miner Committee** (`10` seats: `6` CL + `4` Free) | **`30.00%`** (`18%` CL + `12%` Free) | `4.74300000 KRISTA` (`0.4743` / solved seat) | `13,659.84 KRISTA` | Accrued in **`rewarddb`** (`Equal Work -> Equal Pay`; remainder on `10/10`) |
+     | **Block Producer — PoW** (`+ 100%` tx fees) | **`20.00%`** | `3.16200000 KRISTA` + fees | `9,106.56 KRISTA` | Paid immediately in coinbase `vout[0]` (folding any matching flush) |
+     | **Block Producer — PoS Staker** (`+ 100%` tx fees) | **`17.00%`** | `2.68770000 KRISTA` + fees | — | Paid immediately in coinstake (`vout[1..k]`, preserves CLTV) |
+     | **Block Producer — PoS Coordinator** | **`3.00%`** | `0.47430000 KRISTA` | — | Accrued in **`rewarddb`** (`active` signing Coordinator) |
+     | **Unclaimed LLMQ / Miner Slots** | Unfilled slots | Split `50% / 50%` | — | **`50%` immediate `OP_RETURN <"KTBRN">` burn** + **`50%` Accrued Treasury** (`rewarddb`) |
+
+   * **KTIP-0015 Deterministic Accrued Reward Ledger (`rewarddb`)**: Active from Block `1` (`src/evo/rewardledger.{h,cpp}`). Period 0 flush threshold is **`4.20000000 KRISTA`** (`max(0.01, GetBlockValue * 21 / 85)`), with **`2,880`-block (`24h`) inactivity flush** (`>= 0.0001 KRISTA`), **`259,200`-block (`90d`) sub-dust burn prune** (folded into `OP_RETURN <"KTBRN">`), max **`16` flushes per block**, and **1-block-lag FIFO** determinism.
+   * **On-Chain PoSe Scoring (`src/evo/deterministicmns.cpp`)**:
+     - **`-5` PoSe recovery** for verified `"KTLQ"` lag-1 LLMQ signers AND the active signing Coordinator (`vAdamCoordinatorSig`),
+     - **`+5` PoSe penalty** ONLY for a missed primary Coordinator replaced on-chain by PoBLS fallback,
+     - **`0` PoSe penalty** for LLMQ non-signers (since MNs are excluded from `vAdamMiners`, committee substitution does not penalize MNs),
+     - **`nPoseReviveCooldownBlocks = 120`** on Mainnet (`12` on Testnet/Regtest) before a PoSe-banned MN may revive via `ProUpServTx`.
 
 ---
 
 ## 4. Block Header Extensions & Serialization
 
-When the ADAM network upgrade (`Consensus::UPGRADE_ADAM`) is active, blocks are serialized using **Version 11** (Fallback Mode) or **Version 12** (Standard Mode) block structures. The `CBlockHeader` class in `src/primitives/block.h` is extended with four new fields:
+When `Consensus::UPGRADE_MODELD` (`nHeight >= 200`) is active, blocks are serialized using **Version 12** (`CBlockHeader::CURRENT_VERSION = 12`). Pre-Model D bootstrap blocks (`1 <= nHeight < 200`) use classic **`nVersion = 3`** (`HashX11KVS`, `nVersion < 4`) without ADAM header extensions. The `CBlockHeader` class in `src/primitives/block.h` extends the header for `nVersion >= 12` with five ADAM/LLMQ consensus fields:
 
 ```cpp
 class CBlockHeader {
@@ -149,21 +174,20 @@ public:
     uint32_t nBits;
     uint32_t nNonce;
 
-    // ADAM Extended fields (Version >= 11)
-    std::vector<CPubKey> vAdamMiners;                  // Public keys of elected miners (and coordinator in v11)
+    // ADAM & MPA Extended fields (Version >= 12)
+    std::vector<CPubKey> vAdamMiners;                  // Public keys of the 10 elected non-MN committee miners
     std::vector<std::vector<unsigned char>> vAdamSolutions; // Serialized partial solutions (nonce + miner signature)
     std::vector<unsigned char> vAdamVRFProof;          // Coordinator's VRF signature on previous seed
     std::vector<unsigned char> vAdamCoordinatorSig;    // Coordinator's signature on final block header hash
+    std::vector<unsigned char> vQuorumSig;             // O(1) compact BLS12-381 LLMQ block quorum signature
 };
 ```
 
 ### 4.1 Hashing and Serialization Order
-Unlike `vAdamCoordinatorSig` (which signs the finished block header hash and is excluded from `GetHash()`), `vAdamVRFProof` is generated *before* the block hash is computed. It is included in the block header serialization during `GetHash()`, ensuring the VRF proof is cryptographically locked into the header.
+Unlike `vAdamCoordinatorSig` and `vQuorumSig` (which authenticate the finished block header hash and are excluded during `SER_GETHASH`), `vAdamVRFProof` is generated *before* the block hash is computed and is included in the header serialization during `GetHash()`, cryptographically locking the VRF proof into the block hash.
 
 ### 4.2 Block Hashing Chain (Stateless)
-To calculate the block hash (`CBlockHeader::GetHash()`), ADAM hashes the serialized header (excluding `vAdamCoordinatorSig` and the LLMQ `vQuorumSig` if version 12) through a chain of $M$ sequential hashing rounds corresponding to the elected miners, governed by `bool fFallbackMode = (nVersion == 11) || (vAdamMiners.size() == vAdamSolutions.size() + 1);`:
-* In fallback mode (`nVersion == 11` or headers with an appended Coordinator where `vAdamMiners.size() == vAdamSolutions.size() + 1`): $M = \text{vAdamMiners.size()} - 1$.
-* In standard mode (`nVersion == 12` with `vAdamMiners.size() == vAdamSolutions.size()`): $M = \text{vAdamMiners.size()}$ (so all **15** Model D seats and **11** Pre-Model D seats hash in 3-permutation mode).
+For `nVersion >= 12`, `CBlockHeader::GetHash()` (`src/primitives/block.cpp`) hashes the serialized header (`SER_GETHASH`, excluding `vAdamCoordinatorSig` and `vQuorumSig`) through a chain of $M = \text{vAdamMiners.size()}$ sequential 3-permutation rounds (`M = 10` under Model D; legacy Version 11 Fallback Mode was removed in `v2.3.0.0`):
 
 For each round $i \in \lbrace 0, \dots, M-1 \rbrace$:
 1. Derive a unique round hash from the previous block hash and round index:
@@ -176,83 +200,75 @@ For each round $i \in \lbrace 0, \dots, M-1 \rbrace$:
    $$m_i = v_i \mid 1$$
 
    If $m_i < 3$, set $m_i = 3$. This ensures the multipliers are coprime to $2^{256}$, preserving 100% entropy.
-4. Perform the round hashing:
-   - **Fallback Mode (Version 11)** (where $\text{algo}_i = \text{kUniformAlgos}[\text{Hash}(\text{hashPrevBlock} \mathbin{\Vert} \text{vAdamMiners}[i]) \pmod{17}]$ under `UPGRADE_FAIRNESS`):
-     - **Round 0**: $H_0 = \text{CalculateAdamPuzzleHash}(\text{algo}_0, \text{SerializedHeader}) \times m_0 \pmod{2^{256}}$, setting $H_{\text{prev}} = H_0$.
-     - **Round $i > 0$**: $H_i = \text{CalculateAdamPuzzleHash}(\text{algo}_i, H_{\text{prev}}) \times m_i \pmod{2^{256}}$, updating $H_{\text{prev}} = H_i$.
-   - **Standard Mode (Version 12)**:
-     - **Round 0**:
-       * Derive 3-permutation algorithms $\text{algo1}$, $\text{algo2}$, $\text{algo3}$ via `GetAdam3PermutationAlgos(hashPrevBlock, vAdamMiners[0])`.
-       * Compute:
+4. Perform the 3-permutation compound round hashing (`GetAdam3PermutationAlgos(hashPrevBlock, vAdamMiners[i], algo1, algo2, algo3)` over `17` uniform single-pass algorithms = `4,080` permutations, excluding asymmetric `X11KVS`):
+   - **Round 0**:
+     * Compute:
 
-         $$H_0^{(3)} = \text{CalculateAdamPuzzleHash}(\text{algo3}, \text{SerializedHeader})$$
+       $$H_0^{(3)} = \text{CalculateAdamPuzzleHash}(\text{algo3}, \text{SerializedHeader})$$
 
-         $$H_0^{(2)} = \text{CalculateAdamPuzzleHash}\left(\text{algo2}, \left( H_0^{(3)} \times 1 \right) \pmod{2^{256}}\right)$$
+       $$H_0^{(2)} = \text{CalculateAdamPuzzleHash}\left(\text{algo2}, \left( H_0^{(3)} \times 1 \right) \pmod{2^{256}}\right)$$
 
-         $$H_0 = \text{CalculateAdamPuzzleHash}\left(\text{algo1}, \left( H_0^{(2)} \times 1 \right) \pmod{2^{256}}\right)$$
+       $$H_0 = \text{CalculateAdamPuzzleHash}\left(\text{algo1}, \left( H_0^{(2)} \times 1 \right) \pmod{2^{256}}\right)$$
 
-       * Apply multiplier:
+     * Apply multiplier:
 
-         $$H_{\text{prev}} = (H_0 \times m_0) \pmod{2^{256}}$$
+       $$H_{\text{prev}} = (H_0 \times m_0) \pmod{2^{256}}$$
 
-     - **Round $i > 0$**:
-       * Derive 3-permutation algorithms $\text{algo1}$, $\text{algo2}$, $\text{algo3}$ via `GetAdam3PermutationAlgos(hashPrevBlock, vAdamMiners[i])`.
-       * Compute:
+   - **Round $i > 0$**:
+     * Compute:
 
-         $$H_i^{(3)} = \text{CalculateAdamPuzzleHash}(\text{algo3}, H_{\text{prev}})$$
+       $$H_i^{(3)} = \text{CalculateAdamPuzzleHash}(\text{algo3}, H_{\text{prev}})$$
 
-         $$H_i^{(2)} = \text{CalculateAdamPuzzleHash}\left(\text{algo2}, \left( H_i^{(3)} \times (i + 1) \right) \pmod{2^{256}}\right)$$
+       $$H_i^{(2)} = \text{CalculateAdamPuzzleHash}\left(\text{algo2}, \left( H_i^{(3)} \times (i + 1) \right) \pmod{2^{256}}\right)$$
 
-         $$H_i = \text{CalculateAdamPuzzleHash}\left(\text{algo1}, \left( H_i^{(2)} \times (i + 1) \right) \pmod{2^{256}}\right)$$
+       $$H_i = \text{CalculateAdamPuzzleHash}\left(\text{algo1}, \left( H_i^{(2)} \times (i + 1) \right) \pmod{2^{256}}\right)$$
 
-       * Apply multiplier:
+     * Apply multiplier:
 
-         $$H_{\text{prev}} = (H_i \times m_i) \pmod{2^{256}}$$
+       $$H_{\text{prev}} = (H_i \times m_i) \pmod{2^{256}}$$
 
-The final hash $H_{\text{prev}}$ after round $M - 1$ is returned as the block hash.
+The final hash $H_{\text{prev}}$ after round $M - 1$ is returned as the block hash. (Pre-Model D blocks `1 <= nHeight < 200` with `nVersion = 3 < 4` compute `HashX11KVS` over the 80-byte header.)
 
 ---
 
 ## 5. Consensus Validation Rules
 
-When a block is received, `CheckBlock()` and `CheckFormsOfWork()` in `src/main.cpp` enforce the following validations if the ADAM network upgrade (`Consensus::UPGRADE_ADAM`) is active:
+When a block is received, `ContextualCheckBlockHeader`, `CheckBlock` (`src/main.cpp`), `CheckAdamBlockConsensus`, and `CheckAdamBlockLlmqRules` (`src/validation_adam.cpp`) enforce the following rules when `Consensus::UPGRADE_MODELD` (`nHeight >= 200`) is active:
 
 1. **Version Enforcement & Downgrade Prevention**:
-   - When `Consensus::UPGRADE_ADAM` is active (`nHeight >= 200`), the block version must be at least `11`.
-   - When `Consensus::UPGRADE_POMBL` is active (`vUpgrades[Consensus::UPGRADE_POMBL].nActivationHeight`: `200` on Mainnet, `200` on Testnet, `300` on Regtest), both `ContextualCheckBlockHeader` and `CheckBlock` strictly require `block.nVersion >= 12` and reject any `block.nVersion < 12` block with a `bad-version` DoS error to prevent downgrade attacks.
+   - Pre-Model D (`1 <= nHeight < 200`) blocks require `nVersion >= 3`.
+   - Once `Consensus::UPGRADE_MODELD` activates (`nHeight >= 200` on Mainnet, Testnet, and Regtest), `ContextualCheckBlockHeader`, `CheckAdamBlockConsensus`, and `CheckAdamBlockLlmqRules` strictly require `block.nVersion == 12` and reject any `block.nVersion != 12` block with a `bad-version` DoS error.
 
-2. **Miners & Solutions Sizing**:
-   - **Version 11 (Fallback Mode)**:
-     - `vAdamMiners` size must be between `threshold` and `GetAdamMinersCount(nHeight) + 3` (`11` to `14` Pre-Model D on Mainnet/Testnet, or up to `18` if Model D is active prior to POMBL as on Regtest `200..299`).
-     - `vAdamSolutions` size must be `vAdamMiners.size() - 1` (or `vAdamMiners.size()`, with only the first `vAdamMiners.size() - 1` committee slots evaluated).
-     - The Coordinator to verify is the last element of `vAdamMiners` (`vAdamMiners.back()`).
-   - **Version 12 (Standard Mode)**:
-     - `vAdamMiners` size must match exactly `GetAdamMinersCount(nHeight)` (**`15` under Model D**, `11` Pre-Model D).
-     - `vAdamSolutions` size must match exactly `vAdamMiners.size()` (**`15` under Model D**, `11` Pre-Model D).
-     - The Coordinator is derived from `SelectAdamNodes` (or `GetAdamFallbackCoordinatorForSlot` when $t \ge 45\text{s}$).
+2. **Miners & Solutions Sizing (`Version 12`)**:
+   - `vAdamMiners` size must match `GetAdamMinersCount(nHeight)` (**`ADAM_MODELD_MINERS_COUNT = 10`**, strictly non-Masternode miners).
+   - `vAdamSolutions` size must match `vAdamMiners.size()` (**`10`**).
+   - The expected primary Coordinator is derived uniformly over matured Active Masternodes via `SelectAdamNodes` (`"ADAM_MN_COORD_V6"`), or rotated across Active MNs via `GetAdamFallbackCoordinatorCandidates` + `GetAdamFallbackCoordinatorForSlot` when $t \ge 45\text{s}$.
 
-3. **VRF Proof Validation**: The `vAdamVRFProof` must be verified against the previous rolling seed $\text{Seed}_{H-1}$ and must be a valid signature matching the public key (or registered **KTDIP3** `blsPubKeyOperator` under `UPGRADE_DIP3`, or V4 registration-pinned BLS key under `UPGRADE_HARDENING_V4`) of the expected Coordinator via `VerifyAdamOrDip3Signature` / `VerifyBLSWithECDSAFallback`.
+3. **VRF Proof Validation**:
+   - `vAdamVRFProof` must verify against $\text{Seed}_{H-1}$ under `BLSDomain::ADAM_VRF` for the active Coordinator (`VerifyAdamOrDip3Signature` / `VerifyBLSWithECDSAFallback`), its BLS public key must match the Coordinator block signature's BLS key (`bad-adam-vrf-coord-bls-mismatch`), and intra-block BLS consistency is enforced (`bad-intra-block-bls-key`).
 
-4. **Election Path Validation**: On Mainnet and Testnet, in both Version 11 (`vAdamMiners[0..M-1]`) and Version 12 (`vAdamMiners[0..14]` under Model D, `vAdamMiners[0..10]` Pre-Model D), the committee public keys must match `SelectAdamNodes` (or a valid same-track standby handover verified via `ValidateAdamCommitteeForTime` when $t \ge 60\text{s}$); only Regtest skips the Version 11 election path check for self-contained unit tests.
+4. **Election Path Validation**:
+   - Across Mainnet, Testnet, and Regtest (`!fBlockOfflineSync || Params().IsRegTestNet()`), `ValidateAdamCommitteeForTime` verifies that `vAdamMiners[0..9]` matches `SelectAdamNodes` (or a valid same-track standby handover when $t \ge 60\text{s}$), resolving miner tracks against `pView`.
 
 5. **Partial Solutions Validation**:
-   - The number of valid partial solutions must meet the effective quorum threshold governed by `GetAdamEffectiveThreshold(nHeight, nBlockTimeDiff, nActiveMasternodes)` (whose baseline `GetAdamThreshold(nHeight, nActiveMasternodes)` is `5` below `nAdamThresholdBootstrapLimit` [block 50,000 on Mainnet, 100,000 on Testnet, 1,000 on Regtest] while active MNs `< 8`, or immediately **`nAdamThresholdModelD = 8`** under Model D + `UPGRADE_HARDENING_V4` once `nActiveMasternodes >= 8`, and post-bootstrap **`8`** under Model D [`nAdamThreshold = 7` Pre-Model D] on Mainnet/Regtest or `3` on Testnet, relaxing at $t \ge 120\text{s}$ as detailed in Section 3).
-   - Each solution is parsed into a `nonce` and a `signature`.
-   - The puzzle hash is calculated using the algorithm(s) assigned to the miner:
-     - In **Version 11 (Fallback Mode)**:
+   - The count of valid partial solutions must satisfy `GetAdamEffectiveThreshold(nHeight, nBlockTimeDiff)` (`nAdamThresholdModelD = 5` on Mainnet/Regtest, `3` on Testnet, relaxing after `120s` by `1` every `60s` down to `ADAM_MODELD_MIN_RELAXED_THRESHOLD = 3`).
+   - Each non-empty solution is parsed into `(nonce, signature)` (`HasExactAdamSolutionEncoding`), requiring a mandatory `33`-byte compressed `MinerPubKey_i`.
+   - The puzzle hash is computed using `GetAdam3PermutationAlgos(hashPrevBlock, MinerPubKey_i, algo1, algo2, algo3)` (`4,080` permutations of `17` single-pass algorithms, excluding `X11KVS`):
 
-       $$\text{PuzzleHash} = \text{CalculateAdamPuzzleHash}\left(\text{algoIndex}, \text{Seed}_H \mathbin{\Vert} \text{MinerPubKey}_i \mathbin{\Vert} \text{Nonce}_i\right)$$
+     $$\text{PuzzleHash} = \text{algo1}\left( (\text{minerIdx} + 1) \times \text{algo2}\left( (\text{minerIdx} + 1) \times \text{algo3}(\text{Challenge}) \right) \right) \pmod{2^{256}}$$
 
-       where $\text{algoIndex} = \text{kUniformAlgos}[\text{Hash}(\text{Seed}_H \mathbin{\Vert} \text{MinerPubKey}_i) \pmod{17}]$ under `UPGRADE_FAIRNESS` (`17` uniform single-pass hashing algorithms, excluding asymmetric `X11KVS`; legacy pre-Fairness used `% 18`).
-     - In **Version 12 (Standard Mode)**: Uses a 3-permutation selector scheme $\text{GetAdam3PermutationAlgos}(\text{hashPrevBlock}, \text{MinerPubKey}_i)$ that deterministically selects 3 distinct hashing algorithms ($\text{algo1}$, $\text{algo2}$, and $\text{algo3}$) out of the `17` single-pass algorithms (`4,080` permutations, excluding `X11KVS`, with mandatory `33`-byte compressed validator pubkey enforcement under `UPGRADE_FAIRNESS`). The solver compounds the three algorithms:
+     where $\text{Challenge} = \text{Seed}_H \mathbin{\Vert} \text{MinerPubKey}_i \mathbin{\Vert} \text{Nonce}_i$.
+   - `PuzzleHash` must satisfy $\text{scaledTarget} = \min(\text{Target} \ll \text{nAdamDifficultyShiftV2}, \text{powLimit})$ on Mainnet/Testnet (`nAdamDifficultyShiftV2 = 6`; Regtest bypasses target bounds).
+   - The signature must verify against `MinerPubKey_i` (and its registration-pinned BLS key via `VerifyAdamOrDip3Signature(..., BLSDomain::ADAM_SOL)`) signing `PuzzleHash`.
 
-       $$\text{PuzzleHash} = \text{algo1}\left( (\text{minerIdx} + 1) \times \text{algo2}\left( (\text{minerIdx} + 1) \times \text{algo3}(\text{Challenge}) \right) \right) \pmod{2^{256}}$$
+6. **Coordinator Signature, PoW CoinStake Ban, & PoW-Lock Rejection**:
+   - `vAdamCoordinatorSig` must verify against the active Coordinator (`expectedCoordinator` at $t < 45\text{s}$, or `activeFallback`/`prevFallback` at $t \ge 45\text{s}$) signing the block header hash under `BLSDomain::ADAM_COORD`.
+   - Any `IsCoinStake()` transaction inside a PoW block (`!block.IsProofOfStake()`) is strictly rejected (`bad-cs-in-pow`), with `fAllowCoinStake` gating `CheckTxInputs`.
+   - Any transaction containing a non-zero `MatchPoWLockRegistration` output (deprecated `10 KRISTA PoW-Lock`) is rejected unconditionally (`bad-txns-powlock-deprecated`) in `CheckTransaction` (`src/consensus/tx_verify.cpp`), mempool, miner, RPC, and Qt.
 
-       where $\text{Challenge} = \text{Seed}_H \mathbin{\Vert} \text{MinerPubKey}_i \mathbin{\Vert} \text{Nonce}_i$.
-    - The `PuzzleHash` must satisfy the target difficulty defined by `nBits` (relaxed to $\text{scaledTarget} = \text{Target} \ll \text{activeShift}$, as described in Section 2.D).
-   - The signature must be verified against `MinerPubKey_i` (and its V4 registration-pinned BLS key under `UPGRADE_HARDENING_V4` via `VerifyAdamOrDip3Signature`) signing the `PuzzleHash`.
-
-6. **Coordinator Signature Validation & PoW CoinStake Ban**: The `vAdamCoordinatorSig` must be verified against the expected Coordinator's public key (or registered **KTDIP3** `blsPubKeyOperator` under `UPGRADE_DIP3`, or V4 registration-pinned BLS key) signing the final block header hash (excluding the signature itself) via `VerifyAdamOrDip3Signature` / `VerifyBLSWithECDSAFallback`. Additionally, under `UPGRADE_HARDENING_V4`, any `IsCoinStake()` transaction included in a PoW block (`!block.IsProofOfStake()`) is strictly rejected (`bad-cs-in-pow`), and `fAllowCoinStake` strictly gates `CheckTxInputs`.
+7. **LLMQ Block Quorum Signature & Lag-1 `"KTLQ"` Receipt Validation**:
+   - `CheckAdamBlockLlmqRules` enforces `vQuorumSig` verification (`llmq::GetQuorumThreshold(N)` = `floor(2N/3) + 1`, `4-of-5` up to `11-of-15`) against `GetActiveQuorum(nHeight)`.
+   - Starting at `UPGRADE_MODELD + 1` (**Block `201`**), whenever `IsLlmqReceiptRequired` holds (`>= 5` valid DIP3 Masternodes at `H-2` and `RegTest || (H-1) > nAdamQuorumEnforcementHeight`), `txPayee` (`vtx[0]` PoW / `vtx[1]` PoS coinstake) MUST include one `nValue == 0` `OP_RETURN <"KTLQ" (4B) || CQuorumSignature>` receipt verifying block `H-1` against `GetActiveQuorum(H-1)`.
 
 ---
 
@@ -261,170 +277,152 @@ When a block is received, `CheckBlock()` and `CheckFormsOfWork()` in `src/main.c
 To support developers and mining pool operators, the RPC API exposes the cooperative consensus fields:
 
 ### `getblocktemplate` Request & Response
-External miners (`cpuminer-opt -a adam`, `ccminer -a adam`) may pass a JSON template request object containing `"mineraddress"` (`{"mineraddress": "<KRISTA_address>"}`) to target a specific registered validator or Masternode operator seat held by the wallet.
-When `nVersion >= 11`, `getblocktemplate` operates in two response modes depending on the caller's role in the current round:
-* **External Committee Puzzle Work Response** (returned when a locally held validator key or the requested `"mineraddress"` is elected as a committee validator and has not yet submitted a puzzle solution for the current tip):
-  * `capabilities`, `version` (`11` in Fallback Mode or `12` in Standard PoMBL Mode), `previousblockhash`, `transactions` (`[]`), `bits`, `height`, `curtime`
-  * `target`: Hex-encoded 256-bit relaxed puzzle target (`scaledTarget = Target << activeShift`).
+External miners (`cpuminer-opt -a adam`, `ccminer -a adam`) may pass a JSON template request object containing `"mineraddress"` (`{"mineraddress": "<KRISTA_address>"}`) to target a specific registered validator seat held by the wallet.
+When `nVersion >= 12` (`UPGRADE_MODELD`), `getblocktemplate` operates in two response modes depending on the caller's role in the current round:
+* **External Committee Puzzle Work Response** (returned when a locally held validator key or the requested `"mineraddress"` is elected as one of the `10` committee miners and has not yet submitted a puzzle solution for the current tip):
+  * `capabilities`, `version` (`12`), `previousblockhash`, `transactions` (`[]`), `bits`, `height`, `curtime`
+  * `target`: Hex-encoded 256-bit relaxed puzzle target (`scaledTarget = Target << nAdamDifficultyShiftV2`, clamped to `powLimit` on Mainnet/Testnet; `~UINT256_ZERO` on Regtest).
   * `puzzleheader`: 80-byte hex-encoded puzzle input prefix (`32-byte adamSeed || 0x21 || 33-byte compressed myMinerKey || 10-byte zero padding || 4-byte nonce slot`).
-  * `powalgo`: Assigned puzzle algorithm descriptor — `"<algo>"` in Version 11 (e.g., `"hamsi"`) or `"<algo1>+<algo2>+<algo3>+<minerIdx>"` in Version 12 (e.g., `"whirlpool+fugue+haval+0"`).
+  * `powalgo`: Assigned 3-permutation puzzle algorithm descriptor (`"<algo1>+<algo2>+<algo3>+<minerIdx>"`, e.g., `"whirlpool+fugue+haval+0"`).
 * **Waiting Response** (returned when no local/specified validator key is elected in the current round, its puzzle is already solved for the current tip, or the active pool is empty — preventing wasted CPU/GPU cycles without falling back to classic BIP22):
-  * `capabilities`, `version`, `previousblockhash`, `transactions` (`[]`), `height`, `curtime`, and `"status": "waiting_for_election"`.
+  * `capabilities`, `version` (`12`), `previousblockhash`, `transactions` (`[]`), `height`, `curtime`, and `"status": "waiting_for_election"`.
 * **Coordinator Full Block Template vs. `getblock` JSON Fields**:
   * When `getblocktemplate` assembles a full Coordinator block template (`src/rpc/mining.cpp`), it exposes lowercase `adamminers` (array of hex-encoded compressed public keys), `adamsolutions`, `adamvrfproof`, and `adamcoordinatorsig`.
-  * When `getblock` serializes a confirmed or candidate block via `blockToJSON` (`src/rpc/blockchain.cpp`), it exposes camelCase `vAdamMiners` (array of Base58Check KRISTA addresses via `EncodeDestination(miner.GetID())`), `vAdamSolutions`, `adamSeatAlgos` (assigned V11 single or V12 3-permutation algorithm strings per committee seat), `adamCoordinator` (resolved Coordinator Base58Check address), `vAdamVRFProof`, `vAdamCoordinatorSig`, `vQuorumSig`, and `adamQuorumSigners` (`signedCount`, `quorumSize`, `threshold`, `verified`, and `signers` array).
+  * When `getblock` serializes a confirmed or candidate block via `blockToJSON` (`src/rpc/blockchain.cpp`), it exposes camelCase `vAdamMiners` (array of Base58Check KRISTA addresses via `EncodeDestination(miner.GetID())`), `vAdamSolutions`, `adamSeatAlgos` (assigned 3-permutation algorithm strings per committee seat), `adamCoordinator` (resolved Coordinator Base58Check address), `vAdamVRFProof`, `vAdamCoordinatorSig`, `vQuorumSig`, `adamQuorumSigners` (`signedCount`, `quorumSize`, `threshold`, `verified`, and `signers` array), `llmqReceipt`, and `protocolBurn`.
+  * `getadamminers` reports the active pool (`masternode`, `coin_lock`, `zerocoin_pow`, `bootstrap`), current `10`-seat election (`6` Coin-Lock + `4` Free Entry), and Coordinator.
 
 ### `generate` RPC & Qt Wallet Miner Hub
 The `generate` / `setgenerate` RPCs and the **KristaTech-Qt Miner Hub** (`MINER HUB` tab, `MinerHubWidget`) handle cooperative block assembly and puzzle solving for ADAM blocks. Instead of performing traditional high-difficulty hash grinding, the node:
-1. Determines which local wallet/Masternode keys are elected as Committee Validators or Coordinator based on the rolling seed.
-2. Solves lightweight partial PoW puzzles across all locally held elected validator seats and broadcasts `ADAMSOL` messages (and on peer `VERACK` sends up to `MAX_ADAMSOL_SYNC_PER_PEER = 32` cached current-tip `ADAMSOL` messages via `CollectCachedAdamSolutionsForTip`, re-broadcasting every `60s` while stalled past fallback timeout; `AutoRegisterMiner` skips only when `!amnodeman.GetActiveMasternodesCopy().empty()`).
-3. If elected as Coordinator, collects committee solutions, pays the PoW Block Producer coinbase share (`vout[0]`) directly to the elected Coordinator's address (or its Masternode cold payout `scriptPayout` / optional `scriptOperatorPayout` split when backed by `4,200 KRISTA` KTDIP3 collateral), deterministically signs the VRF proof and final block hash (requesting an active-MN-scaled LLMQ `vQuorumSig` — **`4-of-5`, `7-of-9`, `8-of-11`, or `11-of-15`** under `UPGRADE_HARDENING_V4` [`floor(2N/3)+1`]; Pre-V4 `3-of-5..8-of-15` — once Model D is active), and submits the finished block to the network. The standalone **MINER HUB** TopBar tab includes **Full Screen (`F11` / `Esc`)** monitoring, 1-click CPU mining, non-blocking 1-click `PoW-Lock` / `Coin-Lock` registration (including Open-Entry `0 KRISTA` mining and automatic promotion to funded locks), `< 240`-block expiring/expired lock warnings (`<= 24` blocks for leases) with inline `Unlock & Renew`, external RPC miner (`cpuminer`/`ccminer`) detection, live committee role & `ADAMSOL` badges, sortable columns, custom labels, and 1-click masked `cpuminer` command copy.
+1. Determines which local wallet/Masternode keys are elected as `10`-seat Committee Miners (`Coin-Lock` / `Free Entry`) or as the MN Coordinator based on the rolling seed.
+2. Solves lightweight partial PoW puzzles across all locally held elected validator seats and broadcasts `ADAMSOL` messages (and on peer `VERACK` sends up to `MAX_ADAMSOL_SYNC_PER_PEER = 32` cached current-tip `ADAMSOL` messages via `CollectCachedAdamSolutionsForTip`, re-broadcasting every `60s` via `ADAMSOL_REBROADCAST_INTERVAL_SECS = 60` while stalled; `AutoRegisterMiner` skips only when `!amnodeman.GetActiveMasternodesCopy().empty()` and registers only `250 KRISTA` Coin-Lock or `0 KRISTA` Free Entry seats).
+3. If elected as Coordinator, collects committee solutions, pays the immediate PoW Block Producer coinbase share (`20%` net + `100%` tx fees in `vout[0]`, folding any matching `rewarddb` flush) to the elected Coordinator's address (or its Masternode cold payout `scriptPayout` / optional `scriptOperatorPayout` split when backed by `4,200 KRISTA` KTDIP3 collateral), embeds the lag-1 `"KTLQ"` receipt (`201+`) and scheduled `rewarddb` flushes, deterministically signs `vAdamVRFProof` and `vAdamCoordinatorSig`, requests an active-MN-scaled LLMQ `vQuorumSig` (**`4-of-5`, `7-of-9`, `8-of-11`, or `11-of-15`** via `floor(2N/3)+1`), and submits the finished block to the network. The standalone **MINER HUB** TopBar tab includes **Full Screen (`F11` / `Esc`)** monitoring, 1-click CPU mining, non-blocking 1-click **`Coin-Lock` (`250 KRISTA`)** and **`Free Entry` (`0 KRISTA`)** registration (with automatic promotion from Free Entry to Coin-Lock when eligible `100+` conf inputs exist; legacy `10 KRISTA PoW-Lock` is removed), `< 240`-block expiring/expired lock warnings (`<= 24` blocks for leases) with inline `Unlock & Renew`, external RPC miner (`cpuminer`/`ccminer`) detection, live committee role & `ADAMSOL` badges, sortable columns, custom labels, and 1-click masked `cpuminer` command copy.
 
 ---
 
 ## 7. Proof-of-Stake (PoS) Integration & Cooperative PoS
 
-ADAM does not replace Proof-of-Stake (PoS) but integrates with it to form a **Hybrid Cooperative PoS** consensus mechanism where PoS and PoW (ADAM cooperative mining) function together.
+ADAM does not replace Proof-of-Stake (PoS) but integrates with it to form a **Hybrid Cooperative PoS + Proof-of-Loyalty (PoL)** consensus mechanism where PoS/PoL and ADAM cooperative PoW mining operate together.
 
-In traditional PoS, block production is determined solely by the staking weight (the amount of coins held in a wallet). In ADAM, this is combined with the cooperative miner-coordinator validation loop to prevent block grinding, selfish staking, and targeted leader DoS.
+In traditional PoS, block production is determined solely by the staking weight (coin balance). In KristaTech, staking combines **live self-renewing PoL (`1x–3x`)** kernel weighting with the cooperative miner-coordinator-LLMQ validation loop to prevent block grinding, selfish staking, and targeted leader DoS.
 
-### The Staking and Cooperative Lifecycle (Block height $\ge$ 200)
+### The Staking and Cooperative Lifecycle (`UPGRADE_MODELD`, Height $\ge$ 200)
 
-Once the network upgrade `Consensus::UPGRADE_POS` activates (at block height 200 on Mainnet), block generation transitions from pure Cooperative PoW to Hybrid Cooperative PoS, where PoW cooperative mining and PoS staking run in parallel:
+Once `Consensus::UPGRADE_MODELD` activates at **Block `200`** across Mainnet, Testnet, and Regtest, block generation transitions from classic PoW (`nVersion = 3`) to Hybrid Cooperative PoS/PoW (`nVersion = 12`). On Mainnet, `nStakeMinDepthV2 = 600` confirmations delays initial stake maturation until **Block `#601+`** (`30` confs on Testnet, `2` confs on Regtest), after which PoW cooperative mining and PoS/PoL staking run in parallel:
 
 > [!IMPORTANT]
-> **No Single-Signature PoS Blocks:** Proof-of-Work (ADAM cooperative mining) never ends or gets disabled in favor of PoS. Every PoS block in KristaTech is hybrid, requiring the validation of PoW puzzles solved by elected ADAM miners, and must be double-signed by the staker's key (`vchBlockSig`) and the elected ADAM coordinator's key (`vAdamCoordinatorSig`). Single-signature blocks are strictly rejected by consensus validation rules.
+> **No Single-Signature PoS Blocks:** Proof-of-Work (ADAM cooperative mining) never ends or gets disabled in favor of PoS. Every PoS block in KristaTech is hybrid, requiring valid partial PoW puzzles solved by the `10`-seat ADAM miner committee (`vAdamSolutions`), double-signing by the staker (`vchBlockSig`) and the MN ADAM Coordinator (`vAdamCoordinatorSig`), plus the BFT LLMQ quorum signature (`vQuorumSig`). Single-signature blocks are strictly rejected.
 
-1. **Staking Entitlement (Kernel Check)**:
-   The wallet's staking thread (`ThreadStakeMinter`) periodically evaluates if any UTXOs are eligible to stake a block by verifying the kernel hash check (proportional to coin weight).
-   
+1. **Staking Entitlement (`PoS + Live Self-Renewing PoL 1x–3x` Kernel Check)**:
+   The wallet's staking thread (`ThreadStakeMinter`) evaluates eligible UTXOs (satisfying `nStakeMinDepthV2`: `600` Mainnet / `30` Testnet / `2` Regtest) against the kernel hash target weighted by coin value and live self-renewing **PoL (`1x–3x`)** loyalty multiplier.
+
 2. **Cooperative Puzzle Collection & Alternating Slot-Opening Priority**:
-   At each 15-second `TimeProtocolV2` slot opening (`ADAM_SLOT_PRIORITY_WINDOW_MS = 1500` ms in `src/miner.cpp`), PoW and PoS alternate priority based on the parent block type (`pindexPrev->IsProofOfStake()`): after a PoW block, PoS stakers proceed immediately (`0ms`) while PoW coordinators (`BitcoinMiner` and `TryAssembleCoordinatorBlockAsync`) wait `1500ms`; after a PoS block, PoW coordinators proceed immediately (`0ms`) while PoS stakers (`ThreadStakeMinter`) wait `1500ms` (with seamless fallback to the other side inside the same 15-second slot if no block is produced during the priority window). Once a staking thread proceeds and wins a valid kernel, it builds a candidate block template (`Version 11` below `UPGRADE_POMBL`, `Version 12` at or above `UPGRADE_POMBL`).
-   The staker retrieves the elected miners via `SelectAdamNodes` (or `ResolveAdamCommitteeForTime` at $t \ge 60\text{s}$) and collects partial PoW puzzle solutions from `mapAdamSolutionsCache`, deferring template finalization until the effective quorum threshold (`GetAdamEffectiveThreshold`) is met.
+   At each 15-second `TimeProtocolV2` slot opening (`ADAM_SLOT_PRIORITY_WINDOW_MS = 1500` ms in `src/miner.cpp`), PoW and PoS alternate priority based on the parent block type (`pindexPrev->IsProofOfStake()`): after a PoW block, PoS stakers proceed immediately (`0ms`) while PoW coordinators (`BitcoinMiner` and `TryAssembleCoordinatorBlockAsync`) wait `1500ms`; after a PoS block, PoW coordinators proceed immediately (`0ms`) while PoS stakers (`ThreadStakeMinter`) wait `1500ms` (with seamless fallback inside the same 15-second slot if no block is produced during the priority window). Once a staking thread wins a valid kernel, it builds a **Version 12** block template (`CreateNewBlock`), retrieves the `10`-seat non-MN committee via `SelectAdamNodes` (or `ResolveAdamCommitteeForTime` at $t \ge 60\text{s}$), and collects partial PoW solutions from `mapAdamSolutionsCache` until `GetAdamEffectiveThreshold` is met.
 
 3. **Decentralized Coordinator Validation & Co-Signing (`POSCOORDREQ` / `POSCOORDSIG`)**:
-   - **Local Coordinator**: If the active Coordinator key (`GetAdamFallbackCoordinatorForSlot` at $t \ge 45\text{s}$ or primary `expectedCoordinator` at $t < 45\text{s}$) is held locally on the staker's node, the node reserves `AcquireCoordinatorProposalSlot` and directly generates `vAdamVRFProof` and `vAdamCoordinatorSig`.
-   - **Remote Coordinator (P2P Co-Signing)**: If the active Coordinator resides on a separate Masternode or validator node, the staker signs `ComputePoSCoordRequestHash` with the coinstake input's ECDSA key (`SignPoSCoordRequest`) and broadcasts a `POSCOORDREQ` P2P message (relayed multi-hop across peers). Nodes verifies `CheckBlockTime`, `CheckBlock(..., fCheckSig=false)`, `ContextualCheckBlock`, `CheckProofOfStake`, and `ConnectBlock(..., fJustCheck=true)` before relaying; the active Hot Coordinator additionally verifies `VerifyPoSCoordRequestAuth` and `TestBlockValidity`, reserves its `AcquireCoordinatorProposalSlot` (preventing competing PoW+PoS proposals for the same `(parentHash, coordinatorKey)`), signs `vAdamVRFProof` + `vAdamCoordinatorSig`, and broadcasts `POSCOORDSIG` back across P2P. Once Model D is active, the staker then requests the active BFT LLMQ `vQuorumSig` (`RequestBlockQuorumSig`, **`4-of-5` up to `11-of-15`** under `UPGRADE_HARDENING_V4`; Pre-V4 `3-of-5..8-of-15`).
+   - **Local Coordinator**: If the active MN Coordinator key (`GetAdamFallbackCoordinatorForSlot` at $t \ge 45\text{s}$ or primary `expectedCoordinator` at $t < 45\text{s}$) is held locally, the node reserves `AcquireCoordinatorProposalSlot` and directly generates `vAdamVRFProof` and `vAdamCoordinatorSig`.
+   - **Remote Coordinator (P2P Co-Signing)**: If the active MN Coordinator resides on a remote node, the staker signs `ComputePoSCoordRequestHash` with the coinstake input's ECDSA key (`SignPoSCoordRequest`) and broadcasts a `POSCOORDREQ` P2P message (relayed multi-hop across peers). Nodes verify `CheckBlockTime`, `CheckBlock(..., fCheckSig=false)`, `ContextualCheckBlock`, `CheckProofOfStake`, and `ConnectBlock(..., fJustCheck=true)` before relaying; the active Hot Coordinator additionally verifies `VerifyPoSCoordRequestAuth` and `TestBlockValidity`, reserves `AcquireCoordinatorProposalSlot` (preventing competing PoW+PoS proposals for the same `(parentHash, coordinatorKey)`), signs `vAdamVRFProof` + `vAdamCoordinatorSig`, and broadcasts `POSCOORDSIG` back across P2P. The staker then broadcasts `PROPOSEBLOCK` to collect `QUORUMSIGSHARE` shares and aggregates the active BFT LLMQ `vQuorumSig` via `BuildCompactQuorumSignature` (**`4-of-5` up to `11-of-15`**).
+   - **KTIP-0016 PoS Reward Split**: In a PoS block, the **`20%`** producer share splits into **`17.00%` Staker** (`2.68770000 KRISTA` in Period 0 + `100%` tx fees paid immediately in coinstake `vout[1..k]`) + **`3.00%` PoS Coordinator** (`0.47430000 KRISTA` in Period 0 accrued in `rewarddb` to the active signing Coordinator).
 
 4. **Staker Block Signature (Dual Locking)**:
-   The finalized block is secured using two distinct signature types:
-   - **ADAM Signature (`vAdamCoordinatorSig`)**: Generated by the active Coordinator (locally or via `POSCOORDSIG`) to certify the cooperative PoW round and VRF seed transition.
-   - **PoS Block Signature (`vchBlockSig`)**: Generated by the staker's wallet using `SignBlock` (signing the final block hash with the private key of the staking UTXO).
+   The finalized block is secured using distinct cryptographic proofs:
+   - **ADAM Coordinator Signature (`vAdamCoordinatorSig`)**: Generated by the active MN Coordinator (locally or via `POSCOORDSIG`) certifying the cooperative PoW round and VRF seed transition.
+   - **PoS Block Signature (`vchBlockSig`)**: Generated by the staker's wallet using `SignBlock` (signing the final block hash with the staking UTXO key).
+   - **LLMQ Block Signature (`vQuorumSig`)**: Aggregated 99-byte BLS12-381 quorum certificate across `floor(2N/3)+1` active LLMQ Masternodes.
 
 ### Dual Validation on the Network
 
-When a peer receives a Cooperative PoS block, the validation rules in `CheckBlock` require both consensus checks to pass:
-1. **Proof-of-Stake Verification**: The node verifies the `coinstake` transaction, checks the kernel hash target difficulty, and verifies the staker's block signature (`vchBlockSig`).
-2. **ADAM Cooperative PoW Verification**: The node verifies the elected miners' partial PoW puzzle solutions (`vAdamSolutions` meeting the quorum threshold $T$), the Coordinator's VRF proof (`vAdamVRFProof`), and the Coordinator's signature (`vAdamCoordinatorSig`), as well as the LLMQ quorum signature (`vQuorumSig`) in Version 12 blocks once Model D is active.
+When a peer receives a Cooperative PoS block, `CheckBlock` and `CheckAdamBlockConsensus` / `CheckAdamBlockLlmqRules` require both consensus tracks to pass:
+1. **Proof-of-Stake Verification**: Verifies the `coinstake` transaction, kernel hash difficulty (with live PoL `1x–3x` multiplier), `nStakeMinDepthV2` depth (`600` Mainnet / `30` Testnet / `2` Regtest), and `vchBlockSig`.
+2. **ADAM + LLMQ Verification**: Verifies `vAdamSolutions` meeting `GetAdamEffectiveThreshold`, `vAdamVRFProof`, `vAdamCoordinatorSig`, `vQuorumSig`, and (from Block `201+`) the lag-1 `"KTLQ"` LLMQ receipt in `vtx[1]`.
 
 ---
 
 ## 8. LLMQ (Long-Living Masternode Quorums) & Deterministic Quorum BLS Multi-Signatures
 
-To validate and sign Version 12 block templates under Standard Mode, the network relies on **Long-Living Masternode Quorums (LLMQs)** implementing a **Deterministic Quorum BLS Multi-Signature** scheme (deterministic committee selection via `BuildDeterministicQuorum` and O(1) compact 99-byte aggregated BLS12-381 certificates via `BuildCompactQuorumSignature` / `FORMAT_COMPACT_AGG_BLS = 0x02`, or `FORMAT_HYBRID_BOOTSTRAP_BLS = 0x03` during P2PK fallback, without interactive Feldman/Pedersen VSS/DKG rounds).
+To validate and sign Version 12 block templates under `UPGRADE_MODELD` (`nHeight >= 200`), the network relies on **Long-Living Masternode Quorums (LLMQs)** implementing a **Deterministic Quorum BLS Multi-Signature** scheme (deterministic committee selection via `BuildDeterministicQuorum` and O(1) compact 99-byte aggregated BLS12-381 certificates via `BuildCompactQuorumSignature` / `FORMAT_COMPACT_AGG_BLS = 0x02`, or `FORMAT_HYBRID_BOOTSTRAP_BLS = 0x03` during P2PK fallback, without interactive Feldman/Pedersen VSS/DKG rounds).
 
 > [!NOTE]
 > **Quorum Threshold Distinction:**
-> Do not confuse the **ADAM Cooperative Mining Threshold** (`8` out of `15` rule under Balanced Model D, or `7` out of `11` Pre-Model D, for puzzle solutions `vAdamSolutions`) with the **LLMQ Signature Verification Threshold** (dynamic BFT supermajority for block signature `vQuorumSig`):
-> * **ADAM Threshold**: Enforces that at least **`8` out of `15`** elected miners under Balanced Model D (`nAdamThresholdModelD = 8` on Mainnet/Regtest, `3` on Testnet — enforced immediately during bootstrap under Model D + `UPGRADE_HARDENING_V4` whenever `nActiveMasternodes >= 8`, falling back to `5` only while active MNs `< 8`; `7` out of `11` Pre-Model D) must solve and submit their PoW puzzle solutions (`vAdamSolutions`) for the block to be accepted. This is part of the ADAM cooperative puzzle validation.
-> * **LLMQ Threshold**: Enforces that at least `llmq::GetQuorumThreshold(N)` active LLMQ members — **`floor(2N/3) + 1`** (`4-of-5`, `7-of-9`, `8-of-11`, or `11-of-15`, scaled dynamically with active Masternodes via `GetTargetQuorumSize`) under `UPGRADE_HARDENING_V4` — must sign the proposed block hash (`qsig.Verify(header.GetHash(), quorum, ...)`) using their BLS12-381 keys (`blsPubKeyOperator` under `UPGRADE_DIP3` or `DeriveBLSFromCKey` authorized by `secp256k1`, packed into `vQuorumSig` via `BuildCompactQuorumSignature` / `CQuorumSignature`). This is part of the decentralized block validation.
+> Do not confuse the **ADAM Cooperative Mining Threshold** (for the `10`-seat non-MN miner puzzle solutions `vAdamSolutions`) with the **LLMQ Signature Verification Threshold** (dynamic BFT supermajority for Masternode block signature `vQuorumSig`):
+> * **ADAM Threshold**: Enforces that at least `nAdamThresholdModelD` of the **`10`** elected non-MN committee miners (**`5` out of `10`** on Mainnet and Regtest, **`3` out of `10`** on Testnet, relaxing after `120s` by `1` every `60s` down to **`ADAM_MODELD_MIN_RELAXED_THRESHOLD = 3`**) solve and submit their 3-permutation PoW puzzle solutions (`vAdamSolutions`).
+> * **LLMQ Threshold**: Enforces that at least `llmq::GetQuorumThreshold(N)` active LLMQ members — **`floor(2N/3) + 1`** (**`4-of-5`**, **`7-of-9`**, **`8-of-11`**, or **`11-of-15`**, scaled dynamically with active Masternodes via `GetTargetQuorumSize`) — must sign the proposed block hash (`qsig.Verify(header.GetHash(), quorum, ...)`) using their BLS12-381 keys (`blsPubKeyOperator` in `evodb` or `DeriveBLSFromCKey` authorized by `secp256k1`, packed into `vQuorumSig` via `BuildCompactQuorumSignature` / `CQuorumSignature`).
 
 ### A. Quorum Topology and Parameters
-* **Quorum Size & Threshold**: Under `UPGRADE_HARDENING_V1` (`GetTargetQuorumSize` in `src/llmq.cpp`) and `UPGRADE_HARDENING_V4` (`llmq::GetQuorumThreshold(N)`), each active LLMQ scales dynamically by verified active Masternode count and enforces a **`floor(2N/3) + 1`** BFT supermajority: **`5`** (**`4-of-5`**) for `<25` MNs, **`9`** (**`7-of-9`**) for `25–49`, **`11`** (**`8-of-11`**) for `50–99`, and **`15`** (**`11-of-15`**) for `>=100` MNs.
+* **Quorum Size & Threshold**: `GetTargetQuorumSize` and `llmq::GetQuorumThreshold(N)` (`src/llmq.cpp`) scale each active LLMQ dynamically by verified active Masternode count and enforce a **`floor(2N/3) + 1`** BFT supermajority: **`5`** (**`4-of-5`**) for `<25` MNs, **`9`** (**`7-of-9`**) for `25–49`, **`11`** (**`8-of-11`**) for `50–99`, and **`15`** (**`11-of-15`**) for `>=100` MNs.
 * **Epoch Intervals & Per-Block Quorum Rotation**:
-  - **Initial Epoch Mode**: A fresh deterministic quorum selection epoch occurs every **100 blocks** on Mainnet and every **10 blocks** on Testnet/Regtest (`GetActiveQuorum`).
-  - **Per-Block Quorum Rotation**: Once quorum rotation activates (at block height **1,400** on Mainnet, **1,000** on Testnet, and **800** on Regtest), `GetActiveQuorum` runs `BuildDeterministicQuorum(nHeight)` at each block height using the epoch seed from `((nHeight / quorumEpochInterval) * quorumEpochInterval) - 1`.
-* **Quorum Signature Verification Threshold (`CQuorumSignature::Verify`)**:
-  - **All Networks (Mainnet, Testnet, Regtest)**: Once Model D (`UPGRADE_MODELD`) is active, `CQuorumSignature::Verify` enforces `llmq::GetQuorumThreshold(quorum.members.size())`: **`floor(2N/3) + 1`** under `UPGRADE_HARDENING_V4` (**`4-of-5`**, **`7-of-9`**, **`8-of-11`**, or **`11-of-15`**).
-  - **Prior to Model D Activation (Fallback / Regtest `200..299`)**: In fallback configurations where `UPGRADE_POMBL` activates prior to `UPGRADE_MODELD`, quorum signature verification is skipped in `CheckBlock()` (`fFallbackMode`) to allow initial masternode accumulation. On Mainnet and Testnet both `UPGRADE_POMBL` and `UPGRADE_MODELD` unify at height `200`, while on Regtest Model D activates at height `200` (`UPGRADE_POMBL` at `300`), so the BFT majority threshold is active immediately from the start of Standard Mode (`200` on Mainnet/Testnet, `300` on Regtest).
+  - **Epoch Seed Interval**: `quorumEpochInterval` is **`100` blocks** on Mainnet and **`10` blocks** on Testnet and Regtest (`GetActiveQuorum`).
+  - **Per-Block Quorum Rotation (`fRotationActive`)**: Active from Block **`200`** on Mainnet and Testnet (and Block **`800`** on Regtest), `GetActiveQuorum` runs `BuildDeterministicQuorum(nHeight)` at **every block height** using the deterministic epoch seed from `seedHeight = ((nHeight / quorumEpochInterval) * quorumEpochInterval) - 1`. (Prior to Regtest rotation at `800`, `GetActiveQuorum` evaluates at `max(200, (nHeight / 10) * 10)`.)
+* **Quorum Signature Verification (`CQuorumSignature::Verify`)**:
+  - Active across Mainnet, Testnet, and Regtest from `UPGRADE_MODELD` (Block `200`, enforced strictly on Mainnet after `nAdamQuorumEnforcementHeight = 200`), enforcing `floor(2N/3) + 1` (**`4-of-5`**, **`7-of-9`**, **`8-of-11`**, or **`11-of-15`**).
+  - Lag-1 `"KTLQ"` receipts in `txPayee` activate automatically at Block **`201`** (`IsModelDActive(nHeight - 1)`) whenever `>= 5` valid KTDIP3 Masternodes exist at `H-2` (and `RegTest || (H-1) > nAdamQuorumEnforcementHeight`), paying **`40%`** of the net pool (`40% / N` per verified signer) in `rewarddb`.
 
 ### B. Active Masternode Filtering (100% On-Chain Deterministic Pool)
 To ensure the network is robust, decentralized, and immune to P2P memory-state divergence:
-* Quorums and ADAM validator elections are resolved 100% deterministically from verified on-chain Masternode state — primarily **`CDeterministicMNManager` (`evodb`, `UPGRADE_DIP3`)** alongside legacy `mapMasternodeCollateralOutpoints` / `mapOnChainCollateralDelegations` and 4,200 KRISTA collateral verification in `pcoinsTip` — with zero fallback to in-memory P2P `mnodeman`.
-* If fewer than `nTargetSize` (e.g. `5`) on-chain active masternodes are registered, all verified real Active Masternodes (`1..4`) are strictly preserved in the quorum, and only the remaining unfilled slots are deterministically elected from quota-isolated LLMQ fallback candidates in `src/llmq.cpp` (`GetAdamMinerPool(nHeight - 1)`: at most 1 Coin-Lock + up to 3 Funded PoW-Locks, then overflow -> Bootstrap -> Zero-Coin -> Coin-Lock fallback — distinct from the 15-seat `8+2+5` Model D ADAM committee).
+* Quorums and ADAM validator elections are resolved 100% deterministically from verified on-chain state — **`CDeterministicMNManager` (`evodb`, `4,200 KRISTA` KTDIP3)** for Masternodes and UTXO/regcache state for miners — with zero fallback to in-memory P2P `mnodeman`.
+* **LLMQ Bootstrap Fallback (`< 5` MNs)**: If fewer than `5` verified on-chain Active Masternodes exist (`nVerifiedOnChainMNs < 5`), `ElectQuorumMembers` strictly preserves all verified real Active Masternodes (`1..4`) in the quorum and fills only the remaining slots up to `5` from `GetAdamMinerPool(nHeight - 1, pView)` with Coin-Lock fallback capped at **`LLMQ_FALLBACK_COIN_LOCK_CAP = 2`**, followed by Block `1..199` `Bootstrap`, then `Zero-Coin Free Entry`, and finally overflow `Coin-Lock` (strictly distinct from the `10`-seat `6 + 4` ADAM miner committee).
 * No hardcoded key ID filtering or local wallet restrictions are applied on Mainnet, Testnet, or Regtest, ensuring a fully decentralized and trustless consensus environment.
 
 ### C. Deterministic Epoch-Seed Hash Ranking & Per-Block Liveness Evaluation
 To guarantee 100% consensus agreement on quorum membership across all nodes while protecting quorum members against targeted DoS/DDoS attacks (`ElectQuorumMembers` in `src/llmq.cpp`):
-- Each on-chain active Masternode (from `evodb` KTDIP3 non-banned valid list, or verified via `IsMasternodeActiveAtHeight(..., 2880)` and `IsValidMasternodeCollateralAndAuth`) is scored deterministically using the rolling ADAM seed and its collateral outpoint:
+- Each on-chain active Masternode (from `evodb` KTDIP3 non-banned valid list, cross-checked against the snapshot list at `seedHeight - 1` when available) is scored deterministically using the epoch ADAM seed, collateral outpoint, and `proTxHash`:
 
-  $$\text{Score}_i = \text{SHA256D}\left(\text{Seed}_{\text{seedHeight}} \mathbin{\Vert} \text{collateralTxid}_i \mathbin{\Vert} \text{collateralVout}_i\right)$$
+  $$\text{Score}_i = \text{SHA256D}\left(\text{Seed}_{\text{seedHeight}} \mathbin{\Vert} \text{collateralOutpoint}_i \mathbin{\Vert} \text{proTxHash}_i\right)$$
 
-- Candidates are sorted in ascending order of $\text{Score}_i$, and the **top $N$** (`nQuorumSize` $\in \{5, 9, 11, 15\}$) members form the active quorum. If fewer than $N$ on-chain active Masternodes exist, `ElectQuorumMembers` strictly preserves all verified real Active Masternodes (and caps below 5 only use quota-isolated LLMQ fallback candidates in `GetAdamMinerPool(nHeight - 1, pView)` when active MNs $< 5$: at most 1 Coin-Lock + up to 3 Funded PoW-Locks, then overflow -> Bootstrap -> Zero-Coin -> Coin-Lock fallback, separate from the 15-seat `8+2+5` Model D ADAM committee).
-- **Epoch Seed & Per-Block Liveness**: Prior to rotation activation, `GetActiveQuorum` runs `BuildDeterministicQuorum(nQuorumHeight)` at `nQuorumHeight = max(vUpgrades[UPGRADE_POMBL].nActivationHeight, (nHeight / quorumEpochInterval) * quorumEpochInterval)` using `seedHeight = nQuorumHeight - 1`. Once epoch-seed rotation activates, `GetActiveQuorum` evaluates on-chain Masternode liveness at **every block height** (`BuildDeterministicQuorum(nHeight)`) using the deterministic epoch seed at `seedHeight = ((nHeight / quorumEpochInterval) * quorumEpochInterval) - 1` (`quorumEpochInterval = 100` on Mainnet, `10` on Testnet/Regtest), preserving stable epoch quorum identity while immediately rotating out any Masternode whose collateral is spent or whose 2,880-block heartbeat expires:
-  - **Regtest**: Block height $\ge 800$
-  - **Testnet**: Block height $\ge 1,000$
-  - **Mainnet**: Block height $\ge 1,400$
+- Candidates are sorted in ascending order of $\text{Score}_i$, and the **top $N$** (`nQuorumSize` $\in \{5, 9, 11, 15\}$) members with unique BLS operator keys form the active quorum.
+- **Per-Block Liveness Evaluation**: At every block height where rotation is active (**`>= 200`** Mainnet/Testnet, **`>= 800`** Regtest), `GetActiveQuorum` runs `BuildDeterministicQuorum(nHeight)` using the epoch seed at `seedHeight = ((nHeight / quorumEpochInterval) * quorumEpochInterval) - 1`, preserving stable epoch quorum identity while immediately rotating out any Masternode whose collateral is spent or that becomes PoSe-banned / revoked in `evodb`.
 
 ---
 
 ## 9. Offline Coordinator Fallback Rotation (`GetAdamFallbackCoordinatorForSlot`)
 
-To prevent chain stalls across **both** Fallback Mode (Block Version 11) and Standard Mode (Block Version 12, Model D Blocks $\ge 200$ on Mainnet and Testnet) whenever the primary elected Coordinator goes offline:
+To prevent chain stalls in `Version 12` (`UPGRADE_MODELD`, Blocks $\ge 200$) whenever the primary elected Masternode Coordinator goes offline:
 
 ### A. Primary Coordinator Exclusivity Window ($t < 45\text{s}$)
 For the first **45 seconds** elapsed since the parent block's timestamp (`nBlockTimeDiff < ADAM_FALLBACK_COORDINATOR_TIMEOUT_SECS = 45`):
-* **Version 12 (`nHeight >= UPGRADE_POMBL`)**: Both `CheckBlock` (`src/main.cpp`) and block assembly (`src/miner.cpp`) strictly enforce that **only** the primary `expectedCoordinator` elected by `SelectAdamNodes` may sign `vAdamVRFProof` and `vAdamCoordinatorSig`. Early fallback rotation at $t < 45\text{s}$ fails Coordinator signature verification and is rejected (`bad-adam-coord-sig`).
-* **Version 11 (`UPGRADE_ADAM <= nHeight < UPGRADE_POMBL`)**: Miners and stakers wait out the 45-second primary window before rotating `vAdamMiners.back()`, while `CheckBlock` validates the self-contained Coordinator key at `vAdamMiners.back()`.
+* Both `CheckAdamBlockConsensus` (`src/validation_adam.cpp`) and block assembly (`src/miner.cpp`) strictly enforce that **only** the primary `expectedCoordinator` elected by `SelectAdamNodes` (`"ADAM_MN_COORD_V6"`) may sign `vAdamVRFProof` and `vAdamCoordinatorSig`. Early fallback rotation at $t < 45\text{s}$ fails Coordinator signature verification and is rejected (`bad-adam-coord-sig`).
 
 ### B. PoBLS XOR-Ranked Fallback Rotation ($t \ge 45\text{s}$)
-Once `nBlockTimeDiff >= 45` seconds, coordinator authority rotates in **30-second slots** across the elected committee validators that have submitted valid puzzle solutions (`GetAdamFallbackCoordinatorForSlot` in `src/adam.cpp`):
-1. Solved committee validators are ranked deterministically by VRF maturity first under `UPGRADE_HARDENING_V4` (`ADAM_VRF_KEY_MATURITY = 100` blocks via `maturedKeys` in `RankValidatorsByPoBLSDistance`) and then in ascending order of their PoBLS XOR distance $D_i = |T_i \oplus T_{\text{target}}|$, falling back to committee order if tickets are unavailable.
-2. For slot `nRawSlot = (nBlockTimeDiff - 45) / 30` (with `nSlotOffset = (nBlockTimeDiff - 45) % 30`), the active fallback Coordinator is selected modulo the ranked validator list (`activeFallback`), and `CheckBlock` accepts `expectedCoordinator`, `activeFallback`, or—during the 5-second slot-boundary grace window (`nRawSlot > 0 && nSlotOffset < 5`)—the immediately preceding slot's `prevFallback` to tolerate minor P2P propagation jitter across 30-second boundaries without risking chain stalls.
-3. In Version 12, `vAdamMiners` always retains its exact `GetAdamMinersCount(nHeight)` committee validator layout (**`15` seats / `vAdamSolutions.size() == 15` under Model D**; `11` Pre-Model D); the fallback Coordinator signs `vAdamVRFProof` and `vAdamCoordinatorSig` directly without altering `vAdamMiners` sizing.
+Once `nBlockTimeDiff >= 45` seconds, coordinator authority rotates in **30-second slots** (`FALLBACK_COORDINATOR_SLOT_SECS = 30`) across fallback candidates gathered by `GetAdamFallbackCoordinatorCandidates` and ranked by `GetAdamFallbackCoordinatorForSlot` (`src/adam/adam_election.cpp`):
+1. **Active MN Candidate Pool**: When `>= 2` Active Masternodes exist (`mnKeys.size() >= 2`), `GetAdamFallbackCoordinatorCandidates` draws **exclusively over remaining Active Masternodes** (excluding `primaryCoordinator`). Only when `< 2` Active MNs exist does it fall back to `vFallbackMiners` (non-MN committee miners).
+2. **VRF Maturity & XOR Distance Ranking**: `RankValidatorsByPoBLSDistance` orders candidates by VRF maturity first (`ADAM_VRF_KEY_MATURITY = 100` blocks via `maturedKeys`) and then in ascending order of their PoBLS XOR distance $D_i = |T_i \oplus T_{\text{target}}|$ where $T_i = \text{Hash}(\text{Seed}_H \mathbin{\Vert} \text{CandidateKey}_i \mathbin{\Vert} nHeight)$ and $T_{\text{target}} = \text{Hash}(\text{Seed}_H \mathbin{\Vert} nHeight)$.
+3. **30-Second Rotation & 5-Second Boundary Grace**: For slot `nRawSlot = (nBlockTimeDiff - 45) / 30` (with `nSlotOffset = (nBlockTimeDiff - 45) % 30`), the active fallback Coordinator is selected modulo the ranked list (`activeFallback`), and validation accepts `expectedCoordinator`, `activeFallback`, or—during the 5-second slot-boundary grace window (`nRawSlot > 0 && nSlotOffset < 5`)—the immediately preceding slot's `prevFallback` to tolerate P2P propagation jitter across 30-second boundaries.
+4. **Committee Layout Preserved**: `vAdamMiners` always retains its exact `10`-seat non-MN miner layout (`ADAM_MODELD_MINERS_COUNT = 10`, `vAdamSolutions.size() == 10`); the fallback MN Coordinator signs `vAdamVRFProof` and `vAdamCoordinatorSig` directly without altering `vAdamMiners`.
 
 ---
 
-## 10. Consensus Finality, Fork Resolution & Performance Hardening (v1.4.5.9 – v1.6.0.0)
+## 10. Consensus Finality, Fork Resolution & Release Evolution
 
 ### A. Deterministic Equal-Work Fork Tie-Breaker (`CBlockIndexWorkComparator`)
-In a 30-second cooperative PoW/PoS hybrid chain, network partitions or simultaneous fallback rotations can occasionally produce competing blocks at the same height with identical cumulative chain work (`nChainWork`). Previously, `CBlockIndexWorkComparator` in `src/chain.h` fell back to sequence ID (`nSequenceId` — order of local receipt) before comparing block hashes, causing partitioned subsets of nodes to remain stuck on different equal-work tips until the next block was mined.
-* **Rule**: When `pa->nChainWork == pb->nChainWork`, the comparator deterministically prefers the block index with the numerically smaller block hash (`pa->GetBlockHash() < pb->GetBlockHash()`) before checking `nSequenceId`.
-* **Effect**: All peers immediately converge on the exact same canonical chain tip (`< 1s` convergence time) as soon as competing blocks propagate across a healed partition.
+In a 30-second cooperative PoW/PoS hybrid chain, network partitions or simultaneous fallback rotations can occasionally produce competing blocks at the same height with identical cumulative chain work (`nChainWork`). `CBlockIndexWorkComparator` (`src/chain.h`) deterministically prefers the block index with the numerically smaller block hash (`pa->GetBlockHash() < pb->GetBlockHash()`) when `pa->nChainWork == pb->nChainWork` before falling back to `nSequenceId`, ensuring `< 1s` convergence across healed partitions.
 
 ### B. LLMQ Anti-Equivocation Guard & Multi-Hop Gossip Relay
-* **Per-Parent Slot-Aligned Anti-Equivocation (`llmq::AllowQuorumSignature` / `ComputeQuorumProposalSlot` / `mapSignedProposalByPrev`)**: In `src/llmq.cpp`, each LLMQ quorum member tracks `mapSignedProposalByPrev[prevHash]` together with the candidate block's deterministic fallback slot (`ComputeQuorumProposalSlot(prevTime, proposalTime)`). Once a quorum member signs a valid `PROPOSEBLOCK` for a given `prevHash`, it blocks rival-block equivocation within the same slot via **`QUORUM_EQUIVOCATION_GUARD_SECS = 25`** (strictly shorter than the `30s` PoBLS fallback rotation slice so clock skew never spills across fallback rotations) and enforces **`QUORUM_MIN_SLOT_SETTLE_SECS = 15`** minimum local settle time before transitioning to a strictly higher proposal slot (`nProposalSlot > prev.nSlot`), while rejecting any same-slot / same-coordinator rival-block equivocation on the same parent (`mapCoordProposals` — only identical `blockHash` re-broadcasts are allowed). Even after the settle/guard window elapses for a higher slot or fallback coordinator, `AllowQuorumSignature` refuses switching if the prior proposal already entered `mapBlockIndex` or reached threshold signature shares (`GetQuorumThreshold`), tracking displaced block hashes in `rejectedBlocks` so they can never be re-proposed. This prevents fallback quorum livelock while ensuring two competing blocks cannot both collect a BFT quorum certificate (`vQuorumSig`: **`4-of-5` up to `11-of-15`** under `UPGRADE_HARDENING_V4` [`floor(2N/3)+1`]).
-* **Multi-Hop Gossip Relay (`setSeenProposedBlocks`, `mapQuorumBlockSigs`)**: `PROPOSEBLOCK` (`qblockprop`) and `QUORUMSIGSHARE` (`qsigshare`) P2P messages are deduplicated and relayed across all connected peers, ensuring quorum members and block proposers receive proposals and signature shares even when not directly connected in a single hop.
-* **100% On-Chain Fallback in `ElectQuorumMembers`**: When verified on-chain active Masternodes (`evodb` KTDIP3 non-banned MNs) are fewer than `5`, `ElectQuorumMembers` preserves all verified real Active Masternodes (`1..4`) in the quorum and deterministically fills only the remaining slots up to `5` from quota-isolated fallback candidates in `GetAdamMinerPool(nHeight - 1, pView)` without touching in-memory P2P `mnodeman` state.
+* **Per-Parent Slot-Aligned Anti-Equivocation (`llmq::AllowQuorumSignature` / `ComputeQuorumProposalSlot` / `mapSignedProposalByPrev`)**: In `src/llmq.cpp`, each LLMQ quorum member tracks `mapSignedProposalByPrev[prevHash]` together with the candidate block's deterministic fallback slot (`ComputeQuorumProposalSlot(prevTime, proposalTime)`). Once a quorum member signs a valid `PROPOSEBLOCK` for a given `prevHash`, it blocks rival-block equivocation within the same slot via **`QUORUM_EQUIVOCATION_GUARD_SECS = 25`** (strictly shorter than the `30s` PoBLS fallback rotation slice) and enforces **`QUORUM_MIN_SLOT_SETTLE_SECS = 15`** minimum local settle time before transitioning to a strictly higher proposal slot (`nProposalSlot > prev.nSlot`, with `QUORUM_UNMINED_LOCK_EXPIRY_SECS = 90` for unmined locks), while rejecting same-slot / same-coordinator rival-block equivocation (`mapCoordProposals`) and blocking switching once a prior proposal enters `mapBlockIndex` or reaches threshold signature shares (`rejectedBlocks`). This ensures two competing blocks cannot both collect a BFT quorum certificate (`vQuorumSig`: **`4-of-5` up to `11-of-15`** via `floor(2N/3)+1`).
+* **Multi-Hop Gossip Relay (`setSeenProposedBlocks`, `mapQuorumBlockSigs`)**: `PROPOSEBLOCK` (`qblockprop`) and `QUORUMSIGSHARE` (`qsigshare`) P2P messages are deduplicated and relayed across all connected peers, ensuring quorum members and proposers receive proposals and signature shares across multi-hop Sentry relay topologies.
+* **100% On-Chain Fallback in `ElectQuorumMembers`**: When verified on-chain Active Masternodes (`evodb` KTDIP3 non-banned MNs) are fewer than `5`, `ElectQuorumMembers` preserves all verified real Active Masternodes (`1..4`) and fills only remaining slots up to `5` from `GetAdamMinerPool(nHeight - 1, pView)` (`LLMQ_FALLBACK_COIN_LOCK_CAP = 2` Coin-Locks, then Bootstrap/Free Entry) without touching in-memory P2P `mnodeman` state.
 
-### C. Legacy On-Chain Masternode Heartbeat Pings & Custom `OP_RETURN` Policy *(Removed in `v2.0.0.1` / `PROTOCOL_VERSION = 71001`)*
-* **Superseded by `evodb` KTDIP3 (`ProTx`) & Standard `OP_RETURN` Relay (`83 B`)**: Legacy on-chain Masternode heartbeat pings/delegations (`ExtractOnChainMasternodePing`, `mnpingstate_v3`) and the `1000x` custom `OP_RETURN` relay fee multiplier were removed prior to launch in `v2.0.0.1` (`71001`). Masternode identity/liveness operates exclusively on-chain through KTDIP3 (`ProRegTx`, `ProUpServTx`, `ProUpRegTx`, `ProUpRevTx`), `CAdamBlsPinCache` persists validator/LLMQ BLS key pinning under `"adampinstate_v4"` (alongside `"adamregcache_v3"`), and `GetMinRelayFee` enforces standard Bitcoin `MAX_OP_RETURN_RELAY = 83` byte relay limits with an exemption solely for `dip3::IsProTxPayloadScript` (`<= 640 B`, `"KTDIP3"` prefix).
+### C. KTDIP3 On-Chain State (`evodb`) & Standard `OP_RETURN` Policy
+* **Deterministic Masternode State & Relay Policy**: Legacy on-chain Masternode heartbeat pings (`mnpingstate_v3`) and `1000x` custom `OP_RETURN` fee multipliers were removed in `v2.0.0.1` (`71001`). Masternode identity/liveness operates exclusively on-chain via KTDIP3 (`ProRegTx`, `ProUpServTx`, `ProUpRegTx`, `ProUpRevTx` in `evodb`), `CAdamBlsPinCache` persists validator/LLMQ BLS key pinning under `"adampinstate_v4"` alongside `"adamregcache_v4"`, and `GetMinRelayFee` enforces standard Bitcoin `MAX_OP_RETURN_RELAY = 83` byte relay limits with an exemption solely for `dip3::IsProTxPayloadScript` (`<= 640 B`, `"KTDIP3"` prefix).
 
 ### D. Lock-Free Chain Tip Access (`CChain::AtomicTip()`)
-* `CChain` (`src/chain.h` / `src/chain.cpp`) maintains an atomic pointer `std::atomic<CBlockIndex*> pAtomicTip` updated inside `CChain::SetTip()`.
-* `GetChainTip()` (`src/main.cpp`) reads `chainActive.AtomicTip()` without acquiring `cs_main`, eliminating lock contention between P2P message processing, RPC queries, and staking/mining threads.
+* `CChain` (`src/chain.h` / `src/chain.cpp`) maintains an atomic pointer `std::atomic<CBlockIndex*> pAtomicTip` updated inside `CChain::SetTip()`. `GetChainTip()` (`src/main.cpp`) reads `chainActive.AtomicTip()` without acquiring `cs_main`, eliminating lock contention across P2P processing, RPC queries, and mining/staking threads.
 
-### E. Decentralized Cooperative PoS Co-Signing, Cryptographic Future Queue & Single-Dispatcher Solver (`Rev 40–42`)
-* **Decentralized `POSCOORDREQ` / `POSCOORDSIG` P2P Co-Signing (`K4` / `R42-F2`)**: Enables PoS stakers to obtain `vAdamVRFProof` and `vAdamCoordinatorSig` over P2P when the active Coordinator resides on a remote node, verified via `VerifyPoSCoordRequestAuth` and `TestBlockValidity`, guarded against dual PoW+PoS proposals via `AcquireCoordinatorProposalSlot`, and verified on `POSCOORDSIG` receipt against `mapSeenPoSCoordReqs` (`targetCoordinator`, `draftHeader`, and parent `adamSeed` via `VerifyAdamVRFProof` + `VerifyAdamCoordinatorSig`) prior to caching or P2P relay.
-* **Bounded `mapFutureBlocks` Cryptographic Pre-Verification *(Removed in `v2.0.0.1` / `PROTOCOL_VERSION = 71001`)*:** Prior to `v2.0.0.1`, `IsFutureBlockPreVerified` queued speculative future blocks in `mapFutureBlocks`; in `v2.0.0.1` (`71001`), speculative queueing was pruned in favor of standard `MAX_FUTURE_BLOCK_TIME` rejection directly on arrival.
-* **Single-Dispatcher Strided Solver, Deterministic `DeriveBLSFromCKey` & Lifecycle-Safe Coordinator Assembly (`O2`–`O5` / `R42-F3`)**: Coordinates multi-core `BitcoinMiner` puzzle hashing without duplicate nonce work, unifies deterministic `DeriveBLSFromCKey` and shared `CMinerRegistrationSlotGuard` across `AutoRegisterMiner` and `registerminer`, joins `TryAssembleCoordinatorBlockAsync` cleanly across `GenerateBitcoins` transitions and post-`g_connman.reset()` shutdown, and adds Version 12 3-permutation compound puzzle support (`<a1>+<a2>+<a3>+<minerIdx>`) to `ccminer`.
+### E. Decentralized Cooperative PoS Co-Signing & Single-Dispatcher Solver
+* **Decentralized `POSCOORDREQ` / `POSCOORDSIG` P2P Co-Signing**: Enables PoS stakers to obtain `vAdamVRFProof` and `vAdamCoordinatorSig` over P2P when the active MN Coordinator resides on a remote node, verified via `VerifyPoSCoordRequestAuth` and `TestBlockValidity`, guarded against dual PoW+PoS proposals via `AcquireCoordinatorProposalSlot`, and verified on `POSCOORDSIG` receipt against `mapSeenPoSCoordReqs`. *(Speculative `mapFutureBlocks` queueing was pruned in `v2.0.0.1` / `71001` in favor of direct `MAX_FUTURE_BLOCK_TIME` checks.)*
+* **Single-Dispatcher Strided Solver & Deterministic `DeriveBLSFromCKey`**: Coordinates multi-core `BitcoinMiner` puzzle hashing without duplicate nonce work, unifies deterministic `DeriveBLSFromCKey` and shared `CMinerRegistrationSlotGuard` across `AutoRegisterMiner` and `registerminer`, cleanly joins `TryAssembleCoordinatorBlockAsync` across shutdown, and supports Version 12 3-permutation compound puzzles (`<a1>+<a2>+<a3>+<minerIdx>`) in `ccminer`.
 
-### F. `UPGRADE_HARDENING_V4` & `ADAMSOL` P2P Convergence (Historical Baseline)
-* **`UPGRADE_HARDENING_V4` (`"Hardening_v4"`, Height `1` on Mainnet / Testnet / Regtest)**:
-  - **LLMQ 2/3 BFT Supermajority (`H-7`) & Slot-Aligned Anti-Equivocation**: `llmq::GetQuorumThreshold(N)` enforces `floor(2N/3) + 1` (`4-of-5`, `7-of-9`, `8-of-11`, `11-of-15`); `QUORUM_EQUIVOCATION_GUARD_SECS = 25` + `QUORUM_MIN_SLOT_SETTLE_SECS = 15` (`ComputeQuorumProposalSlot`) reject same-slot / same-coordinator rival equivocations and block switching once a prior proposal enters `mapBlockIndex` or reaches threshold shares (`rejectedBlocks`).
-  - **VRF Key Maturity & `ProUpRegTx` Cooldown**: `ADAM_VRF_KEY_MATURITY = 100` blocks (`maturedCandidates` priority in `SelectAdamNodes` and `maturedKeys` priority in `RankValidatorsByPoBLSDistance`); `consensus.nProUpRegCooldownBlocks = 100` blocks (`nOperatorKeyHeight`) between `ProUpRegTx` operator BLS rotations (`bad-proupreg-cooldown`).
-  - **Mandatory BLS+PoP Miner Registration Pinning**: Coin-Lock, Funded PoW-Lock, and Zero-Coin outputs MUST prepend `<blsPubKey(48B)> <blsPoP(96B)> OP_2DROP` (`bad-txns-minerreg-missing-bls`, `bad-txns-minerreg-bls-pop`, `bad-txns-minerreg-dup-bls`); PoW preimages bind `Hash(challenge || blsPubKey)` with `"POWLKv4"` / `"SYBILV4"` suffixes; persisted in LevelDB `"adamregcache_v4"` with fork-aware `PinnedBLSEntry` (`blockHash` + active-chain predicate) and block-hash-keyed `vBootstrapBlockKeys`; `VerifyAdamOrDip3Signature` enforces signing solely with the pinned BLS key.
-  - **Model D Bootstrap Threshold `8` & PoW CoinStake Ban**: `GetAdamThreshold(nHeight, nActiveMasternodes)` enforces **`8`** (`> 7` non-MN seats) immediately during bootstrap once `nActiveMasternodes >= 8` (falling back to `5` only while `< 8` MNs); `IsCoinStake()` in PoW blocks is rejected (`bad-cs-in-pow`), with `fAllowCoinStake` strictly gating `CheckTxInputs`.
-  - **PoSe Fairness (`M-4`), R35-1 `5s` Omission Veto & Validator Pinning**: LLMQ non-signing no longer accrues `+5` PoSe penalty (`-5` recovery preserved), while silent primary ADAM committee members displaced by standby substitution accrue `+5` PoSe (`+5` missed primary coordinator); `qblockprop` vetoes proposals omitting a primary validator's solution locally cached `>= 5s` (`mapAdamSolutionFirstSeen`); `CAdamBlsPinCache` persists validator/LLMQ BLS key pinning under `"adampinstate_v4"` *(legacy voluntary PoB `burncache_v3` and PoM `1.25x` were pruned in `v2.0.0.1` / `71001`)*.
-* **`ADAMSOL` `VERACK` Sync, Stall Rebroadcast & `AutoRegisterMiner` Fix (`63475e416`)**: On `VERACK`, peers receive up to `MAX_ADAMSOL_SYNC_PER_PEER = 32` cached current-tip `ADAMSOL` messages (`CollectCachedAdamSolutionsForTip`), with stalled-tip rebroadcast every `60s` (`ADAMSOL_REBROADCAST_INTERVAL_SECS = 60`), and `BitcoinMiner` gates `AutoRegisterMiner` strictly via `!amnodeman.GetActiveMasternodesCopy().empty()`.
+### F–J. Historical Pre-`v2.3.0.0` Protocol Evolution *(Legacy Intermediate `UpgradeIndex` Flags Consolidated in `v2.3.0.0`)*
+* **`v1.4.5.9` – `v1.6.0.0` (`PROTOCOL_VERSION = 70984`, Historical):** Removed centralized Spork code (`spork.*`, `sporkdb.*`), fixed `consensus.strTreasuryPubKey`, introduced `ComputeQuorumProposalSlot` / `25s` guard / `15s` settle anti-equivocation, `ADAM_VRF_KEY_MATURITY = 100`, `nProUpRegCooldownBlocks = 100`, `<blsPubKey(48B)> <blsPoP(96B)> OP_2DROP` registration pinning, `bad-cs-in-pow`, `R35-1` `5s` primary omission veto, `ADAMSOL` `VERACK` sync (`32`), and `60s` stall rebroadcast *(tracked historically under removed intermediate enum flags `UPGRADE_DIP3`, `UPGRADE_ADAM`, `UPGRADE_ADAM_V2`, `UPGRADE_POMBL`, `UPGRADE_FAIRNESS`, `UPGRADE_POS`, `UPGRADE_STAKE_MIN_DEPTH_V2`, `UPGRADE_BIP65`, `UPGRADE_TIME_PROTOCOL_V2`, `UPGRADE_P2PKH_BLOCK_SIGNATURES`, and `UPGRADE_HARDENING_V1..V4`)*.
+* **`v2.1.0.0` (`PROTOCOL_VERSION = 71002`, Historical):** Activated native SegWit & witness-only Taproot (BIP-141/143/144/173/341/350, `NODE_WITNESS`, `MAX_BLOCK_WEIGHT = 8000000`, `wtxid` compact blocks), removed legacy DKG symbols (`RunDKG` $\to$ `BuildDeterministicQuorum`), and compacted `vQuorumSig` to 99-byte O(1) `FORMAT_COMPACT_AGG_BLS = 0x02` *(formerly `UPGRADE_SEGWIT`)*.
+* **`v2.1.1.0` (`PROTOCOL_VERSION = 71003`–`71004`, Historical):** Introduced hash-committed lag-1 99B `"KTLQ"` LLMQ quorum receipts in `txPayee`, signer-only LLMQ payout with `0` LLMQ PoSe penalty, late `H-1` share relay, disjoint BLS merge (`BuildBestPrevBlockQuorumSignature`), and `>= 5s` `"KTLQ"` omission veto (`>= 90s` gap bypass) *(formerly `UPGRADE_LLMQ_RECEIPT`)*.
+* **`v2.1.2.0`–`v2.1.3.1` (`PROTOCOL_VERSION = 71006`, Historical):** Introduced zero-UTXO `OP_RETURN <"KTBRN">` protocol burns, intra-block Model D output coalescing, stateless `240`-block epoch base treasury (`GetEpochBaseTreasuryPayout`), and adaptive registration PoW (`adamregcache_v4`) *(formerly `UPGRADE_UTXO_HYGIENE` and `UPGRADE_ADAPTIVE_POW`)*.
+* **`v2.2.x` (`PROTOCOL_VERSION = 71007`, Historical):** Introduced the KTIP-0015 deterministic accrued reward ledger (`rewarddb`) *(formerly `UPGRADE_REWARD_LEDGER`)*.
 
-### G. `v1.6.0.0` Protocol Cleanup & Quorum Slot Handover (`PROTOCOL_VERSION = 70984`, `MIN_PEER_PROTO_VERSION = 70984`)
-* **Centralized Spork Subsystem Removed & Deterministic Treasury Key**: Permanently removed all centralized Spork code (`spork.*`, `sporkdb.*`, `rpc/spork.cpp`, P2P spork messages, `nSporkKey`), enforcing purely height-gated `Consensus::UPGRADE_*` transitions and fixing `consensus.strTreasuryPubKey` in chain parameters.
-* **Unified `#200` Upgrade Activation**: Aligned Mainnet & Testnet consensus upgrades (`UPGRADE_POS`, `UPGRADE_ADAM`, `UPGRADE_ADAM_V2`, `UPGRADE_POMBL`, `UPGRADE_MODELD`, `UPGRADE_STAKE_MIN_DEPTH_V2`, `nAdamDualTrackHeight`, `nTreasuryGovernanceStartHeight`) at **Block `200`** (with `UPGRADE_DIP3`, `UPGRADE_FAIRNESS`, `UPGRADE_HARDENING_V1..V4`, `nAdamOpenEntryHeight`, and `nAdamCoordWeightV2Height` at **Block `1`**).
-* **Fallback Quorum Livelock Resolution (`#542`)**: Introduced `ComputeQuorumProposalSlot`, `QUORUM_EQUIVOCATION_GUARD_SECS = 25`, `QUORUM_MIN_SLOT_SETTLE_SECS = 15`, slot-aligned `AllowQuorumSignature` checks, `ActiveProposalGuard::MarkBroadcastAttempted()`, and authoritative fallback coordinator handover across `CreateNewBlock`, `ThreadBitcoinMiner`, and `TryAssembleCoordinatorBlockAsync`.
-
-### H. `v2.1.0.0` Native SegWit (`UPGRADE_SEGWIT = 1`), DKG Cleanup & O(1) Compact BLS Quorums (`PROTOCOL_VERSION = 71002`, `MIN_PEER_PROTO_VERSION = 71002`)
-* **BIP-141/143/144/173/350 Full SegWit & Native Witness Taproot (`UPGRADE_SEGWIT = 1`)**: Bumped `PROTOCOL_VERSION` and `MIN_PEER_PROTO_VERSION` to `71002`, added `NODE_WITNESS = (1 << 3)` service bit, set `CTransaction::CURRENT_VERSION = 2`, enforced `MAX_BLOCK_WEIGHT = 8000000` (`WITNESS_SCALE_FACTOR = 4`), activated BIP-141/144 `wtxid` serialization and BIP-152 v2 compact blocks, and removed legacy Non-SegWit `scriptSig` Taproot so both `kt1q...`/`tk1q...`/`ktrt1q...` (v0) and `kt1p...`/`tk1p...`/`ktrt1p...` (v1 Taproot) carry witness stacks exclusively in `scriptWitness`. Cooperative PoS coinbase transactions retain `vout[0].IsEmpty()` alongside the BIP-141 `0xaa21a9ed` witness commitment in `vout[1]`.
-* **DKG Symbol Cleanup & O(1) Compact 99B Quorum Signatures (`src/llmq.{h,cpp}`)**: Renamed `RunDKG` -> `BuildDeterministicQuorum` and `dkgInterval` -> `quorumEpochInterval`, removed unused `CQuorum::quorumPubKey`, legacy `0x01` signatures, and `CQuorumSignature::blockHash`, simplified threshold helper to `llmq::GetQuorumThreshold(size_t)`, and compacted `vQuorumSig` via `BuildCompactQuorumSignature` to flat 99-byte O(1) `FORMAT_COMPACT_AGG_BLS = 0x02` (`1B format | 2B uint16_t nSignerMask | 96B aggSig`) with `FORMAT_HYBRID_BOOTSTRAP_BLS = 0x03` during P2PK bootstrap.
-
-### I. `v2.1.1.0` Hash-Committed Lag-1 `KTLQ` Quorum Receipt (`UPGRADE_LLMQ_RECEIPT`, `PROTOCOL_VERSION = 71003`)
-* **Consensus Upgrade & Protocol Bump (`71002` -> `71003`)**: Activated `UPGRADE_LLMQ_RECEIPT` (`"LLMQ_Receipt"`) at height `202` on Mainnet and `201` on Testnet and Regtest in `v2.1.1.0` (unified to **`201`** on Mainnet in `v2.1.2.0`; `PROTOCOL_VERSION = 71003` -> `71004`), preserving genesis block, `pchMessageStart`, and `CBlockHeader` layout.
-* **Hash-Committed 99B `"KTLQ"` Receipt in `txPayee`**: When `IsLlmqReceiptRequired` is active (`UPGRADE_LLMQ_RECEIPT`, `IsModelDActive(H-1)`, `(RegTest || (H-1) > nAdamQuorumEnforcementHeight)`, and `>= 5` valid DIP3 Masternodes at `H-2`), block `H` embeds one `nValue == 0` `OP_RETURN <"KTLQ" (4B) || serialized CQuorumSignature (99B)>` output (`BuildLlmqReceiptScript` / `ExtractLlmqReceiptFromTx`) at the end of `txPayee` (`block.vtx[0]` PoW / `block.vtx[1]` PoS coinstake). Consensus validation checks `qsigReceipt` exclusively against deterministic `H-2` DIP3 state and `H-1` header hash without reading `block(H-1)` from disk or `mapQuorumBlockSigs` from RAM, keeping witness malleability isolation intact.
-* **Signer-Only Payout + 50/50 Burn/Treasury (Option `1A`, Zero PoSe Penalty)**: `ComputeModelDLlmqPayments` splits `nLLMQSplitTotal / N` strictly across `qsigReceipt.nSignerMask` signers (remainder goes to the last signer only when all `N/N` sign); unsigned slots accrue to `nUnclaimedPartSplit` (`50%` Automatic Protocol Burn / `50%` Developer Treasury) with **`0` LLMQ PoSe penalty** (`src/evo/deterministicmns.cpp` untouched).
-* **Late-Share Window, Disjoint BLS Merge & `KTLQ` Anti-Omission Veto**: `QUORUMSIGSHARE` accepts and relays late `H-1` shares while connected at `chainActive.Tip()`; `BroadcastLateQuorumSigIfNeeded` emits our own missing share upon tip connection; `BuildBestPrevBlockQuorumSignature` merges disjoint `0x02` BLS signatures onto disk `vQuorumSig`; and `PROPOSEBLOCK` vetoes proposals whose `KTLQ` receipt omits any locally `>= 5s`-seen `H-1` signer (`>= 90s` block-gap bypass). `getblock` RPC reports `llmqReceipt` details.
-
-### J. `v2.1.2.0`–`v2.1.3.1` UTXO Hygiene & `UPGRADE_ADAPTIVE_POW` (`UPGRADE_UTXO_HYGIENE`, `PROTOCOL_VERSION = 71006`)
-* **Consensus Upgrades & Protocol Bump (`71004` -> `71006`)**: `UPGRADE_UTXO_HYGIENE` (`"UTXO_Hygiene"`) activates at height **`1`** on Mainnet and Testnet and **`777`** on Regtest, with `nTreasuryPayoutInterval = 240` on Mainnet (**`2h`**; updated from initial `2,880` / `24h` in `v2.1.3.1`), `20` Testnet, `10` Regtest, Mainnet `UPGRADE_LLMQ_RECEIPT` unified to **`201`**, and **`UPGRADE_ADAPTIVE_POW`** activated at **`1`** on Mainnet and Testnet (`800` Regtest) alongside `adamregcache_v4` (`PROTOCOL_VERSION = 71006`, `MIN_PEER_PROTO_VERSION = 71006`), preserving genesis, `pchMessageStart`, and `CBlockHeader`.
-* **Zero-UTXO `OP_RETURN <"KTBRN">` Burn & Intra-Block Coalescing (`src/masternode-payments.cpp`)**: Protocol burns emit `OP_RETURN <"KTBRN">` (`nValue = nProtocolBurnSplit`, excluded from `chainstate` by `CCoinsViewCache::AddCoin` and subtracted once from `nMoneySupply` via `IsUnspendable()`), while Model D splits coalesce by `scriptPubKey` in deterministic first-seen order (and fold into PoW `vout[0]`, leaving PoS staker `vout[1..k]` separate for CLTV preservation). `getblock` exposes `protocolBurn`.
-* **Stateless Height-Pure Epoch Base Treasury (`GetEpochBaseTreasuryPayout` & `GetExpectedBlockMintLimit`)**: Base `7%` Treasury shares withhold deterministically on non-epoch blocks (`nHeight % E != 0`) and settle in O(1) period-grouped integer batches on `nHeight % E == 0`, verified in `ConnectBlock` without extra DB or undo state while settling any `nUnclaimedTreasurySplit > 0` per block.
+### K. `v2.3.0.0` Consolidation, KTIP-0015 `rewarddb`, & KTIP-0016 Strict 3-Tier Role Separation (`PROTOCOL_VERSION = 71008`, `MIN_PEER_PROTO_VERSION = 71008`)
+* **15-to-3 `Consensus::UpgradeIndex` Consolidation (`src/consensus/params.h` / `upgrades.cpp`)**: All 15 intermediate upgrade indices were consolidated into **`BASE_NETWORK`** (`0`, permanent Block-1 rules: SegWit/Taproot, UTXO Hygiene, Adaptive Registration PoW, KTDIP3, and `rewarddb`), **`UPGRADE_MODELD`** (`200` on Mainnet, Testnet, and Regtest: unified `v12` Hybrid Transition Epoch with lag-1 `"KTLQ"` auto-activating at `201`), and **`UPGRADE_TESTDUMMY`** (`-1`). Legacy **Version 11 Fallback Mode** was permanently removed; genesis hash, `pszTimestamp`, `pchMessageStart`, and `strTreasuryPubKey` remain strictly unchanged.
+* **KTIP-0016 Strict 3-Tier Role Separation (`0 -> 250 -> 4,200 KRISTA`)**:
+  - **Masternodes (`4,200 KRISTA`)** are strictly excluded from `vAdamMiners` (`SelectAdamNodes`) and exclusively handle `5 -> 9 -> 11 -> 15` BFT LLMQ signing (`40%`), Passive MN (`10%`), and uniform MN PoBLS Coordinator selection (`"ADAM_MN_COORD_V6"` over matured Active MNs, `45s` fallback over remaining Active MNs when `>= 2` MNs exist, `3%` PoS Coordinator share).
+  - **Coin-Lock (`250 KRISTA`, `100+` conf inputs, max `1` tx/block, `1` output/tx)** holds **`6` seats** (`18%`) and **Free Entry (`0 KRISTA`, adaptive `15–19` bit Mainnet, `20`-block challenge, `240`-block lease, cap `240`)** holds **`4` seats** (`12%`) in the **`10`-seat** committee with bidirectional spillover, `nAdamThresholdModelD = 5` (`3` Testnet) relaxing `5 -> 3` after `120s`, and `LLMQ_FALLBACK_COIN_LOCK_CAP = 2` during `< 5` MN LLMQ bootstrap.
+  - **`10 KRISTA PoW-Lock` Removed**: Non-zero `MatchPoWLockRegistration` outputs are rejected unconditionally with `"bad-txns-powlock-deprecated"`.
+* **KTIP-0016 `50/30/20` Economics, KTIP-0015 `rewarddb`, & PoSe Refinement**: Period 0 pays `17.00 KRISTA` Gross / `15.81 KRISTA` Net after `7%` stateless `240`-block epoch Base Treasury (`-2.15%` every `259,200` blocks), accruing Passive MN (`10%`), Signer-Only LLMQ (`40%`), Miner Committee (`30%` = `0.4743`/seat), PoS Coordinator (`3%`), and `50%` Unclaimed Treasury in `rewarddb` (`4.20 KRISTA` Period 0 threshold = `max(0.01, GetBlockValue * 21 / 85)`, `2,880`-block inactivity flush `>= 0.0001 KRISTA`, `259,200`-block dust burn prune into `OP_RETURN <"KTBRN">`, max `16` flushes/block, 1-block-lag FIFO). On-chain PoSe awards `-5` recovery to verified `"KTLQ"` signers & active signing Coordinator, penalizes `+5` ONLY on missed primary Coordinator replacement, applies `0` penalty to LLMQ non-signers, and enforces `nPoseReviveCooldownBlocks = 120` (`12` Testnet/Regtest).
+* **Preserved Core Mechanisms**: `17`-algorithm `3`-permutation ADAM puzzles (`4,080` V12 permutations), `PoS + live self-renewing PoL (1x–3x)` staking kernel, `45s -> 60s -> 120s` PoBLS coordinator/fallback/relaxation timers, `2/3` BFT LLMQ quorums, BIP-141/143/144/341 SegWit/Taproot, BIP-324 v2 transport, MESCAL smart contracts, and Sentry relay topology remain intact.
 

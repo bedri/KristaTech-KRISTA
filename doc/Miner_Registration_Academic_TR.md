@@ -1,52 +1,89 @@
-# KristaTech'te Çift Hatlı Masternode-Dışı Madenci Kaydı, BLS+PoP Anahtar Bağlama ve Kota-İzoleli Komite Seçimi
+# KristaTech'te Üç Katmanlı Rol Ayrımı, BLS+PoP Anahtar Bağlama, Uyarlanabilir Sıfır-Coin PoW ve 10 Koltuklu Kota-İzoleli Madenci Komitesi Seçimi
 
-**Protokol Hedefi:** KristaTech Core `v2.0.0.1` (`PROTOCOL_VERSION = 71001`, KTIP-0006, KTIP-0009, KTIP-0010)  
-**Uygulama Modülleri:** `src/adam.h`, `src/adam.cpp`, `src/main.cpp`, `src/rpc/mining.cpp`, `src/qt/kristatech/minerhubwidget.cpp`  
-**Belge Sınıflandırması:** Biçimsel Doğrulayıcı Katılımı, Sybil Savunması ve Kota Tahsisi Şartnamesi
-
----
-
-**Özet**
-
-Komite temelli hibrit blokzincirleri temel bir katılım üçlemi (*onboarding trilemma*) ile karşı karşıyadır: izinsiz sıfır sermayeli giriş tekdüze piyangolarda yıkıcı Sybil taşkınlarına davetiye çıkarırken, yüksek sabit teminat eşikleri kaynakları kısıtlı CPU/GPU madencilerini merkezsiz doğrulamanın dışında bırakır. Bu çalışmada, KristaTech Core `v2.0.0.1` (`PROTOCOL_VERSION = 71001`, `KTIP-0009`) bünyesinde devreye alınan **Çift Yollu Masternode-Dışı Madenci Kaydı** ve **Çift Hatlı Komite Kota Seçimi** (`ElectDualTrackValidators`) mimarisi biçimselleştirilmektedir. Masternode dışı operatörler doğrudan UTXO ve mempool kabulünde doğrulanan üç açık iktisadi katman üzerinden ağa katılır: **`Coin-Lock` (`250 KRISTA` CLTV)**, **Fonlu `PoW-Lock` (`10 KRISTA` CLTV + CPU bulmacası)** ve kalıcı olarak açık **Sıfır-Coin `Açık-Giriş` (`0 KRISTA` + bekçi `0x01:0` girdisi + CPU bulmacası)**. `UPGRADE_HARDENING_V4` (`Yükseklik 1`) altında her kayıt betiği başına sahte-anahtar (*rogue-key*), çift-sahip ve hatlar arası kimlik kaçırmaya karşı dört katmanla (`CheckRegistrationBlsBinding`) doğrulanan zorunlu `<blsPubKey(48B)> <blsPoP(96B)> OP_2DROP` ön ekini eklemelidir; CPU bulmacaları ise ayrık alan etiketleriyle (`"KRPL"/"POWLKv4"` ve `"KRZC"/"SYBILV4"`) BLS-bağlı 80 baytlık öngörüntü (`boundChallenge = SHA256D(challenge || blsPubKey)`) üzerinde 7 katmanlı özyinelemeli `HashX11KVS` özetleri çözer. Çok boyutlu hız denetimleri—`100` blokluk olgun UTXO girdi derinliği, hat başına bağımsız `1`/blok ve `1`/işlem kabul tavanları, `10` blokluk ve `100` blokluk meydan okuma güncelliği pencereleri, `MAX_ZEROCOIN_BOOTSTRAP_MINERS_FAIRNESS = 240` sınırı ve `ADAM_VRF_KEY_MATURITY = 100` blokluk olgunluk—kimlik öğütme ve öne geçme (*front-running*) saldırılarını bastırır. Son olarak `ElectDualTrackValidators`, Dengeli Model D'nin `15` koltuklu komitesini derleme anı `static_assert` değişmezleri (`8 >= T = 8 > 7` MN dışı koltuk) ve dört aşamalı sıralı taşma ile deterministik biçimde **`8` Aktif Masternode (`%32`) + `2` İzoleli Coin-Lock (`%8`) + `5` Açık PoW (`3` Fonlu PoW-Lock `%12` + `2` Ücretsiz Giriş `%8`)** biçiminde böler. Altı biçimsel teoremle BLS öne geçme bağışıklığı, saldırgan kayıt hızının kesin üst sınırları, `100`-blokluk UTXO bölme ve son-blok VRF öğütme direnci, Masternode yeter çoğunluk öz-yeterliliği, Coin-Lock dışlama bağışıklığı ve kalıcı `adamregcache_v3` soğuk başlangıç determinizmi kanıtlanmaktadır.
+**Protokol Hedefi:** KristaTech Core `v2.3.0.0` (`PROTOCOL_VERSION = 71008`, `MIN_PEER_PROTO_VERSION = 71008`, KTIP-0006, KTIP-0009, KTIP-0010, KTIP-0014, KTIP-0015, KTIP-0016)  
+**Uygulama Modülleri:** `src/adam.h`, `src/adam/adam_registration.cpp`, `src/adam/adam_election.cpp`, `src/adam/adam_cache.cpp`, `src/consensus/params.h`, `src/consensus/upgrades.cpp`, `src/consensus/tx_verify.cpp`, `src/llmq.cpp`, `src/evo/deterministicmns.cpp`, `src/evo/rewardledger.cpp`, `src/masternode-payments.cpp`, `src/main.cpp`, `src/miner_autoreg.cpp`, `src/rpc/mining.cpp`, `src/qt/kristatech/minerhubwidget.cpp`  
+**Belge Sınıflandırması:** Biçimsel Doğrulayıcı Rol Ayrımı, Sybil Savunması, Kota Tahsisi ve İktisadi Denge Şartnamesi
 
 ---
 
-## 1. Giriş ve İzinsizlik-Sybil Üçlemi
+## Özet
 
-KristaTech'in **ADAM (Merkeziyetsiz Yaklaşım Modeli)** gibi işbirlikçi İş Kanıtı / Hisse Kanıtı konsensüs çerçeveleri, tüm uygun ağ katılımcılarından dönen $M$-koltuklu bir doğrulayıcı komitesi seçimine dayanır (Dengeli Model D'de $M = 15$; Model D öncesinde $M = 11$) [1, 14]. Düğüm başına `4,200 KRISTA` gerektiren salt teminatlı bir Masternode sisteminde `0 KRISTA` ile başlayan bireysel CPU/GPU madencilerinin güvenilen havuzlara veya borsalara yaslanmadan ağa katılması olanaksızdır. Tersine, aday uygunluğunu her kayıtlı açık anahtarın eşit $1 / P$ seçilme olasılığı aldığı tek bir düz havuzda birleştirmek ise üç ölümcül zafiyet doğurur:
-
-1. **Sıfır Maliyetli Sybil Komite Ele Geçirmesi:** Hiç hissesi bulunmayan bir saldırgan ucuz anahtar üretimiyle binlerce geçici açık anahtar kaydedip `15` koltuklu komiteyi doldurabilir, `4,200 KRISTA` Masternode operatörlerini dışlayabilir ve çözümleri alıkoyarak $T = 8$ yeter çoğunluk eşiğinde konsensüsü kilitleyebilir.
-2. **Düşük Teminatlı İkame Baskısı (`250`, `10` ve `4,200 KRISTA`):** Fonlu katmanlar arasında dahi `250 KRISTA` `Coin-Lock` düğümlerinin sınırsız birikimi izinsiz Açık PoW madencilerini ezebilir ya da `10 KRISTA` kayıtları adanmış `4,200 KRISTA` Masternode altyapısına kıyasla orantısız blok üretim hakkı kapabilir.
-3. **BLS Sahte-Anahtar Saldırıları ve Bulmaca Öne Geçmesi (*Front-Running*):** İşlem yayın anahtarlarının (ECDSA secp256k1) hızlı komite imzalama anahtarlarından (BLS12-381) ayrılması bir mempool değiştirme riski doğurur: CPU İş Kanıtı meydan okuması madencinin BLS kimliğine kriptografik olarak taahhüt vermezse, mempool'da geçerli bir nonce gören saldırgan özgün `blsPubKey`'i söküp kendi anahtarını takarak onay öncesinde komite kimliğini çalabilir.
-
-KristaTech Core `v2.0.0.1` (`PROTOCOL_VERSION = 71001`, `KTIP-0006`, `KTIP-0009` ve `KTIP-0010` [13, 14] bütünleşimi) bu üçlemi betik, mempool, konsensüs anlık görüntüsü ve cüzdan otomasyonu katmanlarında eşzamanlı çözer. Her Masternode dışı anahtar bir Sahiplik Kanıtlı BLS12-381 kimliği bağlamalı (`UPGRADE_HARDENING_V4`), hatta özel `HashX11KVS` veya UTXO-olgunluk engellerini aşmalı, bağımsız blok-başı kabul tavanlarına uymalı, Koordinatör önceliği için `ADAM_VRF_KEY_MATURITY = 100` blok beklemeli ve derleme zamanı C++ `static_assert` kanıtlarıyla korunan sert `8 + 2 + 5` kota-izoleli hatlar içinde yarışmalıdır.
+Komite temelli hibrit blokzincirleri temel bir katılım üçlemi (*onboarding trilemma*) ile karşı karşıyadır: izinsiz sıfır sermayeli giriş tekdüze piyangolarda yıkıcı Sybil taşkınlarına davetiye çıkarırken, yüksek sabit teminat eşikleri bireysel CPU/GPU madencilerini merkezsiz doğrulamadan dışlar; öte yandan altyapı düğümleriyle madencilerin aynı komite havuzunda karıştırılması kesinlik rollerini ve ceza muhasebesini bozar. Bu çalışmada, KristaTech Core `v2.3.0.0` (`PROTOCOL_VERSION = 71008`, `MIN_PEER_PROTO_VERSION = 71008`) bünyesinde **zincir sıfırlaması gerektirmeksizin** (`Genesis hash`, `pszTimestamp`, `pchMessageStart` ve `strTreasuryPubKey` değişmeden) devreye alınan **KTIP-0016 Katı 3 Katmanlı Rol Ayrımı (`0 -> 250 -> 4.200 KRISTA`)**, **Konsolide `3`-Epoklu `UpgradeIndex` Durum Makinesi** ve **10 Koltuklu (`6 + 4`) Çift Yönlü Kota-İzoleli Madenci Komitesi Seçimi (`ElectDualTrackValidators`)** biçimselleştirilmektedir. Önceki `15` (ve tarihsel `22`) yükseltme bayrağı `BASE_NETWORK` (`"Base"`, `ALWAYS_ACTIVE = 0`), `UPGRADE_MODELD` (`"ModelD"`, yükseklik `200`) ve `UPGRADE_TESTDUMMY` (`-1`) epoklarında birleştirilirken, ara katman olan `10 KRISTA` Fonlu `PoW-Lock` kalıcı olarak kullanımdan kaldırılmıştır (`"bad-txns-powlock-deprecated"`). Aktif Masternode'lar (`4.200 KRISTA`, KTDIP3) `SelectAdamNodes` içinde ADAM madenci havuzundan (`minerPool`) kesin olarak çıkarılarak yalnızca dinamik `5 -> 9 -> 11 -> 15` BFT BLS12-381 LLMQ kesinlik imzalama (`floor(2N/3)+1`: `4/5`, `7/9`, `8/11`, `11/15`; blok `201+` gecikme-1 `"KTLQ"` makbuzu, net ödülün `%40`'ı yalnızca imzacılara), Pasif MN kuyruğu (`%10`) ve PoBLS Koordinatörlüğü (`SHA256D(adamSeed || "ADAM_MN_COORD_V6")` + `45 sn` XOR sıralamalı MN yedek devri, PoS `%3` Koordinatör payı) görevlerini üstlenir. Masternode dışı madenciler ise **`10` koltuklu ADAM madenci komitesinde (`ADAM_MODELD_MINERS_COUNT = 10`, net havuzun `%30`'u)** yarışmak üzere iki aktif yolla kaydolur: **`Coin-Lock` (`250 KRISTA` CLTV, `6` ayrılmış koltuk, `%18` net)** ve kalıcı olarak açık **`Açık Giriş` (`Free Entry`, `0 KRISTA`, `4` kalıcı koltuk, `%12` net)**. Her iki kulvar `BASE_NETWORK` (`nHeight >= 1`) altında `<blsPubKey(48B)> <blsPoP(96B)> OP_2DROP` sabitlemesini (`CheckRegistrationBlsBinding`), Açık Giriş ise `20` blokluk tazelik penceresi (`ADAM_ZEROCOIN_CHALLENGE_WINDOW_V3 = 20`) ve `240` blokluk kira ile `15–19` bit Mainnet (`12–16` Testnet, `8–12` Regtest) uyarlanabilir 7 katmanlı özyinelemeli `HashX11KVS` (`"KRZC"` / `"SYBILV4"`) bulmacalarını zorunlu kılar. Yedi biçimsel teoremle BLS öne geçme bağışıklığı ve eski PoW-Lock kapatımı, uyarlanabilir maliyetli saldırgan kayıt hızı üst sınırları, `100` blokluk UTXO bölme ve VRF anahtar öğütme direnci, BFT LLMQ kesinliği ve `10` koltuklu (`5 -> 3` gevşemeli) komite canlılığı, çift yönlü kota koruması, `%93` net havuz üzerinde `50 / 30 / 20` KTIP-0016 iktisadi dengesi + KTIP-0015 `rewarddb` (`4,20000000 KRISTA` eşiği) + `-5 / +5 / 0` PoSe teşvik uyumluluğu ve kalıcı `adamregcache_v4` reorg determinizmi kanıtlanmaktadır.
 
 ---
 
-## 2. Zincir İçi Kayıt Betikleri, V4 BLS+PoP Sabitlemesi ve `HashX11KVS` Bulmacaları
+## 1. Giriş, Katılım Üçlemi ve Konsolide `UpgradeIndex` Durum Makinesi
 
-### 2.1 Kanonik Hat Betikleri ve Zorunlu V4 BLS+PoP Ön Eki
+### 1.1 İzinsizlik–Sybil–Rol Çakışması Üçlemi
 
-Masternode dışı kayıt işlemleri, zincir içi kimlik üstverisini kanonik mutlak zaman kilidi saklamasıyla (`OP_CHECKLOCKTIMEVERIFY`, katı blok yüksekliği `< LOCKTIME_THRESHOLD = 500,000,000` ve `nLockHeight <= nHeight + 5,760` sınırıyla) birleştiren konsensüs-ayrıştırılmış çıktı betikleri (`src/adam.cpp` içinde `MatchCoinLockRegistration` ve `MatchPoWLockRegistration`) kullanır. **`UPGRADE_HARDENING_V4` (Ana ağ, Testnet ve Regtest üzerinde `Yükseklik 1`)** altında tüm kayıt çıktıları, zaman kilidi/P2PKH değerlendirmesinden önce `OP_2DROP` ile temizlenen iki öğeli bir BLS bağlama ön ekini başa eklemek ZORUNDADIR:
+KristaTech'in **ADAM (A Decentralized Approach Model)** ve **PoMBL** işbirlikçi hibrit PoW/PoS/PoL konsensüs çerçevesi, blok doğrulaması ve kesinlik onayını birbirinden ayrık görevler arasında bölüştürür [1, 14, 16]. Yalnızca `4.200 KRISTA` teminatlı Masternode'lara dayalı kapalı bir ağ, `0 KRISTA` ile başlayan bireysel CPU/GPU madencilerinin merkezi havuzlara veya borsalara yaslanmadan ağa katılmasını engeller. Buna karşılık, hem Masternode'ları hem düşük teminatlı hem de sıfır sermayeli düğümleri aynı düz veya karma komite havuzunda yarıştırmak dört yapısal arıza üretir:
+
+1. **Sıfır Maliyetli Sybil Ele Geçirmesi:** Hisse kilitlemeyen bir saldırgan ucuz anahtar üretimiyle yüzlerce geçici kimlik kaydedip madenci komitesini doldurabilir, çözümleri alıkoyarak komite eşiğini kilitleyebilir.
+2. **Altyapı–Madenci Rol Çakışması ve Haksız PoSe Sapması:** Masternode'ların (`4.200 KRISTA`) hem BFT LLMQ kesinlik imzacısı hem de ADAM bulmaca çözücüsü olduğu erken dönem karma modellerde, madenci komitesindeki bir zaman aşımı veya yedek değişimi yüksek teminatlı LLMQ düğümlerine gereksiz PoSe cezası yansıtabiliyordu.
+3. **Gereksiz Ara Katman Karmaşıklığı (`10 KRISTA PoW-Lock`):** `250 KRISTA` `Coin-Lock` ile `0 KRISTA` `Açık Giriş` arasında üçüncü bir `10 KRISTA` kulvarı tutmak, ayrı mempool/konsensüs dallanmaları, ayrı zorluk hedefleri ve bölünmüş likidite oluşturarak sıfır sermayeli madenciler için ayrılan koltukları daraltmaktaydı.
+4. **BLS Sahte-Anahtar Saldırıları ve Bulmaca Öne Geçmesi (*Front-Running*):** İşlem yayın anahtarlarının (ECDSA secp256k1) hızlı doğrulama imzalama anahtarlarından (BLS12-381) ayrılması durumunda, PoW sınaması madencinin BLS anahtarına kriptografik olarak bağlanmazsa mempool'da geçerli bir nonce gözlemleyen saldırgan özgün `blsPubKey`'i değiştirerek onay öncesi kimlik çalabilir [4, 5, 12].
+
+KristaTech Core `v2.3.0.0` (`PROTOCOL_VERSION = 71008`, `MIN_PEER_PROTO_VERSION = 71008`) bu sorunları KTIP-0016 [16] ile kökten çözer: `0 -> 250 -> 4.200 KRISTA` katman merdivenini netleştirir, Masternode'ları (`4.200 KRISTA`) madenci komitesinden tamamen ayırır, `10 KRISTA` PoW-Lock kulvarını kalıcı biçimde kapatır ve tüm blokzincir konsensüs geçişlerini `3` epoklu sadeleştirilmiş bir durum makinesinde birleştirir.
+
+### 1.2 Konsolide `Consensus::UpgradeIndex` Durum Makinesi (`3` Epok)
+
+Tarihsel gelişim sürecinde (`v2.0.0.1`–`v2.2.0.0`) KristaTech kod tabanı `15` aktif (ve öncesinde her zaman aktif `7` ek bayrakla birlikte `22`) adet ayrı `Consensus::UpgradeIndex` bayrağı ve çok sayıda yükseklik kapısı barındırmaktaydı. `v2.3.0.0` sürümünde Mainnet/Testnet konsensüs kurallarında sıfır sapma ve **sıfır zincir sıfırlaması** (`Genesis hash`, `pszTimestamp`, `pchMessageStart` ve `strTreasuryPubKey` aynen korunarak) sağlanarak `Consensus::UpgradeIndex` (`src/consensus/params.h`, `src/consensus/upgrades.cpp`, `src/chainparams.cpp`) tam olarak **3 epok** altında birleştirilmiştir:
+
+$$\mathcal{U} = \{\texttt{BASE\_NETWORK} \;(0),\; \texttt{UPGRADE\_MODELD} \;(200),\; \texttt{UPGRADE\_TESTDUMMY} \;(-1)\}$$
+
+Her blok yüksekliği $H \ge 0$ için durum geçiş fonksiyonu $\text{Epoch}(H)$ biçimsel olarak şöyle tanımlanır:
+
+$$\text{Epoch}(H) = \begin{cases} \texttt{BASE\_NETWORK}, & 0 \le H < 200 \\ \texttt{UPGRADE\_MODELD}, & H \ge 200 \end{cases}$$
+
+Gecikme-1 LLMQ makbuzu zorunluluğu (`IsLlmqReceiptRequired`, `src/masternode-payments.cpp`) ise $\texttt{IsModelDActive}(H - 1)$ yüklemi üzerinden $H = 201$ yüksekliğinde otomatik olarak etkinleşir (ve en az `5` doğrulanmış KTDIP3 Masternode mevcutken `"KTLQ"` toplu BLS12-381 imzasını şart koşar).
+
+**Tablo 1.** *KristaTech `v2.3.0.0` (`PROTOCOL_VERSION = 71008`) Konsolide `Consensus::UpgradeIndex` Durum Makinesi.*
+
+| Epok (`UpgradeIndex`) | Ağ Kimliği (`strName`) | Aktivasyon Yüksekliği (`Main / Test / Reg`) | Kapsadığı Kalıcı Konsensüs ve Kayıt Kuralları |
+| :--- | :---: | :---: | :--- |
+| **`BASE_NETWORK`** | `"Base"` | **`0`** (`ALWAYS_ACTIVE = 0`; kurallar `nHeight >= 1`) | Temel ağ + Blok-1 kalıcı kuralları: SegWit/Taproot (BIP-141/143/144/173/341/350, `NODE_WITNESS`, `wtxid` kompakt bloklar); UTXO Hijyeni (`OP_RETURN <"KTBRN">` sıfır-UTXO yakımı, `240`-blok epok temel hazinesi); Uyarlanabilir Kayıt PoW (`HashX11KVS`, `15–19` bit Mainnet / `12–16` Testnet / `8–12` Regtest, `20` blokluk tazelik, `240` blok kira, `240` tavan); KTDIP3 Deterministik Masternode'lar (`protx`, BLS12-381); KTIP-0015 Birikimli Ödül Defteri (`rewarddb`) |
+| **`UPGRADE_MODELD`** | `"ModelD"` | **`200`** / **`200`** / **`200`** | Birleşik Blok-200 Hibrit Geçiş Epoku: PoS/PoL `v12`, `BIP65` CLTV, Time Protocol v2 (`15 sn` slot, `14 sn` sapma), P2PKH blok imzaları, Stake Min Depth v2 (`600` onay Mainnet $\rightarrow$ `#601+` canlı PoS; `30` Testnet; `2` Regtest), `10` koltuklu (`6+4`) ADAM/PoMBL işbirlikçi madencilik, PoBLS koordinatör devri (`45 sn -> 60 sn -> 120 sn`), KTIP-0016 Model D (`50/30/20`) ekonomisi (`nAdamQuorumEnforcementHeight = 200` Mainnet, `nTreasuryGovernanceStartHeight = 200` Mainnet/Testnet). Gecikme-1 `"KTLQ"` makbuzları `201` yüksekliğinde `IsModelDActive(H-1)` ile otomatik etkinleşir |
+| **`UPGRADE_TESTDUMMY`** | `"Test_dummy"` | **`-1`** (`NO_ACTIVATION_HEIGHT = -1`) | Standart test ve yükseltme çerçevesi yer tutucusu |
+
+> *Tarihsel Evrim Notu:* `v2.3.0.0` öncesindeki belgeler ve sürümler (`v2.0.0.1`–`v2.2.0.0`), artık `Consensus::UpgradeIndex` enum yapısında yer almayan eski bayraklara (`UPGRADE_HARDENING_V1`..`V4`, `UPGRADE_ADAM_V2`, `UPGRADE_DIP3`, `UPGRADE_FAIRNESS`, `UPGRADE_SEGWIT`, `UPGRADE_UTXO_HYGIENE`, `UPGRADE_ADAPTIVE_POW`, `UPGRADE_REWARD_LEDGER`, `UPGRADE_LLMQ_RECEIPT`, `UPGRADE_POS`, `UPGRADE_BIP65`, `UPGRADE_TIME_PROTOCOL_V2`, `UPGRADE_P2PKH_BLOCK_SIGNATURES`, `UPGRADE_STAKE_MIN_DEPTH_V2`, `UPGRADE_ADAM`, `UPGRADE_POMBL`) ve KTIP-0016 öncesi `15` koltuklu (`8 + 2 + 3 + 2`) / `11` koltuklu (`7 + 1 + 3`) komite yapılarına atıf yapmaktaydı. Bu kuralların tümü güncel mimaride kalıcı biçimde `BASE_NETWORK` ve `UPGRADE_MODELD` epoklarına emilmiş olup söz konusu eski bayraklar aktif enum girdisi değildir.
+
+---
+
+## 2. KTIP-0016 Katı 3 Katmanlı Rol Ayrımı, Kayıt Betikleri ve Uyarlanabilir `HashX11KVS`
+
+### 2.1 Üç Ayrık Ağ Rolü (`0 -> 250 -> 4.200 KRISTA`) ve `10 KRISTA PoW-Lock` Kapatımı
+
+KTIP-0016 kapsamında KristaTech protokolü tüm katılımcıları ekonomik işlevleri örtüşmeyen üç katmana ayırır:
+
+1. **Masternode'lar (`4.200 KRISTA`, KTDIP3 `protx`, BLS12-381):** `SelectAdamNodes` (`src/adam/adam_election.cpp`) akışında `masternodeKeys` kümesi `minerPool` dışına çıkarılarak ADAM madenci komitesinden (`vAdamMiners` ve yedek madenci listesi) **kesin olarak dışlanır**. Masternode'lar yalnızca dinamik `5 -> 9 -> 11 -> 15` BFT BLS12-381 LLMQ imzalama (`%40` net yalnızca imzacılara), Pasif MN kuyruğu (`%10` net) ve PoBLS Koordinatörlüğü (`Primary` + `45 sn` XOR sıralı MN yedek devri, PoS `%3` Koordinatör payı) yürütür.
+2. **Coin-Lock Madencileri (`250 KRISTA` CLTV):** `MINER_REGISTRATION_LOCK_AMOUNT = 250 * COIN` kilitleyerek `10` koltuklu ADAM madenci komitesindeki **`6` ayrılmış koltuk (`ADAM_MODELD_COIN_LOCK_TRACK_QUOTA = 6`, `%18` net)** için yarışır.
+3. **Açık Giriş (Free Entry) Madencileri (`0 KRISTA`):** Hiç sermaye gerektirmeden uyarlanabilir `HashX11KVS` bulmacası çözerek Blok `1`'den (`BASE_NETWORK`) itibaren kalıcı açık tutulan **`4` izinsiz koltuk (`ADAM_MODELD_FREE_TRACK_QUOTA = 4`, `%12` net)** için yarışır.
+
+Eski **`10 KRISTA` Fonlu `PoW-Lock`** katmanı (`POW_LOCK_*`, `GetMinerPoWLimit`, `"KRPL"`/`"POWLKv4"`) tamamen kaldırılmıştır. `MatchPoWLockRegistration` işlevi yalnızca `nValue == 0` ve `0x01:0` bekçi girdili `IsZeroCoinPoWTransaction` kayıtlarını eşleştirmek için korunmakta olup sıfır olmayan her `MatchPoWLockRegistration` çıktısı `CheckTransaction` (`src/consensus/tx_verify.cpp`), `AcceptToMemoryPoolWorker`, `CheckBlock` ve `ConnectBlock` (`src/main.cpp`) katmanlarında **`"bad-txns-powlock-deprecated"`** koduyla koşulsuz reddedilir.
+
+### 2.2 Kanonik Kayıt Betikleri ve Zorunlu BLS+PoP Sabitlemesi
+
+Aktif her iki madenci kayıt yolu (`MatchCoinLockRegistration` ve `MatchPoWLockRegistration`), `OP_CHECKLOCKTIMEVERIFY` (`< LOCKTIME_THRESHOLD = 500.000.000`, `nLockHeight <= nHeight + 5.760`) mutlak blok yüksekliği kilidinin önüne **`BASE_NETWORK` (`nHeight >= 1`)** altından itibaren kalıcı olarak `OP_2DROP` ile tüketilen iki öğeli bir BLS12-381 kimlik bağlama ön eki yerleştirmek ZORUNDADIR:
 
 - **Coin-Lock Betiği (`MINER_REGISTRATION_LOCK_AMOUNT = 250 * COIN`):**
   $$\langle \text{blsPk}_{48} \rangle \;\langle \text{blsPoP}_{96} \rangle \;\texttt{OP\_2DROP}\; \langle \text{pk}_{33} \rangle \;\texttt{OP\_DROP}\; \langle \tau \rangle \;\texttt{OP\_CLTV}\; \texttt{OP\_DROP}\; \texttt{OP\_DUP}\; \texttt{OP\_HASH160}\; \langle h_{20} \rangle \;\texttt{OP\_EQUALVERIFY}\; \texttt{OP\_CHECKSIG}$$
-- **Fonlu PoW-Lock (`POW_LOCK_REGISTRATION_AMOUNT = 10 * COIN`) ve Sıfır-Coin Açık-Giriş (`0 KRISTA`, bekçi girdi `0x01:0`):**
+- **Açık Giriş Sıfır-Coin PoW Betiği (`0 KRISTA`, `nValue = 0`, bekçi girdi `0x01:0`):**
   $$\langle \text{blsPk}_{48} \rangle \;\langle \text{blsPoP}_{96} \rangle \;\texttt{OP\_2DROP}\; \langle \text{nonce}_{\text{LE32}} \rangle \;\langle \text{challenge}_{32} \rangle \;\langle \text{pk}_{33} \rangle \;\texttt{OP\_DROP}\; \texttt{OP\_DROP}\; \texttt{OP\_DROP}\; \langle \tau \rangle \;\texttt{OP\_CLTV}\; \texttt{OP\_DROP}\; \texttt{OP\_DUP}\; \texttt{OP\_HASH160}\; \langle h_{20} \rangle \;\texttt{OP\_EQUALVERIFY}\; \texttt{OP\_CHECKSIG}$$
 
-### 2.2 Dört Katmanlı BLS Bağlama ve Alan-Ayrımlı `HashX11KVS` Öngörüntüleri
+### 2.3 Dört Katmanlı BLS Bağlama ve Uyarlanabilir `HashX11KVS` (`"KRZC"` / `"SYBILV4"`)
 
-Mempool kabulünden (`src/main.cpp` içinde `AcceptToMemoryPoolWorker`), blok bağlantısından (`ConnectBlock`) veya etkin doğrulayıcı havuzu taramasından (`GetAdamMinerPool`) önce KristaTech, `CheckRegistrationBlsBinding` (`src/adam.cpp:109–165`) ile 7 katmanlı özyinelemeli `HashX11KVS` kayıt özetlemesini (`src/adam.cpp:388–459`) Algoritma 1'de biçimselleştirildiği biçimde yürütür:
+Mempool kabulü (`AcceptToMemoryPoolWorker`), girdi/blok doğrulaması (`CheckInputs`, `CheckBlock`, `ConnectBlock`) ve havuz çıkarımı (`ExtractBlockMinerRegEntries`) öncesinde düğüm, `CheckRegistrationBlsBinding` (`src/adam/adam_cache.cpp`) ve uyarlanabilir 7 katmanlı özyinelemeli `HashX11KVS` (`src/adam/adam_registration.cpp`) doğrulamasını Algoritma 1'e göre çalıştırır:
 
-```
-Algoritma 1: V4 Kayıt BLS Bağlama ve HashX11KVS Bulmaca Doğrulaması
-Girdi : minerPubKey (33B sıkıştırılmış), blsPk (48B), blsPoP (96B),
-        nNonce (uint32), challenge (32B ata blockHash), hat track in {CL, PL, ZC},
+```text
+Algoritma 1: Kayıt BLS Bağlama, PoW-Lock Reddi ve Uyarlanabilir HashX11KVS Doğrulaması
+Girdi : tx, minerPubKey (33B sıkıştırılmış), blsPk (48B), blsPoP (96B),
+        nNonce (uint32), challenge (32B ata blockHash), kulvar track in {CL, ZC, LegacyPL},
         yükseklik H, ebeveyn pindexPrev, CoinsView pView, bayrak fCheckUniqueness
-Çıktı : Konsensüs hata koduyla Geçerli/Ret
+Çıktı : Konsensüs/mempool hata koduyla Geçerli veya Ret
 
-1.  CheckRegistrationBlsBinding(minerPubKey, blsPk, blsPoP, H, pindexPrev, pView):
+1.  Eğer MatchPoWLockRegistration(txout) eşleşip (!IsZeroCoinPoWTransaction(tx) || txout.nValue > 0) ise:
+      reddet("bad-txns-powlock-deprecated")  // CheckTransaction, ATMP, CheckBlock, ConnectBlock
+2.  CheckRegistrationBlsBinding(minerPubKey, blsPk, blsPoP, H, pindexPrev, pView):
       a. Eğer !blsPk.IsValid() veya !blsPoP.IsValid() ise reddet("bad-txns-minerreg-missing-bls")
       b. Eğer !blsPoP.VerifyPoP(blsPk) ise reddet("bad-txns-minerreg-bls-pop")
       c. Eğer fCheckUniqueness ise:
@@ -54,196 +91,262 @@ Girdi : minerPubKey (33B sıkıştırılmış), blsPk (48B), blsPoP (96B),
            - KTDIP3 evodb mnList.GetMNByOperator(blsPk): pubKeyOwner != minerPubKey ise reddet
            - Etkin GetAdamMinerPool(nPoolHeight, pView) poolBlsKeys: != anahtara bağlıysa reddet
            -> herhangi bir çakışma "bad-txns-minerreg-dup-bls" ile reddeder
-2.  Eğer track == CL (Coin-Lock) ise: nValue >= 250 * COIN doğrula ve geçerli döndür
-3.  BuildRegistrationHeaderPrefix (track in {PL, ZC} için):
-      a. BLS-bağlı meydan okuma hesapla: boundChallenge <- SHA256D(challenge || blsPk)
-      b. Eğer track == PL (Fonlu PoW-Lock, >= 10 * COIN) ise:
-           pindexChallenge->nHeight >= H - 100 zorunlu kıl ("bad-txns-powlock-stale-challenge")
-           buf[0..79] <- "KRPL"[4] || boundChallenge[32] || minerPubKey[33] || "POWLKv4"[7] || LE32(nNonce)[4]
-           target <- GetMinerPoWLimit(networkId)       // Main: 15-bit, Test: 13-bit, Reg: 8-bit
-         Aksi hâlde (track == ZC, Sıfır-Coin 0 KRISTA):
-           Zincirde son 10 blok (mempool kabulünde 8 blok) içinde challenge zorunlu kıl
+3.  Eğer track == CL (Coin-Lock) ise:
+      nValue >= 250 * COIN, çıktı <= 1/tx, blok <= 1, her girdi >= 100 onay doğrula ve geçerli döndür
+4.  Eğer track == ZC (Açık Giriş Free Entry, 0 KRISTA, vin[0] == 0x01:0, vout.size() == 1, nValue == 0):
+      a. challenge güncelliğini zorunlu kıl:
+           pindexChallenge ata zincirde && H - 20 <= pindexChallenge->nHeight < H
+           (mempool kabulünde GetZeroCoinChallengeWindow(H) - 2 = 18 blok) -> aksi halde reddet
+      b. BLS-bağlı meydan okuma hesapla: boundChallenge <- SHA256D(challenge || blsPk)
+      c. 80-baytlık öngörüntüyü kur (BuildZeroCoinRegistrationHeaderPrefix):
            buf[0..79] <- "KRZC"[4] || boundChallenge[32] || minerPubKey[33] || "SYBILV4"[7] || LE32(nNonce)[4]
-           target <- GetZeroCoinPoWLimit(networkId)    // Main: 15-bit, Test: 12-bit, Reg: 8-bit
-      c. digest <- HashX11KVS(buf, buf + 80)           // 7 katmanlı özyinelemeli 127-dallı X11KV
-      d. digest <= target zorunlu kıl ("bad-txns-powlock-invalid")
+      d. Uyarlanabilir hedefi hesapla (GetAdaptiveZeroCoinPoWLimit):
+           GetAdamMinerPool(pindexChallenge->nHeight, pView, ..., &nActive) // nZeroCoinCount
+           extraBits <- (nActive < 20 ? 0 : nActive < 40 ? 1 : nActive < 80 ? 2 : nActive < 160 ? 3 : 4)
+           target <- GetZeroCoinPoWLimit(networkId) >> extraBits  // Main: 15..19 bit, Test: 12..16, Reg: 8..12
+      e. digest <- HashX11KVS(buf, buf + 80)   // 7 katmanlı özyinelemeli 127-dallı X11KV
+      f. digest <= target zorunlu kıl ("bad-txns-zerocoin-pow-invalid")
 ```
 
-V4 (`v2.0.0.1`) içindeki kritik kriptografik gelişim dikkat çekicidir: Eski `"POWLKv2"` ve `"SYBILV2"` doğrudan ham `challenge[32]` özetini kullanırken V4 (`"POWLKv4"` / `"SYBILV4"`), `BuildRegistrationHeaderPrefix` aracılığıyla `challenge[32]` yerine `boundChallenge = SHA256D(challenge || blsPubKey)` koyarak `HashX11KVS` öncesi 80 baytlık PoW başlığının içine madencinin 48 baytlık BLS açık anahtarını geri döndürülemez biçimde mühürler.
+**Teorem 1 (BLS Sahte-Anahtar Direnci, Öne Geçme Bağışıklığı ve Eski PoW-Lock Kapatımı).** *BLS12-381 Sahiplik Kanıtı (PoP) sağlamlığı, SHA-256D çakışma direnci ve `HashX11KVS` öngörüntü sertliği varsayımları altında:*
+1. *(Sahte-Anahtar ve Katmanlar Arası Gasp Bağışıklığı)* *Hiçbir saldırgan, toplu eşleme imzalarında anahtar iptaline yol açan sahte bir BLS anahtarı kaydedemez veya üçüncü bir tarafın KTDIP3 Masternode operatör BLS anahtarını ya da `poolBlsKeys` kimliğini farklı bir `minerPubKey` altında yeniden kullanamaz.*
+2. *(Mempool Öne Geçme Bağışıklığı)* *`boundChallenge = SHA256D(challenge || blsPk)` altında, mempool'da onaylanmamış bir Açık Giriş işlemini yakalayan saldırgan `blsPk_A != blsPk_V` veya `pk_A != pk_V` ile değiştirirken kurbanın `(nNonce, challenge)` çözümünü beklenen $2^{15 + b}$ ($b \in \{0, 1, 2, 3, 4\}$) maliyetli yeni bir `HashX11KVS` bulmacası çözmeden yeniden kullanamaz.*
+3. *(Eski `PoW-Lock` Kanal Kapatımı)* *Sıfır olmayan herhangi bir `MatchPoWLockRegistration` çıktısı bağlamdan bağımsız `CheckTransaction` kuralıyla engellendiğinden, mempool ve blok üretimindeki hiçbir yol üzerinden `10 KRISTA` veya keyfi bakiye bağlı eski PoW-Lock kaydı zincire kabul edilemez.*
 
-**Teorem 1 (BLS Sahte-Anahtar Direnci, Öne Geçme Bağışıklığı ve Hatlar Arası Alan Ayrımı).** *BLS12-381 Sahiplik Kanıtı (PoP) sağlamlığı, SHA-256D çakışma direnci ve `HashX11KVS` öngörüntü/zorluk sertliği varsayımları altında:*
-1. *(Sahte-Anahtar ve Katmanlar Arası Gasp Bağışıklığı)* *Hiçbir saldırgan, toplu eşleme imzalarında anahtar iptaline yol açan sahte bir BLS anahtarı kaydedemez veya yeni bir `minerPubKey` altında üçüncü bir tarafın etkin Masternode operatör BLS anahtarını ya da `poolBlsKeys` kimliğini yeniden kullanamaz.*
-2. *(Mempool PoW Öne Geçme Bağışıklığı)* *V4 `boundChallenge = SHA256D(challenge || blsPubKey)` altında, mempool'da onaylanmamış bir kayıt işlemini yakalayan saldırgan `blsPk_A != blsPk_V` veya `pk_A != pk_V` ile değiştirirken kurbanın bulduğu `(nNonce, challenge)` çözümünü beklenen $2^{15}$ maliyetli yepyeni bir `HashX11KVS` bulmacasını çözmeden yeniden kullanamaz.*
-3. *(Hatlar Arası Bulmaca Yeniden-Kullanılmazlığı)* *Ayrık 4 baytlık önekler (`"KRPL"` ve `"KRZC"`) ile 7 baytlık sonekler (`"POWLKv4"` ve `"SYBILV4"`), Fonlu PoW-Lock nonce çözümlerini Sıfır-Coin Açık-Giriş kayıtlarına aktarılamaz kılar ve bunun tersini de önler.*
+*İspat Taslağı.* Algoritma 1 adım 2b uyarınca her kayıt kabulden önce `blsPoP.VerifyPoP(blsPk)` doğrulamasından geçer; adım 2c ve `CheckBlock`/`ConnectBlock` içindeki blok içi benzersizlik (`seenBlockRegBls`) çatal-farkında `PinnedBLSEntry`, `evodb` KTDIP3 operatörleri ve etkin `GetAdamMinerPool` bağları arasında tekilliği güvenceler (**1**). `blsPk` veya `minerPubKey` değerini değiştirmek 80 baytlık `HashX11KVS` başlığındaki `buf[4..35]` (`boundChallenge`) veya `buf[36..68]` alanını değiştirdiğinden, çalınan `nNonce`'un hedefi sağlama olasılığı Ana ağda havuz doluluğuna göre $2^{-15}$ ile $2^{-19}$ arasındadır (**2**). `CheckTransaction` (`src/consensus/tx_verify.cpp`), `MatchPoWLockRegistration` eşleşen her çıktıda `!IsZeroCoinPoWTransaction(tx) || txout.nValue > 0` koşulunda `"bad-txns-powlock-deprecated"` döndürdüğünden `10 KRISTA` PoW-Lock tüm ağ düğümlerinde bağlamsız olarak reddedilir (**3**). $\blacksquare$
 
-*İspat Taslağı.* Algoritma 1 satır 1b gereği her kayıt kabul öncesinde `blsPoP.VerifyPoP(blsPk)` doğrulamasından geçer; bu da toplu eşlemelere karşı sahte-anahtar inşasını önler (`VerifyAdamOrDip3Signature` daha sonra çatal-farkında `PinnedBLSEntry` içinde izlenen o sabitlenmiş BLS anahtarıyla imzalamayı dayatır). Katmanlar arası benzersizlik denetimi (satır 1c ve `src/main.cpp:3967` blok içi tekrar kontrolü) çatal sabitlerini, `evodb` KTDIP3 operatörlerini ve etkin `GetAdamMinerPool` bağlarını tarayarak sahipler arası BLS kopyalamasını çürütür (**1**). `blsPk` veya `minerPubKey` değerlerinden birini değiştirmek 80 baytlık `HashX11KVS` başlığındaki `boundChallenge = SHA256D(challenge || blsPk)` (`buf[4..35]`) veya `buf[36..68]` alanını değiştirdiğinden, çalınan nonce'un yeniden kullanımı Ana ağda yalnızca $2^{-15}$ olasılıkla geçerli olur ve O(1) tanık ikamesi yerine tam beklenen $32{,}768$ `HashX11KVS` özetini yeniden hesaplatır (**2**). Ayrık `"KRPL"`/`"POWLKv4"` ve `"KRZC"`/`"SYBILV4"` etiketleri `0..3` ve `69..75` bayt konumlarının hatlar arasında asla çakışmamasını güvenceler (**3**). $\blacksquare$
+**Tablo 2.** *Güncel Kayıt Betik Düzenleri, Uyarlanabilir Zorluk Basamakları ve Ret Kodları (`v2.3.0.0`).*
 
-**Tablo 1.** *Kesin Hat Betik Düzenleri, Öngörüntü Alanları, Zorluk Hedefleri ve Konsensüs Hata Kodları (`v2.0.0.1`).*
-
-| Hat | Kilit Teminatı | 80-Bayt `HashX11KVS` Öngörüntüsü | Hedef Bit (Main / Test / Reg) | Başlıca Ret Kodları (`src/adam.cpp`, `src/main.cpp`) |
+| Kayıt Yolu | Teminat / Kısıt | 80-Bayt Öngörüntü & Betik Özeti | Hedef Bit (`Main / Test / Reg`) | Başlıca Konsensüs / Mempool Ret Kodları |
 | :--- | :---: | :--- | :---: | :--- |
-| **`Coin-Lock` (`1B`)** | `>= 250 KRISTA` | *(Yok — salt CLTV + BLS+PoP)* | `N/A` | `bad-txns-coinlock-amount-too-small`, `bad-txns-coinlock-input-immature`, `bad-txns-too-many-coinlock`, `bad-blk-too-many-coinlock` |
-| **Fonlu `PoW-Lock` (`2A`)** | `>= 10 KRISTA` | `"KRPL"[4] \|\| SHA256D(chal \|\| blsPk)[32] \|\| pk[33] \|\| "POWLKv4"[7] \|\| LE32(nonce)[4]` | **`15`** / `13` / `8` (`0001ffff...` Main) | `bad-txns-powlock-amount-too-small`, `bad-txns-powlock-input-immature`, `bad-txns-powlock-stale-challenge`, `bad-txns-powlock-invalid`, `bad-blk-too-many-powlock` |
-| **Sıfır-Coin `Açık-Giriş` (`2C`)** | `0 KRISTA` (`0x01:0` girdi) | `"KRZC"[4] \|\| SHA256D(chal \|\| blsPk)[32] \|\| pk[33] \|\| "SYBILV4"[7] \|\| LE32(nonce)[4]` | **`15`** / `12` / `8` (`0001ffff...` Main) | `bad-txns-zerocoin-key-already-active`, `bad-blk-too-many-zerocoin-pow` |
-| **Tüm V4 Kayıt Hatları** | Hata bağlı | Zorunlu `<blsPk(48B)> <blsPoP(96B)> OP_2DROP` ön eki | Eşleme PoP doğrulamalı | `bad-txns-minerreg-missing-bls`, `bad-txns-minerreg-bls-pop`, `bad-txns-minerreg-dup-bls` |
+| **`Coin-Lock` (`250`)** | `>= 250 KRISTA` CLTV, `>= 100` onay | `<blsPk> <blsPoP> OP_2DROP <pk> OP_DROP <τ> OP_CLTV ...` | `N/A` | `bad-txns-coinlock-amount-too-small`, `bad-txns-coinlock-input-immature`, `bad-txns-too-many-coinlock`, `bad-blk-too-many-coinlock`, `bad-txns-minerlock-locktime` |
+| **`Açık Giriş` (`0`)** | `0 KRISTA`, `0x01:0` bekçi girdi | `"KRZC"[4] \|\| SHA256D(chal \|\| blsPk)[32] \|\| pk[33] \|\| "SYBILV4"[7] \|\| LE32(nonce)[4]` | **`15–19`** / `12–16` / `8–12` (`+0..+4` ek bit) | `bad-zerocoin-pow-already-active`, `bad-txns-zerocoin-stale-challenge`, `bad-txns-zerocoin-pow-invalid`, `bad-blk-too-many-zerocoin-pow` |
+| **Tüm Aktif Hatlar** | `<blsPk(48B)> <blsPoP(96B)> OP_2DROP` | BLS12-381 PoP ve katmanlar arası benzersizlik | Eşleme PoP doğrulamalı | `bad-txns-minerreg-missing-bls`, `bad-txns-minerreg-bls-pop`, `bad-txns-minerreg-dup-bls` |
+| **`PoW-Lock` *(Kaldırıldı)*** | Her `nValue > 0` veya non-`0x01:0` PoW | `CheckTransaction`, `ATMP`, `CheckBlock`, `ConnectBlock` | Reddedildi (`10 KRISTA` yok) | **`bad-txns-powlock-deprecated`** |
 
 ---
 
-## 3. Anti-Sybil Hız Sınırları, UTXO Olgunluğu ve VRF Öğütme Savunması
+## 3. Anti-Sybil Hız Sınırları, UTXO Olgunluğu, Uyarlanabilir Zorluk ve VRF Öğütme Savunması
 
-Kriptografik bağlamaya ek olarak komite etkisi üretmeye çalışan bir saldırgan, Tablo 2'de özetlenen dört ortogonal konsensüs darboğazıyla karşılaşır:
+Kriptografik bağlamaya ek olarak komite etkisi üretmeye çalışan bir saldırgan, Tablo 3'te özetlenen beş ortogonal konsensüs darboğazıyla karşılaşır:
 
-1. **Blok ve İşlem Başına Ayrıştırılmış Yuva Tavanları (`1`'er Adet):** Konsensüs (`CheckBlock`, `ConnectBlock`), mempool (`AcceptToMemoryPoolWorker`) ve blok inşası (`CreateNewBlock`) kayıt işlemi başına en fazla `1` çıktıya ve **her hat için bağımsız olarak blok başına en fazla `1` işleme** izin verir (`ADAM_MAX_COIN_LOCK_TX_PER_BLOCK = 1`, `ADAM_MAX_POW_LOCK_TX_PER_BLOCK = 1` ve blok başına `1` Sıfır-Coin PoW). Fonlu `PoW-Lock` (`10 KRISTA`) kotasının Sıfır-Coin (`0 KRISTA`) kotasından ayrılması, ücretsiz `0 KRISTA` spam patlamalarının meşru `10 KRISTA` kayıtlarını asla aç bırakmamasını güvenceler.
-2. **Asgari Girdi UTXO Derinliği (`100` Onay):** Bir `Coin-Lock` (`ADAM_COIN_LOCK_MIN_INPUT_DEPTH = 100`) veya `PoW-Lock` (`ADAM_POW_LOCK_MIN_INPUT_DEPTH = 100`) işlemini fonlayan her girdi $\ge 100$ blok onayına sahip olmalıdır; bu da tek blokta UTXO parçalama saldırılarını önler.
-3. **Meydan Okuma Güncelliği ve Sıfır-Coin Havuz Tavanı:** Fonlu `PoW-Lock` meydan okumaları `100` blok sonra geçersizleşirken, Sıfır-Coin meydan okumaları zincirde yalnızca **`ADAM_ZEROCOIN_CHALLENGE_WINDOW_V2 = 10` blok** (mempool'da `8` blok) geçerlidir. Dahası Sıfır-Coin kimlikleri **`240`-blokluk** kısa kiralarla (Ana ağ `~2` saat; Model D sonrası Testnet/Regtest `50` blok) sona erer ve havuz Fairness altında en fazla **`MAX_ZEROCOIN_BOOTSTRAP_MINERS_FAIRNESS = 240`** en yeni benzersiz anahtarı tutar (eski V2 `16`).
-4. **`100`-Blokluk Koordinatör VRF Anahtar Olgunluğu (`ADAM_VRF_KEY_MATURITY = 100`):** `SelectAdamNodes` veya PoBLS yedek sıralamasını (`RankValidatorsByPoBLSDistance`) hedefleyen son-blok uyarlanabilir anahtar öğütmesini önlemek amacıyla `src/adam.cpp:850, 1050` kayıtlı herhangi bir anahtarın `maturedCandidates` kümesine girmesi için `currentRefHeight + 1 - registrationHeight >= 100` şartını zorunlu kılar (yalnızca hiç olgun fonlu doğrulayıcı yoksa olgunlaşmamış anahtarlara düşer).
+1. **Blok ve İşlem Başına Ayrıştırılmış Yuva Tavanları (`1`'er Adet):** Konsensüs (`CheckBlock`, `ConnectBlock`), mempool (`AcceptToMemoryPoolWorker`) ve blok inşası (`CreateNewBlock`) işlem başına en fazla `1` kayıt çıktısına ve **her aktif kulvar için bağımsız olarak blok başına en fazla `1` kayıt işlemine** izin verir (`ADAM_MAX_COIN_LOCK_TX_PER_BLOCK = 1` ve blok başına `1` Sıfır-Coin Açık Giriş PoW işlemi). Bu ayrım, ücretsiz `0 KRISTA` spam patlamalarının meşru `250 KRISTA` Coin-Lock kayıtlarını bloke etmesini engeller.
+2. **Asgari Girdi UTXO Derinliği (`100` Onay):** Bir `Coin-Lock` işlemini fonlayan her girdi $\ge 100$ blok onayına sahip olmalıdır (`ADAM_COIN_LOCK_MIN_INPUT_DEPTH = 100`), bu da tek blokta `1 -> k` UTXO bölmesiyle koltuk çoğaltmayı imkânsız kılar.
+3. **`20` Blokluk Challenge Penceresi ve `240` Tavanlı Kısa Kira:** Açık Giriş challenge blok özetleri zincirde yalnızca **`ADAM_ZEROCOIN_CHALLENGE_WINDOW_V3 = 20` blok** (mempool kabulünde `18` blok) geçerlidir. Etkin Açık Giriş kimlikleri **`ADAM_ZEROCOIN_POW_REG_PERIOD_V2 = 240` blokluk** kısa kira ile (`~2` saat Mainnet; Model D sonrası Testnet/Regtest'te `50` blok) sona erer ve aktif havuz en fazla **`MAX_ZEROCOIN_BOOTSTRAP_MINERS_FAIRNESS = 240`** en yeni benzersiz anahtarı kabul eder.
+4. **Uyarlanabilir Zorluk Çarpanı (`GetAdaptivePoWExtraBits`, `1x..16x`):** `GetAdaptiveZeroCoinPoWLimit` (`src/adam/adam_registration.cpp`), `pindexChallenge` bloğundaki etkin Sıfır-Coin anahtar sayısı $n_{\text{ZC}}$ arttıkça taban hedef bit sayısına ($15$ Mainnet, $12$ Testnet, $8$ Regtest) deterministik olarak ekstra bit ekler:
+   $$b_{\text{extra}}(n_{\text{ZC}}) = \begin{cases} 0, & 0 \le n_{\text{ZC}} < 20 \quad (1\times,\; 15\text{ bit Mainnet}) \\ 1, & 20 \le n_{\text{ZC}} < 40 \quad (2\times,\; 16\text{ bit}) \\ 2, & 40 \le n_{\text{ZC}} < 80 \quad (4\times,\; 17\text{ bit}) \\ 3, & 80 \le n_{\text{ZC}} < 160 \quad (8\times,\; 18\text{ bit}) \\ 4, & 160 \le n_{\text{ZC}} \le 240 \quad (16\times,\; 19\text{ bit}) \end{cases}$$
+5. **`100` Blokluk VRF Anahtar Olgunluğu (`ADAM_VRF_KEY_MATURITY = 100`):** `SelectAdamNodes` ve PoBLS yedek mesafe sıralaması (`RankValidatorsByPoBLSDistance`), `currentRefHeight + 1 - registrationHeight >= 100` şartını sağlamayan yeni anahtarları olgunlaşmış adayların (`maturedKeys`) gerisinde tutar; böylece son blok entropisini görerek anlık Koordinatör veya yedek sırası öğütmesi önlenir.
 
-**Teorem 2 (Saldırgan Kayıt Debisi ve Havuz Doygunluğu Üst Sınırı).** *Ana ağda eşzamanlı etkin Masternode-dışı kimlik sayısını azamileştirmeye çalışan yüksek hesaplama güçlü bir Sybil saldırganı için:*
-1. *(Hız-Sınırlı Kira Doygunluğu)* *Herhangi bir `2,880`-blokluk (`24`-saatlik) Ana ağ fonlama döngüsünde blok düzeyindeki kayıt yuvalarının `%100`'ünü ele geçiren bir saldırgan en fazla `2,880` Coin-Lock anahtarı ($2{,}880 \times 250 = 720{,}000\text{ KRISTA}$ kilitli) ve `2,880` Fonlu PoW-Lock anahtarı ($2{,}880 \times 10 = 28{,}800\text{ KRISTA}$ kilitli + $2{,}880 \times 2^{15} \approx 9{,}4 \times 10^7$ `HashX11KVS` değerlendirmesi) sokabilir; eşzamanlı etkin Sıfır-Coin kimlikleri ise kesin olarak $\min(240\text{ kira bloğu} \times 1, \texttt{MAX\_ZEROCOIN\_BOOTSTRAP\_MINERS\_FAIRNESS}) = 240$ anahtarla (pencere başına yakl. $3{,}93 \times 10^6$–$7{,}86 \times 10^6$ `HashX11KVS` özeti) sınırlıdır.*
-2. *(Hatlar Arası Aç-Bırakmama)* *Blok başına kotalar `(CoinLockCount, FundedPowCount, ZeroCoinCount)` değerlerini bağımsız (`<= 1`) saydığından, Sıfır-Coin kanalını doldurmak Fonlu PoW-Lock veya Coin-Lock blok kabul kapasitesinin `%0`'ını tüketir.*
+**Teorem 2 (Saldırgan Kayıt Debisi, Havuz Doygunluğu ve Uyarlanabilir PoW Maliyet Üst Sınırı).** *Ana ağda eşzamanlı etkin madenci kimliği sayısını azamileştirmeye çalışan yüksek hesaplama güçlü bir Sybil saldırganı için:*
+1. *(Coin-Lock Sermaye ve Hız Sınırı)* *`2.880` blokluk (`24` saatlik) bir Mainnet döneminde tüm Coin-Lock yuvalarını ele geçiren saldırgan en fazla `2.880` Coin-Lock anahtarı sokabilir; bunun için en az `100` blok olgunlaşmış $2.880 \times 250 = 720.000\text{ KRISTA}$ teminat kilitlemek zorundadır.*
+2. *(Açık Giriş Havuz Tavanı ve Uyarlanabilir Maliyet Sıçraması)* *Eşzamanlı etkin Açık Giriş kimlikleri kesin olarak $\min(240\text{ kira bloğu} \times 1,\; \texttt{MAX\_ZEROCOIN\_BOOTSTRAP\_MINERS\_FAIRNESS}) = 240$ anahtarla sınırlıdır. Uyarlanabilir `HashX11KVS` eğrisi altında boş bir havuzu `240` anahtarla doldurmanın beklenen toplam iş yükü:*
+   $$W_{\text{fill}} = 20 \cdot 2^{15} + 20 \cdot 2^{16} + 40 \cdot 2^{17} + 80 \cdot 2^{18} + 80 \cdot 2^{19} = 70.123.520 \;\;(\approx 7{,}01 \times 10^7\text{ HashX11KVS})$$
+   *ve `240` anahtar doygunluğunu her `240` blokluk (`~2` saatlik) kira penceresinde sürdürmenin beklenen sürekli maliyeti $240 \cdot 2^{19} = 125.829.120$ ($\approx 1{,}26 \times 10^8$) `HashX11KVS` değerlendirmesidir.*
+3. *(Kulvarlar Arası Aç-Bırakmama)* *Blok içi sayaçlar `(CoinLockCount, ZeroCoinCount)` değerlerini bağımsız (`<= 1`) saydığından, Açık Giriş kanalını doldurmak Coin-Lock blok kabul kapasitesinin `%0`'ını tüketir.*
 
-*İspat Taslağı.* Sav (1), hat başına blok başı `1` izinli kaydın (`src/main.cpp:3984, 4024, 4033`) aktif kira süresiyle (`Coin-Lock`/`PoW-Lock` için `nRegPeriod = 2,880` blok ve Sıfır-Coin için `ADAM_ZEROCOIN_POW_REG_PERIOD_V2 = 240` blok) çarpılması ve benzersiz Sıfır-Coin sayısının `MAX_ZEROCOIN_BOOTSTRAP_MINERS_FAIRNESS = 240` ile kesilmesinden doğrudan elde edilir (`src/adam.cpp:834–835`). Sav (2), `CheckBlock` içinde `nZeroCoinPowCount > 1`, `nCoinLockCount > ADAM_MAX_COIN_LOCK_TX_PER_BLOCK` ve `nPowLockCount > ADAM_MAX_POW_LOCK_TX_PER_BLOCK` sayaçlarının ayrık denetlenmesiyle kanıtlanır. $\blacksquare$
+*İspat Taslağı.* Sav (1), `ADAM_MAX_COIN_LOCK_TX_PER_BLOCK = 1` ile `nRegPeriod = 2880` çarpımından ve `MINER_REGISTRATION_LOCK_AMOUNT = 250 * COIN` şartından elde edilir. Sav (2), `GetZeroCoinRegPeriod(H) = 240`, `MAX_ZEROCOIN_BOOTSTRAP_MINERS_FAIRNESS = 240` ve `GetAdaptivePoWExtraBits` basamak genişliklerinin ($20, 20, 40, 80, 80$) beklenen `HashX11KVS` maliyetleri olan $2^{15}, 2^{16}, 2^{17}, 2^{18}, 2^{19}$ ile çarpımından doğrudan çıkar (`20*32768 + 20*65536 + 40*131072 + 80*262144 + 80*524288 = 70,123,520`; doygunlukta $240 \cdot 524,288 = 125,829,120$). Sav (3), `CheckBlock` içinde `nZeroCoinPoWTxCount > 1` ve `nCoinLockTxCount > ADAM_MAX_COIN_LOCK_TX_PER_BLOCK` sayaçlarının ayrık denetlenmesinden kaynaklanır. $\blacksquare$
 
-**Teorem 3 (UTXO Bölme Direnci ve Uyarlanabilir VRF Anahtar-Öğütme Bağışıklığı).** *`ADAM_COIN_LOCK_MIN_INPUT_DEPTH = 100`, `ADAM_POW_LOCK_MIN_INPUT_DEPTH = 100`, `ADAM_ZEROCOIN_CHALLENGE_WINDOW_V2 = 10` ve `ADAM_VRF_KEY_MATURITY = 100` sabitleri altında: (i) taze bir UTXO'ya sahip bir balina `1 -> k` UTXO bölmesiyle `< 100` blok (`~50` dakika Ana ağ) içinde fonlu koltuklarını çoğaltamaz; ve (ii) $H - 1$ yüksekliğinde ebeveyn entropisi `Seed_H` gözlemleyen hiçbir saldırgan, $H - 1$ bloğunda veya mempool'da özel bir anahtar kaydederek $H$ yüksekliğindeki Koordinatör VRF veya PoBLS bilet mesafesini anında yönlendiremez.*
+**Teorem 3 (UTXO Bölme Direnci ve Uyarlanabilir Koordinatör/PoBLS Anahtar-Öğütme Bağışıklığı).** *`ADAM_COIN_LOCK_MIN_INPUT_DEPTH = 100` ve `ADAM_VRF_KEY_MATURITY = 100` sabitleri altında: (i) taze bir UTXO'ya sahip bir balina `1 -> k` UTXO bölmesiyle `< 100` blok (`~50` dk Mainnet) içinde Coin-Lock kimliği çoğaltamaz; ve (ii) $H - 1$ bloğunda `Seed_H` değerini gözlemleyen hiçbir saldırgan, $H - 1$ bloğunda veya mempool'da yeni bir anahtar kaydederek $H$ yüksekliğindeki MN Koordinatör seçimini veya olgun PoBLS yedek önceliğini anında yönlendiremez.*
 
-*İspat Taslağı.* $H_0$ yüksekliğinde üretilen her bölme çocuk UTXO'su `coin.nHeight = H_0` alır ve izleyen `99` blok boyunca hem mempool (`src/main.cpp:695, 707`) hem `ConnectBlock` (`src/main.cpp:2503, 2517`) içinde `H - H_0 >= 100` denetiminde başarısız olur (**i**). Benzer şekilde $H$ bloğu için `coordinatorOut` veya PoBLS eşitlik bozma sırasını seçerken `SelectAdamNodes` anahtarların `maturedCandidates` listesine girmesi için `(currentRefHeight + 1) - registrationHeight >= 100` şartını (`src/adam.cpp:1050`) arar; ebeveyn rastgeleliği `Seed_H` `100` blok önceden bilinmeyen gelecek `VRFProof` çıktılarına ardışık bağlı olduğundan reaktif anahtar öğütmesi imkânsızdır (**ii**). $\blacksquare$
+*İspat Taslağı.* $H_0$ bloğunda bölünen her alt UTXO `coin.nHeight = H_0` alır ve sonraki `99` blok boyunca hem mempool (`AcceptToMemoryPoolWorker`) hem `ConnectBlock` içindeki `H - H_0 >= 100` denetiminde `"bad-txns-coinlock-input-immature"` ile reddedilir (**i**). Koordinatör çekilişi (`SelectAdamNodes`, `src/adam/adam_election.cpp`) aktif MN'ler arasında (`maturedMns`) ve `0`-MN soğuk başlangıç/PoBLS mesafe sıralamasında (`RankValidatorsByPoBLSDistance`) `(currentRefHeight + 1) - registrationHeight >= 100` şartını arar; ayrıca Aktif MN mevcutken Madenci havuzu birincil Koordinatör çekilişine hiç katılmaz (**ii**). $\blacksquare$
 
-**Tablo 2.** *Anti-Sybil Konsensüs Limitleri, Meydan Okuma Pencereleri, Kira Süreleri ve Olgunluk Sabitleri (`src/adam.h`, `src/adam.cpp`, `src/main.cpp`).*
+**Tablo 3.** *KTIP-0016 Üç Katmanının Anti-Sybil Konsensüs Limitleri, Pencereler ve Olgunluk Sabitleri.*
 
-| Konsensüs Parametresi | Coin-Lock (`250 KRISTA`) | Fonlu PoW-Lock (`10 KRISTA`) | Sıfır-Coin Açık-Giriş (`0 KRISTA`) |
+| Konsensüs Parametresi | Masternode (`4.200 KRISTA`) | Coin-Lock (`250 KRISTA`) | Açık Giriş (`0 KRISTA`) |
 | :--- | :---: | :---: | :---: |
-| **Azami Çıktı / İşlem & İşlem / Blok** | `1` / `işlem`, **`1`** / `blok` | `1` / `işlem`, **`1`** / `blok` (bağımsız) | `1` (`0x01:0`), **`1`** / `blok`, **`1`** / `mempool` |
-| **Girdi UTXO Onay Derinliği** | `100` onay | `100` onay | `N/A` (bekçi `0x01:0` istisnası) |
-| **Meydan Okuma Penceresi Güncelliği** | `N/A` | `<= 100` blok | Zincirde **`10`** blok (mempool `8`) |
-| **Etkin Kira TTL (`Ana ağ` / `Test-Reg Model D`)** | `2,880` (`~24s`) / `100` (`+20` cüzdan payı) | `2,880` (`~24s`) / `100` (`+20` cüzdan payı) | `240` (`~2s`) / `50` (`+20` cüzdan payı) |
-| **Havuz Tavanı ve Cüzdan Başı Sınır** | Sınırsız havuz / **`1`** etkin koltuk/cüzdan | Sınırsız havuz / **`1`** PoW koltuğu/cüzdan | **`240`** en yeni anahtar (`Fairness`) / aynı `1` PoW koltuğu |
-| **Koordinatör VRF Anahtar Olgunluğu** | **`100`** blok (`ADAM_VRF_KEY_MATURITY`) | **`100`** blok (`ADAM_VRF_KEY_MATURITY`) | Fairness altında **`0`** Koordinatör VRF ağırlığı |
+| **Kayıt Mekanizması & Çıktı/Tx** | KTDIP3 `ProRegTx` (`protx`) | `1` çıktı/tx, **`1`** tx/blok (`ADAM_MAX_COIN_LOCK_TX_PER_BLOCK`) | `1` (`0x01:0`, `nValue=0`), **`1`** tx/blok, **`1`** / mempool |
+| **Girdi UTXO Onay Derinliği** | `4.200 KRISTA` harcanmamış teminat | **`100`** onay (`ADAM_COIN_LOCK_MIN_INPUT_DEPTH`) | `N/A` (`0x01:0` istisnası) |
+| **Challenge Tazelik Penceresi** | `N/A` | `N/A` | Zincirde **`20`** blok (`V3`), mempool `18` blok |
+| **Etkin Kira TTL (`Main` / `Test-Reg Model D`)** | Süresiz (PoSe banına dek; canlandırma soğuma `120`/`12` blok) | `2.880` (`~24s`) / `100` (`+20` tampon) | **`240`** (`~2s`) / `50` (`+20` tampon) |
+| **Havuz Tavanı & Cüzdan Sınırı** | Sınırsız (ağ teminatına bağlı) | Sınırsız havuz / **`1`** aktif koltuk/cüzdan | **`240`** en yeni anahtar / **`1`** aktif koltuk/cüzdan |
+| **Koordinatör & PoBLS Olgunluğu** | **`100`** blok (`ADAM_VRF_KEY_MATURITY`); tekdüze MN Koordinatörü | `0` MN-dışı Koord. ağırlığı (MN varken); PoBLS `100` blok | `0` Koordinatör VRF ağırlığı |
 
 ---
 
-## 4. Çift Hatlı (`8 + 2 + 5`) Komite Kota İzolasyonu ve Sıralı Taşma
+## 4. 10 Koltuklu (`6 + 4`) Kota-İzoleli Madenci Komitesi, Çift Yönlü Taşma ve BFT LLMQ Ayrımı
 
-### 4.1 Deterministik Kota Bölüşümü (`ElectDualTrackValidators`)
+### 4.1 Deterministik Seçim (`SelectAdamNodes` ve `ElectDualTrackValidators`)
 
-Ana ağ ve Testnet'te `consensus.nAdamDualTrackHeight = 200` (Regtest'te `1`) noktasında etkinleşen ve `UPGRADE_MODELD` (Blok `200`) ile `15` koltuğa genişleyen `ElectDualTrackValidators` (`src/adam.cpp:1390–1505`), $\text{SHA256D}(\text{Seed}_H \parallel \text{PubKey}_i)$ ile sıralanmış adayları derleme anında (`src/adam.h`) ve çalışma zamanında (`src/chainparams.cpp`) doğrulanan sabit kotalara ayırır (Algoritma 2):
+`UPGRADE_MODELD` (Mainnet, Testnet ve Regtest üzerinde Blok `200`) etkinleştiğinde `SelectAdamNodes` (`src/adam/adam_election.cpp`), önceki karma `15`-koltuklu (`8 + 2 + 3 + 2`) düzenin yerine kesin rol ayrımını uygular:
 
+1. **Masternode Dışlaması ve MN PoBLS Koordinatörü:** `SelectAdamNodes`, `GetAdamMinerPool` çıktısından `masternodeKeys` kümesini çıkararak salt MN-dışı `minerPool` oluşturur. Aktif MN'ler mevcutsa (`!masternodeKeys.empty()`), birincil Koordinatör olgun Aktif MN'ler (`maturedMns`, yoksa `allMns`) arasından
+   $$\text{idx}_{\text{coord}} = \text{SHA256D}(\text{adamSeed} \parallel \texttt{"ADAM\_MN\_COORD\_V6"}) \bmod |\text{drawMns}|$$
+   ile **eşit olasılıkla** seçilir. `45` saniye (`FALLBACK_COORDINATOR_TIMEOUT_SECS`) sonunda devir açıldığında `GetAdamFallbackCoordinatorCandidates`, `>= 2` Aktif MN varsa yalnızca birincil hariç Aktif MN'lerden (`30 sn` slotlarla `RankValidatorsByPoBLSDistance` XOR mesafesine göre sıralı) yedek Koordinatör aday listesi üretir.
+2. **10 Koltuklu Çift Yönlü Madenci Komitesi (`ElectDualTrackValidators`):** `minerPool` adayları $\text{SHA256D}(\text{Seed}_H \parallel \text{PubKey}_i)$ ile sıralanır ve **`6` Coin-Lock (`250 KRISTA`) + `4` Açık Giriş (`0 KRISTA`)** kotalarına ayrılır; boş kalan koltuklar karşı kulvardan **çift yönlü taşma** ile `ADAM_MODELD_MINERS_COUNT = 10` sınırına kadar doldurulur (Algoritma 2).
+
+```text
+Algoritma 2: Rol-Ayrıştırılmış 10 Koltuklu (6 + 4) Çift Yönlü Seçim (SelectAdamNodes & ElectDualTrackValidators)
+Girdi : hashAdamSeed, minerPool (= pool \ masternodeKeys), masternodeKeys, coinLockKeys,
+        vrfMaturedKeys, minCount = 10, nCoinLockQuota = 6, nFreeQuota = 4, threshold = 5 (Test: 3)
+Çıktı : coordinatorOut, vSelectedMinersOut (boyut <= 10), vStandbyMinersOut
+
+1.  Eğer |minerPool| < threshold ise false döndür.
+2.  Koordinatör Seçimi:
+      Eğer !masternodeKeys.empty() ise:
+        drawMns <- (!maturedMns.empty() ? maturedMns : allMns)
+        coordinatorOut <- drawMns[ SHA256D(hashAdamSeed || "ADAM_MN_COORD_V6") mod |drawMns| ]
+      Aksi hâlde (0 MN soğuk başlangıç):
+        rankedMiners arasından sırasıyla (olgun CL -> herhangi CL -> bootstrap -> ilk madenci) seç.
+3.  minerPool listesini SHA256D(hashAdamSeed || key) sırasıyla iki ayrık vektöre böl:
+      vCoinLockRanked (250 KRISTA), vFreeRanked (0 KRISTA Free Entry / Bootstrap)
+4.  Birincil kotaları al (electCount = min(10, |minerPool|)):
+      nTakeCL   <- min(|vCoinLockRanked|, min(6, electCount))
+      nTakeFree <- min(|vFreeRanked|, min(4, electCount - nTakeCL))
+5.  Çift Yönlü Taşma (nRem = electCount - (nTakeCL + nTakeFree) > 0 ise):
+      a. Fazla vCoinLockRanked içinden min(nRem, |vCoinLockRanked| - nTakeCL) koltuk ekle
+      b. Kalan nRem > 0 ise fazla vFreeRanked içinden min(nRem, |vFreeRanked| - nTakeFree) koltuk ekle
+6.  Seçilenleri SHA256D(hashAdamSeed || key) ile sıralayıp vSelectedMinersOut olarak yayınla;
+    seçilmeyen CL ve Free adaylarını aynı kulvar-içi yedek ikamesi için vStandbyMinersOut olarak döndür.
 ```
-Algoritma 2: Kota-İzoleli Çift Hatlı Seçim ve 4 Aşamalı Taşma (ElectDualTrackValidators)
-Girdi : VRF-sıralı rankedPool (Koordinatör hariç), havuz sınıf kümeleri,
-        düzen bayrağı (Model D M = 15 ve Model D öncesi 11), fOpenEntry (yükseklik >= 1)
-Çıktı : Seçilen birincil komite vSelectedMinersOut (boyut <= M) ve vStandbyMinersOut
 
-1.  Hat hedeflerini belirle:
-      Model D (M=15): MN = 8, CoinLock = 2, FundedOpenPoW = 3, ZeroCoin = 2  (AçıkPoW toplam = 5)
-      Model D öncesi (11): MN = 7, CoinLock = 1, FundedOpenPoW = 2, ZeroCoin = 1 (AçıkPoW = 3)
-2.  rankedPool listesini VRF sırasını koruyarak ayrık vektörlere böl:
-      vPrimaryCol (4,200 MN'ler), vSecondaryCol (250 CoinLock),
-      vFundedPoW (10 PoW-Lock), vBootstrap (Blok 1..199), vZeroCoin (0 Açık-Giriş)
-3.  Kur: vOpenPow <- vFundedPoW || vBootstrap (!fOpenEntry ise sona vZeroCoin ekle)
-4.  Birincil kotaları al:
-      nTakeMN <- min(|vPrimaryCol|, MN), nTakeCL <- min(|vSecondaryCol|, CoinLock),
-      nTakeZC <- fOpenEntry ? min(|vZeroCoin|, ZeroCoin) : 0,
-      nTakeOpenPoW <- min(|vOpenPow|, OpenPoW_total - nTakeZC)
-5.  // Yalnızca toplam seçilen < M ise sıralı dinamik taşma:
-      nRem <- M - (nTakeMN + nTakeCL + nTakeOpenPoW + nTakeZC)
-      Geçiş 1: nRem'i ek vPrimaryCol içinden doldur (önce 4,200 KRISTA Aktif MN'ler)
-      Geçiş 2: nRem'i ek vOpenPow içinden doldur (10 KRISTA PoW-Lock -> Bootstrap)
-      Geçiş 3: nRem'i ek vZeroCoin içinden doldur (0 KRISTA Açık-Giriş)
-      Geçiş 4: nRem'i ek vSecondaryCol içinden doldur (250 KRISTA CoinLock YALNIZ SON ÇARE)
-6.  vSelectedMinersOut ve aynı (MN->PoW->CL) sırasıyla vStandbyMinersOut listesini üret.
-```
+`src/adam.h`, `src/consensus/params.h` ve `src/chainparams.cpp` içinde derleme ve çalışma zamanı değişmezleri kilitlenir:
+- `ADAM_MODELD_COIN_LOCK_TRACK_QUOTA (6) + ADAM_MODELD_FREE_TRACK_QUOTA (4) == ADAM_MODELD_MINERS_COUNT (10)`
+- `nAdamThresholdModelD <= ADAM_MODELD_MINERS_COUNT` (`5 <= 10` Mainnet/Regtest; `3 <= 10` Testnet)
+- `ADAM_MODELD_MIN_RELAXED_THRESHOLD = 3` (`120 sn` ardından her `60 sn`'de `1` adım gevşeme; `60 sn` ardından her `30 sn`'de aynı kulvar yedek ikamesi: `ResolveAdamCommitteeForTime` / `ValidateAdamCommitteeForTime`).
 
-KristaTech bu sınırları sert derleme-zamanı denetimleri (`static_assert`, `src/adam.h`) olarak kilitler:
-- `ADAM_MODELD_MASTERNODE_TRACK_QUOTA (8) + ADAM_MODELD_COIN_LOCK_TRACK_QUOTA (2) == 10`
-- `ADAM_MODELD_COLLATERALIZED_TRACK_QUOTA (10) + ADAM_MODELD_OPEN_POW_TRACK_QUOTA (5) == 15`
-- `ADAM_MODELD_MASTERNODE_TRACK_QUOTA (8) >= ADAM_MODELD_MAX_CONSENSUS_THRESHOLD (8)`
-- `ADAM_MODELD_MIN_RELAXED_THRESHOLD (8) > ADAM_MODELD_COIN_LOCK_TRACK_QUOTA (2) + ADAM_MODELD_OPEN_POW_TRACK_QUOTA (5)`
+### 4.2 Dinamik BFT LLMQ Kesinliği (`5 -> 9 -> 11 -> 15`) ve `< 5` MN Bootstrap Tavanı
 
-**Teorem 4 (Derleme-Zamanı Masternode Öz-Yeterliliği ve MN-Dışı Ele Geçirme İmkânsızlığı).** *Dengeli Model D altında:*
-1. *(MN Öz-Yeterliliği)* *Zincir üzerinde `>= 8` Aktif Masternode (`4,200 KRISTA`) etkin olduğu her durumda, seçilen Masternode koltukları tek başına taban konsensüs eşiği $T = 8$'e ulaşır; böylece tüm `7` MN dışı doğrulayıcı (`2` Coin-Lock + `5` Açık PoW) bulmaca çözümlerini kötü niyetle saklasa dahi kesintisiz blok üretimi sürer.*
-2. *(Sıfır MN-Dışı Bizans Ele Geçirmesi)* *Aktif MN havuzu `>= 8` üyeye sahip olduğu sürece `250 KRISTA` Coin-Lock, `10 KRISTA` PoW-Lock ve `0 KRISTA` Sıfır-Coin doğrulayıcılarından oluşan hiçbir koalisyon—saldırganlar MN dışı anahtarların `%100`'ünü kontrol etse dahi—dürüst veya taşma Masternode katılımı olmadan geçerli bir Model D yeter çoğunluğu ($T = 8, T_{\min} = 8$) kuramaz.*
+Madencilerden ayrılmış Masternode katmanı, `GetTargetQuorumSize` (`src/llmq.cpp`) uyarınca zincir üzerindeki doğrulanmış Aktif MN sayısına ($N_{\text{MN}}$) göre dinamik ölçeklenen BLS12-381 LLMQ komiteleri kurar:
 
-*İspat Taslağı.* Algoritma 2 adım 4 ve derleme anı `static_assert` değişmezleri (`src/adam.h`, `src/chainparams.cpp:144–146`) uyarınca Hat 1A Aktif Masternode'lara `8` ayrılmış birincil koltuk tahsis eder (`8 >= T = 8`); bu da $|\text{MN}| \ge 8$ iken öz-yeterliliği güvenceler (**1**). Tersine MN dışı birincil koltukların toplamı `2` Coin-Lock + `5` Açık PoW = `7 < 8`'dir ve Algoritma 2 Geçiş 1–4 aktif MN'ler tükenmeden boş yuvalara ek `Coin-Lock` veya `Açık PoW` taşmasına izin vermez. Dolayısıyla `|\text{vPrimaryCol}| \ge 8` kaldığı sürece MN dışı koltuklar kesin olarak `<= 7 < T_{\min} = 8` ile sınırlıdır (**2**). $\blacksquare$
+$$N_{\text{LLMQ}}(N_{\text{MN}}) = \begin{cases} 5, & N_{\text{MN}} < 25 \\ 9, & 25 \le N_{\text{MN}} < 50 \\ 11, & 50 \le N_{\text{MN}} < 100 \\ 15, & N_{\text{MN}} \ge 100 \end{cases}, \qquad T_{\text{BFT}}(N) = \left\lfloor \frac{2N}{3} \right\rfloor + 1 \in \{4, 7, 8, 11\}$$
 
-**Teorem 5 (Coin-Lock Dışlama Bağışıklığı ve Kalıcı Açık-Giriş Koruması).** *`nAdamOpenEntryHeight = 1` sonrası tüm aktif havuz boyutları için:*
-1. *(Sıfır `Coin-Lock` Dışlaması)* *`250 KRISTA` Coin-Lock anahtarlarını keyfi olarak artırmak ($n_{\text{CL}} \to \infty$), Açık PoW adayları mevcut olduğu sürece Açık PoW madencilerini kendilerine ayrılan `5` Hat 2 koltuğunun (`3` Fonlu `10 KRISTA` + `2` Ücretsiz `0 KRISTA`) hiçbirinden mahrum bırakamaz.*
-2. *(Kalıcı Sıfır-Sermayeli Erişim)* *`nAdamOpenEntryHeight = 1` değeri fonlu doğrulayıcı havuzunun boyutundan (`>= 17`) bağımsız olarak `fOpenEntry = true` ayarladığından, `UPGRADE_FAIRNESS` altında Eşit İş -> Eşit Ödeme kazanan en az `2` komite koltuğu (`2 x %4.00 = %8.00` net ödül) sermaye, havuz veya borsa gerektirmeksizin `0 KRISTA` Açık-Giriş madencilerine sürekli açık kalır.*
+Ağ henüz olgunlaşmamışken ($N_{\text{MN}} < 5$), `ElectQuorumMembers` (`src/llmq.cpp`) mevcut `1..4` doğrulanmış Aktif MN'nin tamamını kesin olarak yeter sayıya alır ve yalnızca boş kalan yuvaları doldururken Coin-Lock yedek üyelerini **`LLMQ_FALLBACK_COIN_LOCK_CAP = 2`** ile sınırlandırıp kalanları Bootstrap/Açık Giriş ve sonrasında taşma Coin-Lock adaylarıyla tamamlar.
 
-*İspat Taslağı.* Algoritma 2 adım 4 içinde `nTakeCL` kesin olarak `2` ile sınırlandırılır (`Alt-Hat 1B`) ve `vSecondaryCol` içindeki seçilmemiş Coin-Lock anahtarları `vOpenPow` dışında tutularak yalnızca **Geçiş 4** aşamasına (ancak `vPrimaryCol`, `vOpenPow` ve `vZeroCoin` toplamı `15`'e ulaşamadığında tetiklenir) bırakılır (**1**). `fOpenEntry == true` iken Adım 4 deterministik olarak `nTakeZC = min(|vZeroCoin|, 2)` değerini `|vPrimaryCol|` veya `|vFundedPoW|` sayılarından bağımsız seçerek her `0 KRISTA` Açık-Giriş koltuğunun `60% / 15 = 4.00%` eşit paya erişmesini korur (**2**). $\blacksquare$
+**Teorem 4 (Rol Ayrımı Değişmezliği, BFT LLMQ Kesinliği ve 10 Koltuklu Komite Canlılığı).** *KTIP-0016 Model D altında:*
+1. *(Mutlak Rol Ayrımı)* *Her blok yüksekliği $H \ge 200$ için `masternodeKeys` $\cap$ `vAdamMiners` $= \emptyset$ ve $|v_{\text{Selected}}| \le 10$ değişmezi sağlanır.*
+2. *(BFT LLMQ Güvenliği)* *$N_{\text{MN}} \ge 5$ olan tüm ağ ölçeklerinde, imza eşiği $T_{\text{BFT}}(N) = \lfloor 2N/3 \rfloor + 1$ kuralı $f < N/3$ Bizans hatalı MN'ye karşı çifte-kesinlik (equivocation) imkânsızlığını korur; $N_{\text{MN}} < 5$ bootstrap aşamasında ise `LLMQ_FALLBACK_COIN_LOCK_CAP = 2` birincil olarak tek bir düşük teminatlı kümenin LLMQ yuvalarını boğmasını önler.*
+3. *(Madenci Komitesi Canlılığı)* *`minerPool` en az $T_0 = 5$ (Testnet `3`) madenci içerdiğinde çift yönlü taşma ile komite kurulur; kısmi çevrimdışılıkta `60 sn` sonra aynı kulvar yedek ikamesi (`30 sn`/slot) ve `120 sn` sonra `5 -> 4 -> 3` (`ADAM_MODELD_MIN_RELAXED_THRESHOLD = 3`) gevşemesi blok ilerleyişini sürdürür.*
 
-**Tablo 3.** *Dengeli Model D (`8 + 2 + 5`) ve Model D Öncesi (`7 + 1 + 3`) Kotalar, Taşma Önceliği ve İktisadi Paylar.*
+*İspat Taslağı.* `SelectAdamNodes`, `minerPool` inşa ederken `if (!masternodeKeys.count(k))` filtresini doğrudan uygular ve `ElectDualTrackValidators` girdisine yalnızca `minerPool` aktarır (**1**). `GetQuorumThreshold(N)` her $N \in \{5, 9, 11, 15\}$ için $2 \cdot (\lfloor 2N/3 \rfloor + 1) > N + f$ ($f \le \lfloor (N-1)/3 \rfloor$) kesişim güvencesi verir ve `ElectQuorumMembers` `nVerifiedOnChainMNs < 5` durumunda tüm MN'leri önce ekleyip `LLMQ_FALLBACK_COIN_LOCK_CAP = 2` tavanını uygular (**2**). `GetAdamEffectiveThreshold` `nTimeElapsed >= 120` sonrasında her `60 sn`'de eşiği `1` düşürerek `3` tabanına indirdiğinden en fazla `7` pasif/çevrimdışı koltukta dahi komite geçerli blok üretebilir (**3**). $\blacksquare$
 
-| Hat / Katman | Model D Öncesi (`11` Koltuk, `%75`) | Dengeli Model D (`15` Koltuk, `%60`) | Sermaye Ağırlığı (`VRF`) | Taşma Önceliği | Net Blok Payı (`%93` $R$) |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| **Alt-Hat 1A: Aktif MN (`4,200`)** | `7` koltuk | **`8` koltuk** | `4,200` (`>= %55` tabanı) | Birincil + Taşma **Geçiş 1** | **`%32.00`** (`8 x %4.00`, + MN/LLMQ/Koord) |
-| **Alt-Hat 1B: Coin-Lock (`250`)** | `1` koltuk | **`2` koltuk** (izoleli) | `250` (PL'ye karşı `25:1`) | **Geçiş 4 (Yalnız Son Çare)** | **`%8.00`** (`2 x %4.00`) |
-| **Hat 2A: Fonlu PoW-Lock (`10`)** | `2` koltuk | **`3` koltuk** | `10` | **Geçiş 2** (`Bootstrap` ardından) | **`%12.00`** (`3 x %4.00`) |
-| **Hat 2C: Açık-Giriş PoW (`0`)** | `1` koltuk | **`2` koltuk** (kalıcı) | `0` (`sıfır Koord VRF`) | **Geçiş 3** | **`%8.00`** (`2 x %4.00`, Eşit İş -> Eşit Ödeme) |
+**Teorem 5 (İki Yönlü Kota Koruması, Çift Yönlü Taşma ve Kalıcı `0 KRISTA` Erişilebilirliği).** *Aktif havuz boyutları ne olursa olsun:*
+1. *(Sıfır Kulvar Dışlaması)* *`250 KRISTA` Coin-Lock kayıtlarını keyfi artırmak ($n_{\text{CL}} \to \infty$) Açık Giriş adayları mevcutken `4` Açık Giriş koltuğunu daraltamaz; tersine Açık Giriş havuzunun `240` tavana dolması da Coin-Lock adayları mevcutken `6` Coin-Lock koltuğunu azaltamaz.*
+2. *(Çift Yönlü Taşma ve Eşit Madenci Payı)* *Kulvarlardan biri kotasını dolduramazsa boş koltuklar karşı kulvara taşarak `10` koltuğa tamamlanır; çözülen her koltuk kulvardan bağımsız olarak madenci havuzunun eşit $1/10$'unu (`%3,00` net) kazanır.*
+
+*İspat Taslağı.* Algoritma 2 adım 4'te `nTakeCL <= 6` ve `nTakeFree <= 4` birbirinden bağımsız kesilir (`6 + 4 = 10` olduğundan `electCount = 10` durumunda `electCount - nTakeCL >= 4` daima sağlanır). Dolayısıyla her iki kulvarda da yeterli aday varsa kesin `6` CL ve `4` Free seçilir (**1**). Adım 5 yalnızca `nTakeCL + nTakeFree < electCount` olduğunda tetiklenir ve sırasıyla kalan Coin-Lock veya kalan Free adaylarıyla boşluğu doldurur; `ComputeModelDValidatorSeatPayments` (`src/masternode-payments.cpp`) ise `%30` net ödülü `nCommitteeSlots` üzerinden eşit böler (**2**). $\blacksquare$
+
+**Tablo 4.** *KTIP-0016 Üç Katmanlı Rol, Kota, Taşma ve Net Ödül Payları (`v2.3.0.0`, `%93` Net Havuz).*
+
+| Rol / Kulvar | Kilit Teminatı | Rol Kapsamı (`v2.3.0.0`) | Komite Kotası / Ölçeği | Taşma Kuralı | Net Blok Payı (`%93` $R$) |
+| :--- | :---: | :--- | :---: | :---: | :---: |
+| **Masternode (KTDIP3)** | `4.200 KRISTA` | LLMQ + Pasif MN + PoBLS Koordinatörü *(ADAM madenci komitesi dışı)* | Dinamik LLMQ `5 -> 9 -> 11 -> 15` + `1` Pasif MN + `1` Koord. | PoBLS `>= 2` MN yedek devri (`45 sn`) | **`%50,00`** (`%40` LLMQ imzacısı + `%10` Pasif MN), artı PoS `%3` Koord. |
+| **Madenci Kulvarı 1: `Coin-Lock`** | `250 KRISTA` CLTV | İşbirlikçi ADAM bulmaca çözümü (`17` algo / `4.080` V12 perm.) | **`6` ayrılmış koltuk** | `Free Entry` ile çift yönlü taşma (`<= 10`) | **`%18,00`** (`6 x %3,00` = `0,47430000 KRISTA`/koltuk) |
+| **Madenci Kulvarı 2: `Açık Giriş`** | `0 KRISTA` (`HashX11KVS`) | Kalıcı izinsiz ADAM bulmaca çözümü (Blok `1+` açık) | **`4` kalıcı koltuk** (`240` tavan) | `Coin-Lock` ile çift yönlü taşma (`<= 10`) | **`%12,00`** (`4 x %3,00` = `0,47430000 KRISTA`/koltuk) |
+| **Blok Üreticisi (PoW / PoS)** | Madencilik veya PoS/PoL (`1x–3x`) | Blok inşası ve zincir uzatımı (`v2.3.0.0` `v12`) | Blok başına `1` üretici | `N/A` | **`%20,00` + `%100` tx ücretleri** *(PoS: `%17` Staker + `%3` MN Koord.)* |
 
 ---
 
-## 5. Kalıcı Önbellek (`adamregcache_v3`), Cüzdan Otomasyonu ve Miner Hub
+## 5. İktisadi Denge (`50 / 30 / 20`), KTIP-0015 `rewarddb` ve On-Chain PoSe Analizi
 
-### 5.1 Soğuk Başlangıç Kayıt İndeksi (`adamregcache_v3`) ve Bekçi `0x01:0` Güvenliği
+### 5.1 KTIP-0016 Model D (`50 / 30 / 20`) Blok Ödülü ve KTIP-0015 `rewarddb` Denklemleri
 
-Soğuk yeniden başlatmada etkin `Coin-Lock`, `PoW-Lock` ve `Sıfır-Coin` kayıtları ile V4 `blsPubKey` sabitlerini yeniden kurmak için diskten on binlerce tarihsel bloğu taramak düğüm açılışını ve RPC sorgularını (`getadamminers`) yavaşlatırdı. KristaTech tarihsel blok taramalarını özel bir kalıcı LevelDB deposu olan **`adamregcache_v3`** (`UPGRADE_HARDENING_V4` altında `blsPubKey` içeren `CCachedBlockRegEntry` kayıtları) ve `blockHash` + aktif-zincir üyelik yüklemlerini izleyen çatal-farkında `PinnedBLSEntry` ile ortadan kaldırarak yetim blokların meşru bir anahtarın BLS bağını kilitlemesini önler.
+Dönem $p \ge 0$'da ($259.200$ blokluk her dönemde $\%-2{,}15$ azalım; $p = 0$ için brüt blok ödülü $R_{\text{gross}}^{(0)} = 17{,}00\text{ KRISTA} = 1.700.000.000\text{ sat}$, günde $2.880$ blok) `EvaluateBlockModelDSplits` (`src/masternode-payments.cpp`) önce `240` blokluk durumsuz epok Temel Hazinesi için `%7` pay ayırır ($T_{\text{base}} = \lfloor 7 \cdot R_{\text{gross}} / 100 \rfloor$; Dönem 0'da $1{,}19000000\text{ KRISTA}$/blok). Kalan $\%93$'lük net havuz $R_{\text{net}} = R_{\text{gross}} - T_{\text{base}}$ (Dönem 0'da $15{,}81000000\text{ KRISTA} = 1.581.000.000\text{ sat}$) tam sayı `CAmount` aritmetiğiyle şu şekilde bölünür:
 
-Sıfır bakiyeli Sıfır-Coin `0x01:0` çıktıları için `wallet.dat` ve `CheckTransaction` hedefli güvenlik değişmezleri korur: (a) konsensüs yalnızca `HashX11KVS` `"SYBILV4"` eşiğini ve blok başına `1` sınırını sağlayan Sıfır-Coin çıktılarına muafiyet tanır; (b) `wallet.dat` bekçi `0x01:0` girdilerine coinbase girdileriyle özdeş muamele eder (sahte çift harcama çakışma kilitlerini önler) ve Sıfır-Coin işlemlerini cüzdana kesinlikle **yalnızca mempool kabulü başarılı olduktan sonra** yazar.
+$$\begin{aligned}
+S_{\text{PassiveMN}} &= \left\lfloor \frac{10 \cdot R_{\text{net}}}{100} \right\rfloor = 1{,}58100000\text{ KRISTA/blok} \quad (4.553{,}28\text{ KRISTA/gün}) \;\longrightarrow\; \texttt{rewarddb} \\
+S_{\text{LLMQ}} &= \left\lfloor \frac{40 \cdot R_{\text{net}}}{100} \right\rfloor = 6{,}32400000\text{ KRISTA/blok} \quad (18.213{,}12\text{ KRISTA/gün}) \;\longrightarrow\; \texttt{rewarddb}\;\left(\frac{40\%}{N}\text{ / "KTLQ" imzacısı}\right) \\
+S_{\text{ADAM}} &= \left\lfloor \frac{30 \cdot R_{\text{net}}}{100} \right\rfloor = 4{,}74300000\text{ KRISTA/blok} \quad (13.659{,}84\text{ KRISTA/gün}) \;\longrightarrow\; \texttt{rewarddb}\;\left(0{,}47430000\text{ / çözülen koltuk}\right) \\
+S_{\text{Producer}} &= R_{\text{net}} - S_{\text{PassiveMN}} - S_{\text{LLMQ}} - S_{\text{ADAM}} = 3{,}16200000\text{ KRISTA/blok} + \text{Fees} \quad (9.106{,}56\text{ KRISTA/gün})
+\end{aligned}$$
 
-### 5.2 Otomatik Cüzdan Durum Makinesi (`AutoRegisterMiner`) ve Qt Miner Hub
+Blok üreticisi payı konsensüs tipine göre ayrışır:
+- **PoW Bloğu:** Üretici $\%20{,}00$ ($3{,}16200000\text{ KRISTA}$ + $\%100$ işlem ücretleri) payını `vout[0]` içinde anında alır (kendi eşleşen `rewarddb` ödemesiyle katlanır).
+- **PoS/PoL (`1x–3x`) Bloğu (`#601+` Mainnet):** Staker $\%17{,}00$ ($2{,}68770000\text{ KRISTA}$ + $\%100$ işlem ücretleri) coinstake çıktısında anında alırken, bloğu imzalayan PoBLS Koordinatörü $S_{\text{Coord}}^{\text{PoS}} = \lfloor 3 \cdot R_{\text{net}} / 100 \rfloor = 0{,}47430000\text{ KRISTA}$ payını `rewarddb` üzerinden biriktirir.
 
-Blok üretimi etkinleştirildiğinde (`setgenerate true` veya `gen=1`), `BitcoinMiner` (`src/miner.cpp`) arka plan kaydını yalnızca `!amnodeman.GetActiveMasternodesCopy().empty()` ile kapılar (yerel MN bulunmayan düğümleri engellemez) ve Algoritma 3'ü (`AutoRegisterMiner`) yürütür:
+Bununla birlikte `KTIP-0016`, hem imzalanmamış LLMQ yuvalarından hem de çözülmemiş ADAM madenci koltuklarından kalan sahipsiz payları $U = (S_{\text{LLMQ}} - S_{\text{LLMQ}}^{\text{paid}}) + (S_{\text{ADAM}} - S_{\text{ADAM}}^{\text{paid}})$ iki eşit parçaya böler: **%50 anında `OP_RETURN <"KTBRN">` sıfır-UTXO yakımı** ve **%50 `rewarddb` üzerinden Birikmiş Hazine**.
 
+**KTIP-0015 `rewarddb` Parametreleri (`nHeight >= 1`):** Tüm gecikmeli dağıtımlar deterministik 1-blok gecikmeli FIFO kuyruğuyla `rewarddb` içinde biriktirilir (`src/evo/rewardledger.cpp`, `src/chainparams.cpp`):
+- Ödeme eşiği: $\Theta_{\text{flush}} = \max\!\left(0{,}01\text{ KRISTA},\; \lfloor R_{\text{gross}} \cdot 21 / 85 \rfloor\right) = 4{,}20000000\text{ KRISTA}$ (Dönem 0).
+- Hareketsizlik ödemesi: `2.880` blok (`24` saat Mainnet) işlem görmeyen ve bakiyesi $\ge 0{,}0001\text{ KRISTA}$ (`10.000 sat`) olan hesaplar ödenir.
+- Toz yakım budaması: `259.200` blok (`90` gün) sonunda `< 0,0001 KRISTA` kalan alt-toz bakiyeler yakılarak budanır.
+- Blok içi çıktı limiti: blok başına en fazla `16` ödeme çıktısı (`nRewardMaxFlushesPerBlock = 16`).
+
+### 5.2 On-Chain PoSe Puanlama Modeli (`-5 / +5 / 0`)
+
+Masternode'ların `vAdamMiners` dışına çıkarılmasıyla birlikte `src/evo/deterministicmns.cpp` içindeki zincir-üstü PoSe mekanizması yalnızca iki doğrulanabilir MN yükümlülüğünü ölçer:
+1. **İyileşme (`-5` PoSe):** Bir önceki bloğu imzaladığı `"KTLQ"` makbuzuyla doğrulanan her LLMQ imzacısı (`vVerifiedLlmqSigners`) ve mevcut bloğu başarıyla imzalayan Koordinatör (`signingCoordKey`) `nPoSePenalty` puanında **`-5` iyileşme** (`std::max(0, nPoSePenalty - 5)`) alır.
+2. **Ceza (`+5` PoSe):** Yalnızca zincir üstünde yedek Koordinatör tarafından ikame edildiği kanıtlanan kaçırılmış birincil Koordinatör (`missedPrimaryCoordKey`) **`+5` ceza** alır (`POSE_MAX_PENALTY` eşiğine ulaşıldığında yasaklanır; `nPoseReviveCooldownBlocks = 120` Mainnet, `12` Testnet/Regtest).
+3. **Sıfır Haksız Ceza (`0` PoSe):** LLMQ imza paylaşımına katılmayan üyelere **`0` PoSe cezası** uygulanır (yalnızca `%40 / N` imzacı payından yoksun kalırlar); MN'ler artık `vAdamMiners` içinde olmadığından madenci komitesi yedek değişimlerinden de hiç etkilenmezler.
+
+**Teorem 6 (KTIP-0016 Arz Korunumu, `rewarddb` Sınırlılığı ve PoSe Teşvik Uyumluluğu).** *Her geçerli Model D bloğu ($H \ge 200$) için:*
+1. *(Tam Arz Korunumu)* *Brüt blok ödülü $R_{\text{gross}}$ ve toplam işlem ücretleri $F$; Temel Hazine ($T_{\text{base}}$), anında Üretici/Staker ödemeleri, `rewarddb` alacak kayıtları ($S_{\text{PassiveMN}}, S_{\text{LLMQ}}^{\text{paid}}, S_{\text{ADAM}}^{\text{paid}}, S_{\text{Coord}}^{\text{PoS}}, U/2$) ve `OP_RETURN <"KTBRN">` yakımı ($U/2$) arasında `CAmount` satoshi düzeyinde artıksız korunur ve blok içi coinbase/coinstake çıkış şişmesi $\le 16$ ödeme ile sınırlanır.*
+2. *(PoSe Teşvik Uyumluluğu ve Cezasız LLMQ)* *Rasyonel bir Masternode operatörü için en yüksek beklenen getiri ve en düşük PoSe riski stratejisi, seçildiği her LLMQ turunda `"KTLQ"` paylaşımı imzalamak ve birincil Koordinatör olarak atandığında `45 sn` penceresi dolmadan blok başlığını imzalamaktır.*
+
+*İspat Taslağı.* `EvaluateBlockModelDSplits`, her alt kalemi `R_net = R_gross - T_base` üzerinden türetip arta kalan kesirleri üreticiye veya `50/50` yakım/hazine bölüşümüne (`nUnclaimedPartSplit`) aktarır; `rewarddb` ise `nRewardMaxFlushesPerBlock = 16` ve `4,20000000 KRISTA` birikim eşiğiyle UTXO seti çoğalmasını sınırlar (**1**). İkinci savda, LLMQ üyesinin imza atması kendisine doğrudan $0{,}4 \cdot R_{\text{net}} / N$ (ör. $N=15$ iken blok başına $0{,}4216\text{ KRISTA}$) kazandırırken aynı anda `-5` PoSe iyileşmesi sağlar; imzalamaması `0` PoSe cezası doğursa da bu gelirden mahrum kalmasına yol açar. Birincil Koordinatör olarak sessiz kalmak ise `45 sn` sonrası yedek devri tetiklendiğinde `+5` PoSe cezası ve PoS bloklarında `%3` Koordinatör ödülü kaybı getirdiğinden dürüst ve zamanında katılım baskın stratejidir (**2**). $\blacksquare$
+
+---
+
+## 6. Kalıcı Önbellek (`adamregcache_v4`), Cüzdan Otomasyonu (`AutoRegisterMiner`) ve Qt Miner Hub
+
+### 6.1 Soğuk Başlangıç İndeksi (`adamregcache_v4`) ve Bekçi `0x01:0` Güvenliği
+
+Soğuk yeniden başlatmada etkin `Coin-Lock` ve `Açık Giriş` kayıtları ile BLS sabitlerini yeniden kurmak için diskten binlerce bloğu taramak açılış süresini ve `getadamminers` / `getadammininginfo` sorgularını yavaşlatırdı. KristaTech bunu LevelDB üzerinde tutulan **`adamregcache_v4`** (`src/txdb.h`, `src/adam/adam_registration.cpp`) deposu ve çatal-farkında `PinnedBLSEntry` (`MakeActiveChainPinPredicate`, `src/adam/adam_cache.cpp`) ile çözer; böylece yetim çatallarda kalan bloklar kazanan zincirdeki anahtarların BLS bağını kalıcı biçimde kilitlemez.
+
+Sıfır bakiyeli Açık Giriş `0x01:0` çıktıları için `CheckTransaction` (`src/consensus/tx_verify.cpp`) ve `wallet.dat` çift yönlü güvenlik sağlar: konsensüs yalnızca tekil `0x01:0` girdili, tek `nValue == 0` çıktılı geçerli `IsZeroCoinPoWTransaction` betiklerine muafiyet tanır; cüzdan ise `0x01:0` girdisini çakışmasız bekçi girdi olarak işler ve işlemi kesinlikle mempool kabulü sonrasında kalıcılaştırır.
+
+### 6.2 Otomatik Cüzdan Durum Makinesi (`AutoRegisterMiner`) ve Qt Miner Hub
+
+Madencilik etkinleştirildiğinde (`setgenerate true` veya `gen=1`), `BitcoinMiner` arka plan kaydını yalnızca `!amnodeman.GetActiveMasternodesCopy().empty()` ile kapılar (MN çalıştırmayan düğümleri engellemez) ve `AutoRegisterMiner` (`src/miner_autoreg.cpp`) Algoritma 3'ü yürütür:
+
+```text
+Algoritma 3: Otomatik 2-Kulvarlı Kayıt ve Terfi Motoru (AutoRegisterMiner)
+Girdi : Düğüm IBD/masternodeSync durumu, cüzdan kilit durumu, GetAdamMinerPoolDetailed(H),
+        olgun bakiyeler (>= 100 onay), mempool/onaysız kayıtlar, nLastRegSendHeight
+Çıktı : Otomatik kayıt yayını (Coin-Lock 250 veya Free Entry 0) veya sessiz dönüş
+
+1.  Bekle: Regtest dışında IsInitialBlockDownload() || (IsModelDActive(H+1) && !masternodeSync.IsSynced())
+    Veya (H - nLastRegSendHeight < 50) ise dön  // Spam freni
+2.  Cüzdanın aktif & bekleyen kayıtlarını tara:
+      - Cüzdanda aktif `masternode` varsa veya kalan süresi Mainnet > 240 blok (Model D sonrası Test/Reg > 15 blok)
+        olan aktif `coin_lock` koltuğu varsa sessizce dön.
+      - Cüzdanda yalnızca fonsuz (`zerocoin_pow` / `bootstrap`) koltuk varsa ve olgun (>= 100 onay) bakiye
+        `>= 250,01 KRISTA` (ve `IsModelDActive(H)`) seviyesine ulaşmışsa `0 -> 250 KRISTA` terfisini başlat;
+        aksi hâlde mevcut fonsuz koltuk yenileme penceresi dışındaysa sessizce dön.
+3.  Cüzdan kilidini kontrol et; `DeriveBLSFromCKey` ile deterministik `minerBlsKey` + `SignPoP` üret.
+4.  Kulvar seçimi (mempool ve aktif havuzdaki diğer `coin_lock` sayısı < 6 veya kendi yenilemesi):
+      a. [Otomatik Coin-Lock (250 KRISTA)]:
+         IsModelDActive(H) [H >= 200] VE (kendi yenilemesi VEYA aktif+bekleyen diğer CL < 6) VE
+         B_mature >= 250,01 KRISTA ise:
+           `CCoinControl` ile >= 100 onaylı UTXO seç, `250 KRISTA` Coin-Lock gönder (kilit = H + 2.900)
+      b. [Otomatik Açık Giriş Sıfır-Coin PoW (0 KRISTA)]:
+         Aksi hâlde mempool'da `zeroCoinSentinel` yoksa:
+           `GetAdaptiveZeroCoinPoWLimit` (15..19 bit Mainnet) ve `BuildZeroCoinRegistrationHeaderPrefix`
+           ("KRZC" ... "SYBILV4") ile `SolveMinerRegistrationPoW` çöz (12 blok kaymada challenge yenile)
+           `0x01:0` girdili `0 KRISTA` Açık Giriş kaydını yayınla (kilit = H + GetZeroCoinRegPeriod + 20)
 ```
-Algoritma 3: Otomatik Hat-Dengeli Kayıt ve Terfi Motoru (AutoRegisterMiner)
-Girdi : Düğüm IBD durumu, cüzdan kilit durumu, GetAdamMinerPoolDetailed(H), olgun bakiyeler,
-        lastBroadcastRegHeight
-Çıktı : Otomatik kayıt yayını (gerekirse) veya sessiz dönüş
 
-1.  Bekle: IsInitialBlockDownload() ise veya (H - lastBroadcastRegHeight < 50) ise  // Spam koruması
-2.  Cüzdanın hatlardaki etkin & bekleyen kayıtlarını tara:
-      - Cüzdanda kalan süresi Ana ağ > 240 blok (Model D sonrası Test/Reg > 15 blok) olan etkin
-        FONLU koltuk (MN, CoinLock veya Fonlu PoW-Lock) varsa sessizce dön
-3.  Cüzdan kilidini kontrol et ve deterministik minerBlsKey + blsPoP (SignPoP) üret/getir
-4.  CCoinControl ile olgun (>= 100-onay) harcanabilir bakiye B_mature hesapla:
-      a. [Otomatik Coin-Lock Hat 1B]:
-         IsModelDActive(H) [H >= 200] VE B_mature >= 250.01 KRISTA VE
-         (kendi süresi dolan Coin-Lock'unu yeniliyor VEYA (etkin/bekleyen CL < 2 VE Fonlu PoW >= 3)) ise:
-           250 KRISTA Coin-Lock gönder (kilit = H + nRegPeriod + 20 = Ana ağ H + 2900)
-      b. [Otomatik Fonlu PoW-Lock / Terfi 0 -> 10 KRISTA]:
-         Aksi hâlde B_mature >= 10.01 KRISTA ise:
-           Arka plan iş parçacığında asenkron HashX11KVS("KRPL"..."POWLKv4") çöz
-           10 KRISTA PoW-Lock gönder (0-KRISTA koltuğu dilediği an terfi ettirir; H + 2900)
-      c. [Sıfır-Coin Kalıcı Açık-Giriş Hat 2C]:
-         Aksi hâlde cüzdanın etkin fonlanmamış koltuğu YOKSA ve (H >= nAdamOpenEntryHeight [1] veya
-         GetFundedAdamMinerPoolCount() < GetAdamMinersCount(H+1) + 2) ise:
-           HashX11KVS("KRZC"..."SYBILV4") çöz ve 0-KRISTA kaydı gönder (kilit = H + 260 Ana ağ)
-```
+**Teorem 7 (Bekçi `0x01:0` Çakışmasızlık Sağlamlığı, `adamregcache_v4` ve Reorg Tutarlılığı).** *Düğüm yeniden başlatmaları, zincir yeniden düzenlemeleri ve otomatik `0 -> 250 KRISTA` terfileri boyunca:*
+1. *(Sıfır Sahte Çakışma ve İzole Cüzdan Kotaları)* *`0x01:0` girdisine `wallet.dat` içinde çakışmasız bekçi girdi muamelesi yapılması harcanabilir UTXO bozulmasını imkânsız kılar ve sınırsız `4.200 KRISTA` Masternode yanında cüzdan başına en fazla `1` aktif Açık Giriş (`0 KRISTA`) ile `1` etkin `250 KRISTA` Coin-Lock koltuğunu kesin izole eder.*
+2. *(Reorg ve Soğuk-Başlangıç Eşdeğerliği)* *`PinnedBLSEntry` sabitleri `MakeActiveChainPinPredicate` ile doğrulanan aktif zincir `blockHash` kayıtlarına bağladığından ve `adamregcache_v4` (`vRecentBlockRegs`, `vBootstrapBlockKeys`) blok düzeyi çıkarımları indekslediğinden, kopan çatallar dürüst anahtarları kilitlemez ve soğuk başlangıç sorguları doğrusal blok taramasıyla özdeş havuzu milisaniyede kurar.*
 
-**Teorem 6 (Bekçi `0x01:0` Çakışmasızlık Sağlamlığı ve Önbellek Tutarlılığı).** *Düğüm yeniden başlatmaları, zincir yeniden düzenlemeleri ve otomatik `0 -> 10 KRISTA` terfileri boyunca:*
-1. *(Sıfır Sahte Çakışma)* *`0x01:0` girdisine `wallet.dat` içinde çakışmasız bekçi girdi muamelesi yapılması ve kalıcılığın mempool sonrasına bağlanması harcanabilir UTXO bozulmasını imkânsız kılar ve sınırsız MN yanında cüzdan başına en fazla `1` etkin PoW (`0` veya `10 KRISTA`) ile `1` etkin `250 KRISTA` Coin-Lock koltuğunu kesin izole eder.*
-2. *(Reorg ve Soğuk-Başlangıç Değişmezliği)* *`PinnedBLSEntry` sabitleri `MakeActiveChainPinPredicate` ile doğrulanan belirli `blockHash` kayıtlarına bağladığından ve `adamregcache_v3` blok düzeyi girdileri indekslediğinden, kopan çatallar kazanan zincirdeki dürüst anahtarları kilitlemez ve soğuk başlangıç sorguları milisaniyede tam konsensüs havuzunu yeniden kurar.*
+*İspat Taslağı.* Açık Giriş işlemleri yalnızca `0x01:0` sanal girdisini harcadığından cüzdandaki harcanabilir UTXO'lar hiçbir zaman kilitlenmez; `AutoRegisterMiner` ve `registerminer` ise aktif `coin_lock` ve `zerocoin_pow` kayıtlarını ayrı ayrı kontrol ederek en fazla birer aktif koltuk açar (**1**). `InitializeAdamMinerRegCache`, kayıtlı `cachedState.hashBestBlock` değerinin `chainActive.Contains(...)` üzerinde olduğunu doğruladıktan sonra yalnızca `nCachedHeight + 1 .. nTipHeight` fark bloklarını okur; `MakeActiveChainPinPredicate(pindexPrev)` ise aktif zincirde olmayan yan dal sabitlerini dinamik olarak yoksayar (**2**). $\blacksquare$
 
-*İspat Taslağı.* Standart cüzdan UTXO'ları Sıfır-Coin işlemleri (`nValue == 0`, tekil `vin[0] = 0x01:0`) tarafından hiçbir zaman harcanmadığından, `0x01:0` öğesini UTXO çakışma haritalarından muaf tutup cüzdan yazımını `AcceptToMemoryPoolWorker` başarısına koşullamak kabul edilmemiş işlemlerin `wallet.dat`'ı kirletmesini önler (**1**). Ayrıca `CheckRegistrationBlsBinding`, `MakeActiveChainPinPredicate(pindexPrev)` çağırarak artık `chainActive` üzerinde yer almayan `blockHash` sabitlerini dinamik biçimde yoksayar; bu da çatal kurtarmayı ve `adamregcache_v3` okumalarıyla doğrusal blok taraması arasındaki deterministik özdeşliği korur (**2**). $\blacksquare$
-
-**Tablo 4.** *Operasyonel Arayüz Özeti: JSON-RPC, Otomatik Cüzdan Mantığı ve Qt Miner Hub (`src/rpc/mining.cpp`, `src/qt/kristatech/minerhubwidget.cpp`).*
+**Tablo 5.** *Operasyonel Arayüz Özeti: JSON-RPC, Otomatik Cüzdan Motoru ve Qt Miner Hub (`v2.3.0.0`).*
 
 | Arayüz Katmanı | Sunulan Giriş Noktası / Özellik | Yetenekler ve Güvenceler |
 | :--- | :--- | :--- |
-| **JSON-RPC Komutları** | `registerminer "lock\|pow" [target] [addr_or_pk]`<br>`getadamminers`<br>`-adamminerseed` *(Yalnız Regtest)* | V4 BLS+PoP türetir, `>= 100`-onaylı UTXO seçer, IBD/çift anahtarı reddeder; `adamregcache_v3` sorgusu; `-regtest` üzerinde `20` deterministik anahtar |
-| **`AutoRegisterMiner`** | `setgenerate` / `gen=1` arka plan işçisi | `50`-blokluk spam freni; Hat `1B` (`< 2`) ve Hat `2A` (`>= 3`) dengeler; olgunlaşmada `0 -> 10 KRISTA` otomatik terfi |
-| **Qt Miner Hub Arayüzü** | `MINER HUB` TopBar sekmesi (`minerhubwidget.cpp`) | Bloklamayan arka plan PoW çözücü (`⏳ Solving PoW...`), `All`/`Active`/`Elected`/`Ext RPC`/`VPS MN` filtreleri, canlı `ADAMSOL` sayacı, `1`-tık yenileme ve `F11` tam ekran |
+| **JSON-RPC Komutları** | `registerminer "lock\|pow" [target] [addr_or_pk]`<br>`getadamminers`<br>`getadammininginfo`<br>`-adamminerseed` *(Yalnız Regtest)* | BLS+PoP türetir, `>= 100`-onaylı UTXO seçer, IBD/mükerrer kaydı ve eski PoW-Lock'u reddeder; `adamregcache_v4` sorgusu; canlı uyarlanabilir zorluk & kulvar ROI telemetrisi; `-regtest` üzerinde `20` deterministik anahtar |
+| **`AutoRegisterMiner`** | `setgenerate` / `gen=1` arka plan motoru (`src/miner_autoreg.cpp`) | `50` blokluk spam freni; `6` Coin-Lock kotasına kadar doldurur veya Açık Giriş (`0 KRISTA`) başlatır; olgun `250,01 KRISTA` biriktiğinde otomatik `0 -> 250 KRISTA` terfi |
+| **Qt Miner Hub Arayüzü** | `MINER HUB` TopBar sekmesi (`src/qt/kristatech/minerhubwidget.cpp`) | `2` aktif kayıt kartı (`Coin-Lock 250 KRISTA` / `Free Entry 0 KRISTA`), arka planda arayüzü dondurmayan çözücü (`Solving PoW...`), `All`/`Active`/`Elected`/`Ext RPC`/`VPS MN` filtreleri, canlı `Puzzles: X / Y (Min T)` sayacı, `rewarddb` `Accruing` takibi, `1`-tık yenileme ve `F11` tam ekran |
 
 ---
 
-## 6. Tasarım Ödünleşimleri, Gelecek Araştırmalar ve Sonuç
+## 7. Tasarım Ödünleşimleri, Korunan Çekirdek Mekanizmalar ve Sonuç
 
-**Tasarım Ödünleşimleri.** KristaTech'in çift hatlı katılımını üç bilinçli mimari ödünleşim şekillendirir:
-1. **Blok Başına `1` Bağımsız Yuva Hızı ve Ani Katılım:** Her kayıt hattını `30`-saniyelik blok başına `1` kabul edilen işlemle sınırlamak azami ağ genişlemesini hat başına günde `2,880` girdiyle sınırlar. Bu kasıtlı bir anti-Sybil güvenlik duvarıdır: organik büyüme akıcı biçimde ilerlerken ani Sybil patlamaları zararsızca mempool'da sıralanır.
-2. **`240`-Blokluk Kira Süresi ve Sürekli Sıfır-Coin Kalıcılığı:** `0 KRISTA` Açık-Giriş kiralarını `240` blok (`~2` saat) ve `240` benzersiz anahtarla sınırlamak, zombi anahtarların havuzu kalıcı sulandırmasını önlerken fonlanmamış madencilerden periyodik yeniden özetleme ister—ve ödüller biriktiğinde `2,880`-blokluk `10 KRISTA` `PoW-Lock` koltuklarına geçişi doğal olarak teşvik eder.
-3. **Katı Taşma Sıralaması (`MN -> Açık PoW -> Ek Coin-Lock`):** Fazla `250 KRISTA` Coin-Lock doğrulayıcılarını Geçiş 4'te tutmak Açık PoW'un `5` merkezsiz koltuğunu sermaye baskınlığından korur; bunun karşılığında sınırsız `250 KRISTA` koltuk istiflemesinden feragat edilerek geniş düğüm/işlemci çeşitliliği kazanılır.
+**Tasarım Ödünleşimleri.** KristaTech `v2.3.0.0` mimarisi dört bilinçli ödünleşim üzerine kuruludur:
+1. **Blok Başına `1` Bağımsız Yuva vs. Ani Katılım:** Aktif kulvarları `30` saniyelik blok başına `1`'er işlemle sınırlamak ağ genişlemesini kulvar başına günde `2.880` kayıtla sınırlar; organik büyümeyi akıcı tutarken ani Sybil patlamalarını mempool'da zararsızca kuyruklar.
+2. **Uyarlanabilir `15–19` Bit ve `240`-Blokluk Kira vs. Zombi Şişkinliği:** `0 KRISTA` Açık Giriş kiralarını `240` blok (`~2` saat) ve `240` anahtarla sınırlayıp uyarlanabilir `1x -> 16x` zorluk uygulamak zombi anahtar birikimini önlerken, ödülleri biriken madencileri `250 KRISTA` Coin-Lock (`6` koltuk, `24` saat kira) ve `4.200 KRISTA` Masternode kademelerine yükselmeye yönlendirir.
+3. **`10 KRISTA PoW-Lock` Kaldırımı ve MN Dışlaması:** Ara katmanı kaldırıp Masternode'ları madenci komitesinden çıkarmak kod yüzeyini basitleştirir, Açık Giriş payını `%8 -> %12`'ye (`4` koltuk) ve Coin-Lock payını `%8 -> %18`'e (`6` koltuk) büyütürken Masternode'lara adil `%50` (`%40` LLMQ + `%10` Pasif, artı `%3` PoS Koordinatörü) ve sıfır madenci-komitesi PoSe riski sağlar.
+4. **KTIP-0015 `rewarddb` Biriktirmeli Ödeme vs. Anlık Dağıtım:** `4,20000000 KRISTA` ödeme eşiği ve blok başı en fazla `16` çıkış sınırı, blok başına `15+` küçük coinbase UTXO üretimi yerine kompakt ve ölçeklenebilir bir UTXO seti sağlar.
 
-**Sonuç.** KTIP-0009 ve KristaTech `v2.0.0.1`, engelsiz sıfır-sermayeli katılımı sıkı Bizans Sybil savunmasıyla birleştirmektedir. Zorunlu V4 `<48B blsPk> <96B blsPoP> OP_2DROP` betik sabitlemesi, BLS-taahhütlü `HashX11KVS` CPU bulmacaları (`"KRPL"/"POWLKv4"` ve `"KRZC"/"SYBILV4"`), blok başına bağımsız hız tavanları, `100`-blokluk UTXO ve VRF anahtar olgunluğu, kalıcı `adamregcache_v3` indekslemesi ve derleme anı `static_assert` değişmezleriyle (`8 >= T = 8 > 7`) korunan `8 + 2 + 5` kota bölüşümü sayesinde KristaTech, `0 KRISTA` CPU madencisinden `4,200 KRISTA` Masternode operatörüne kadar her katılımcının **Eşit İş $\rightarrow$ Eşit Ödeme** ilkesi altında konsensüsü Sybil ele geçirmesine veya anahtar gaspına açmadan blok doğrulamasına imkân tanımaktadır.
+**Korunan Çekirdek Mekanizmalar.** Bu mimari sadeleştirme sırasında KristaTech'in temel güvenlik sütunlarının tamamı eksiksiz korunmuştur:
+- `17` algoritmalı `3` permütasyonlu ADAM işbirlikçi bulmacası (`4.080` V12 permütasyonu),
+- Canlı öz-yenilemeli PoL (`1x–3x`) ağırlıklı PoS staking çekirdeği (`#601+` Mainnet),
+- `45 sn -> 60 sn -> 120 sn` PoBLS koordinatör / komite yedek devri ve eşik gevşetme zamanlayıcıları (`src/consensus/adam_state_machine.h`),
+- Dinamik `5 -> 9 -> 11 -> 15` (`floor(2N/3)+1`) BFT BLS12-381 LLMQ kesinlik imzaları,
+- BIP-141/143/144/341 SegWit/Taproot, BIP-324 v2 şifreli P2P aktarımı, MESCAL akıllı sözleşmeleri ve Sentry aktarım topolojisi.
+
+**Sonuç.** KristaTech Core `v2.3.0.0` (`PROTOCOL_VERSION = 71008`, `MIN_PEER_PROTO_VERSION = 71008`) ve KTIP-0016, sıfır zincir sıfırlamasıyla konsolide `3`-epoklu `UpgradeIndex` durum makinesini (`BASE_NETWORK = 0`, `UPGRADE_MODELD = 200`, `UPGRADE_TESTDUMMY = -1`), katı `0 -> 250 -> 4.200 KRISTA` rol ayrımını, `10` koltuklu (`6` Coin-Lock + `4` Açık Giriş, çift yönlü taşmalı) madenci komitesini ve `%93` net havuz üzerinde `50 / 30 / 20` Model D + KTIP-0015 `rewarddb` ekonomisini bir araya getirir. Zorunlu BLS+PoP ön eki, `15–19` bit uyarlanabilir `"KRZC"/"SYBILV4"` bulmacaları, `"bad-txns-powlock-deprecated"` kapatımı, kalıcı `adamregcache_v4` önbelleklemesi ve `-5 / +5 / 0` on-chain PoSe uyumu sayesinde KristaTech, `0 KRISTA` bireysel madenciden `4.200 KRISTA` Masternode operatörüne kadar her katılımcıya Sybil ele geçirmesine veya rol çakışmasına açık kapı bırakmadan doğrulanabilir biçimde güvenli bir katılım merdiveni sunar.
 
 ---
 
@@ -261,5 +364,7 @@ Girdi : Düğüm IBD durumu, cüzdan kilit durumu, GetAdamMinerPoolDetailed(H), 
 [10] M. Castro and B. Liskov, "Practical Byzantine Fault Tolerance," *ACM TOCS*, c. 20, sayı 4, 2002.  
 [11] E. Kokoris-Kogias et al., "OmniLedger: A Secure, Scale-Out, Decentralized Ledger via Sharding," *Proc. IEEE S&P*, ss. 583–598, 2018.  
 [12] S. Eskandari et al., "SoK: Transparent Dishonesty: Front-Running Attacks on Blockchain," *Proc. Financial Cryptography*, ss. 170–189, 2020.  
-[13] KristaTech Core Contributors, *KTIP-0006 (Model D)*, *KTIP-0009: Dual-Path Miner Registration & Dual-Track (`8 + 2 + 5`) Committee Quota Election* ve *KTIP-0010 (Liveness & Equal Work)*, 2026.  
-[14] KristaTech Core Contributors, *Non-Masternode Miner Registration Specification (`doc/Miner_Registration.md`)* ve `src/{adam,main}.cpp`, `src/rpc/mining.cpp`, `src/qt/kristatech/minerhubwidget.cpp` (`v2.0.0.1`, `PROTOCOL_VERSION = 71001`), 2026.
+[13] KristaTech Core Contributors, *KTIP-0006 (Model D)*, *KTIP-0009 (Madenci Kaydı & Çift Yönlü Komite)*, *KTIP-0010 (Canlılık ve Eşit Emek)* ve *KTIP-0014 (Deterministik Masternode'lar / KTDIP3)*, 2026.  
+[14] KristaTech Core Contributors, *KTIP-0015: Deterministik Birikimli Ödül Defteri (`rewarddb`)* ve *KTIP-0016: Mimari Sadeleştirme ve 3 Katmanlı Rol Ayrımı (`v2.3.0.0`, `PROTOCOL_VERSION = 71008`)*, 2026.  
+[15] KristaTech Core Contributors, *Masternode Olmayan Madenci Kayıt Sistemi (`doc/Miner_Registration_TR.md`)*, 2026.  
+[16] KristaTech Core Contributors, `src/adam.h`, `src/adam/{adam_registration,adam_election,adam_cache}.cpp`, `src/consensus/{params.h,upgrades.cpp,tx_verify.cpp,adam_state_machine.h}`, `src/llmq.cpp`, `src/evo/{deterministicmns,rewardledger}.cpp`, `src/{masternode-payments,main,miner_autoreg}.cpp`, `src/rpc/mining.cpp`, `src/qt/kristatech/minerhubwidget.cpp` (`v2.3.0.0`, `PROTOCOL_VERSION = 71008`), 2026.

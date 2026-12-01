@@ -7,6 +7,9 @@ Tür: Standart Takip (Konsensüs)
 Oluşturulma Tarihi: 2026-06-19
 ```
 
+> [!NOTE]
+> **[KTIP-0015](./KTIP-0015_Reward_Ledger_TR.md) ve [KTIP-0016](./KTIP-0016_Role_Separation_Simplification_TR.md) ile Güncellendi (`v2.3.0.0`, `PROTOCOL_VERSION = 71008`):** Aşağıda anılan tarihsel `UPGRADE_SEGWIT` bayrağı, konsolide `3`-enum `Consensus::UpgradeIndex` (`BASE_NETWORK`, `UPGRADE_MODELD`, `UPGRADE_TESTDUMMY`) yapısı içinde **`BASE_NETWORK`** (`"Base"`, `ALWAYS_ACTIVE = 0`, kalıcı `nHeight >= 1` kuralları) altına alınmıştır. 8 MB blok ağırlığı (`MAX_BLOCK_WEIGHT = 8.000.000`, `NODE_WITNESS`), 30 sn blok süresi, 15 sn PoS zaman dilimi (`UPGRADE_MODELD = 200` ile Time Protocol v2 kapsamında zorunlu, Mainnet `600` onay Stake Min Depth v2 sonrası PoS `#601+`) ve BIP152 `wtxid` kompakt bloklar (`MSG_CMPCT_BLOCK = 20`) aynen korunmuştur; ayrıca `BASE_NETWORK` altındaki `KTIP-0015` `rewarddb` defteri ve `UPGRADE_MODELD = 200` altındaki `KTIP-0016` **`50 / 30 / 20` 3 katmanlı rol ayrımı** (`10` koltuklu ADAM komitesi) blok başı UTXO artışını daha da azaltır.
+
 ## Özet
 Bu teklif, KRISTA ağının işlem hacmini ve blok yayılım verimliliğini artıran **Protokol Ölçeklendirme Güncellemesi**'ni açıklamaktadır. Bu güncelleme, maksimum blok boyutu sınırını 8 MB'a çıkarır, hedef blok süresini 30 saniye olarak belirler, PoS staking zaman dilimini (time slot) 15 saniyeye düşürür ve ağ bant genişliği kullanımını ile blok yayılım gecikmesini en aza indirmek için BIP152 Compact Blocks protokolünü (özel olarak eşlenmiş envanter türü `MSG_CMPCT_BLOCK = 20` ile) ağa entegre eder.
 

@@ -1,5 +1,7 @@
 **IDEAS FOR A NEW PROOF ALGORITHM**
 
+> **Release Alignment (`v2.3.0.0` / `PROTOCOL_VERSION = 71008`):** Originally authored as the conceptual blueprint for KristaTech's Multi-Proof Algorithm (MPA) and ADAM cooperative consensus, this document has been aligned with production `v2.3.0.0` (`PROTOCOL_VERSION = 71008`, `MIN_PEER_PROTO_VERSION = 71008`; genesis hash, `pszTimestamp`, `pchMessageStart`, and `strTreasuryPubKey` unchanged): consolidated **3-epoch** upgrades (`Consensus::BASE_NETWORK` @ `0`, `Consensus::UPGRADE_MODELD` @ `200`, `Consensus::UPGRADE_TESTDUMMY`), active **`PoS + live self-renewing PoL (1x–3x)`** staking kernel (`CalculateMPAWeight`), strict **KTIP-0016 3-tier role separation** (`0 -> 250 -> 4,200 KRISTA`, `10`-seat non-MN ADAM committee = `6` Coin-Lock + `4` Free Entry, `10 KRISTA` PoW-Lock deprecated with `bad-txns-powlock-deprecated`), **`50 / 30 / 20` Model D** net split, and **KTIP-0015 `rewarddb`** accrued settlement.
+
 **Existing proof concepts:**
 
 1) Proof of Work (PoW)  
@@ -17,45 +19,36 @@
      
 **Multi-Proof-Algorithm (MPA) Mining Systems:**
 
-1) PoS + PoM + PoB + PoL (MPA / PoMBL): This system uses Proof-of-Stake (PoS) as the baseline and layers on PoM, PoB, and PoL to determine the consensus weight of a block staking kernel. The total mining weight is dynamically computed via `CalculateMPAWeight()` in `src/kernel.cpp`:
+1) **Active Production MPA Kernel (`PoS + live self-renewing PoL` under `UPGRADE_MODELD` @ `200`):** The production consensus system uses Proof-of-Stake (PoS) as the baseline (`nStakeMinDepthV2 = 600` confs on Mainnet -> PoS live at `#601+`, `30` Testnet, `2` Regtest; Time Protocol v2 `15s` slots) and layers on Proof-of-Lock (PoL) to determine the consensus weight of a block staking kernel. The total staking weight is dynamically computed via `CalculateMPAWeight()` in `src/kernel.cpp` (`MPA_WEIGHT_POL` -> `MPA_WEIGHT_POS`, seeded from `nHeight > 0` under `BASE_NETWORK`):
    
    - **Proof of Stake (PoS - Baseline):**
      
      $$W_{\text{PoS}} = \text{Amount}$$
      
-     It is the base weight multiplier of standard staking UTXOs.
+     It is the `1.0x` base weight multiplier of standard staking UTXOs.
      
-   - **Proof of Lock (PoL):**
-     Applicable to UTXOs locked using absolute (`OP_CHECKLOCKTIMEVERIFY`) or relative (`OP_CHECKSEQUENCEVERIFY`) timelocks of duration $L$ blocks up to $L_{\text{MAX}}$:
+   - **Proof of Lock (PoL - Live Self-Renewing):**
+     Applicable under `UPGRADE_MODELD` (`nHeight >= 200`) to UTXOs locked using block-height absolute (`OP_CHECKLOCKTIMEVERIFY`) or relative (`OP_CHECKSEQUENCEVERIFY`) timelocks of remaining duration $L$ blocks up to $L_{\text{MAX}}$:
      
      $$W_{\text{PoL}} = \text{Amount} \times \left(1 + \gamma \cdot \min\left(\frac{L}{L_{\text{MAX}}}, 1.0\right)\right)$$
      
-     Where $\gamma = 2.0$ (giving up to a 3x weight bonus) and $L_{\text{MAX}} = 50,000$ blocks.
-     
-   - **Proof of Burn (PoB):**
-     Coins sent to a registered unspendable burn address receive a high starting multiplier that decays linearly over time $T$ (blocks elapsed since the burn block):
-     
-     $$W_{\text{PoB}} = \text{Amount} + \min\left(\text{BurnWeight}_{\text{active}}, \text{Amount} \times \beta\right)$$
-     
-     Where $\text{BurnWeight}_{\text{active}} = \text{BurnAmount} \times \beta \times \left(1 - \frac{T}{T_{\text{MAX}}}\right)$, $\beta = 5.0$, and the per-UTXO burn bonus is capped at $\text{Amount} \times \beta$ for 100% UTXO-splitting invariance. $T_{\text{MAX}}$ (`nBurnDecayBlocks`) is **500,000 blocks** on Mainnet (**10,000 blocks** on Testnet/Regtest). Once $T \ge T_{\text{MAX}}$, the burn weight decays to 0 (leaving the base staking UTXO amount).
-     
-   - **Proof of Masternode (PoM):**
-     Active Masternodes with collateral $C$ and active lifetime $t_{\text{active}}$ (evaluated deterministically on-chain via `evodb` KTDIP3 registration/coin height or legacy `IsMasternodeActiveAtHeight(..., 2880)`):
-     
-     $$W_{\text{PoM}} = C \times \left(1 + \alpha \cdot \min\left(\frac{t_{\text{active}}}{T_{\text{MAX}}}, 1.0\right)\right)$$
-     
-     Where $\alpha = 0.25$ under `UPGRADE_FAIRNESS` (yielding up to `1.25x` / `+25%` uptime loyalty weight, vs historical pre-Fairness $\alpha = 1.0$ / `2x`) and $T_{\text{MAX}}$ (`nMasternodeUptimeLimit`) is **100,000 blocks** on Mainnet (**10,000 blocks** on Testnet/Regtest).
+     Where $\gamma = 2.0$ (giving up to a `3.0x` weight bonus) and $L_{\text{MAX}} = 50,000$ blocks. Canonical `TX_CLTV_TIMELOCK` outputs can also stake live without waiting for expiry via lock-preserving self-renewal (`IsValidPoLSelfRenewal`, permanently active under `BASE_NETWORK`), keeping `vin.size() == 1` and `vout[1]` locked at the same lock height and owner key hash (`>= prevout.nValue`).
 
-2) LLMQ Quorum Signatures:
-   The consensus leverages a deterministic dynamic Long-Living Masternode Quorum (LLMQ) using a **Hybrid BLS12-381 + secp256k1** signature architecture (`CBLSSignedData` and `CQuorumSignature::AggregateBLSSignatures`, scaling dynamically via `GetTargetQuorumSize` from `5` to `9`, `11`, or `15` members by active Masternode count). Members are selected deterministically using the rolling VRF seed and sign block headers (populating `vQuorumSig` with a strict dynamic $\lfloor 2N/3 \rfloor + 1$ BFT supermajority via `llmq::GetQuorumThreshold(N)` under `UPGRADE_HARDENING_V4` Height `1` — `4-of-5`, `7-of-9`, `8-of-11`, or `11-of-15`, superseding pre-V4 $\lfloor N/2 \rfloor + 1$ `3-of-5..8-of-15` — in version 12 blocks once Model D is active).
+   - **Historical Retired Staking Multipliers *(Retired in `v2.0.0.1` / `PROTOCOL_VERSION = 71001`)*:**
+     Early MPA prototypes additionally tested voluntary `PoB` (`6.0x`) and `PoM` (`1.25x`) kernel multipliers, which were retired from `CalculateMPAWeight()` in `v2.0.0.1` (`71001`):
+     - *Proof of Burn (PoB - Historical):* Coins sent to a registered burn address previously decayed via $W_{\text{PoB}} = \text{Amount} + \min(\text{BurnWeight}_{\text{active}}, \text{Amount} \times \beta)$ ($\beta = 5.0$, $T_{\text{MAX}}$ `nBurnDecayBlocks = 500,000` Mainnet / `10,000` Testnet/Regtest). In current `v2.3.0.0` (`BASE_NETWORK`), protocol-level supply deflation instead uses zero-UTXO `OP_RETURN <"KTBRN">` burns (`50%` of unclaimed LLMQ/miner slots) deducting directly from `nMoneySupply` with **zero** personal staking weight.
+     - *Proof of Masternode (PoM - Historical):* Active Masternodes previously scaled staking weight via $W_{\text{PoM}} = C \times (1 + \alpha \cdot \min(t_{\text{active}} / T_{\text{MAX}}, 1.0))$ ($\alpha = 0.25$ under former `UPGRADE_FAIRNESS`, removed from `Consensus::UpgradeIndex` in `v2.3.0.0`; $T_{\text{MAX}}$ `nMasternodeUptimeLimit = 100,000` Mainnet / `10,000` Testnet/Regtest). Active `4,200 KRISTA` KTDIP3 Masternodes now earn solely through Model D's `50%` MN allocation (`10%` Passive MN + `40%` Signer-Only LLMQ) and `3%` PoS Coordinator share in `rewarddb`.
 
-**General Procedure/Approach (ADAM + MPA)**
+2) **LLMQ Quorum Signatures (Dynamic `5 -> 9 -> 11 -> 15` BFT BLS12-381):**
+   The consensus leverages a deterministic dynamic Long-Living Masternode Quorum (LLMQ) over `4,200 KRISTA` KTDIP3 Masternodes (`evodb`, permanently active from Block `1` under `BASE_NETWORK`) using a **BLS12-381** compact aggregated signature architecture (`FORMAT_COMPACT_AGG_BLS = 0x02` flat `99B` certificates, or `FORMAT_HYBRID_BOOTSTRAP_BLS = 0x03` during `< 5` MN bootstrap fallback capping fallback Coin-Lock seats at `LLMQ_FALLBACK_COIN_LOCK_CAP = 2`). Dynamic committee size $N$ scales via `GetTargetQuorumSize` (`5`, `9`, `11`, or `15` members by active Masternode count), and once `UPGRADE_MODELD` activates (height `200` on Mainnet, Testnet, and Regtest; `nAdamQuorumEnforcementHeight = 200`), `v12` block headers carry `vQuorumSig` enforcing a strict dynamic $\lfloor 2N/3 \rfloor + 1$ BFT supermajority via `llmq::GetQuorumThreshold(N)` (**`4-of-5`**, **`7-of-9`**, **`8-of-11`**, or **`11-of-15`**). Lag-1 `"KTLQ"` quorum receipts auto-activate at `UPGRADE_MODELD + 1` (`201`) via `IsModelDActive(nHeight - 1)`, routing `40%` of the net reward pool strictly to verified `"KTLQ"` signers (`40% / N` each in `rewarddb`) with `-5` PoSe penalty recovery (`0` penalty for LLMQ non-signers).
 
-1) Active Masternode pool acts as the election basis (`GetAdamMinerPool`).
-2) A rolling VRF seed is computed deterministically for each block height.
-3) Elected miners execute lightweight PoW puzzles.
-4) The Coordinator aggregates the solutions meeting the quorum threshold (defined by the `nAdamThreshold` consensus parameter).
-5) Stakers build block templates, collect the verified miner solutions from the cache, obtain the Coordinator's VRF proof and block signature, and sign the block with the staking UTXO key (`vchBlockSig`), achieving dual-signature consensus.
+**General Procedure/Approach (ADAM + MPA, `v2.3.0.0` / KTIP-0016)**
+
+1) **Strict 3-Tier Role Separation (`0 -> 250 -> 4,200 KRISTA`):** `SelectAdamNodes` strictly excludes `masternodeKeys` (`4,200 KRISTA` KTDIP3) from `minerPool`. Non-MN miners populate `GetAdamMinerPool` via **`250 KRISTA` Coin-Lock** (`CLTV`, `100+` conf inputs, max `1` tx/block, `1` output/tx) or **`0 KRISTA` Free Entry** (adaptive `HashX11KVS` `15–19 bit` Mainnet / `12–16` Testnet / `8–12` Regtest, `20`-block challenge freshness, `240`-block lease, cap `240`; `10 KRISTA` PoW-Lock is deprecated and rejected with `bad-txns-powlock-deprecated`). Masternodes act exclusively as `5 -> 9 -> 11 -> 15` LLMQ signers (`40%`), Passive MN (`10%`), and PoBLS Coordinator (`Primary` chosen uniformly over matured Active MNs via `SHA256D(adamSeed || "ADAM_MN_COORD_V6")`, with `45s` XOR-ranked fallback `GetAdamFallbackCoordinatorCandidates` when `>= 2` MNs exist; `+5` PoSe only for a missed primary Coordinator replaced on-chain, `-5` recovery for the active Coordinator, `nPoseReviveCooldownBlocks = 120` Mainnet).
+2) **Rolling VRF Seed & `10`-Seat Non-MN Committee Election:** A rolling VRF seed is computed deterministically for each block height to elect `ADAM_MODELD_MINERS_COUNT = 10` non-MN miners: **`6` Coin-Lock (`ADAM_MODELD_COIN_LOCK_TRACK_QUOTA = 6`) + `4` Free Entry (`ADAM_MODELD_FREE_TRACK_QUOTA = 4`)** with bidirectional spillover up to `10` seats.
+3) **`17`-Algorithm `3`-Permutation ADAM Puzzles (`4,080` V12 Permutations):** Elected committee miners execute lightweight PoW puzzles, with unlocked same-track standby substitution at `60s`.
+4) **Coordinator Aggregation & Adaptive Threshold:** The PoBLS Coordinator aggregates verified solutions meeting `nAdamThresholdModelD = 5` on Mainnet and Regtest (`3` on Testnet; via `GetAdamThreshold()` / `GetAdamEffectiveThreshold()`), relaxing by `1` every `60s` after `120s` down to `ADAM_MODELD_MIN_RELAXED_THRESHOLD = 3`.
+5) **Dual-Signature Block Production & `50 / 30 / 20` `rewarddb` Settlement:** PoW miners or PoS/PoL stakers (`1x–3x` kernel) build `v12` block templates, attach verified `vAdamSolutions`, Coordinator VRF proof/signature, `vQuorumSig`, and lag-1 `"KTLQ"` receipt (`201+`), and sign the block (`vchBlockSig`). After deducting the stateless `7%` `240`-block epoch Base Treasury (Period 0 = `17.00 KRISTA` gross / `15.81 KRISTA` net, `-2.15%` decay every `259,200` blocks), the `93%` net pool splits **`50%` Masternodes** (`10%` Passive `1.5810` + `40%` Signer-Only LLMQ `6.3240`) / **`30%` `10`-Seat ADAM Committee** (`4.7430`: `18%` CL + `12%` Free, `0.4743`/solved seat) / **`20%` Block Producer** (`3.1620` + `100%` tx fees; PoS `17%` Staker `2.6877` + `3%` Coordinator `0.4743`), with unclaimed LLMQ/miner slots split `50%` immediate `OP_RETURN <"KTBRN">` Burn + `50%` Accrued Treasury and deferred payouts settled via KTIP-0015 `rewarddb` (`4.20000000 KRISTA` Period 0 threshold, `2,880`-block inactivity flush, `259,200`-block sub-dust burn prune, max `16` flushes/block).
 
 REFERENCES:
 

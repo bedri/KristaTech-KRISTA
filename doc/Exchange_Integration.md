@@ -1,6 +1,6 @@
 # KristaTech (KRISTA) — Exchange & Atomic Swap Integration Guide
 
-**Target Node Version:** `PROTOCOL_VERSION = 71002` (`MIN_PEER_PROTO_VERSION = 71002`, `NODE_WITNESS = (1 << 3)`; including `UPGRADE_SEGWIT = 1`, `UPGRADE_HARDENING_V4`, native witness Taproot with Non-SegWit `scriptSig` Taproot removed, BIP-152 v2 `wtxid` compact blocks, and O(1) 99-byte LLMQ BLS quorums across Mainnet, Testnet, and Regtest)
+**Target Node Version:** `v2.3.0.0` (`PROTOCOL_VERSION = 71008`, `MIN_PEER_PROTO_VERSION = 71008`, `NODE_WITNESS = (1 << 3)`; consolidated 3-enum `Consensus::UpgradeIndex` architecture with `BASE_NETWORK` permanent Block-1 SegWit/Taproot, UTXO Hygiene, Adaptive Registration PoW, KTDIP3, and KTIP-0015 `rewarddb`, `UPGRADE_MODELD` at height `200`, KTIP-0016 strict 3-tier role separation with `10`-seat ADAM and `10 KRISTA PoW-Lock` removed, BIP-152 v2 `wtxid` compact blocks, and O(1) 99-byte LLMQ BLS quorums across Mainnet, Testnet, and Regtest — strictly preserving Genesis, `pszTimestamp`, `pchMessageStart`, and `strTreasuryPubKey` with **zero chain reset**)
 **Scope:** Centralized Exchange (CEX) Custody/Daemon Integration & Non-Custodial Atomic Swap / DEX Integration (`Komodo DeFi Framework` & `BasicSwap DEX`)
 
 ---
@@ -13,31 +13,42 @@
 | **Ticker Symbol** | `KRISTA` | `src/utilstrencodings` / `CURRENCY_UNIT` |
 | **Divisibility / Decimals** | `8` (`1 KRISTA = 100,000,000` satoshis) | `src/amount.h` |
 | **Architecture** | Layer-1 UTXO (Bitcoin/PIVX-derived `CTransaction` serialization) | `src/primitives/transaction.h` |
-| **Consensus** | Hybrid PoW (`X11KVS` + 17-algo ADAM MPA) + PoS + LLMQ BLS Quorums | `src/chainparams.cpp`, `src/adam.cpp`, `src/llmq.cpp` |
+| **Consensus** | Hybrid PoW (`X11KVS` + 17-algo 10-seat role-separated ADAM MPA) + PoS/PoL (`v12`) + LLMQ BLS Quorums | `src/chainparams.cpp`, `src/adam/adam_election.cpp`, `src/llmq.cpp` |
 | **Target Block Time** | `30 seconds` (`~2,880` blocks/day) | `nTargetSpacing = 30` |
 | **Max Supply (Hard Cap)** | `210,000,000 KRISTA` | `nMaxMoneyOut = 210000000 * COIN` |
-| **Premine** | `0 KRISTA` (fair launch; Blocks `0`–`1` emit `0` spendable coinbase rewards; Block `2+` starts at `17 KRISTA`) | `src/chainparams.cpp`, `src/masternode.cpp` |
+| **Premine** | `0 KRISTA` (fair launch; Blocks `0`–`1` emit `0` spendable coinbase rewards; Block `2+` starts at `17 KRISTA` gross / `15.81 KRISTA` net) | `src/chainparams.cpp`, `src/masternode.cpp` |
 | **Emission Decay** | `-2.15%` every `259,200` blocks (`~90 days` at 30s spacing; period `(height - 2) / 259200`) | `src/masternode.cpp` (`ComputeDecaySubsidyForPeriod`) |
-| **Developer Treasury** | `7%` of block subsidy from Block `2+` (`KTeRC2Kj8hXcuzRohxPp2LtYFRJm2BceRoP`) | `src/chainparams.cpp`, `src/masternode.cpp` |
-| **Coinbase / Coinstake Maturity** | `100` blocks (`101` confirmations required to spend; `~50 min`) | `consensus.nCoinbaseMaturity = 100` |
+| **Developer Treasury** | `7%` of gross block subsidy from Block `2+` (`KTeRC2Kj8hXcuzRohxPp2LtYFRJm2BceRoP`; stateless `240`-block epoch base payout under UTXO Hygiene, LLMQ spend governance from height `200`) | `src/chainparams.cpp`, `src/masternode-payments.cpp` |
+| **Model D Net Pool Split (`KTIP-0016`)** | `50 / 30 / 20` of `93%` net pool: `10%` Passive MN (`1.5810`) + `40%` Signer-Only `"KTLQ"` LLMQ (`6.3240`) + `30%` 10-Seat ADAM Miners (`4.7430`: `6` Coin-Lock `18%` + `4` Free Entry `12%`, `0.4743`/seat) + `20%` Producer (`3.1620` + tx fees; PoS `17%` Staker + `3%` Coordinator); unclaimed `50%` `OP_RETURN <"KTBRN">` Burn + `50%` Accrued Treasury | `src/masternode-payments.cpp`, `src/consensus/params.h` |
+| **3-Tier Role Separation (`KTIP-0016`)** | `4,200 KRISTA` MNs excluded from ADAM committee (`LLMQ` / `Passive` / `Coordinator` only); `250 KRISTA` Coin-Lock (`6` seats); `0 KRISTA` Free Entry (`4` seats, `HashX11KVS` `15–19 bit` Mainnet); `10 KRISTA PoW-Lock` removed (`"bad-txns-powlock-deprecated"`) | `src/adam/adam_election.cpp`, `src/consensus/tx_verify.cpp` |
+| **Accrued Reward Ledger (`KTIP-0015`)** | `rewarddb` active from Block `1+`: Passive MN (`10%`), LLMQ (`40%`), ADAM Miners (`30%`), PoS Coordinator (`3%`), and Unclaimed Treasury (`50%`) accrue by `scriptPubKey` and auto-flush as clean UTXOs at `4.20000000 KRISTA` Period 0 (`max(0.01, GetBlockValue * 21 / 85)`) or `2,880`-block inactivity (`>= 0.0001 KRISTA`, max `16` flushes/block FIFO); PoW Producer (`20%` + fees) & PoS Staker (`17%` + fees) pay immediately | `src/evo/rewardledger.h`, `src/evo/rewardledger.cpp` |
+| **Coinbase / Coinstake Maturity** | `100` blocks (`101` confirmations required to spend; applies to immediate producer/staker outputs and `rewarddb` flushed coinbase/coinstake outputs; `~50 min`) | `consensus.nCoinbaseMaturity = 100` |
 | **Minimum Relay Fee** | `10,000` sat/kB (`0.0001 KRISTA/kB`) | `minRelayTxFee` in `src/main.cpp` |
 | **P2PKH Dust Threshold** | `5,460` satoshis (`0.00005460 KRISTA` via `3 * minRelayTxFee.GetFee(txout_size + 148)`) | `src/primitives/transaction.h` (`CTxOut::GetDustThreshold`) |
 | **Max Block Weight / Size** | `8,000,000` weight units (`MAX_BLOCK_WEIGHT`; `WITNESS_SCALE_FACTOR = 4`) | `src/consensus/consensus.h` |
 | **Max Standard Tx Weight / Base Size** | `600,000` weight units (`MAX_STANDARD_TX_WEIGHT`) / `150,000` bytes (`MAX_STANDARD_TX_SIZE`) | `src/policy/policy.h`, `src/main.h` |
 | **Max Block SigOp Cost** | `160,000` (`MAX_BLOCK_SIGOPS_COST`) | `src/consensus/consensus.h` |
 
-### Protocol Activation Heights (Mainnet)
+### Consolidated Upgrade Schedule (`Consensus::UpgradeIndex`, `v2.3.0.0`)
 
-| Upgrade / Milestone | Activation Height | Impact on Exchanges / Integrators |
-|---|---|---|
-| `UPGRADE_SEGWIT`, `UPGRADE_HARDENING_V1`–`V4`, `UPGRADE_DIP3`, `UPGRADE_FAIRNESS` | `1` | Full BIP-141/143/144/173/350 SegWit (`CURRENT_VERSION = 2`, `NODE_WITNESS`, Bech32 v0 `kt1q...`, Bech32m v1 `kt1p...`, `wtxid`, `SCRIPT_VERIFY_WITNESS`, native witness Taproot with `scriptSig` Taproot removed), strict DER ECDSA, `SCRIPT_VERIFY_TAPROOT_BIP341`, KTDIP3 v2 BLS masternodes (`100`-block `ProUpRegTx` cooldown), and O(1) 99B 2/3 BFT LLMQ quorums |
-| `UPGRADE_POS`, `UPGRADE_BIP65`, `UPGRADE_TIME_PROTOCOL_V2`, `UPGRADE_ADAM`, `UPGRADE_ADAM_V2`, `UPGRADE_POMBL`, `UPGRADE_MODELD`, `UPGRADE_STAKE_MIN_DEPTH_V2` | `200` | Unified Mainnet/Testnet consensus activation: PoS blocks (`600`-conf depth on Mainnet; live at `#601+`), `OP_CHECKLOCKTIMEVERIFY`, 15-seat Dual-Track ADAM committee, BLS LLMQ quorums (`v12`), Balanced Model D block reward distribution, and LLMQ Treasury spend authorization |
+In `v2.3.0.0` (`PROTOCOL_VERSION = 71008`), `Consensus::UpgradeIndex` was consolidated down to **3** canonical entries across Mainnet, Testnet, and Regtest with zero chain reset and zero consensus drift:
 
-### Genesis Hashes
+| `UpgradeIndex` Enum | Name | Activation Height (Mainnet / Testnet / Regtest) | Impact on Exchanges / Integrators |
+|---|---|---|---|
+| `BASE_NETWORK` | `"Base"` | `ALWAYS_ACTIVE` (`0`) | Base network plus permanent Block-1 rules (`nHeight >= 1` directly): full BIP-141/143/144/173/341/350 SegWit & native witness Taproot (`CURRENT_VERSION = 2`, `NODE_WITNESS`, Bech32 v0 `kt1q...`, Bech32m v1 `kt1p...`, `wtxid`, `SCRIPT_VERIFY_WITNESS`, Non-SegWit `scriptSig` Taproot removed), strict DER ECDSA, UTXO Hygiene (`OP_RETURN <"KTBRN">` zero-UTXO burn, `240`-block epoch base treasury), Adaptive Registration PoW (`HashX11KVS`, `15–19 bit` Mainnet / `12–16 bit` Testnet / `8–12 bit` Regtest, `20`-block challenge freshness, `240`-block lease, cap `240`), KTDIP3 BLS masternodes (`protx`, `100`-block `ProUpRegTx` cooldown), and KTIP-0015 Deterministic Accrued Reward Ledger (`rewarddb`, `4.20000000 KRISTA` Period 0 flush threshold, `2,880`-block inactivity flush, `259,200`-block dust prune, `16`/block FIFO). |
+| `UPGRADE_MODELD` | `"ModelD"` | `200` / `200` / `200` | Unified Block-200 Hybrid Transition Epoch absorbing PoS/PoL `v12` (`600`-conf depth on Mainnet -> PoS live at `#601+`; `30` Testnet), `BIP65` `OP_CHECKLOCKTIMEVERIFY`, Time Protocol v2, P2PKH block signatures, `10`-seat role-separated ADAM/PoMBL (`6` Coin-Lock `250 KRISTA` + `4` Free Entry `0 KRISTA`; Masternodes excluded from miner committee; `10 KRISTA PoW-Lock` rejected with `"bad-txns-powlock-deprecated"`), PoBLS coordinator handover (`45s` XOR fallback), O(1) 99-byte `2/3` BFT LLMQ quorums (`5 -> 9 -> 11 -> 15`), KTIP-0016 Model D (`50/30/20`) net pool payouts, `nAdamQuorumEnforcementHeight = 200`, and `nTreasuryGovernanceStartHeight = 200` (Mainnet/Testnet). Lag-1 `"KTLQ"` LLMQ quorum receipts auto-activate at `201` (`UPGRADE_MODELD + 1`) via `IsModelDActive(nHeight - 1)`. |
+| `UPGRADE_TESTDUMMY` | `"Test_dummy"` | `NO_ACTIVATION_HEIGHT` (`-1`) | Standard test/upgrade harness placeholder. |
 
-- **Mainnet Genesis Hash:** `0000050d4a94e97a9491c2ddde1251ff040772fee943e653fe583d5737e4d5e3`
-- **Mainnet Genesis Merkle Root:** `5c30c7b517b927fa601cdde9106de52a3335a5fe28001cb43f540356b6b37a44`
-- **Mainnet Genesis Timestamp:** `1780589293`
+> **Note for Integrators:** Legacy pre-`v2.3.0.0` `UpgradeIndex` identifiers (`UPGRADE_HARDENING_V1..V4`, `UPGRADE_ADAM_V2`, `UPGRADE_DIP3`, `UPGRADE_FAIRNESS`, `UPGRADE_SEGWIT`, `UPGRADE_UTXO_HYGIENE`, `UPGRADE_ADAPTIVE_POW`, `UPGRADE_REWARD_LEDGER`, `UPGRADE_LLMQ_RECEIPT`, `UPGRADE_POS`, `UPGRADE_BIP65`, `UPGRADE_TIME_PROTOCOL_V2`, `UPGRADE_P2PKH_BLOCK_SIGNATURES`, `UPGRADE_STAKE_MIN_DEPTH_V2`, `UPGRADE_ADAM`, `UPGRADE_POMBL`) are no longer enum entries in `getblockchaininfo` `upgrades`; all active consensus rules are preserved seamlessly under `BASE_NETWORK` and `UPGRADE_MODELD`.
+
+### Genesis Hashes & Chain Continuity (Zero Chain Reset)
+
+Upgrading to `v2.3.0.0` (`PROTOCOL_VERSION = 71008`) maintains complete **Mainnet and Testnet chain continuity** — Genesis hash, `pszTimestamp`, `pchMessageStart`, and `strTreasuryPubKey` (`022fde6139ab4727f5a3d60a716ad63c57a417e169ceec2c98cba5498df5e8340f` on Mainnet) are strictly unchanged:
+
+- **Mainnet Genesis Hash:** `00000d7b4d97465272fa0873f3dd993ff58078430b1a2e944474c5c18565b86a`
+- **Mainnet Genesis Merkle Root:** `353f48a54a3bc01a9a9136366a1c83c06daaef2ab5382bd4861417fac6e08d0e`
+- **Mainnet Genesis Timestamp:** `1795950515`
+- **Mainnet Genesis `pszTimestamp`:** `"FT 29/Nov/2026 EU weighs rollover of pandemic-era debt to secure budget deal - Kristal is the purest form of Technology"`
 - **Testnet Genesis Hash:** `00000e861e53873b7022fd0b9acabb804bd9eb14b8efe9ab20fe94ff3d24ca90`
 
 ---
@@ -48,7 +59,7 @@
 |---|---|---|---|---|
 | **Mainnet** | `27999` | `27979` | `0x12 0x51 0x13 0x17` (`18-81-19-23`) | default (`~/.kristatech`) |
 | **Testnet** (`-testnet`) | `27989` | `27919` | `0x45 0x76 0x65 0xba` | `testnet1` |
-| **Regtest** (`-regtest`) | `27989` | `27929` | inherited from Testnet | `regtest` |
+| **Regtest** (`-regtest`) | `27939` | `27929` | `0xa1 0xcf 0x7e 0xac` | `regtest` |
 
 ### Official DNS Seeds & Public SPV Endpoints
 
@@ -93,7 +104,7 @@ Coins sent to these addresses are permanently removed from spendable supply (`Is
    - `MAX_STANDARD_TX_WEIGHT` is `600,000` weight units (and `MAX_STANDARD_TX_SIZE = 150,000` stripped bytes); exchanges consolidating large numbers of small deposits must keep each transaction under `600,000` weight (`150,000` vbytes).
 
 2. **Native SegWit (`kt1q...`) & Taproot (`kt1p...`) Withdrawals & Deposits:**
-   - Under `UPGRADE_SEGWIT` (`Height >= 1`), `TX_WITNESS_V0_KEYHASH`, `TX_WITNESS_V0_SCRIPTHASH`, and `TX_WITNESS_V1_TAPROOT` use standard BIP-141/143/340/341/342 `scriptWitness` stacks with a mandatory empty `scriptSig` (legacy `scriptSig` Taproot was completely removed). Tapscript (`SIGVERSION_TAPSCRIPT`) leaf scripts also support 33/65-byte ECDSA keys via BIP-341 Tapscript sighash (`SignatureHashTaproot`).
+   - Active permanently from Block `1` under `BASE_NETWORK` (`nHeight >= 1`), `TX_WITNESS_V0_KEYHASH`, `TX_WITNESS_V0_SCRIPTHASH`, and `TX_WITNESS_V1_TAPROOT` use standard BIP-141/143/340/341/342 `scriptWitness` stacks with a mandatory empty `scriptSig` (legacy `scriptSig` Taproot was completely removed). Tapscript (`SIGVERSION_TAPSCRIPT`) leaf scripts also support 33/65-byte ECDSA keys via BIP-341 Tapscript sighash (`SignatureHashTaproot`).
    - **CEX Best Practice:** Issue **P2PKH (`KT...`)**, **P2SH-SegWit (`7...`)**, or **Bech32 SegWit (`kt1q...`)** deposit addresses via `getnewaddress "" "<type>"` (keeping P2PKH default if staking/MN custody). Support **withdrawals** to `KT...`, `7...`, `kt1q...`, and `kt1p...` by validating destination addresses with `validateaddress` (`isvalid == true`) and constructing/signing withdrawals via `kristatechd` RPC or BIP174 PSBT (`createpsbt` / `utxoupdatepsbt` / `combinepsbt` / `walletprocesspsbt` / `finalizepsbt`).
 3. **BIP174 PSBT Hardening:**
    - PSBT serialization, deserialization, and RPC handlers (`createpsbt`, `combinepsbt`, `finalizepsbt`, etc.) enforce a hard **`4096` input/output cap**, reject mixing `witness_utxo` and `non_witness_utxo` or conflicting UTXO metadata in `PSBTInput::Merge`, require `non_witness_utxo` for legacy inputs while supporting `witness_utxo`, `witness_script`, and `final_script_witness` for SegWit v0 & Taproot v1 (`64`/`65`-byte `PSBT_IN_TAP_KEY_SIG`).
@@ -156,7 +167,7 @@ maxtxfee=1.0
 |---|---|---|---|
 | **Standard Deposit Credit** | `20` confirmations | `~10 minutes` | Balances fast user UX with reorg margin |
 | **High-Value Deposit Credit** | `40`–`60` confirmations | `20`–`30 minutes` | Extra finality margin |
-| **Coinbase / Coinstake / MN Reward Sweeps** | `101` confirmations | `~50.5 minutes` | Protocol enforces `nCoinbaseMaturity = 100` before spending |
+| **Coinbase / Coinstake / MN & Flushed Reward Sweeps** | `101` confirmations | `~50.5 minutes` | Protocol enforces `nCoinbaseMaturity = 100` before spending (applies once `rewarddb` payouts flush on-chain) |
 
 ### 5.4 Deposit & Withdrawal RPC Reference
 
@@ -167,6 +178,8 @@ maxtxfee=1.0
   - `listsinceblock "<last_processed_blockhash>" 1` (re-check until `confirmations >= 20`, verify `category == "receive"`)
   - `gettransaction "<txid>"` (check `confirmations` and `blockhash`)
   - `getrawtransaction "<txid>" true` (available when `txindex=1`)
+- **Reward Ledger & Block Accounting (`KTIP-0015` / `rewarddb`):**
+  - `getrewardledgerinfo`, `getaccruedreward "<address>"`, `getwalletaccruedrewards`, and `getblock "<hash>" true` (`rewardLedger`, `protocolBurn`, and `llmqReceipt` fields)
 - **Fee Estimation:**
   - `estimatesmartfee 5` (floor against `minRelayTxFee = 0.0001 KRISTA/kB`)
 - **Batch Withdrawals:**
@@ -184,7 +197,7 @@ Instead of operating a custodial centralized exchange (which triggers heavy capi
 
 KristaTech's consensus script verifier (`STANDARD_SCRIPT_VERIFY_FLAGS` in `src/policy/policy.h`) already enforces the full opcodes required for standard Bitcoin-style HTLC atomic swaps:
 - **P2SH (`OP_HASH160 <20B> OP_EQUAL`)** with custom redeem script spending (`AreInputsStandard()` in `src/policy/policy.cpp`, up to `MAX_P2SH_SIGOPS = 15`; standard HTLC uses `2` sigops).
-- **Time-locks:** `OP_CHECKLOCKTIMEVERIFY` (`BIP65`, active from height `200`, 5-byte `CScriptNum` under `UPGRADE_HARDENING_V3`) and `OP_CHECKSEQUENCEVERIFY` (`BIP112`).
+- **Time-locks:** `OP_CHECKLOCKTIMEVERIFY` (`BIP65`, active from height `200` under `UPGRADE_MODELD`, with 5-byte `CScriptNum` enforcement) and `OP_CHECKSEQUENCEVERIFY` (`BIP112`).
 - **Hash preimage locks:** `OP_HASH160`, `OP_SHA256`, `OP_RIPEMD160`, strict `DERSIG` & `LOW_S`.
 - **Native Smart Contract Compiler (MESCAL):** KRISTA also supports HTLC contracts directly via `compilemescal` (`"mode": "htlc-equal"`), documented in `doc/MESCAL_Usecases.md`.
 
@@ -229,10 +242,10 @@ Standard `mm2` `coins` JSON historically expects single-byte `pubtype` / `p2shty
   "wiftype": 43,
   "taddr_pub_only": 10,
   "p2p": 27999,
-  "magic": "77867bc8"
+  "magic": "12511317"
 }
 ```
-*(Verify byte-order of `magic` against `mm2` UTXO SPV header parser if SPV mode is used alongside Electrum TLS endpoints on `electrum.kristalteknoloji.com:50002`.)*
+*(Verify byte-order of `magic` (`pchMessageStart`: `0x12 0x51 0x13 0x17`) against `mm2` UTXO SPV header parser if SPV mode is used alongside Electrum TLS endpoints on `electrum.kristalteknoloji.com:50002`.)*
 
 ### 6.3 BasicSwap DEX Compatibility
 
@@ -240,14 +253,14 @@ Standard `mm2` `coins` JSON historically expects single-byte `pubtype` / `p2shty
 |---|---|---|
 | **Secret-Hash HTLC Swaps** (`KRISTA ↔ BTC / LTC / DOGE / BCH / DASH / PIVX / PART`) | **Directly Compatible (Best First Target)** | Python coin adapters in BasicSwap define `pubkey_address` (`bytes([10, 100])`) and `script_address` (`bytes([16])`) **independently**, so KRISTA's asymmetric Base58 prefix works cleanly without Zcash-`taddr` collisions. |
 | **Wallet / Watch-Only RPC Interface** | **Legacy Bitcoin Core Pattern** | `kristatechd` exposes `importaddress`, `importpubkey`, `importprivkey`, `listunspent`, `createrawtransaction`, `signrawtransaction`, `sendrawtransaction`. Note that `importmulti` and descriptor wallets are **not** present, so the BasicSwap adapter should subclass/follow the `PIVX` / `DASH` / non-descriptor UTXO adapter pattern rather than Bitcoin Core v24+ descriptors. |
-| **Scriptless Adaptor Signatures (OtVES)** (`KRISTA ↔ XMR`) | **Protocol-Ready (`UPGRADE_SEGWIT`)** | With BIP-141/143/144 SegWit active at Height `1`, KRISTA now provides non-malleable `txid`s (`wtxid` separation), enabling both **Secret-Hash (HTLC)** and SegWit-based **Adaptor Signature (OtVES)** atomic swap adapters cleanly. |
+| **Scriptless Adaptor Signatures (OtVES)** (`KRISTA ↔ XMR`) | **Protocol-Ready (Block `1+` under `BASE_NETWORK`)** | With BIP-141/143/144 SegWit active permanently from Height `1`, KRISTA provides non-malleable `txid`s (`wtxid` separation), enabling both **Secret-Hash (HTLC)** and SegWit-based **Adaptor Signature (OtVES)** atomic swap adapters cleanly. |
 
 ### 6.4 Pre-Listing & Pre-Swap Readiness Checklist
 
 Before approaching Tier-2/Tier-3 CEXs or submitting PRs to DEX coin registries:
 
-1. **Zero Chain Resets:** Commit to permanent, uninterrupted Mainnet continuity on `PROTOCOL_VERSION = 71002` (`UPGRADE_SEGWIT` + `UPGRADE_HARDENING_V4`).
-2. **Reproducible Release Artifacts:** Publish signed GitHub Releases (`v1.6.0.0`+) with Linux x86_64 binaries (`kristatechd`, `kristatech-cli`, `kristatech-tx`), `SHA256SUMS`, and GitHub Actions CI verification.
+1. **Zero Chain Resets:** Commit to permanent, uninterrupted Mainnet and Testnet continuity on **`v2.3.0.0` (`PROTOCOL_VERSION = 71008`, `MIN_PEER_PROTO_VERSION = 71008`)** with consolidated `BASE_NETWORK` / `UPGRADE_MODELD` / `UPGRADE_TESTDUMMY` rules (strictly preserving Genesis hash, `pszTimestamp`, `pchMessageStart`, and `strTreasuryPubKey`).
+2. **Reproducible Release Artifacts:** Publish signed GitHub Releases (`v2.3.0.0`+) with Linux x86_64 binaries (`kristatechd`, `kristatech-cli`, `kristatech-tx`), `SHA256SUMS`, and GitHub Actions CI verification.
 3. **Redundant Public Infrastructure:**
    - Maintain 4 stable DNS Seed full nodes (`seed1`–`seed4`).
    - Run 24/7 public Explorer (`https://explorer.kristalteknoloji.com` or equivalent) with verified API endpoints (`supply`, `height`, `tx`).

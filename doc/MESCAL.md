@@ -3,6 +3,8 @@
 **Minimalistically Envisioned Smart Contract Assembling Language**  
 *Version 1.0.0 — Official Technical Specification*
 
+> **Release Alignment (`v2.3.0.0` / `PROTOCOL_VERSION = 71008`):** KristaTech Core `v2.3.0.0` (`PROTOCOL_VERSION = 71008`, `MIN_PEER_PROTO_VERSION = 71008`; genesis hash, `pszTimestamp`, `pchMessageStart`, and `strTreasuryPubKey` unchanged) consolidates all Block-1 script, Native SegWit/Taproot (BIP-141/143/144/173/341/350), UTXO Hygiene (`OP_RETURN <"KTBRN">`), Adaptive PoW, and KTIP-0015 `rewarddb` rules directly under `Consensus::BASE_NETWORK` (`ALWAYS_ACTIVE = 0`), while `Consensus::UPGRADE_MODELD` (height `200` on Mainnet, Testnet, and Regtest) activates `BIP65` CLTV, `v12` PoS/PoL, `10`-seat non-MN ADAM cooperative mining, and KTIP-0016 (`50/30/20`) 3-tier role separation (`0 -> 250 -> 4,200 KRISTA`). MESCAL's JSON schema, opcodes, and Tapscript contract design remain fully preserved.
+
 ---
 
 ## 1. Introduction
@@ -50,7 +52,7 @@ A `basic` block represents a primitive script operator or static value wrapper. 
 ```
 
 #### Supported Roles & Opcodes
-* `hash160`: Performs SHA256 followed by RIPEMD160. Maps to `<val> OP_HASH160` by default (with raw input capped at `MAX_SCRIPT_ELEMENT_SIZE` = `520` bytes under `UPGRADE_HARDENING_V4`), `OP_HASH160 <20-byte-hash> OP_EQUAL` when `"mode": "htlc-equal"`, or `OP_HASH160 <20-byte-hash> OP_EQUALVERIFY` when `"mode": "hash-equalverify"` (Pattern 4b inline hash-lock assertion; or input `"name"`/`"type"` is `"hash160"` with a 20-byte hex value).
+* `hash160`: Performs SHA256 followed by RIPEMD160. Maps to `<val> OP_HASH160` by default (with raw input capped unconditionally at `MAX_SCRIPT_ELEMENT_SIZE` = `520` bytes under `BASE_NETWORK`; historically introduced under former `UPGRADE_HARDENING_V4`), `OP_HASH160 <20-byte-hash> OP_EQUAL` when `"mode": "htlc-equal"`, or `OP_HASH160 <20-byte-hash> OP_EQUALVERIFY` when `"mode": "hash-equalverify"` (Pattern 4b inline hash-lock assertion; or input `"name"`/`"type"` is `"hash160"` with a 20-byte hex value).
 * `check-signature-verification`: Verifies a signature against a public key (33/65-byte ECDSA by default, or 32-byte x-only BIP-340 Schnorr when `"target": "tapscript"` or `compilemescaltotaproot` is used). Maps to `<pubkey> OP_CHECKSIGVERIFY` by default (`"verify": true`), or `<pubkey> OP_CHECKSIG` when `"verify": false`.
 * `equalverify-checksig`: Verifies that a public key hash matches the input, then verifies the signature. Maps to `OP_DUP OP_HASH160 <pubkeyhash> OP_EQUALVERIFY OP_CHECKSIG`.
 * `number`: Pushes a numerical constant onto the stack. Maps to standard script integers (e.g. `OP_1`, `OP_2` or byte arrays).
@@ -130,6 +132,8 @@ A `contract` is a top-level schema containing sequentially evaluated actions (`b
 > * `add`, `sub`, `bool-and`, `bool-or`, `num-equal`, `greater-than`, `drop`: `OP_ADD`, `OP_SUB`, `OP_BOOLAND`, `OP_BOOLOR`, `OP_NUMEQUAL`, `OP_GREATERTHAN`, `OP_DROP`
 > * `coin-lock-miner`: `<pubkey> OP_DROP <locktime> OP_CHECKLOCKTIMEVERIFY OP_DROP OP_DUP OP_HASH160 <pubkeyhash> OP_EQUALVERIFY OP_CHECKSIG`
 > * `pow-miner`: `<nonce> <challenge> <pubkey> OP_DROP OP_DROP OP_DROP <locktime> OP_CHECKLOCKTIMEVERIFY OP_DROP OP_DUP OP_HASH160 <pubkeyhash> OP_EQUALVERIFY OP_CHECKSIG`
+>
+> Under KTIP-0016 (`v2.3.0.0` / `PROTOCOL_VERSION = 71008`), on-chain non-MN miner registration uses the `250 KRISTA` Coin-Lock (`6` seats, `18%` net pool) and `0 KRISTA` Free Entry Zero-Coin PoW (`4` seats, `12%` net pool, adaptive `HashX11KVS` `15–19 bit` Mainnet, cap `240`) tracks with a mandatory `<blsPubKey(48B)> <blsPoP(96B)> OP_2DROP` binding prefix; the legacy `10 KRISTA` Funded PoW-Lock output tier is deprecated and rejected with `bad-txns-powlock-deprecated`.
 
 ---
 
@@ -638,7 +642,7 @@ To spend a UTXO locked at a Taproot address via the script-path (using the compi
    In the spending input's witness stack (`scriptWitness.stack`), provide:
    `[witness_stack_items..., leafScript, controlBlock]`
 
-   *Note: Since `v2.1.0.0` (`PROTOCOL_VERSION = 71002`, `UPGRADE_SEGWIT = 1` across Mainnet, Testnet, and Regtest), KristaTech implements **Native SegWit Taproot** (`OP_1 <32-byte Q_x>` Bech32m `kt1p...` / `tk1p...` / `ktrt1p...` outputs; Non-SegWit `scriptSig` Taproot was completely removed — any non-empty `scriptSig` on a witness spend fails with `SCRIPT_ERR_WITNESS_MALLEATED`). Both key-path (`[64/65-byte BIP-340 Schnorr sig]`) and script-path (`[witness_args..., leafScript, controlBlock]`, with execution arguments ordered in reverse for `OP_CHECKSIGADD` multisig e.g. `[sig_n, ..., sig_1]`) travel in `scriptWitness` under BIP-141/144 `wtxid` segregation and BIP-342 `nValidationWeightBudget = 50 + serialized_witness_size`. `ComputeTapBranchHash` lexicographically sorts Taproot Merkle branches via `std::memcmp`; inside `SIGVERSION_TAPSCRIPT`, `OP_CHECKMULTISIG` is disabled (use `"target": "tapscript"` / `compilemescaltotaproot`, which emits `OP_CHECKSIG` + `OP_CHECKSIGADD` + `OP_NUMEQUAL`), and `OP_CHECKSIG` / `OP_CHECKSIGVERIFY` / `OP_CHECKSIGADD` support both 32-byte x-only BIP-340 Schnorr public keys (`VerifySchnorrSignature` with `'S'`-domain sigcache) and 33/65-byte ECDSA public keys — both compute the **BIP-341 Tapscript sighash (`SignatureHashTaproot(..., SIGVERSION_TAPSCRIPT, ...)`)** requiring `m_spent_outputs_ready` (never falling back to `SIGVERSION_BASE`) with mandatory `SCRIPT_VERIFY_NULLFAIL`.*
+   *Note: KristaTech implements **Native SegWit Taproot** (`OP_1 <32-byte Q_x>` Bech32m `kt1p...` / `tk1p...` / `ktrt1p...` outputs), permanently active from Block `1` (`nHeight >= 1`) under `Consensus::BASE_NETWORK` (`ALWAYS_ACTIVE = 0`) in `v2.3.0.0` (`PROTOCOL_VERSION = 71008`, `MIN_PEER_PROTO_VERSION = 71008`; historically introduced in `v2.1.0.0` / `71002` under former `UPGRADE_SEGWIT = 1`). Non-SegWit `scriptSig` Taproot was completely removed — any non-empty `scriptSig` on a witness spend fails with `SCRIPT_ERR_WITNESS_MALLEATED`. Both key-path (`[64/65-byte BIP-340 Schnorr sig]`) and script-path (`[witness_args..., leafScript, controlBlock]`, with execution arguments ordered in reverse for `OP_CHECKSIGADD` multisig e.g. `[sig_n, ..., sig_1]`) travel in `scriptWitness` under BIP-141/144 `wtxid` segregation and BIP-342 `nValidationWeightBudget = 50 + serialized_witness_size`. `ComputeTapBranchHash` lexicographically sorts Taproot Merkle branches via `std::memcmp`; inside `SIGVERSION_TAPSCRIPT`, `OP_CHECKMULTISIG` is disabled (use `"target": "tapscript"` / `compilemescaltotaproot`, which emits `OP_CHECKSIG` + `OP_CHECKSIGADD` + `OP_NUMEQUAL`), and `OP_CHECKSIG` / `OP_CHECKSIGVERIFY` / `OP_CHECKSIGADD` support both 32-byte x-only BIP-340 Schnorr public keys (`VerifySchnorrSignature` with `'S'`-domain sigcache) and 33/65-byte ECDSA public keys — both compute the **BIP-341 Tapscript sighash (`SignatureHashTaproot(..., SIGVERSION_TAPSCRIPT, ...)`)** requiring `m_spent_outputs_ready` (never falling back to `SIGVERSION_BASE`) with mandatory `SCRIPT_VERIFY_NULLFAIL`.*
 
 #### Spending Witness Stack Construction Example (Python)
 ```python

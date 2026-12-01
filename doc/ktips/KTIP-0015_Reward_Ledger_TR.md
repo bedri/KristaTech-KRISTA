@@ -1,28 +1,32 @@
-# KTIP-0015: Deterministik Birikimli Ödül Defteri ve Otomatik Ödeme (`UPGRADE_REWARD_LEDGER`)
+# KTIP-0015: Deterministik Birikimli Ödül Defteri ve Otomatik Ödeme (`rewarddb`)
 
 - **KTIP**: 0015
 - **Başlık**: Emisyon-Ölçekli Eşik ve Hareketsizlik Otomatik Ödemeli Deterministik Birikimli Ödül Defteri
 - **Yazar**: KristaTech Core Developers
-- **Durum**: Uygulandı (`v2.2.0.0`, `PROTOCOL_VERSION = 71007`)
-- **Tür**: Konsensüs ve Protokol Yükseltmesi (`UPGRADE_REWARD_LEDGER`)
+- **Durum**: Uygulandı (`v2.2.0.0`, `PROTOCOL_VERSION = 71007`; `v2.3.0.0`, `PROTOCOL_VERSION = 71008` ile `BASE_NETWORK` içine birleştirildi)
+- **Tür**: Konsensüs ve Protokol Yükseltmesi (`BASE_NETWORK` / `rewarddb`; `v2.2.0.0` sürümünde başlangıçta `UPGRADE_REWARD_LEDGER`)
 - **Oluşturulma**: 2026-12-01
+- **Güncelleyen**: [KTIP-0016](./KTIP-0016_Role_Separation_Simplification_TR.md) (`v2.3.0.0`, `PROTOCOL_VERSION = 71008`)
+
+> [!NOTE]
+> **`v2.3.0.0` (`PROTOCOL_VERSION = 71008` / [KTIP-0016](./KTIP-0016_Role_Separation_Simplification_TR.md)) Güncellemesi:** `15 -> 3` `Consensus::UpgradeIndex` birleştirmesi kapsamında bağımsız `UPGRADE_REWARD_LEDGER` bayrağı kalıcı Blok-1 **`BASE_NETWORK`** kapsamına alınmıştır (`IsRewardLedgerActive(nHeight) = (nHeight >= 1)` — Mainnet, Testnet ve Regtest'te doğrudan aktif). Blok 200 (`UPGRADE_MODELD`) sonrası Model D birikimli yönlendirmesi **`50 / 30 / 20` dağılımını** izler: **`%10`** Pasif MN, **`%40`** İmzacı Odaklı LLMQ (`"KTLQ"` imzacıları), **`%30`** `10` koltuklu ADAM madencileri (`6` Coin-Lock + `4` Free Entry) ve **`%3`** PoS Koordinatörü (artı sahipsiz payların `%50`'si Birikimli Hazineye).
 
 ---
 
 ## Özet
 
-KTIP-0015, **`UPGRADE_REWARD_LEDGER` (`"Reward_Ledger"`)** ile Mainnet ve Testnet'te **`1`** (**Regtest** üzerinde **`850`**) yüksekliğinde devreye giren zincir üstü deterministik bir **Birikimli Ödül Defteri (`rewarddb` / `CRewardLedgerManager`)** tanımlar. Her 30 saniyelik blokta `chainstate` içine `~28–33` adet mikro ödül UTXO'su (`100+` Masternode'da yılda `~29–35 milyon` yeni UTXO) eklemek yerine; Model D Pasif MN, LLMQ imzacı, ADAM doğrulayıcı, PoS koordinatörü ve sahipsiz hazine payları `scriptPubKey` bazında `rewarddb` içinde deterministik olarak birikir. Hesap bakiyesi **emisyonla orantılı eşiğe (`4,20000000 KRISTA`, Dönem 0)** ulaştığında veya **24 saatlik hareketsizlik penceresini (`2.880` blok)** doldurduğunda protokol `0` ücretle otomatik ve temiz bir UTXO öder; blok başına ödeme ise açlıksız FIFO sıralamasıyla **en fazla `16` çıktı** ile sınırlandırılır.
+KTIP-0015, Mainnet, Testnet ve Regtest üzerinde **`BASE_NETWORK`** altında **`nHeight >= 1`** ile kalıcı olarak devreye giren zincir üstü deterministik bir **Birikimli Ödül Defteri (`rewarddb` / `CRewardLedgerManager`)** tanımlar (`v2.2.0.0` sürümünde başlangıçta tarihsel `UPGRADE_REWARD_LEDGER` bayrağıyla Mainnet/Testnet'te `1`, Regtest'te `850` yüksekliğinde sunulmuş, `v2.3.0.0`'da `BASE_NETWORK` içine birleştirilmiştir). Her 30 saniyelik blokta `chainstate` içine `~25–27` adet mikro ödül UTXO'su (`100+` Masternode'da yılda `~26–29 milyon` yeni UTXO; tarihsel `v2.2.0.0` `15`-koltuklu düzende `~28–33` / yılda `~29–35M`) eklemek yerine; Model D Pasif MN (`%10`), İmzacı Odaklı LLMQ (`%40`), `10` koltuklu ADAM madenci (`%30`), PoS koordinatörü (`%3`) ve sahipsiz hazine (`%50`) payları `scriptPubKey` bazında `rewarddb` içinde deterministik olarak birikir. Hesap bakiyesi **emisyonla orantılı eşiğe (`4,20000000 KRISTA`, Dönem 0)** ulaştığında veya **24 saatlik hareketsizlik penceresini (`2.880` blok)** doldurduğunda protokol `0` ücretle otomatik ve temiz bir UTXO öder; blok başına ödeme ise açlıksız FIFO sıralamasıyla **en fazla `16` çıktı** ile sınırlandırılır.
 
 ---
 
 ## Motivasyon
 
-`UPGRADE_UTXO_HYGIENE` (`v2.1.2.0` / `v2.1.3.1`), `OP_RETURN <"KTBRN">` ile sıfır-UTXO yakımı, `2` saatlik dönemlik (%7 temel) hazineyi (`240` blok) ve blok-içi birleştirmeyi (`CoalescePayments`) getirmişti. Ancak farklı kazananlara giden `1` Pasif MN (`1,5810 KRISTA`), `15` LLMQ imzacısı (`0,1054 KRISTA`) ve `15` ADAM doğrulayıcı koltuğu (`0,6324 KRISTA`) yılda hâlâ `~29–35 milyon` küçük UTXO üretmeye (ertelenmiş [KTIP-0013](./KTIP-0013_Trustless_Shared_Masternodes_TR.md) ile `~105–125M/yıl` düzeyine çıkmaya) devam ederek sık toz birleştirme ihtiyacına yol açıyordu.
+Tarihsel olarak KTIP-0015 (`v2.2.0.0`) öncesinde UTXO Hijyeni (`v2.1.2.0` / `v2.1.3.1`, sonradan `v2.3.0.0` ile `BASE_NETWORK` içine alındı), `OP_RETURN <"KTBRN">` ile sıfır-UTXO yakımı, `2` saatlik dönemlik (%7 temel) hazineyi (`240` blok) ve blok-içi birleştirmeyi (`CoalescePayments`) getirmişti. Ancak KTIP-0016 öncesi (`v2.2.0.0`) Model D dağılımında `1` Pasif MN (`1,5810 KRISTA`), `15` LLMQ imzacısı (`0,1054 KRISTA`) ve `15` ADAM doğrulayıcı koltuğu (`0,6324 KRISTA`) yılda `~29–35 milyon` küçük UTXO üretmeye devam ediyordu (KTIP-0016'nın `10` koltuklu `50 / 30 / 20` sadeleştirmesinde dahi `1` Pasif MN [`1,5810 KRISTA`], `N=15` düzeyinde `15` LLMQ imzacısı [`0,4216 KRISTA`/imzacı] ve `10` ADAM madencisi [`0,4743 KRISTA`/koltuk] ile yılda `~26–29M`; ertelenmiş [KTIP-0013](./KTIP-0013_Trustless_Shared_Masternodes_TR.md) ile `~105–125M/yıl` düzeyine çıkmaya yol açarak sık toz birleştirme ihtiyacına neden olacaktı).
 
 Buna karşılık tüm kullanıcıları günde yalnızca `1` ödeme almaya zorlamak, gün içinde sık ve canlı ödül hareketi görmeye alışkın KRISTA madencileri ve MN operatörleri açısından kötü bir deneyim yaratır. KTIP-0015 iki sorunu aynı anda çözer:
 
-1. **`%88–92` UTXO Azalması:** Blok başına ertelenen ödül miktarı sabit, ödeme eşiği ise `4,20 KRISTA` (Dönem 0) ile emisyona paralel olduğu için olgun UTXO üretimi ağdaki MN veya ortak sayısından bağımsız olarak yılda `~3,2–4,2M` toplam UTXO tavanına iner.
-2. **Anlık Canlı Geri Bildirim:** `getwalletinfo`, `getwalletaccruedrewards`, `getaccruedreward`, `getrewardledgerinfo` RPC'leri ile Qt cüzdan (`TopBar`, `StatsWidget`, `MinerHubWidget`) 30 saniyede bir büyüyen canlı biriken bakiyeyi ve `0` ücretli otomatik ödemeye kalan yüzdeyi gösterir.
+1. **`%85–90` (`v2.2.0.0`'a göre `%88–92`) UTXO Azalması:** Blok başına ertelenen ödül miktarı sabit, ödeme eşiği ise `4,20 KRISTA` (Dönem 0) ile emisyona paralel olduğu için olgun UTXO üretimi ağdaki MN veya ortak sayısından bağımsız olarak yılda `~3,2–4,2M` toplam UTXO tavanına iner.
+2. **Anlık Canlı Geri Bildirim:** `getwalletinfo`, `getwalletaccruedrewards`, `getaccruedreward`, `getrewardledgerinfo` RPC'leri ile Qt cüzdan (`TopBar`, `DashboardWidget`, `StatsWidget`, `MinerHubWidget`) 30 saniyede bir büyüyen canlı biriken bakiyeyi ve `0` ücretli otomatik ödemeye kalan yüzdeyi gösterir.
 3. **Sıfır Talep Ücreti / Sıfır Ek İşlem Tipi:** Ödemeler kullanıcı işlemi veya fee gerektirmeden doğrudan coinbase (`tx[0]`) veya coinstake (`tx[1]`) içinde otomatik gerçekleşir.
 
 ---
@@ -33,7 +37,7 @@ Buna karşılık tüm kullanıcıları günde yalnızca `1` ödeme almaya zorlam
 
 | Parametre | Mainnet | Testnet | Regtest | Kaynak |
 |---|---|---|---|---|
-| `UPGRADE_REWARD_LEDGER` Yüksekliği | **`1`** | **`1`** | **`850`** | [src/chainparams.cpp](../../src/chainparams.cpp) |
+| Aktivasyon Kuralı (`BASE_NETWORK` / `IsRewardLedgerActive`) | **Blok `1` (`nHeight >= 1`)** | **Blok `1` (`nHeight >= 1`)** | **Blok `1` (`nHeight >= 1`)** *(tarihsel `v2.2.0.0`'da `850`)* | [src/evo/rewardledger.cpp](../../src/evo/rewardledger.cpp), [src/chainparams.cpp](../../src/chainparams.cpp) |
 | Eşik Oranı (`nRewardFlushNumerator / Denom`) | **`21 / 85`** | **`1 / 10`** | **`1 / 10`** | `rewardledger::GetRewardFlushThreshold` |
 | Dönem 0 Ödeme Eşiği (`17,00 KRISTA`) | **`4,20000000 KRISTA`** (`420.000.000` sat) | **`1,70000000 KRISTA`** | **`1,70000000 KRISTA`** | `GetBlockValue(max(2, H)) * Num / Denom` |
 | Taban Eşik (`nRewardFlushFloor`) | **`0,01000000 KRISTA`** (`COIN / 100`) | `0,01000000 KRISTA` | `0,01000000 KRISTA` | [src/consensus/params.h](../../src/consensus/params.h) |
@@ -46,18 +50,18 @@ Buna karşılık tüm kullanıcıları günde yalnızca `1` ödeme almaya zorlam
 
 ### 2. Ödeme Yönlendirme Tablosu: Doğrudan vs. Birikimli
 
-`UPGRADE_REWARD_LEDGER` aktif tüm bloklarda (`H >= UPGRADE_REWARD_LEDGER`):
+`BASE_NETWORK` aktif tüm bloklarda (`H >= 1`; `50 / 30 / 20` Model D dağılımı `UPGRADE_MODELD = 200` ile, 1-blok gecikmeli `"KTLQ"` imzacı yönlendirmesi `201+` ile devreye girer):
 
 | Pay | Yönlendirme | Yerleşim Mekanizması |
 |---|---|---|
-| **PoW Blok Üreticisi (`%20` + işlem ücretleri)** | **Anlık (`tx[0].vout[0]`)** | Doğrudan ödenir; aynı adrese ait otomatik ödeme `vout[0]` içine katlanır (`nProducerAmt += flush`) |
-| **PoS Staker (`%17` + işlem ücretleri)** | **Anlık (`tx[1].vout[1..k]`)** | Coinstake içinde kalır; `flush > nBlockValActual` olsa dahi `IsValidPoLSelfRenewal` CLTV kuralı bozulmaz |
+| **PoW Blok Üreticisi (`%20` + `%100` işlem ücretleri)** | **Anlık (`tx[0].vout[0]`)** | Doğrudan ödenir; aynı adrese ait otomatik ödeme `vout[0]` içine katlanır (`nProducerAmt += flush`) |
+| **PoS Staker (`%17` + `%100` işlem ücretleri)** | **Anlık (`tx[1].vout[1..k]`)** | Coinstake içinde kalır; `flush > nBlockValActual` olsa dahi `IsValidPoLSelfRenewal` CLTV kuralı bozulmaz |
 | **Temel Geliştirici Hazinesi (`%7`)** | **Durumsuz Dönem (`GetEpochBaseTreasuryPayout`)** | `nTreasuryPayoutInterval` blokta bir (`240` Mainnet / `20` Testnet / `10` Regtest) ödenir |
 | **Protokol Yakımı (Sahipsiz `%50` + Toz Budama)** | **Anlık `OP_RETURN <"KTBRN">`** | Sıfır-UTXO kanıtlanabilir yakım (`BuildProtocolBurnScript`) |
 | **Pasif Masternode (`%10`)** | **`rewarddb`'de Birikir** | `scriptPubKey` bazında birleştirilir (KTDIP3 operatör bps bölüşümü korunur) |
-| **LLMQ İmzacıları (`%10`, KTLQ imzacıları)** | **`rewarddb`'de Birikir** | `scriptPubKey` bazında birleştirilir |
-| **ADAM 15 Doğrulayıcı Koltuğu (`%60`, koltuk başı `%4`)** | **`rewarddb`'de Birikir** | `scriptPubKey` bazında birleştirilir (`8 MN + 2 Coin-Lock + 5 Open PoW`) |
-| **PoS İmzalayan Koordinatör (`%3`)** | **`rewarddb`'de Birikir** | `scriptPubKey` bazında birleştirilir |
+| **İmzacı Odaklı LLMQ (`%40`, `"KTLQ"` imzacısı başına `%40 / N`)** | **`rewarddb`'de Birikir** | `scriptPubKey` bazında birleştirilir (KTDIP3 operatör bps bölüşümü korunur) |
+| **ADAM `10` Madenci Koltuğu (`%30`, koltuk başı `%3,00`)** | **`rewarddb`'de Birikir** | `scriptPubKey` bazında birleştirilir (`6` Coin-Lock `[%18]` + `4` Free Entry `[%12]`, çift yönlü taşma; MN'ler hariç) |
+| **PoS İmzalayan Koordinatör (`%3`)** | **`rewarddb`'de Birikir** | `scriptPubKey` bazında birleştirilir (KTDIP3 operatör bps bölüşümü korunur) |
 | **Sahipsiz Hazine (`%50`)** | **`rewarddb`'de Birikir** | `DeveloperFundAddress()` adresine yazılır (`>= 4,20 KRISTA` veya 24s eşiğinde toplu ödenir) |
 
 ---
@@ -121,5 +125,5 @@ $$\text{nMoneySupply}(H) + \text{TotalAccrued}(H) + \text{PendingEpochTreasury}(
   - `getrewardledgerinfo`, `getaccruedreward "address"`, `getblock` (`rewardLedger` nesnesi).
 - **Cüzdan RPC'leri ([src/wallet/rpcwallet.cpp](../../src/wallet/rpcwallet.cpp)):**
   - `getwalletaccruedrewards ( includeWatchOnly )` ve `getwalletinfo.accrued_rewards`.
-- **Qt Cüzdan ([src/interface/wallet.cpp](../../src/interface/wallet.cpp), [src/qt/kristatech/topbar.cpp](../../src/qt/kristatech/topbar.cpp), [statswidget.cpp](../../src/qt/kristatech/statswidget.cpp), [minerhubwidget.cpp](../../src/qt/kristatech/minerhubwidget.cpp)):**
-  - Üst çubuk (`TopBar`), İstatistik ekranı (`StatsWidget`) ve `MinerHubWidget` özet şeridi canlı birikimli ödülleri ve mevcut emisyon-ölçekli eşiğe göre doluluk oranını anlık gösterir.
+- **Qt Cüzdan ([src/interface/wallet.cpp](../../src/interface/wallet.cpp), [src/qt/kristatech/topbar.cpp](../../src/qt/kristatech/topbar.cpp), [dashboardwidget.cpp](../../src/qt/kristatech/dashboardwidget.cpp), [statswidget.cpp](../../src/qt/kristatech/statswidget.cpp), [minerhubwidget.cpp](../../src/qt/kristatech/minerhubwidget.cpp)):**
+  - Üst çubuk (`TopBar`), Ana Sayfa KPI kartı (`DashboardWidget` / `Accruing Rewards`), İstatistik ekranı (`StatsWidget`) ve `MinerHubWidget` özet şeridi canlı birikimli ödülleri ve mevcut emisyon-ölçekli eşiğe göre doluluk oranını anlık gösterir.

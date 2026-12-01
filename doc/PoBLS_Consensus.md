@@ -1,6 +1,6 @@
 # Proof of BLS (PoBLS) Consensus: Consensus & Incentive Structure
 
-This document details the conceptual design, security analysis, integration, and Model D reward distribution of the **Proof of BLS (PoBLS)** consensus mechanism—an innovative and lightweight consensus model designed for the KristaTech (KRISTA) blockchain.
+This document details the conceptual design, security analysis, production integration, and KTIP-0016 Model D (`50/30/20`) reward distribution of the **Proof of BLS (PoBLS)** consensus mechanism for the KristaTech (KRISTA) blockchain, aligned with **v2.3.0.0** (`PROTOCOL_VERSION = 71008`, `MIN_PEER_PROTO_VERSION = 71008`) and the consolidated 3-epoch `UpgradeIndex` architecture (`BASE_NETWORK`, `UPGRADE_MODELD`, `UPGRADE_TESTDUMMY`).
 
 ---
 
@@ -15,7 +15,7 @@ Traditional Proof of Work (PoW) consensus involves high energy consumption and h
 ## 2. Step-by-Step Mechanism (Conceptual Design)
 
 > [!NOTE]
-> **Conceptual vs. Production Execution:** Sections 2–4 present the initial conceptual design and threat analysis of standalone PoBLS. Section 5.4 documents the exact production C++ implementation (`src/adam.cpp`, `src/llmq.cpp`, `src/crypto/bls.cpp`), where KTDIP3 Masternodes (`UPGRADE_DIP3 = 1` on Mainnet & Testnet) sign directly via their pure on-chain `blsPubKeyOperator` (`SignBLSOperatorOnly` / `VerifyAdamOrDip3Signature`, empty `ecdsaSig`), legacy/non-MN validators use deterministic `DeriveBLSFromCKey` keys authorized by `secp256k1` (`VerifyStrictDER` + fork-aware `PinBLSPubKey` tracking `blockHash` and active-chain predicate, plus mandatory `<blsPubKey(48B)> <blsPoP(96B)> OP_2DROP` miner registration pinning under `UPGRADE_HARDENING_V4`), `ComputePoBLSTicket` hashes `SHA256D(blsPubKey || blsSig || nBlockHeight)` inside committee `ADAMSOL` solutions without exposing secret keys, and cache-independent (`H-3`) unweighted XOR distance (`ComputePoBLSXORDistance`) with `ADAM_VRF_KEY_MATURITY = 100`-block priority (`UPGRADE_HARDENING_V4`) ranks fallback coordinators when $t \ge 45\text{s}$.
+> **Conceptual vs. Production Execution (`v2.3.0.0`):** Sections 2–4 present the initial conceptual design and threat analysis of standalone PoBLS. Section 5.4 documents the exact production C++ implementation (`src/adam/` modules [`adam_election.cpp`, `adam_puzzle.cpp`, `adam_registration.cpp`, `adam_cache.cpp`, `adam_pos_coord.cpp`], `src/llmq.cpp`, `src/crypto/bls.cpp`, `src/masternode-payments.cpp`, `src/evo/deterministicmns.cpp`, `src/evo/rewardledger.cpp`), where under permanent Block-1 `BASE_NETWORK` rules and `UPGRADE_MODELD` (`200`), KTDIP3 Masternodes (`4,200 KRISTA`) sign exclusively via their on-chain `blsPubKeyOperator` (`SignBLSOperatorOnly` / `VerifyAdamOrDip3Signature`, empty `ecdsaSig`), non-MN miners (`250 KRISTA` Coin-Lock and `0 KRISTA` Free Entry) use deterministic `DeriveBLSFromCKey` keys authorized by `secp256k1` (`VerifyStrictDER` + fork-aware `PinBLSPubKey` tracking `blockHash` and active-chain predicate, plus mandatory `<blsPubKey(48B)> <blsPoP(96B)> OP_2DROP` miner registration pinning), `ComputePoBLSTicket` hashes `SHA256D(blsPubKey || blsSig || nBlockHeight)` inside committee `ADAMSOL` solutions without exposing secret keys, and at $t \ge 45\text{s}$ `GetAdamFallbackCoordinatorCandidates` restricts PoBLS XOR fallback exclusively to Active Masternodes whenever $\ge 2$ Active MNs exist (miner fallback only when $< 2$ MNs exist) using cache-independent (`H-3`) unweighted XOR distance (`ComputePoBLSXORDistance`) with `ADAM_VRF_KEY_MATURITY = 100`-block priority (`RankValidatorsByPoBLSDistance`).
 
 During each block cycle (e.g., every 30 seconds), the conceptual model executes the following steps:
 
@@ -89,17 +89,19 @@ Broadcasting tickets from thousands of nodes every block would cause severe netw
 
 ## 5. Integration with ADAM Consensus (Hybrid ADAM + PoBLS)
 
-Integrating PoBLS with KristaTech's core **ADAM (A Decentralized Approach Model)** cooperative consensus mechanism provides state-of-the-art security and DDoS resistance.
+Integrating PoBLS with KristaTech's core **ADAM (A Decentralized Approach Model)** cooperative consensus mechanism provides state-of-the-art security, strict role separation, and DDoS resistance.
 
-### 5.1. Selection Layer as ADAM (Sybil Resistance)
-* ADAM uses a Verifiable Random Function (VRF) rolling seed to deterministically elect a set of **15 Validators** (Miners) per block under Balanced Model D (**11** Pre-Model D).
-* **PoBLS Integration**: Instead of the entire network submitting tickets, **only the 15 validators elected by ADAM** (`11` Pre-Model D) participate in the PoBLS ticket lottery.
-* This eliminates Sybil vulnerability, as the candidate validator pool is already restricted and validated.
+### 5.1. Selection Layer as ADAM (Sybil Resistance & Strict 3-Tier Role Separation)
+* Under **KTIP-0016 (`v2.3.0.0`, `UPGRADE_MODELD` at height `200`)**, KristaTech enforces strict 3-tier role separation (`0 -> 250 -> 4,200 KRISTA`):
+  * **Masternodes (`4,200 KRISTA`, KTDIP3):** Strictly excluded from the ADAM miner committee (`SelectAdamNodes` removes `masternodeKeys` from `minerPool`). Masternodes perform exclusively dynamic `2/3` BFT LLMQ signing, Passive MN selection, and PoBLS Coordinator duties.
+  * **Coin-Lock Miners (`250 KRISTA` CLTV):** `100+` conf inputs, max `1` tx/block and `1` output/tx, allocated **`6` dedicated seats** (`ADAM_MODELD_COIN_LOCK_TRACK_QUOTA = 6`) in the `10`-seat ADAM miner committee.
+  * **Free Entry Miners (`0 KRISTA`):** Permissionless adaptive `HashX11KVS` PoW (`15-19` bit Mainnet / `12-16` Testnet / `8-12` Regtest, `20`-block challenge freshness, `240`-block lease, cap `240`), allocated **`4` permanent seats** (`ADAM_MODELD_FREE_TRACK_QUOTA = 4`) in the `10`-seat ADAM miner committee (with bidirectional spillover up to `10` seats).
+* **PoBLS Integration:** Only the **`10` non-MN miners** elected by ADAM solve the block's cooperative PoW puzzles and submit BLS-bound `ADAMSOL` tickets (`ComputePoBLSTicket`), while Active KTDIP3 Masternodes govern Coordinator handover and BFT finality. This eliminates Sybil vulnerability across both the miner committee and coordinator set.
 
-### 5.2. Proposer Election as PoBLS (DDoS & Censorship Protection)
-* In standard ADAM, the validator sequence is deterministic and known in advance, allowing attackers to target the next leader with DDoS or censorship.
-* **PoBLS Integration**: The 15 elected validators (`11` Pre-Model D) generate ephemeral BLS keys to participate in the XOR lottery. The winner is selected dynamically.
-* The block proposer remains unpredictable until the block is broadcast, eliminating single points of failure.
+### 5.2. Coordinator Handover as PoBLS (DDoS & Censorship Protection)
+* **Primary Coordinator (`t < 45s`):** `SelectAdamNodes` draws the primary Coordinator uniformly across matured Active Masternodes (`ADAM_VRF_KEY_MATURITY = 100` blocks; falling back to all Active MNs only if none are matured, or to miners only in cold-start when `0` Active MNs exist) via `SHA256D(adamSeed || "ADAM_MN_COORD_V6")`.
+* **PoBLS XOR-Distance Fallback (`t >= 45s`):** Because an adversary could target a known primary Coordinator via DDoS, `GetAdamFallbackCoordinatorCandidates` triggers deterministic **PoBLS XOR-distance fallback rotation** at $t \ge 45\text{s}$ (`30s` slots). Whenever **`>= 2` Active Masternodes exist**, fallback candidates are **strictly Active Masternodes** (excluding the primary Coordinator); miner fallback occurs **only when `< 2` Active MNs exist**.
+* **Committee Escalation & Threshold Relaxation (`60s -> 120s`):** At $t \ge 60\text{s}$, silent committee seats allow same-track standby substitution (`1` standby/track per `30s` slot). The committee signature threshold (`nAdamThresholdModelD = 5` on Mainnet & Regtest; `3` on Testnet) relaxes by `1` every `60s` starting at $t \ge 120\text{s}$ (`5 -> 4` at `120s`, `4 -> 3` at `180s`) down to `ADAM_MODELD_MIN_RELAXED_THRESHOLD = 3`.
 
 ### 5.3. Integration Workflow
 
@@ -107,43 +109,68 @@ Integrating PoBLS with KristaTech's core **ADAM (A Decentralized Approach Model)
 sequenceDiagram
     autonumber
     participant Network as Blockchain / Network
-    participant ADAM as ADAM Selection Layer (VRF)
-    participant Validators as 15 Elected Validators
-    participant LLMQ as LLMQ Quorum (Masternodes)
-    
-    Network->>ADAM: Block height (H) and VRF Rolling Seed
-    Note over ADAM: Deterministically elects<br/>15 Validators (11 Pre-Model D).
-    ADAM->>Validators: Selection results and role definitions
-    
-    Note over Validators: Each validator generates ephemeral BLS key<br/>and computes its ticket.
-    Validators->>LLMQ: Submit tickets (pk_i, σ_i, T_i)
-    
-    Note over LLMQ: LLMQ verifies the 15 tickets and<br/>calculates XOR distance to T_target.
-    Note over LLMQ: Winner with the smallest<br/>XOR distance is identified.
-    LLMQ->>Validators: Certify winner via Threshold Signature
-    
-    Note over Validators: Winner constructs block
-    Validators->>Network: Broadcast new block (with BLS threshold signature)
+    participant ADAM as ADAM Layer (VRF Rolling Seed)
+    participant Coord as MN Coordinator (Primary / 45s XOR Fallback)
+    participant Miners as 10 Elected Miners (6 CL + 4 Free)
+    participant LLMQ as LLMQ Quorum (5/9/11/15 MNs)
+
+    Network->>ADAM: Block height H and VRF Rolling Seed
+    Note over ADAM: MN-only Primary Coordinator via ADAM_MN_COORD_V6<br/>Excludes MNs from 10-seat Miner Committee (6 CL + 4 Free)
+    ADAM->>Coord: Assign Primary MN Coordinator (or >= 45s XOR MN Fallback)
+    ADAM->>Miners: Elect 10 non-MN miners (+ standby queue)
+
+    Note over Miners: Solve 17-algo 3-perm PoW puzzles<br/>Sign BLS ADAMSOL tickets (threshold 5 down to 3 at 120s+)
+    Miners->>Coord: Broadcast ADAMSOL solutions (ComputePoBLSTicket)
+
+    Coord->>LLMQ: Propose v12 block + lag-1 KTLQ receipt (201+) via qblockprop
+    Note over LLMQ: Verify committee threshold, Coordinator VRF/sig,<br/>25s/15s anti-equivocation & 5s omission vetoes
+    LLMQ-->>Coord: Return 2/3 BFT BLS12-381 shares (4/5..11/15)
+
+    Note over Coord: Aggregate compact 0x02 vQuorumSig<br/>and commit rewarddb 50/30/20 credits
+    Coord->>Network: Broadcast finalized v12 block
 ```
 
-### 5.4. Production Consensus Implementation (`src/adam.cpp`, `src/llmq.cpp`, `src/crypto/bls.cpp`)
-In the production C++ codebase, the PoBLS + ADAM workflow is executed with full cryptographic fidelity:
-1. **ADAM Dual-Track + On-Chain Masternode Election (`SelectAdamNodes` & `ElectDualTrackValidators`)**: Using the VRF rolling seed $\text{Seed}_H = \text{SHA256D}(\text{Seed}_{H-1} \parallel \text{blsPubKey}_{H-1} \parallel \text{blsSig}_{H-1})$ (`ComputeNextAdamSeed`), all eligible candidates are deterministically ranked via $\text{SHA256D}(\text{Seed}_H \parallel \text{PubKey}_i)$ to elect 1 Coordinator and the active committee (`GetAdamMinersCount(h)`: **15 Validators under Balanced Model D** [unified `UPGRADE_MODELD`: Mainnet `200` / Testnet `200` / Regtest `200`], expanding Regtest's deterministic pool in `GetAdamMinerPool` to **20 keys**; **11 Validators in Pre-Model D fallback**). For Coordinator election under `UPGRADE_FAIRNESS` and `UPGRADE_HARDENING_V4` (`Height 1`), proportional locked-capital VRF (Active MNs `4,200`, `Coin-Lock` `250`, `Funded PoW-Locks` `10`, `0` for Zero-Coin while any funded validator exists) enforces **`ADAM_VRF_KEY_MATURITY = 100` blocks** (drawing primary Coordinator from `maturedCandidates` and falling back to `weightedCandidates` only if none are matured), **`consensus.nProUpRegCooldownBlocks = 100` blocks** (`nOperatorKeyHeight`, `bad-proupreg-cooldown`) between `ProUpRegTx` operator BLS rotations, and **`ADAM_FAIR_COORD_V5` with an exact `>= 55%` Active MN security floor (`11 * sumNonMN > 9 * sumMN`) under Model D** (retaining **`ADAM_FAIR_COORD_V4`** `>= 75%` floor when `3 * sumNonMN > sumMN` Pre-Model D); `SelectAdamNodes` isolates cache keys across `fOpenEntry`, `fHardeningV3`, `fHardeningV4`, `fModelD`, and `vrfMaturedKeys`. Once `nHeight >= consensus.nAdamDualTrackHeight` (`UPGRADE_ADAM` = block 200 on Mainnet/Testnet, block 1 on Regtest), seats are allocated via Dual-Track Quotas (`GetAdamTrackQuotas`): under **Balanced Model D (`15` seats: `8 + 2 + 5`)**, **Track 1 (Collateralized Pool — 10 Seats)** splits into Sub-Track 1A (**8 seats** for Active KTDIP3 Masternodes with unspent `4,200 KRISTA` collateral and non-PoSe-banned deterministic state via `CDeterministicMNManager` / `ProRegTx` v2 / `ProUpServTx`) and Sub-Track 1B (**2 strictly isolated seats** for `250 KRISTA` Coin-Lock miners, auto-filled/renewed in `AutoRegisterMiner` once Funded PoW-Locks populate), and **Track 2 (Open PoW Pool — 5 Seats)** splits into **3 Funded PoW-Lock (`10 KRISTA`) / Bootstrap seats + 2 Permanent Free Entry (`0 KRISTA` Zero-Coin / Open-Entry) seats** (falling back to Funded PoW-Lock/Bootstrap if vacant; unselected `Coin-Lock` excluded from `Tier 2A`); **Pre-Model D (`11` seats: `7 + 1 + 3`)** allocates **7 Active MN + 1 Coin-Lock + 3 Open PoW (2 Funded + 1 Free Entry)** seats. Ordered empty-seat spillover follows **Active Masternode $\to$ Open PoW (Funded/Bootstrap, then Zero-Coin under `fOpenEntry`) $\to$ Coin-Lock last resort**, with standby ranking starting after $M=15$ (`m >= 15`) under Model D (`m = 11..16` Pre-Model D).
-2. **10-Domain Separated BLS12-381 Keys, Strict DER, Fork-Aware `PinBLSPubKey` & Mandatory V4 Registration Pinning (`SignBLSOperatorOnly`, `GetBLSDomainTag`, `VerifyStrictDER` & `ComputePoBLSTicket`)**: Under unified **KTDIP3 (`UPGRADE_DIP3 = 1`)**, **`UPGRADE_HARDENING_V3` (`Height 1`)**, and **`UPGRADE_HARDENING_V4` (`Height 1`)**, BLS12-381 signatures enforce 10 distinct DSTs (`ADAM_VRF`, `ADAM_COORD`, `ADAM_SOL`, `LLMQ_BLOCK`, `LLMQ_TREASURY`, `POS_BLOCK`, `POS_COORD_REQ`, `PROTX_UPSERV`, `PROTX_UPREV`, `PROTX_POP` / `blsPoP`) preventing cross-protocol signature replay. Registered Masternodes sign exclusively via their on-chain registered operator key `blsPubKeyOperator` (`SignBLSOperatorOnly` / `VerifyAdamOrDip3Signature`, strictly requiring empty `ecdsaSig` and fail-closed on banned/revoked MN state); under V4, all Coin-Lock, Funded PoW-Lock, and Zero-Coin miner registrations MUST prepend `<blsPubKey(48B)> <blsPoP(96B)> OP_2DROP` (`CheckRegistrationBlsBinding`: `bad-txns-minerreg-missing-bls`, `bad-txns-minerreg-bls-pop`, `bad-txns-minerreg-dup-bls`; PoW preimages bind `Hash(challenge || blsPubKey)` with `"POWLKv4"` / `"SYBILV4"` suffixes and persist in LevelDB `"adamregcache_v3"`), non-MN and legacy validators derive deterministic BLS12-381 keys $sk_i = \text{BLST}\underline{\hspace{0.4em}}\text{KeyGen}(sk_{\text{node}})$ authorized by canonical strict-DER/low-S `secp256k1` (`VerifyStrictDER` / `SignBLSWithECDSAFallback`) and pinned via fork-aware `PinBLSPubKey` (`PinnedBLSEntry` tracking `blockHash` + `MakeActiveChainPinPredicate`, while `VerifyAdamOrDip3Signature` enforces signing solely with the pinned BLS key), computing PoBLS lottery tickets $T_i = \text{SHA256D}(pk_i \parallel \sigma_i \parallel H)$.
-3. **Deterministic XOR Metric Distance Fallback Ranking (`ComputePoBLSXORDistance`, `RankValidatorsByPoBLSDistance`, `GetAdamFallbackCoordinatorForSlot`)**: Against the block target $T_{\text{target}} = \text{SHA256D}(\text{Seed}_H \parallel H)$, each primary committee validator's XOR distance $D_i = |T_i \oplus T_{\text{target}}|$ is computed on $(\lbrace 0, 1 \rbrace^{256}, \oplus)$. Under `UPGRADE_HARDENING_V3` (`H-3`), fallback coordinator slot ranking strictly ignores local `mapSolutions` caches so every honest node computes the bit-identical deterministic fallback sequence (`vExpectedMiners` / `vPrimaryExpectedMiners`), and under `UPGRADE_HARDENING_V4`, `RankValidatorsByPoBLSDistance` prioritizes VRF-matured validators (`ADAM_VRF_KEY_MATURITY = 100` blocks via `maturedKeys`) ahead of non-matured validators before sorting by ascending XOR distance.
-4. **Dynamic Active-MN-Scaled 2/3 BFT LLMQ, Slot-Aligned Anti-Equivocation, Pre-Seed Snapshot & O(1) Compact Signatures (`llmq::GetTargetQuorumSize`, `llmq::GetQuorumThreshold`, `BuildDeterministicQuorum`, `ElectQuorumMembers`, `BuildCompactQuorumSignature`, `CQuorumSignature::Verify`, `CQuorumSignature::AggregateBLSSignatures`)**: Under `UPGRADE_HARDENING_V1` + `V3` (`C-2`) + `V4` (`H-7`), the Masternode quorum dynamically scales $N \in \lbrace 5, 9, 11, 15 \rbrace$ with **`T = floor(2N/3) + 1 in {4, 7, 8, 11}`** via `llmq::GetQuorumThreshold(N)` under `UPGRADE_HARDENING_V4` (`4-of-5`, `7-of-9`, `8-of-11`, `11-of-15`), enforces **`QUORUM_EQUIVOCATION_GUARD_SECS = 25`** and **`QUORUM_MIN_SLOT_SETTLE_SECS = 15`** (`ComputeQuorumProposalSlot` slot-aligned view-change; `AllowQuorumSignature` rejects same-coordinator/same-slot rival equivocations with no `12s` retry and blocks switching if a prior proposal is in `mapBlockIndex` or reached threshold shares, tracking displaced hashes in `rejectedBlocks`), intersects valid `pindexPrev` DIP3 Masternodes with the pre-seed `evodb` snapshot at `seedHeight - 1`, scores deterministically by `proTxHash`, cuts off legacy ping-only MNs post-DIP3+V3, packs BLS12-381 shares into flat 99-byte O(1) `FORMAT_COMPACT_AGG_BLS = 0x02` certificates (or `FORMAT_HYBRID_BOOTSTRAP_BLS = 0x03` during P2PK fallback), and verifies aggregated `LLMQ_BLOCK`-domain BLS12-381 signatures via fail-closed pairing checks.
+### 5.4. Production Consensus Implementation (`v2.3.0.0`, `PROTOCOL_VERSION = 71008`)
+In the production C++ codebase (`src/adam/adam_election.cpp`, `src/adam/adam_puzzle.cpp`, `src/adam/adam_registration.cpp`, `src/adam/adam_cache.cpp`, `src/adam/adam_pos_coord.cpp`, `src/llmq.cpp`, `src/crypto/bls.cpp`, `src/masternode-payments.cpp`, `src/evo/deterministicmns.cpp`, `src/evo/rewardledger.cpp`, `src/consensus/params.h`, `src/consensus/adam_state_machine.h`), the PoBLS + ADAM workflow operates under **`PROTOCOL_VERSION = 71008` / `MIN_PEER_PROTO_VERSION = 71008`** with zero chain reset (`hashGenesisBlock`, `pszTimestamp`, `pchMessageStart`, and `strTreasuryPubKey` remain strictly unchanged):
+
+* **Consolidated 3-Epoch `Consensus::UpgradeIndex` (`src/consensus/params.h`, `src/consensus/upgrades.cpp`):**
+  1. `BASE_NETWORK` (`"Base"`, `ALWAYS_ACTIVE = 0`): Base network + permanent Block-1 rules (`nHeight >= 1` directly): SegWit/Taproot (BIP-141/143/144/173/341/350, `NODE_WITNESS`, `wtxid` compact blocks), UTXO Hygiene (`OP_RETURN <"KTBRN">` zero-UTXO burn, `240`-block epoch base treasury), Adaptive Registration PoW (`HashX11KVS`, `15-19` bit Mainnet / `12-16` Testnet / `8-12` Regtest, `20`-block challenge freshness, `240`-block lease, cap `240`), KTDIP3 Deterministic Masternodes (`protx`, BLS12-381), and KTIP-0015 Deterministic Accrued Reward Ledger (`rewarddb`).
+  2. `UPGRADE_MODELD` (`"ModelD"`, height **`200`** on Mainnet, Testnet, and Regtest): Unified Block-200 Hybrid Transition Epoch absorbing PoS/PoL `v12`, `BIP65` CLTV, Time Protocol v2, P2PKH block signatures, Stake Min Depth v2 (`600` confs Mainnet $\to$ PoS live at `#601+`; `30` Testnet; `2` Regtest), `10`-seat ADAM/PoMBL cooperative mining, PoBLS coordinator handover, and KTIP-0016 Model D (`50/30/20`) economics. Lag-1 `"KTLQ"` LLMQ quorum receipts auto-activate at `UPGRADE_MODELD + 1` (`201`) via `IsModelDActive(nHeight - 1)`. Also `nAdamQuorumEnforcementHeight = 200` (Mainnet; `0` Testnet/Regtest) and `nTreasuryGovernanceStartHeight = 200` (Mainnet/Testnet; `100` Regtest).
+  3. `UPGRADE_TESTDUMMY` (`"Test_dummy"`, `NO_ACTIVATION_HEIGHT = -1`): Standard test/upgrade harness placeholder.
+  *(Historical note: `v2.3.0.0` consolidated all retired legacy upgrade flags—such as `UPGRADE_HARDENING_V1..V4`, `UPGRADE_ADAM_V2`, `UPGRADE_DIP3`, `UPGRADE_FAIRNESS`, `UPGRADE_SEGWIT`, `UPGRADE_UTXO_HYGIENE`, `UPGRADE_ADAPTIVE_POW`, `UPGRADE_REWARD_LEDGER`, `UPGRADE_LLMQ_RECEIPT`, `UPGRADE_POS`, `UPGRADE_BIP65`, `UPGRADE_TIME_PROTOCOL_V2`, `UPGRADE_P2PKH_BLOCK_SIGNATURES`, `UPGRADE_STAKE_MIN_DEPTH_V2`, `UPGRADE_ADAM`, and `UPGRADE_POMBL`—into this 3-enum layout.)*
+
+1. **MN-Only Primary Coordinator & `10`-Seat Non-MN Miner Election (`SelectAdamNodes` & `ElectDualTrackValidators` in `src/adam/adam_election.cpp`):**
+   * Using the VRF rolling seed $\text{Seed}_H = \text{SHA256D}(\text{Seed}_{H-1} \parallel \text{blsPubKey}_{H-1} \parallel \text{blsSig}_{H-1})$ (`ComputeNextAdamSeed`), `SelectAdamNodes` isolates `masternodeKeys` from `minerPool` so MNs never enter the miner committee.
+   * **Primary Coordinator (`ADAM_MN_COORD_V6`):** When `!masternodeKeys.empty()`, `SelectAdamNodes` builds `maturedMns` enforcing **`ADAM_VRF_KEY_MATURITY = 100` blocks** (also enforced by `consensus.nProUpRegCooldownBlocks = 100` between `ProUpRegTx` operator BLS rotations, `bad-proupreg-cooldown`) and falls back to `allMns` only if none are matured. It draws the Primary Coordinator **uniformly** over `drawMns` using $\text{SHA256D}(\text{Seed}_H \parallel \text{"ADAM\_MN\_COORD\_V6"}) \bmod |\text{drawMns}|$. Cold-start miner fallback (preferring matured Coin-Lock $\to$ Coin-Lock $\to$ Bootstrap $\to$ ranked miners) triggers only when `0` Active Masternodes exist.
+   * **`10`-Seat Miner Committee (`ADAM_MODELD_MINERS_COUNT = 10`):** Candidates in `minerPool` are deterministically ranked via $\text{SHA256D}(\text{Seed}_H \parallel \text{PubKey}_i)$ and allocated into **`6` Coin-Lock seats (`ADAM_MODELD_COIN_LOCK_TRACK_QUOTA = 6`, `250 KRISTA` CLTV, `100+` conf inputs, max `1` tx/block, `1` output/tx)** + **`4` Free Entry seats (`ADAM_MODELD_FREE_TRACK_QUOTA = 4`, `0 KRISTA` adaptive `HashX11KVS` / Bootstrap)** with **bidirectional spillover** up to `10` seats (`ElectDualTrackValidators`; Regtest retains `20` deterministic keys in `GetAdamMinerPool`). Non-zero `MatchPoWLockRegistration` outputs (`10 KRISTA` PoW-Lock, deprecated) are rejected unconditionally with `"bad-txns-powlock-deprecated"` across consensus, mempool, miner, RPC, and Qt.
+   * **Liveness State Machine & Threshold (`src/consensus/adam_state_machine.h`, `src/consensus/params.h`):** Base committee solution threshold is **`nAdamThresholdModelD = 5`** (Mainnet & Regtest; **`3`** on Testnet). Liveness timers escalate strictly: `FALLBACK_COORDINATOR_TIMEOUT_SECS = 45` (`30s` XOR rotation slots) $<$ `COMMITTEE_FALLBACK_TIMEOUT_SECS = 60` (`30s` same-track standby slots via `ResolveAdamCommitteeForTime` / `ValidateAdamCommitteeForTime`) $<$ `THRESHOLD_RELAXATION_TIMEOUT_SECS = 120` (`GetAdamEffectiveThreshold` relaxes by `1` every `60s` [`THRESHOLD_RELAXATION_SLOT_SECS = 60`] down to **`ADAM_MODELD_MIN_RELAXED_THRESHOLD = 3`**).
+2. **10-Domain Separated BLS12-381 Keys, Strict DER, Fork-Aware `PinBLSPubKey` & Block-1 Registration Pinning (`SignBLSOperatorOnly`, `GetBLSDomainTag`, `VerifyStrictDER` & `ComputePoBLSTicket`):**
+   * Active from Block 1 under `BASE_NETWORK`, BLS12-381 signatures enforce 10 distinct DSTs (`ADAM_VRF`, `ADAM_COORD`, `ADAM_SOL`, `LLMQ_BLOCK`, `LLMQ_TREASURY`, `POS_BLOCK`, `POS_COORD_REQ`, `PROTX_UPSERV`, `PROTX_UPREV`, `PROTX_POP` / `blsPoP`) preventing cross-protocol signature replay.
+   * Registered KTDIP3 Masternodes sign exclusively via their on-chain operator key `blsPubKeyOperator` (`SignBLSOperatorOnly` / `VerifyAdamOrDip3Signature`, strictly requiring empty `ecdsaSig` and failing closed on banned/revoked MN state).
+   * All Coin-Lock (`250 KRISTA`) and Free Entry (`0 KRISTA`) miner registrations MUST prepend `<blsPubKey(48B)> <blsPoP(96B)> OP_2DROP` (`CheckRegistrationBlsBinding`: `bad-txns-minerreg-missing-bls`, `bad-txns-minerreg-bls-pop`, `bad-txns-minerreg-dup-bls`). Free Entry `0 KRISTA` PoW preimages (`"KRZC"` / `"SYBILV4"`) bind `Hash(challenge || blsPubKey)` under `HashX11KVS` (`15-19` bit Mainnet, `12-16` Testnet, `8-12` Regtest, `20`-block challenge freshness, `240`-block lease, cap `240`) and persist in LevelDB `"adamregcache_v4"`. Non-MN miners derive deterministic BLS12-381 keys via `DeriveBLSFromCKey` / `DeriveBLSFromSeed` (`blst`) authorized by strict-DER/low-S `secp256k1` (`VerifyStrictDER` / `SignBLSWithECDSAFallback`) and pinned via fork-aware `PinBLSPubKey` (`PinnedBLSEntry` + `MakeActiveChainPinPredicate`), computing `ADAMSOL` tickets $T_i = \text{SHA256D}(pk_i \parallel \sigma_i \parallel H)$.
+3. **Deterministic XOR Metric Distance Fallback Ranking (`GetAdamFallbackCoordinatorCandidates`, `ComputePoBLSXORDistance`, `RankValidatorsByPoBLSDistance`, `GetAdamFallbackCoordinatorForSlot`):**
+   * When $t \ge 45\text{s}$, `GetAdamFallbackCoordinatorCandidates` restricts fallback candidates exclusively to **Active Masternodes** (excluding `primaryCoordinator`) whenever **`>= 2` Active Masternodes** exist; miner fallback is permitted only when `< 2` Active Masternodes exist.
+   * Against the block target $T_{\text{target}} = \text{SHA256D}(\text{Seed}_H \parallel H)$, `RankValidatorsByPoBLSDistance` computes each candidate's deterministic ticket $\text{SHA256D}(\text{Seed}_H \parallel \text{PubKey}_i \parallel H)$ and unweighted XOR distance $D_i = |T_i \oplus T_{\text{target}}|$ on $(\lbrace 0, 1 \rbrace^{256}, \oplus)$, strictly ignoring local `mapSolutions` caches (`H-3` cache independence) so all honest nodes compute bit-identical fallback slots, while prioritizing VRF-matured keys (`ADAM_VRF_KEY_MATURITY = 100` blocks) ahead of unmatured keys before sorting by ascending XOR distance. Slots rotate every `30s` with a `5s` overlap grace for `prevFallbackOut` across boundaries.
+4. **Dynamic Active-MN-Scaled `2/3` BFT LLMQ, Bootstrap Cap, Anti-Equivocation, Compact Signatures & Lag-1 `"KTLQ"` Receipt (`src/llmq.cpp`, `src/net_processing.cpp`):**
+   * Under `BASE_NETWORK` + `UPGRADE_MODELD` (with lag-1 `"KTLQ"` active at `201+` via `IsModelDActive(nHeight - 1)`), the Masternode quorum dynamically scales $N \in \lbrace 5, 9, 11, 15 \rbrace$ (at `<25`, `>=25`, `>=50`, `>=100` active MNs) with **`T = floor(2N/3) + 1 in {4, 7, 8, 11}`** via `llmq::GetQuorumThreshold(N)` (`4-of-5`, `7-of-9`, `8-of-11`, `11-of-15`; `H-7`).
+   * **Bootstrap Fallback (`< 5` MNs):** When `< 5` verified Active Masternodes exist, all `1..4` real Active MNs stay guaranteed in the quorum and remaining slots are filled with **`LLMQ_FALLBACK_COIN_LOCK_CAP = 2`** (at most 2 Coin-Lock candidates first, then Bootstrap/Zero-Coin, then overflow Coin-Lock).
+   * Enforces **`QUORUM_EQUIVOCATION_GUARD_SECS = 25`**, **`QUORUM_MIN_SLOT_SETTLE_SECS = 15`**, and **`QUORUM_UNMINED_LOCK_EXPIRY_SECS = 90`** (`ComputeQuorumProposalSlot`, `AllowQuorumSignature`, `rejectedBlocks`), intersects valid `pindexPrev` KTDIP3 Masternodes with the pre-seed `evodb` snapshot at `seedHeight - 1` (`C-2`), packs BLS12-381 shares into flat 99-byte `O(1)` `FORMAT_COMPACT_AGG_BLS = 0x02` certificates (`FORMAT_HYBRID_BOOTSTRAP_BLS = 0x03` during P2PK fallback), embeds the lag-1 `"KTLQ"` `OP_RETURN` receipt for `prevBlock` (`201+`), and enforces `qblockprop` `5s` primary miner solution & `5s` `H-1` LLMQ signer omission vetoes (`nBlockTimeDiff < 90s`).
+5. **On-Chain Deterministic PoSe Scoring (`src/evo/deterministicmns.cpp`):**
+   * Verified lag-1 `"KTLQ"` LLMQ signers (`vVerifiedLlmqSigners`) and the active signing PoBLS Coordinator (`signingCoordKey`) each earn **`-5` deterministic PoSe recovery**.
+   * A missed primary Coordinator replaced on-chain (`missedPrimaryCoordKey`) accrues **`+5` PoSe penalty**.
+   * LLMQ non-signers accrue **`0` PoSe penalty** (they automatically forfeit their unearned `40%/N` signer-only share). Revive cooldown is `nPoseReviveCooldownBlocks = 120` on Mainnet (`12` on Testnet/Regtest).
 
 ### 5.5. Starting Difficulty and Bootstrap Spacing
 * To ensure stable block times (~30 seconds) and unified chain state propagation from genesis, `consensus.powLimit` is set to `~UINT256_ZERO >> 20` on Mainnet and Testnet. This is exactly `1/2^20` (equivalent to genesis `nBits = 0x1e0ffff0`).
-* Hardening the starting target prevents the first 199 blocks from being mined instantly, ensuring P2P connections are established, and preventing split forks during genesis bootstrapping.
+* Hardening the starting target prevents the first 199 blocks from being mined instantly, ensuring P2P connections are established, and preventing split forks during genesis bootstrapping before `UPGRADE_MODELD` activates at height `200`.
 
 ---
 
 ## 6. Reward Distribution and Incentives under PoBLS
 
-Following the integration of PoBLS, three conceptual baseline models (illustrated on an `11`-validator committee) frame the design evolution leading to KristaTech's active production architecture (**Balanced Model D** on a **`15`-validator committee**, activating at unified Block `200` on Mainnet, Testnet, and Regtest):
+Three historical conceptual baseline models (originally illustrated on an `11`-validator committee) frame the design evolution leading to KristaTech's active **v2.3.0.0 KTIP-0016 Model D (`50/30/20`)** production architecture (`UPGRADE_MODELD = 200` on Mainnet, Testnet, and Regtest; lag-1 `"KTLQ"` at `201`):
 
-### Model A: Winner-Takes-All (Classic Conceptual Baseline)
+### Model A: Winner-Takes-All (Historical Conceptual Baseline)
 * **Logic:** The single validator who wins the PoBLS ticket lottery (having the closest XOR distance to the target hash) receives the entire 40% validator allocation and all transaction fees for that block.
 * **Distribution Splits:**
   * **Masternode Share (60%):** Paid to the next Masternode in the global queue.
@@ -152,7 +179,7 @@ Following the integration of PoBLS, three conceptual baseline models (illustrate
   * **Pros:** Simplest model to implement. Requires no extra coinbase outputs.
   * **Cons:** Since only 1 of the 11 conceptual validators receives the reward, the resources spent by the other 10 validators in that round are not compensated. This leads to high variance in earnings.
 
-### Model B: Cooperative Reward Sharing (Conceptual Baseline)
+### Model B: Cooperative Reward Sharing (Historical Conceptual Baseline)
 * **Logic:** To align fully with ADAM's "cooperative consensus" philosophy, the validator allocation is shared among all elected validators who submit tickets, ensuring active participation is continuously rewarded.
 * **Distribution Splits:**
   * **Masternode Share (60%):** Paid to the next Masternode in the global queue.
@@ -162,7 +189,7 @@ Following the integration of PoBLS, three conceptual baseline models (illustrate
   * **Pros:** Maximizes network security by discouraging offline state for elected validators; they are rewarded as long as they submit valid tickets, even if they don't win. Reduces variance in earnings.
   * **Cons:** Requires creating 12 different outputs in the coinbase transaction (1 MN + 11 validators), slightly increasing transaction size.
 
-### Model C: Quorum (LLMQ) Incentivization (Conceptual Baseline)
+### Model C: Quorum (LLMQ) Incentivization (Historical Conceptual Baseline)
 * **Logic:** A small portion is paid to the active LLMQ quorum members who collect, verify, and validate the winner via threshold signature, rewarding them for securing the network.
 * **Distribution Splits:**
   * **Masternode Share (50%):** Paid to the next Masternode in the global queue.
@@ -172,56 +199,60 @@ Following the integration of PoBLS, three conceptual baseline models (illustrate
   * **Pros:** Directly rewards masternodes for active quorum duties instead of just remaining passive.
   * **Cons:** Since quorum members are already masternodes and participate in the 50%-60% pool, it might create a perception of double rewards.
 
-### Option A Model D: Cooperative Quorum-Validator Hybrid Model (Active Production Model)
-* **Logic:** Combines Model B (rewarding all active participating validators) and Model C (rewarding active LLMQ quorum signers) across an expanded **15-seat Dual-Track committee (`8 MN + 2 Coin-Lock + 3 Funded PoW-Lock + 2 Free Entry 0 KRISTA`)** so passive masternode yield (`10%`) never dwarfs active block validation (`60%`) or block production (`20%`).
-* **Distribution Splits (Out of 100% Distributable Net Block Reward `nBlockVal` after deducting the 7.0% Developer Treasury; Period 0 base `17 KRISTA` $\to$ `15.8100 KRISTA` net):**
-  * **Masternode Passive Share (`10%`, `1.5810 KRISTA` in Period 0):** Paid to an Active Masternode deterministically selected via VRF seed modulo (`seed.GetUint64(0) % vActiveMns.size()` in `GetModelDPassiveMasternodePayee`, routed via `AppendDip3OrDirectPayment` to `dmn->state.scriptPayout` plus optional `nOperatorReward` bps split to `scriptOperatorPayout` under `UPGRADE_DIP3`).
-  * **LLMQ Signer-Only Active Share (`10%`, `1.5810 KRISTA` in Period 0, under `UPGRADE_FAIRNESS`):** Split across quorum slots (`10% / N`, $N \in \{5, 9, 11, 15\}$) and paid with a **1-block lag strictly to members who signed `prevBlock.vQuorumSig`** (under `UPGRADE_HARDENING_V4` `M-4` PoSe fairness, signing grants `-5` deterministic PoSe recovery while LLMQ non-signing no longer accrues `+5` PoSe penalty; instead, silent primary ADAM committee members displaced by standby substitution and missed primary coordinators accrue `+5` PoSe, and `qblockprop` enforces both $t \ge 60\text{s}$ anti-substitution and the `5s` primary omission veto against `mapAdamSolutionFirstSeen`); unsigned shares are forfeited (`50%` Burn + `50%` Treasury).
-  * **Block Producer / Coordinator Symmetry (`20%`, `3.1620 KRISTA` in Period 0):** Goes in full to the VRF-elected Coordinator (`20% + nFees`) in PoW blocks; under `UPGRADE_FAIRNESS` in PoS blocks, splits symmetrically into **`17%` Staker (`2.6877 KRISTA` + `100%` of PoS `nFees`) + `3%` Signing Coordinator (`0.4743 KRISTA`)**.
-  * **Equal-Work Validator Participant Share (`60%`, `9.4860 KRISTA` in Period 0):** Divided **equally** across all **`15` committee seats** (`60% / 15 = 4.00%` / `0.6324 KRISTA` per solved seat regardless of MN, Coin-Lock, Funded PoW-Lock, or Free Entry track; `!vAdamSolutions[i].empty()`, primary or legitimate same-track standby at $t \ge 60\text{s}$; exact **`0` remainder** when all `15/15` seats solve). Unsolved/empty seats receive **0%**, and unclaimed shares (`nUnclaimedPartSplit`) split **50% to the Automatic Protocol Burn (`nExpectedBurn = nUnclaimedPartSplit / 2`)** and **50% to the Developer Treasury (`nExpectedTreasury = nTreasurySplit + (nUnclaimedPartSplit - nExpectedBurn)`)**.
+### KTIP-0016 Model D: `50/30/20` Role-Separated Cooperative Hybrid Model (Active Production Model)
+* **Logic:** Enforces strict 3-tier role separation (`0 -> 250 -> 4,200 KRISTA`): Active Masternodes (`4,200 KRISTA`) are dedicated exclusively to LLMQ signing, Passive MN selection, and PoBLS Coordinator duties, while the **`10`-seat ADAM cooperative miner committee (`6 Coin-Lock + 4 Free Entry`)** belongs strictly to non-MN miners. Deferred payouts settle deterministically via the **KTIP-0015 `rewarddb` Accrued Reward Ledger** (active from Block `1`).
+* **Distribution Splits (Out of `100%` Distributable Net Pool `nBlockVal` = `93.0%` of Gross Subsidy after the `7.0%` stateless `240`-block epoch Base Treasury; Period 0 Gross = `17.00 KRISTA` $\to$ Net = `15.81000000 KRISTA`, `-2.15%` decay every `259,200` blocks, `2,880` blocks/day):**
+  * **Masternode Infrastructure (`50.00%` = `7.90500000 KRISTA`/block in Period 0, accrued in `rewarddb`):**
+    * **Passive MN Share (`10.00%`, `1.58100000 KRISTA`/block, `4,553.28 KRISTA`/day):** Awarded to an Active Masternode deterministically selected via `seed.GetUint64(0) % vActiveMns.size()` (`GetModelDPassiveMasternodePayee`), routed via `AppendDip3OrDirectPayment` (honoring `nOperatorReward` bps split), and accrued in `rewarddb`.
+    * **Signer-Only LLMQ Quorum Share (`40.00%`, `6.32400000 KRISTA`/block, `18,213.12 KRISTA`/day):** Divided across $N \in \{5, 9, 11, 15\}$ quorum slots (**`40% / N` per `"KTLQ"` signer**) and credited with a **1-block lag strictly to verified signers of `prevBlock` via the `"KTLQ"` receipt** (`IsLlmqReceiptRequired`, active at Block `201+`). Verified `"KTLQ"` signers and the active signing Coordinator receive `-5` PoSe recovery, a missed primary Coordinator replaced on-chain accrues `+5` PoSe, and LLMQ non-signers accrue `0` PoSe (`nPoseReviveCooldownBlocks = 120` Mainnet / `12` Testnet & Regtest). Unsigned LLMQ slots forfeit **`50%` immediate `OP_RETURN <"KTBRN">` Burn + `50%` Accrued Treasury (`rewarddb`)**.
+  * **ADAM Miner Committee (`30.00%` = `4.74300000 KRISTA`/block, `13,659.84 KRISTA`/day, accrued in `rewarddb`):**
+    * Divided **equally across the `10` non-MN committee seats** (`30% / 10 = 3.00%` = **`0.47430000 KRISTA` per solved seat** in Period 0, with `0` remainder when all `10/10` seats solve): **`6` Coin-Lock seats (`18.00%` = `2.84580000 KRISTA`/block)** + **`4` Free Entry seats (`12.00%` = `1.89720000 KRISTA`/block)** with bidirectional spillover up to `10` seats. Unsolved/empty seats receive `0%`, and unclaimed slots split **`50%` immediate `OP_RETURN <"KTBRN">` Burn + `50%` Accrued Treasury (`rewarddb`)**.
+  * **Block Producer / Coordinator Symmetry (`20.00%` = `3.16200000 KRISTA`/block + `100%` of `nFees`):**
+    * **PoW Blocks:** **`20.00%`** (`3.16200000 KRISTA` + `100%` of `nFees`) paid **immediately in `vout[0]`** to the signing PoBLS Coordinator (folding any matching scheduled `rewarddb` flush).
+    * **PoS Blocks:** Splits symmetrically into **`17.00%` Staker (`2.68770000 KRISTA` + `100%` of PoS `nFees`, immediate coinstake)** + **`3.00%` PoS Signing Coordinator (`0.47430000 KRISTA`, accrued in `rewarddb`)**.
+  * **KTIP-0015 `rewarddb` Settlement Rules:**
+    * Flushes automatically in **1-block-lag FIFO** order at threshold **`4.20000000 KRISTA`** in Period 0 (`max(0.01 KRISTA, GetBlockValue * 21 / 85)`), or upon **`2,880`-block (`24h`) inactivity** if balance $\ge 0.0001$ KRISTA (`10,000` satoshis), capped at **`16` flushes/block**; sub-dust balances inactive for **`259,200` blocks (`90d`)** are pruned to `OP_RETURN <"KTBRN">` Burn.
 * **Evaluation:**
-  * **Pros:** Establishes complete alignment and motivation across all network actors (passive/LLMQ masternodes, PoW/PoS block producers, and 15 active validators) with exact `4.00%`/seat payouts, maximizing security and decentralization.
-  * **Cons:** Requires constructing multiple payee outputs in the coinbase and coinstake transactions (`1` Producer/Staker + `1` Passive MN + up to `15` Validator seats + up to $N$ LLMQ signers + Developer Treasury / optional Burn outputs, plus optional PoS Signing Coordinator and DIP3 operator reward split).
+  * **Pros:** Completely eliminates role overlap and coinbase UTXO bloat—uniting `50%` Masternode security (`40%` active signer-only LLMQ + `10%` passive), `30%` `10`-seat non-MN cooperative mining (`6` Coin-Lock + `4` Free), and `20%` PoW/PoS block production under clean `rewarddb` batching.
+  * **Cons:** Requires deterministic maintenance of `rewarddb` alongside `evodb` and introduces threshold/`24h` settlement latency for sub-`4.20 KRISTA` balances.
 
 ### 6.1. Activation Timing and Network Phases
 
-Model D reward splits and PoBLS validation activate at the following heights:
-* **Mainnet**: Activates at block height **200** (`UPGRADE_MODELD` & `UPGRADE_POMBL` unified height).
-* **Testnet**: Activates at block height **200** (`UPGRADE_MODELD` & `UPGRADE_POMBL` unified height).
-* **Regtest**: Activates at block height **200** (`UPGRADE_MODELD`; `UPGRADE_POMBL = 300`).
+Under **v2.3.0.0**, the consolidated 3-epoch `Consensus::UpgradeIndex` activates Model D and PoBLS uniformly across all networks:
+* **`BASE_NETWORK` (`"Base"`, `ALWAYS_ACTIVE = 0`)**: Base network + permanent Block-1 rules (`nHeight >= 1` on Mainnet, Testnet, and Regtest: SegWit/Taproot, UTXO Hygiene + `240`-block epoch base treasury, Adaptive Registration PoW `HashX11KVS`, KTDIP3 Deterministic Masternodes, and KTIP-0015 `rewarddb`).
+* **`UPGRADE_MODELD` (`"ModelD"`, height `200`)**: Activates at block height **`200`** on **Mainnet, Testnet, and Regtest** (`nAdamQuorumEnforcementHeight = 200` Mainnet; `nTreasuryGovernanceStartHeight = 200` Mainnet/Testnet). Lag-1 `"KTLQ"` LLMQ quorum receipts auto-activate at **`UPGRADE_MODELD + 1` (`201`)** via `IsModelDActive(nHeight - 1)`.
+* **`UPGRADE_TESTDUMMY` (`"Test_dummy"`, `NO_ACTIVATION_HEIGHT = -1`)**: Standard test/upgrade harness placeholder.
 
 The lifecycle phases are structured as follows:
 
-1. **Classic PoW Bootstrap Phase**:
-   * **Mainnet & Testnet**: Blocks 2 - 199 (0% passive MN / 0% LLMQ prior to block 200: 100% Classic PoW Miner net pool during initial coinbase distribution and setup).
-   * **Regtest**: Blocks 2 - 199 (0% passive MN / 0% LLMQ prior to Model D: `25%` Producer / `75%` Active ADAM Validators across 11 equal seats under `IsAdamValidatorSplitActive` + `UPGRADE_FAIRNESS` before block 200).
-   * Restricting block creation to Model D (which requires active LLMQ quorums and 15 validators) from genesis would stall the chain since initial coins and UTXOs have not matured yet.
-2. **Pre-POMBL Regtest Window**:
-   * **Mainnet & Testnet**: Zero gap — `UPGRADE_ADAM`, `UPGRADE_POMBL`, and `UPGRADE_MODELD` all activate together directly at **Block 200**.
-   * **Regtest**: Blocks 200 - 299 operate in Version 11 with Balanced Model D reward splits (`UPGRADE_MODELD = 200`), followed by Version 12 with active BFT supermajority `vQuorumSig` enforcement (`4-of-5..11-of-15` under `UPGRADE_HARDENING_V4` [`floor(2N/3)+1`]; Pre-V4 `3-of-5..8-of-15`) from Block 300 onward (`UPGRADE_POMBL = 300`).
-3. **Maturation & Option A Model D Phase**:
-   * Enforced starting directly from **block 200** on Mainnet, Testnet, and Regtest (`UPGRADE_POMBL` also at 200 on Mainnet/Testnet, 300 on Regtest).
-   * Model D activates to introduce advanced PoBLS consensus, expand the ADAM committee to **15 seats (`8 MN + 2 Coin-Lock + 3 Funded PoW-Lock + 2 Free Entry 0 KRISTA`)** with a **`55%` Active MN Coordinator VRF floor** (`ADAM_FAIR_COORD_V5`) and `GetAdamThreshold(nHeight, nActiveMasternodes) = 8` immediately during bootstrap once `nActiveMasternodes >= 8` under `UPGRADE_HARDENING_V4`, and enforce the final sustainable Option A split (**10%** passive MN, **10%** signer-only LLMQ at 1-block lag, **60%** equal participants [`60% / 15 = 4.00%` per solved seat with `0` remainder when `15/15` solve], **20%** producer [`20% + nFees` Coordinator in PoW; **`17% + nFees` Staker + `3%` Signing Coordinator** in PoS under `UPGRADE_FAIRNESS`]).
+1. **Classic PoW Bootstrap Phase (`Blocks 2 - 199`)**:
+   * **Mainnet, Testnet & Regtest**: `0%` passive MN / `0%` LLMQ prior to block `200`: `100%` Classic PoW Miner net pool (after `7%` Base Treasury accumulated for `240`-block epochs) while initial coinbase UTXOs, KTDIP3 Masternodes, and `250 KRISTA` Coin-Lock / `0 KRISTA` Free Entry registrations populate. `BASE_NETWORK` Block-1 rules (`rewarddb`, `OP_RETURN <"KTBRN">`, Adaptive PoW, SegWit/Taproot, KTDIP3) are already active. *(Historical note: prior to v2.3.0.0 consolidation, Regtest used an intermediate pre-200 split and `UPGRADE_POMBL = 300`; in v2.3.0.0 all networks unify cleanly at `UPGRADE_MODELD = 200`.)*
+2. **Unified Model D + PoBLS & Lag-1 `"KTLQ"` Activation (`Block 200` / `Block 201+`)**:
+   * **Block `200` (`UPGRADE_MODELD`)**: Enforces Version 12 blocks, `10`-seat non-MN ADAM cooperative mining (`6` Coin-Lock + `4` Free Entry, threshold `5` Mainnet/Regtest [`3` Testnet] relaxing `1` every `60s` after `120s` to `3`), MN-only primary Coordinator (`ADAM_MN_COORD_V6`) + `45s` XOR fallback over Active MNs (`>= 2` MNs), `2/3` BFT LLMQ quorum signatures (`4-of-5..11-of-15`), `BIP65` CLTV, Time Protocol v2, P2PKH block signatures, Stake Min Depth v2, and KTIP-0016 **`50/30/20`** reward accounting in `rewarddb`.
+   * **Block `201+` (`UPGRADE_MODELD + 1`)**: Activates mandatory lag-1 `"KTLQ"` receipts (`IsModelDActive(nHeight - 1)`), restricting the `40%` LLMQ pool strictly to verified `prevBlock` signers and activating deterministic `-5`/`+5`/`0` on-chain PoSe scoring.
+3. **PoS / Live PoL Activation (`Block 601+` on Mainnet)**:
+   * Because Stake Min Depth v2 (`600` confirmations Mainnet, `30` Testnet, `2` Regtest) is absorbed into `UPGRADE_MODELD`, PoS + live self-renewing `PoL (1x-3x)` staking goes live on Mainnet once coinbase/UTXO inputs mature to `600` confirmations (`#601+`), sharing the block `20%` producer allocation symmetrically (`17% + nFees` Staker / `3%` Coordinator via `rewarddb`).
 
 ---
 
 ## 7. Position and Rewards of Miners (PoW) and Stakers (PoS)
 
-KristaTech (KRISTA) is a dual network. Reward distribution under Option A Model D adapts to the block type.
+KristaTech (KRISTA) is a dual network. Reward distribution under KTIP-0016 Model D (`50/30/20`) adapts symmetrically to the block type.
 
 > [!IMPORTANT]
-> **PoW Never Ends:** Staking blocks do not replace or terminate PoW mining. Even though blocks are categorized as either PoW blocks (proposed by miners) or PoS blocks (proposed by stakers), both types run the full ADAM Proof-of-Work cooperative mining validation loop. Every block height requires Proof-of-Work puzzle solutions and is double-signed under hybrid consensus. Single-signature blocks (temporary or permanent) are strictly prohibited.
+> **PoW Never Ends:** Staking blocks do not replace or terminate PoW mining. Even though blocks are categorized as either PoW blocks (proposed by the Coordinator after cooperative mining) or PoS blocks (proposed by stakers), both types run the full `10`-seat ADAM Proof-of-Work cooperative mining validation loop (`17`-algorithm `3`-permutation puzzles) and LLMQ BFT double-signing. Single-signature blocks (temporary or permanent) are strictly prohibited.
 
 ### 7.1. Division of PoW and PoS Blocks
-Each block in the network is either a **PoW block** (mined by the ADAM validator set) or a **PoS block** (staked by a wallet).
+Each block in the network after `UPGRADE_MODELD` (and Stake Min Depth v2 maturity) is either a **PoW block** (finalized by the PoBLS Coordinator) or a **PoS block** (staked by a wallet and co-signed by the PoBLS Coordinator).
 
-### 7.2. PoW Blocks Reward Distribution
-Under `UPGRADE_FAIRNESS`, Option A Model D distributes the net block reward (`93%` after 7% Dev Treasury, plus PoW transaction fees) as follows:
-* **Masternode Infrastructure Share (20%)**: **10%** (`1.5810 KRISTA` in Period 0) to the deterministic passive queue winner (`payee`), **10%** (`1.5810 KRISTA` in Period 0, `LLMQ`) split equally among the active LLMQ quorum members of the **previous block** (`prevBlock.vQuorumSig`, 1-block lag; missed seats split 50% burn + 50% treasury).
-* **PoW Execution Share (80%)**: **20%** (`3.1620 KRISTA` in Period 0) in full to the PoBLS Coordinator (Block Producer, plus PoW tx fees `nFees`), and **60% divided equally** (`9.4860 KRISTA` in Period 0) across the `15` ADAM committee seats (`60% / 15 = 4.00%` / `0.6324 KRISTA` per solved seat across the `8 MN + 2 Coin-Lock + 3 Funded PoW-Lock + 2 Free Entry` tracks; zero division remainder when `15/15` seats solve, and integer truncation remainder is paid only when all `vCommitteeMiners.size()` seats solve; any unfilled/partial seats split **50% to the Automatic Protocol Burn** and **50% to the Developer Treasury**). Pre-Model D splits block rewards **25% Producer / 75% Active Validators** (`~6.818%`/seat across `11` seats).
+### 7.2. PoW Blocks Reward Distribution (`KTIP-0016 50/30/20`)
+Under `UPGRADE_MODELD`, PoW blocks distribute the net block reward (`93%` of Gross Subsidy after the `7%` `240`-block epoch Base Treasury; Period 0: `15.81000000 KRISTA`/block, plus `100%` of PoW transaction fees) as follows:
+* **Masternode Infrastructure (`50.00%` = `7.90500000 KRISTA`, via `rewarddb`):** **`10.00%`** (`1.58100000 KRISTA`/block, `4,553.28 KRISTA`/day) to the deterministic Passive MN winner; **`40.00%`** (`6.32400000 KRISTA`/block, `18,213.12 KRISTA`/day) split equally across active LLMQ quorum slots (`40% / N`, $N \in \{5, 9, 11, 15\}$) strictly for **previous block `"KTLQ"` signers** (1-block lag; unsigned shares split `50%` immediate `OP_RETURN <"KTBRN">` Burn + `50%` Accrued Treasury in `rewarddb`).
+* **ADAM Miner Committee (`30.00%` = `4.74300000 KRISTA`, via `rewarddb`):** Divided **equally** (`3.00%` = **`0.47430000 KRISTA` per solved seat** in Period 0, `13,659.84 KRISTA`/day) across the **`10` non-MN seats** (`6` Coin-Lock [`18.00%`] + `4` Free Entry [`12.00%`], with bidirectional spillover up to `10` seats); unsolved seats receive `0%`, and unclaimed shares split `50%` immediate Burn + `50%` Accrued Treasury in `rewarddb`.
+* **PoW Block Producer / PoBLS Coordinator (`20.00%` = `3.16200000 KRISTA` + `100%` of `nFees`):** Paid **immediately in `vout[0]`** to the signing PoBLS Coordinator (folding any matching scheduled `rewarddb` flush).
 
-### 7.3. PoS Blocks Reward Distribution
-When a block is staked via PoS, rewards incentivize both staker security and the active signing/validator infrastructure:
-* **Masternode Infrastructure Share (20%)**: **10%** to the passive queue winner, **10%** split among previous block's active LLMQ signers (`prevBlock.vQuorumSig`).
-* **PoS Staker & Coordinator Share (20%)**: **17%** (`2.6877 KRISTA` in Period 0) to the PoS Staker (plus **100% of transaction fees** symmetrically) and **3%** (`0.4743 KRISTA` in Period 0) to the PoS Signing Coordinator (Pre-Model D: **20% Staker + fees / 5% Coordinator**).
-* **PoW Validator Share (60%)**: Divided **equally** (`60% / 15 = 4.00%` / `0.6324 KRISTA` per solved seat) across the `15` ADAM committee seats that solved PoW puzzles and verified the block context.
+### 7.3. PoS Blocks Reward Distribution (`KTIP-0016 50/30/20`)
+When a block is staked via PoS + live self-renewing `PoL (1x-3x)` (`#601+` Mainnet), rewards balance staker security, PoBLS coordination, LLMQ finality, and ADAM PoW miners:
+* **Masternode Infrastructure (`50.00%` = `7.90500000 KRISTA`, via `rewarddb`):** **`10.00%`** (`1.58100000 KRISTA`) to the Passive MN winner, **`40.00%`** (`6.32400000 KRISTA`) to verified `prevBlock` `"KTLQ"` LLMQ signers (`40% / N`).
+* **ADAM Miner Committee (`30.00%` = `4.74300000 KRISTA`, via `rewarddb`):** Divided **equally** (`3.00%` = `0.47430000 KRISTA` per solved seat) across the **`10` non-MN miner seats** (`6` Coin-Lock + `4` Free Entry) that solved the PoW puzzles for the block.
+* **PoS Staker & PoBLS Coordinator (`20.00%` = `3.16200000 KRISTA` + `100%` of `nFees`):** **`17.00%`** (`2.68770000 KRISTA` + **`100%` of PoS transaction fees `nFees`**) paid **immediately** in the coinstake to the PoS Staker, and **`3.00%`** (`0.47430000 KRISTA`) credited to the signing **PoBLS Coordinator via `rewarddb`**.

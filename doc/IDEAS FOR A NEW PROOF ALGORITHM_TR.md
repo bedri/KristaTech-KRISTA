@@ -1,5 +1,7 @@
 **YENİ BİR KANIT ALGORİTMASI İÇİN FİKİRLER**
 
+> **Sürüm Hizalaması (`v2.3.0.0` / `PROTOCOL_VERSION = 71008`):** Başlangıçta KristaTech'in Çoklu Kanıt Algoritması (MPA) ve ADAM işbirlikçi konsensüsünün kavramsal taslağı olarak kaleme alınan bu belge, üretim `v2.3.0.0` (`PROTOCOL_VERSION = 71008`, `MIN_PEER_PROTO_VERSION = 71008`; genesis hash, `pszTimestamp`, `pchMessageStart` ve `strTreasuryPubKey` değişmemiştir) kurallarıyla hizalanmıştır: birleştirilmiş **3 epoklu** yükseltmeler (`Consensus::BASE_NETWORK` @ `0`, `Consensus::UPGRADE_MODELD` @ `200`, `Consensus::UPGRADE_TESTDUMMY`), aktif **`PoS + canlı kendi kendini yenileyen PoL (1x–3x)`** staking çekirdeği (`CalculateMPAWeight`), sıkı **KTIP-0016 3 katmanlı rol ayrımı** (`0 -> 250 -> 4.200 KRISTA`, `10` koltuklu MN-dışı ADAM komitesi = `6` Coin-Lock + `4` Ücretsiz Katılım, `10 KRISTA` PoW-Lock'un `bad-txns-powlock-deprecated` ile kaldırılması), **`%50 / %30 / %20` Model D** net bölüşümü ve **KTIP-0015 `rewarddb`** tahakkuk mutabakatı.
+
 **Mevcut kanıt konseptleri:**
 
 1) Proof of Work (PoW)  
@@ -17,45 +19,36 @@
      
 **Multi-Proof-Algorithm (MPA) Madencilik Sistemleri:**
 
-1) PoS + PoM + PoB + PoL (MPA / PoMBL): Bu sistem, Proof of Stake (PoS) konseptini taban çizgisi (baseline) olarak kullanır ve bir blok staking kernel'inin konsensüs ağırlığını belirlemek için PoM, PoB ve PoL katmanlarını ekler. Toplam madencilik ağırlığı, `src/kernel.cpp` içindeki `CalculateMPAWeight()` aracılığıyla dinamik olarak hesaplanır:
+1) **Aktif Üretim MPA Çekirdeği (`UPGRADE_MODELD` @ `200` altında `PoS + canlı kendi kendini yenileyen PoL`):** Üretim konsensüs sistemi, Proof of Stake (PoS) konseptini taban çizgisi (`nStakeMinDepthV2 = 600` onay Mainnet -> PoS `#601+` blokta canlı, Testnet `30`, Regtest `2`; Time Protocol v2 `15` saniyelik slotlar) olarak kullanır ve bir blok staking kernel'inin konsensüs ağırlığını belirlemek için Proof-of-Lock (PoL) katmanını ekler. Toplam staking ağırlığı, `src/kernel.cpp` içindeki `CalculateMPAWeight()` aracılığıyla dinamik olarak hesaplanır (`MPA_WEIGHT_POL` -> `MPA_WEIGHT_POS`, `BASE_NETWORK` altında `nHeight > 0` itibaren tohumlanır):
    
    - **Proof of Stake (PoS - Taban Çizgisi):**
      
      $$W_{\text{PoS}} = \text{Amount}$$
      
-     Standart staking UTXO'larının temel ağırlık çarpanıdır.
+     Standart staking UTXO'larının `1.0x` temel ağırlık çarpanıdır.
      
-   - **Proof of Lock (PoL):**
-     En fazla $L_{\text{MAX}}$ olacak şekilde $L$ blok süresince, mutlak (`OP_CHECKLOCKTIMEVERIFY`) veya göreceli (`OP_CHECKSEQUENCEVERIFY`) zaman kilitleri (timelock) kullanılarak kilitlenen UTXO'lar için geçerlidir:
+   - **Proof of Lock (PoL - Canlı Kendi Kendini Yenileyen):**
+     `UPGRADE_MODELD` (`nHeight >= 200`) altında, en fazla $L_{\text{MAX}}$ olacak şekilde kalan $L$ blok süresince mutlak (`OP_CHECKLOCKTIMEVERIFY`) veya göreceli (`OP_CHECKSEQUENCEVERIFY`) zaman kilitleri (timelock) kullanılarak kilitlenen UTXO'lar için geçerlidir:
      
      $$W_{\text{PoL}} = \text{Amount} \times \left(1 + \gamma \cdot \min\left(\frac{L}{L_{\text{MAX}}}, 1.0\right)\right)$$
      
-     Burada $\gamma = 2.0$ (3 kata kadar ağırlık bonusu verir) ve $L_{\text{MAX}} = 50.000$ bloktur.
-     
-   - **Proof of Burn (PoB):**
-     Kayıtlı ve harcanamaz bir yakım adresine (burn address) gönderilen coin'ler, zaman $T$ (yakım bloğundan bu yana geçen blok sayısı) geçtikçe doğrusal olarak azalan yüksek bir başlangıç çarpanı alır:
-     
-     $$W_{\text{PoB}} = \text{Amount} + \min\left(\text{BurnWeight}_{\text{aktif}}, \text{Amount} \times \beta\right)$$
-     
-     Burada $\text{BurnWeight}_{\text{aktif}} = \text{BurnAmount} \times \beta \times \left(1 - \frac{T}{T_{\text{MAX}}}\right)$, $\beta = 5.0$ olup UTXO başına yakma bonusu $\text{Amount} \times \beta$ ile sınırlandırılarak %100 UTXO-bölme duyarsızlığı sağlanır. $T_{\text{MAX}}$ (`nBurnDecayBlocks`) Mainnet'te **500.000 blok** (Testnet/Regtest'te **10.000 blok**) olarak belirlenmiştir. $T \ge T_{\text{MAX}}$ olduğunda, yakım ağırlığı 0'a düşer (geriye temel staking UTXO miktarı kalır).
-     
-   - **Proof of Masternode (PoM):**
-     Teminatı $C$ ve aktif ömrü $t_{\text{active}}$ (zincir üstü `evodb` KTDIP3 kayıt/coin yüksekliği veya eski `IsMasternodeActiveAtHeight(..., 2880)` ile deterministik olarak hesaplanan) olan aktif Masternode'lar:
-     
-     $$W_{\text{PoM}} = C \times \left(1 + \alpha \cdot \min\left(\frac{t_{\text{active}}}{T_{\text{MAX}}}, 1.0\right)\right)$$
-     
-     Burada `UPGRADE_FAIRNESS` altında $\alpha = 0,25$ (en fazla `1,25x` / `+%25` uptime sadakat ağırlığı sağlar; Fairness öncesi tarihsel $\alpha = 1,0$ / `2x`) ve $T_{\text{MAX}}$ (`nMasternodeUptimeLimit`) Mainnet'te **100.000 blok** (Testnet/Regtest'te **10.000 blok**) olarak belirlenmiştir.
+     Burada $\gamma = 2.0$ (`3.0x` kata kadar ağırlık bonusu verir) ve $L_{\text{MAX}} = 50.000$ bloktur. Standart `TX_CLTV_TIMELOCK` çıktıları da kilit süresinin dolmasını beklemeden kilit koruyan canlı yenileme (`IsValidPoLSelfRenewal`, `BASE_NETWORK` altında kalıcı olarak aktiftir) aracılığıyla `vin.size() == 1` ve `vout[1]` aynı kilit yüksekliği ile sahip anahtar hash'ini koruyacak (`>= prevout.nValue`) şekilde canlı staking yapabilir.
 
-2) LLMQ Quorum Signatures:
-   Konsensüs, **Hibrit BLS12-381 + secp256k1** imza mimarisini (`CBLSSignedData` ve `CQuorumSignature::AggregateBLSSignatures`) kullanan ve aktif Masternode sayısına göre `GetTargetQuorumSize` ile dinamik olarak `5`, `9`, `11` veya `15` üyeye ölçeklenen deterministik bir Uzun Ömürlü Masternode Quorum'undan (Long-Living Masternode Quorum - LLMQ) yararlanır. Üyeler, rolling VRF seed kullanılarak deterministik olarak seçilir ve blok başlıklarını imzalar (Model D aktif olduğunda ve `UPGRADE_HARDENING_V4` Blok `1` altında sürüm 12 bloklarındaki `vQuorumSig` alanını `llmq::GetQuorumThreshold(N)` ile katı dinamik $\lfloor 2N/3 \rfloor + 1$ BFT süper-çoğunluğu — `5'te 4` (`4-of-5`), `9'da 7` (`7-of-9`), `11'de 8` (`8-of-11`) veya `15'te 11` (`11-of-15`), V4 öncesi $\lfloor N/2 \rfloor + 1$ `3-of-5..8-of-15` eşiklerinin yerini almıştır — ile doldurur).
+   - **Tarihsel Olarak Emekliye Ayrılan Staking Çarpanları *(`v2.0.0.1` / `PROTOCOL_VERSION = 71001` ile Kaldırıldı)*:**
+     İlk MPA prototiplerinde ek olarak test edilen gönüllü `PoB` (`6.0x`) ve `PoM` (`1.25x`) çekirdek çarpanları `v2.0.0.1` (`71001`) ile `CalculateMPAWeight()` içinden çıkarılmıştır:
+     - *Proof of Burn (PoB - Tarihsel):* Kayıtlı bir yakım adresine gönderilen coin'ler daha önce $W_{\text{PoB}} = \text{Amount} + \min(\text{BurnWeight}_{\text{aktif}}, \text{Amount} \times \beta)$ formülüyle azalıyordu ($\beta = 5.0$, $T_{\text{MAX}}$ `nBurnDecayBlocks = 500.000` Mainnet / `10.000` Testnet/Regtest). Güncel `v2.3.0.0` (`BASE_NETWORK`) sürümünde protokol düzeyindeki arz deflasyonu bunun yerine doğrudan `nMoneySupply` tutarından düşülen ve **sıfır** kişisel staking ağırlığı veren sıfır-UTXO `OP_RETURN <"KTBRN">` yakımlarını (talep edilmemiş LLMQ/madenci yuvalarının `%50`'si) kullanır.
+     - *Proof of Masternode (PoM - Tarihsel):* Aktif Masternode'ların staking ağırlığı daha önce $W_{\text{PoM}} = C \times (1 + \alpha \cdot \min(t_{\text{active}} / T_{\text{MAX}}, 1.0))$ ile ölçekleniyordu (eski `UPGRADE_FAIRNESS` altında $\alpha = 0.25$ — `v2.3.0.0`'da `Consensus::UpgradeIndex` içinden kaldırılmıştır; $T_{\text{MAX}}$ `nMasternodeUptimeLimit = 100.000` Mainnet / `10.000` Testnet/Regtest). Aktif `4.200 KRISTA` KTDIP3 Masternode'ları artık yalnızca Model D'nin `%50` MN payı (`%10` Pasif MN + `%40` Yalnızca İmzacı LLMQ) ve `rewarddb` üzerindeki `%3` PoS Koordinatör payı üzerinden gelir elde eder.
 
-**Genel Prosedür/Yaklaşım (ADAM + MPA)**
+2) **LLMQ Quorum Signatures (Dinamik `5 -> 9 -> 11 -> 15` BFT BLS12-381):**
+   Konsensüs, `4.200 KRISTA` teminatlı KTDIP3 Masternode'ları üzerinde (`evodb`, `BASE_NETWORK` altında Blok `1`'den itibaren kalıcı olarak aktiftir) **BLS12-381** kompakt birleştirilmiş imza mimarisini (`FORMAT_COMPACT_AGG_BLS = 0x02` düz `99B` sertifikalar veya `< 5` MN bootstrap yedeğinde Coin-Lock yedek koltuklarını `LLMQ_FALLBACK_COIN_LOCK_CAP = 2` ile sınırlayan `FORMAT_HYBRID_BOOTSTRAP_BLS = 0x03`) kullanan deterministik dinamik Uzun Ömürlü Masternode Quorum'undan (LLMQ) yararlanır. Dinamik komite boyutu $N$, aktif Masternode sayısına göre `GetTargetQuorumSize` ile `5`, `9`, `11` veya `15` üyeye ölçeklenir ve `UPGRADE_MODELD` (Mainnet, Testnet ve Regtest üzerinde yükseklik `200`; `nAdamQuorumEnforcementHeight = 200`) etkinleştiğinde `v12` blok başlıkları `llmq::GetQuorumThreshold(N)` ile katı dinamik $\lfloor 2N/3 \rfloor + 1$ BFT süper-çoğunluğunu (**`4-of-5`**, **`7-of-9`**, **`8-of-11`** veya **`11-of-15`**) zorunlu kılan `vQuorumSig` alanını taşır. 1 blok gecikmeli `"KTLQ"` quorum makbuzları `UPGRADE_MODELD + 1` (`201`) yüksekliğinde `IsModelDActive(nHeight - 1)` ile otomatik devreye girer ve net ödül havuzunun `%40`'ını yalnızca doğrulanmış `"KTLQ"` imzacılarına (`rewarddb` içinde her birine `%40 / N`) yönlendirirken `-5` PoSe ceza iyileştirmesi uygular (LLMQ imzalamayanlara `0` ceza).
 
-1) Aktif Masternode havuzu, seçim temeli olarak işlev görür (`GetAdamMinerPool`).
-2) Her blok yüksekliği için deterministik olarak bir rolling VRF seed hesaplanır.
-3) Seçilen madenciler hafif PoW bulmacalarını çözer.
-4) Coordinator, quorum eşiğini (konsensüs parametresi `nAdamThreshold` tarafından tanımlanan) karşılayan çözümleri bir araya getirir.
-5) Staker'lar blok şablonları oluşturur, doğrulanmış madenci çözümlerini önbellekten toplar, Coordinator'ın VRF kanıtını (VRF proof) ve blok imzasını alır ve staking UTXO anahtarı (`vchBlockSig`) ile bloğu imzalayarak çift imzalı konsensüse ulaşır.
+**Genel Prosedür/Yaklaşım (ADAM + MPA, `v2.3.0.0` / KTIP-0016)**
+
+1) **Sıkı 3 Katmanlı Rol Ayrımı (`0 -> 250 -> 4.200 KRISTA`):** `SelectAdamNodes`, `masternodeKeys` (`4.200 KRISTA` KTDIP3) anahtarlarını `minerPool` havuzundan kesin olarak dışlar. MN-dışı madenciler `GetAdamMinerPool` havuzuna **`250 KRISTA` Coin-Lock** (`CLTV`, `100+` onaylı girdi, blok başına en fazla `1` tx, tx başına `1` çıktı) veya **`0 KRISTA` Ücretsiz Katılım** (uyarlanabilir `HashX11KVS` Mainnet `15–19 bit` / Testnet `12–16` / Regtest `8–12`, `20` blokluk meydan okuma tazeliği, `240` blokluk kiralama, tavan `240`) ile katılır; `10 KRISTA` PoW-Lock kullanımdan kaldırılmıştır ve `bad-txns-powlock-deprecated` ile reddedilir. Masternode'lar ise yalnızca `5 -> 9 -> 11 -> 15` LLMQ imzacısı (`%40`), Pasif MN (`%10`) ve PoBLS Koordinatörü (olgunlaşmış Aktif MN'ler arasından `SHA256D(adamSeed || "ADAM_MN_COORD_V6")` ile eşit olasılıklı `Primary`, `>= 2` MN varken `45s` XOR sıralı `GetAdamFallbackCoordinatorCandidates` yedeği; yalnızca zincir üstünde değiştirilen kaçırılmış birincil Koordinatör için `+5` PoSe, aktif Koordinatör için `-5` iyileşme, Mainnet `nPoseReviveCooldownBlocks = 120`) olarak görev yapar.
+2) **Rolling VRF Seed ve `10` Koltuklu MN-Dışı Komite Seçimi:** Her blok yüksekliği için deterministik olarak hesaplanan rolling VRF seed ile `ADAM_MODELD_MINERS_COUNT = 10` MN-dışı madenci seçilir: **`6` Coin-Lock (`ADAM_MODELD_COIN_LOCK_TRACK_QUOTA = 6`) + `4` Ücretsiz Katılım (`ADAM_MODELD_FREE_TRACK_QUOTA = 4`)** (iki yönlü taşma ile `10` koltuğa kadar).
+3) **`17` Algoritmalı `3` Permütasyonlu ADAM Bulmacaları (`4.080` V12 Permütasyonu):** Seçilen komite madencileri hafif PoW bulmacalarını çözer; sessiz koltuklar için `60s`'de aynı kulvardan kilitlenmemiş yedek madenci ikamesi uygulanır.
+4) **Koordinatör Toplaması ve Esneyen Quorum Eşiği:** PoBLS Koordinatörü, Mainnet ve Regtest'te `nAdamThresholdModelD = 5` (Testnet'te `3`; `GetAdamThreshold()` / `GetAdamEffectiveThreshold()` ile) eşik değerini karşılayan doğrulanmış çözümleri toplar; bu eşik `120s` sonrasında her `60s`'de `1` gevşeyerek `ADAM_MODELD_MIN_RELAXED_THRESHOLD = 3` düzeyine inebilir.
+5) **Çift İmzalı Blok Üretimi ve `%50 / %30 / %20` `rewarddb` Mutabakatı:** PoW madencileri veya PoS/PoL staker'ları (`1x–3x` kernel) `v12` blok şablonlarını oluşturur; doğrulanmış `vAdamSolutions` çözümlerini, Koordinatörün VRF kanıtı ve imzasını, `vQuorumSig` alanını ve 1 blok gecikmeli `"KTLQ"` makbuzunu (`201+`) ekleyerek bloğu (`vchBlockSig`) imzalar. Durumsuz `%7` `240` blokluk epok Temel Hazine (`BASE_NETWORK`) payı düşüldükten sonra (Dönem 0'da `17,00 KRISTA` brüt / `15,81 KRISTA` net, her `259.200` blokta `-%2,15` azalma), kalan `%93` net havuz **`%50` Masternode'lar** (`%10` Pasif `1,5810` + `%40` Yalnızca İmzacı LLMQ `6,3240`) / **`%30` `10` Koltuklu ADAM Komitesi** (`4,7430`: `%18` CL + `%12` Ücretsiz, çözülen koltuk başına `0,4743`) / **`%20` Blok Üreticisi** (`3,1620` + `%100` işlem ücreti; PoS `%17` Staker `2,6877` + `%3` Koordinatör `0,4743`) olarak dağıtılır; talep edilmeyen LLMQ/madenci yuvaları `%50` anında `OP_RETURN <"KTBRN">` Yakım + `%50` Tahakkuk Eden Hazine olarak ayrılır ve ertelenmiş ödemeler KTIP-0015 `rewarddb` (`4,20000000 KRISTA` Dönem 0 ödeme eşiği, `2.880` blok hareketsizlik ödemesi, `259.200` blok toz-altı yakım budaması, blok başına en fazla `16` ödeme) üzerinden kapatılır.
 
 REFERANSLAR:
 

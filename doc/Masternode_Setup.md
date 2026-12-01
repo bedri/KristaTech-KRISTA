@@ -1,6 +1,6 @@
 # KristaTech Masternode Setup Guide (VPS / Cold Node)
 
-This guide provides the necessary steps to securely set up a Masternode (Cold Node) on the KristaTech (KRISTA) network. Thanks to the **Multinode** support and dynamic network mapping used in the modern wallet version, specifying the external IP address (`masternodeaddr`) in the VPS configuration is no longer required.
+This guide provides the necessary steps to securely set up a Masternode (Cold Node) on the KristaTech (KRISTA) network (**v2.3.0.0**, `PROTOCOL_VERSION = 71008`, `MIN_PEER_PROTO_VERSION = 71008`). Thanks to the **Multinode** support and dynamic network mapping used in the modern wallet version, specifying the external IP address (`masternodeaddr`) in the VPS configuration is no longer required. Under KTIP-0016 strict 3-tier role separation (`0 -> 250 -> 4,200 KRISTA`), `4,200 KRISTA` KTDIP3 Masternodes focus exclusively on **BFT LLMQ quorum signing (`40%`)**, the **Passive MN queue (`10%`)**, and **PoBLS Coordinator duties (`3%` PoS share)**, and are excluded from ADAM mining seats (`rewarddb` accrued payouts).
 
 ---
 
@@ -30,7 +30,7 @@ You can set up the entire Cold Controller side directly from the desktop GUI wit
 4. **Step 2 (Name)**: Enter a unique alias without spaces (e.g., `mn1`) and click **NEXT**.
 5. **Step 3 (Address & BLS Key)**:
    - Enter your VPS public IPv4 address (e.g., `157.90.130.224`) and P2P port (`27999` default; Rule 8 supports multiple nodes on the same IP).
-   - Leave **Operator BLS Public Key (optional)** blank to have the wallet automatically generate and store the encrypted operator ECDSA+BLS keypair (`DeriveBLSFromCKey`) in `wallet.dat` and output `<alias> <privkey> <bls_privkey_hex>`, **or** paste an external `<opPub>:<opPoP>` (or 288-hex `<opPub><opPoP>` from `protx bls_generate` / `protx bls_pop` on an independent Hot Operator node — v2 `blsPoP` is required from Height `1`) to separate operator signing (`operatorPubKey=<hex>`).
+   - Leave **Operator BLS Public Key (optional)** blank to have the wallet automatically generate and store the encrypted operator ECDSA+BLS keypair (`DeriveBLSFromCKey`) in `wallet.dat` and output `<alias> <privkey> <bls_privkey_hex>`, **or** paste an external `<opPub>:<opPoP>` (or 288-hex `<opPub><opPoP>` from `protx bls_generate` / `protx bls_pop` on an independent Hot Operator node — v2 `blsPoP` is required from Height `1` under `BASE_NETWORK`) to separate operator signing (`operatorPubKey=<hex>`).
    - Click **CREATE**.
 6. The wallet automatically creates/locks the `4200 KRISTA` collateral UTXO (for fragmented wallets with `>600` small inputs, it applies a largest-first coin-selection fallback and offers a **direct UTXO consolidation** prompt upon `TransactionTooLarge` before retrying), persists the draft/alias/keys inside `wallet.dat`, and displays a **Masternode Created** popup with the `activemasternode.conf` line (`<alias> <privkey> <bls_privkey_hex>`, or `operatorPubKey=<hex>` when using an external operator BLS key). Click **COPY LINE** and apply it to `~/.kristatech/activemasternode.conf` on your VPS (Step 2 below). You can also re-export a locally stored operator line later from **Info -> Export** after unlocking your wallet.
 7. While waiting for maturity, the pending collateral row displays a live **`"Confirming (X/15)"`** progress badge. Once the collateral reaches **15 confirmations**, simply click **Start** on that row in **`MORE ▾ -> Masternodes`** — the wallet automatically signs and broadcasts the KTDIP3 `ProRegTx` on-chain registration (`PRE_ENABLED` while in mempool, `ENABLED` after 1 block). You can monitor aggregate node status from the reorderable **My Masternodes** card on the **HOME** overview.
@@ -87,7 +87,7 @@ Perform the following steps sequentially on your desktop GUI wallet where you ho
 
 ### 2.4. Register on-chain & Manage Alias in `wallet.dat` (CLI / Debug Console)
 Instead of editing a plaintext `masternode.conf` file (and the retired `startmasternode` / `listmasternodeconf` / `createmasternodebroadcast` RPCs), KTDIP3 registration and local aliases live directly in `wallet.dat`:
-1. Submit the on-chain registration once your `4200 KRISTA` collateral has `>= 15` confirmations (under `UPGRADE_HARDENING_V3` / `V4` from Height `1`, `ProRegTx` v2 requires `<OPERATOR_BLS_POP>` from `protx bls_generate` unless the operator secret key resides locally in `wallet.dat`; in the GUI Wizard Step 3 this pair is entered as `<opPub>:<opPoP>`):
+1. Submit the on-chain registration once your `4200 KRISTA` collateral has `>= 15` confirmations (under `BASE_NETWORK` permanent Block-1 rules from Height `1`, `ProRegTx` v2 requires `<OPERATOR_BLS_POP>` from `protx bls_generate` unless the operator secret key resides locally in `wallet.dat`; in the GUI Wizard Step 3 this pair is entered as `<opPub>:<opPoP>`):
    ```bash
    protx register <txhash> <outputidx> <YOUR_VPS_IP:27999> <COLLATERAL_OWNER_ADDR> <OPERATOR_BLS_PUBKEY> <VOTING_ADDR> 0 <PAYOUT_ADDR> <OPERATOR_BLS_POP>
    ```
@@ -154,9 +154,9 @@ mn1 93HaYBVUCYjEMeeH1Y4sBGLALQZE1Yc1K64xiqgX37tGBDQL8Xg
 > Setting the `bls_privkey_hex` parameter is optional. If left blank, the daemon will automatically derive the deterministic BLS12-381 key (`DeriveBLSFromCKey`) from the Masternode ECDSA private key or load the configured native BLS key from the wallet database.
 
 > [!TIP]
-> **Cooperative Mining, Strict Hot/Cold Isolation, and KTDIP3 Deterministic State (Hot Wallet):**
-> * **Strict Hot/Cold Signing Isolation**: Under unified KTDIP3 (`UPGRADE_DIP3` active from Block #1 on Mainnet, Testnet & Regtest), the Cold Wallet (`wallet.dat` `mnmeta`) acts strictly as a controller to broadcast on-chain `ProRegTx` / `ProUpServTx` / `ProUpRegTx` / `ProUpRevTx` transactions and never signs LLMQ quorum shares, block proposals, or coordinator messages. The Hot Node (`masternode=1` + `activemasternode.conf`) signs strictly with its pure operator BLS key (`blsPubKeyOperator` + `SignBLSOperatorOnly`, empty `ecdsaSig`), cleanly separating operator credentials from owner collateral and `scriptPayout` / `scriptOperatorPayout` payout scripts (`AppendDip3OrDirectPayment`).
-> * **Deterministic On-Chain State & PoSe (`CDeterministicMNManager`)**: Every active Masternode's state is tracked deterministically in `evodb` (`ProRegTx` v2 with `>= 15` collateral confirmations for `4,200 KRISTA`, `blsPubKeyOperator` + `blsPoP`, and `ip:port`), eliminating legacy P2P `mnb`/`mnp` drift. Service updates or PoSe revivals are broadcast via `ProUpServTx` (`protx update_service`). Under `UPGRADE_HARDENING_V4` (Height `1`), operator key rotations via `ProUpRegTx` enforce a **`100`-block cooldown** (`consensus.nProUpRegCooldownBlocks = 100`, `bad-proupreg-cooldown`, tracked via `nOperatorKeyHeight`), `ADAM_VRF_KEY_MATURITY` is `100` blocks, and `M-4` PoSe fairness grants `-5` on valid LLMQ signing without penalizing LLMQ omission while penalizing silent primary ADAM committee members displaced by standby substitution (`+5` PoSe).
+> **Strict Role Separation, Hot/Cold Signing Isolation, and KTDIP3 Deterministic State (Hot Wallet):**
+> * **Strict 3-Tier Role Separation & Hot/Cold Signing Isolation**: Under `BASE_NETWORK` permanent Block-1 rules (`nHeight >= 1` on Mainnet, Testnet & Regtest; protocol `v2.3.0.0` / `71008`) and `UPGRADE_MODELD` (Block `200`), KTIP-0016 enforces strict role separation (`0 -> 250 -> 4,200 KRISTA`): `4,200 KRISTA` KTDIP3 Masternodes are **strictly excluded** from the `10`-seat ADAM miner committee (`SelectAdamNodes` excludes `masternodeKeys` from `minerPool`) and focus exclusively on dynamic `5 -> 9 -> 11 -> 15` BFT BLS12-381 LLMQ signing (`floor(2N/3)+1`: `4-of-5`, `7-of-9`, `8-of-11`, `11-of-15`, `40%` net pool signer-only), the Passive MN queue (`10%`), and PoBLS Coordinator duties (`Primary` uniformly over matured Active MNs via `SHA256D(adamSeed || "ADAM_MN_COORD_V6")`, `45s` XOR-ranked fallback `GetAdamFallbackCoordinatorCandidates` when `>= 2` MNs exist; `3%` PoS Coordinator share). The Cold Wallet (`wallet.dat` `mnmeta`) acts strictly as a controller to broadcast on-chain `ProRegTx` / `ProUpServTx` / `ProUpRegTx` / `ProUpRevTx` transactions and never signs LLMQ quorum shares or coordinator messages. The Hot Node (`masternode=1` + `activemasternode.conf`) signs strictly with its pure operator BLS key (`blsPubKeyOperator` + `SignBLSOperatorOnly`, empty `ecdsaSig`), cleanly separating operator credentials from owner collateral and `scriptPayout` / `scriptOperatorPayout` payout scripts (`AppendDip3OrDirectPayment`).
+> * **Deterministic On-Chain State & PoSe (`CDeterministicMNManager`)**: Every active Masternode's state is tracked deterministically in `evodb` (`ProRegTx` v2 with `>= 15` collateral confirmations for `4,200 KRISTA`, `blsPubKeyOperator` + `blsPoP`, and `ip:port`), eliminating legacy P2P `mnb`/`mnp` drift. Under `BASE_NETWORK` (Height `1`), operator key rotations via `ProUpRegTx` enforce a **`100`-block cooldown** (`consensus.nProUpRegCooldownBlocks = 100`, `bad-proupreg-cooldown`, tracked via `nOperatorKeyHeight`), `ADAM_VRF_KEY_MATURITY` is `100` blocks, and service updates or PoSe revivals via `ProUpServTx` (`protx update_service`) enforce a **`120`-block PoSe revival cooldown on Mainnet** (`consensus.nPoseReviveCooldownBlocks = 120`; `12` on Testnet/Regtest). On-chain PoSe scoring (`v2.3.0.0`) grants **`-5` recovery** for verified lag-1 `"KTLQ"` LLMQ signers and the active signing Coordinator, **`+5` penalty ONLY** for a missed primary Coordinator replaced on-chain by a fallback Coordinator, and **`0` penalty** for LLMQ non-signers.
 
 
 ### 3.4. Start the VPS Daemon
@@ -183,7 +183,7 @@ kristatech-cli mnsync status
 2. On the Cold Wallet (Controller):
    * Unlock your wallet if it is encrypted (**TopBar -> Wallet Locked -> Unlock Wallet**).
    * Navigate to **`MORE ▾ -> Masternodes`** (or the pinned **MASTERNODES** tab). You should see `mn1` with status `"Confirming (X/15)"` while maturing, then `"MISSING"` or `"PRE_ENABLED"`.
-   * **KTDIP3 (Recommended, GUI 1-Click)**: Select the masternode and click **Start** (or **Start All** / **Start Inactive/s**). When `UPGRADE_DIP3` is active, the wallet automatically uses the configured/derived `blsPubKeyOperator` + `blsPoP`, signs with the owner key, and broadcasts the on-chain `ProRegTx` v2 (`PRE_ENABLED` while in mempool, `ENABLED` once mined into the next block). No RPC Debug Console or CLI command is required.
+   * **KTDIP3 (Recommended, GUI 1-Click)**: Select the masternode and click **Start** (or **Start All** / **Start Inactive/s**). Under `BASE_NETWORK` (KTDIP3 permanent from Height `1`), the wallet automatically uses the configured/derived `blsPubKeyOperator` + `blsPoP`, signs with the owner key, and broadcasts the on-chain `ProRegTx` v2 (`PRE_ENABLED` while in mempool, `ENABLED` once mined into the next block). No RPC Debug Console or CLI command is required.
    * **Manual CLI / RPC (Optional)**: You may also generate an external operator keypair and Proof-of-Possession with `protx bls_generate` (returning `public` and `pop` — entered as `<opPub>:<opPoP>` in the GUI wizard or as separate arguments in CLI) and register via `protx register <colHash> <colIdx> <ip:port> <ownerAddr> <opBlsPub> <voteAddr> <opRewardBps> <payoutAddr> <opBlsPoP>`, and inspect registered nodes with `protx list detailed` or `listmasternodes`.
 
 ---
@@ -210,7 +210,14 @@ If the masternode is successfully active, the output will look like this:
 ]
 ```
 
-If you see `"status": 4` and `"message": "Masternode successfully started (KTDIP3)"` (or without `(KTDIP3)` on pre-DIP3 entries), your masternode is successfully running and active on-chain.
+If you see `"status": 4` and `"message": "Masternode successfully started (KTDIP3)"`, your masternode is successfully running and active on-chain.
+
+To inspect accrued KTIP-0015 `rewarddb` earnings awaiting automatic payout flush (on your payout wallet or any payout address), run:
+```bash
+kristatech-cli getwalletaccruedrewards
+kristatech-cli getaccruedreward "<PAYOUT_ADDRESS>"
+kristatech-cli getrewardledgerinfo
+```
 
 ### Common Status Codes:
 * `0 (ACTIVE_MASTERNODE_INITIAL)`: Node just started, not yet announced from the cold wallet.
@@ -220,9 +227,21 @@ If you see `"status": 4` and `"message": "Masternode successfully started (KTDIP
 
 ---
 
-## 6. Staking, Rewards, and Developer Fund Notes
+## 6. Model D Rewards, KTIP-0015 `rewarddb` Accrued Payouts, and Staking Notes
 * **Developer Fund Staking Exclusion**: To ensure maximum decentralization and prevent the developer treasury from centralizing consensus weight, the protocol strictly filters and excludes Developer Fund outputs from participating in Proof-of-Stake staking.
-* **Masternode Rewards and Block Phases**: Masternodes can be set up and activated **at any time**, regardless of the current block height. Starting directly at **Block `200` (`UPGRADE_MODELD` / `UPGRADE_POMBL` on Mainnet & Testnet; unified with `UPGRADE_ADAM` and `UPGRADE_FAIRNESS` at Block `1`)**, the Option A Model D payout split activates, providing the **10% Passive Masternode Queue** and **10% Signer-Only LLMQ Quorum** (paid with a 1-block lag to previous-block `vQuorumSig` signers, dynamic 2/3 BFT supermajority `4-of-5`..`11-of-15` via `llmq::GetQuorumThreshold(N) = floor(2N/3) + 1` under `UPGRADE_HARDENING_V4` Height `1`, superseding pre-V4 `3-of-5..8-of-15`; under `M-4` PoSe fairness, LLMQ signing grants `-5` while omission no longer accrues `+5`, and silent primary ADAM committee members displaced by standby substitution accrue `+5`) alongside the **20% Producer** (`17%` Staker + `3%` Signing Coordinator in PoS; `20%` Coordinator in PoW) and **60% Equal Active Validator** shares (**`4.00%`** per solved seat across **`15` seats**: `8 MN + 2 Coin-Lock + 3 PoW-Lock + 2 Free Entry 0 KRISTA`; routed via `AppendDip3OrDirectPayment` to `scriptPayout` and optional `scriptOperatorPayout`).
+* **Consolidated Upgrade Epochs (`v2.3.0.0`, Protocol `71008`)**: Masternodes can be set up and activated **at any time**, regardless of block height (zero chain reset; genesis hash, `pszTimestamp`, `pchMessageStart`, and `strTreasuryPubKey` remain unchanged; `MIN_PEER_PROTO_VERSION = 71008`). Consensus upgrades use 3 consolidated `UpgradeIndex` epochs:
+  1. **`BASE_NETWORK` (`"Base"`, `ALWAYS_ACTIVE = 0`)**: Base network plus permanent Block-1 rules (`nHeight >= 1` directly), including KTDIP3 Deterministic Masternodes (`protx`, BLS12-381), KTIP-0015 Deterministic Accrued Reward Ledger (`rewarddb`), SegWit/Taproot (BIP-141/143/144/173/341/350, `NODE_WITNESS`, `wtxid` compact blocks), UTXO Hygiene (`OP_RETURN <"KTBRN">` zero-UTXO burn, `240`-block epoch base treasury), and Adaptive Registration PoW (`HashX11KVS`, `15-19` bit Mainnet / `12-16` Testnet / `8-12` Regtest, `20`-block freshness, `240`-block lease, cap `240`).
+  2. **`UPGRADE_MODELD` (`"ModelD"`, Height `200` on Mainnet, Testnet & Regtest)**: Unified Block-200 Hybrid Transition Epoch absorbing PoS/PoL `v12`, `BIP65` CLTV, Time Protocol v2, P2PKH block signatures, Stake Min Depth v2 (`600` confs Mainnet -> PoS live at `#601+`; `30` Testnet), `10`-seat ADAM/PoMBL cooperative mining, PoBLS coordinator handover, and KTIP-0016 Model D (`50/30/20`) economics (`nAdamQuorumEnforcementHeight = 200`, `nTreasuryGovernanceStartHeight = 200`). Lag-1 `"KTLQ"` LLMQ quorum receipts auto-activate at **Block `201`** via `IsModelDActive(nHeight - 1)`.
+  3. **`UPGRADE_TESTDUMMY` (`"Test_dummy"`, `NO_ACTIVATION_HEIGHT = -1`)**: Standard test/upgrade harness placeholder.
+* **KTIP-0016 Strict 3-Tier Role Separation & Model D (`50 / 30 / 20` of `93%` Net Pool)**: After the `7%` stateless `240`-block epoch Base Treasury (Period 0 = `17.00 KRISTA` Gross / `15.81 KRISTA` Net, `-2.15%` decay every `259,200` blocks, `2,880` blocks/day), rewards follow strict tier separation (`0 -> 250 -> 4,200 KRISTA`; legacy `10 KRISTA PoW-Lock` is removed and rejected with `"bad-txns-powlock-deprecated"`):
+  * **Masternodes (`4,200 KRISTA`, KTDIP3 — Excluded from ADAM Mining)**: `SelectAdamNodes` strictly excludes `masternodeKeys` from `minerPool`. MNs perform exclusively:
+    * **Signer-Only LLMQ Quorum (`40.00%` Net Pool)**: `6.32400000 KRISTA`/block (`18,213.12 KRISTA`/day in Period 0), paid as `40% / N` per verified lag-1 `"KTLQ"` signer across dynamic `5 -> 9 -> 11 -> 15` BFT BLS12-381 quorums (`floor(2N/3)+1`: `4-of-5`, `7-of-9`, `8-of-11`, `11-of-15`), accrued in `rewarddb`.
+    * **Passive Masternode Queue (`10.00%` Net Pool)**: `1.58100000 KRISTA`/block (`4,553.28 KRISTA`/day in Period 0), accrued in `rewarddb`.
+    * **PoBLS Coordinator (`3.00%` in PoS)**: Uniform primary draw over matured Active MNs (`SHA256D(adamSeed || "ADAM_MN_COORD_V6")`) with `45s` XOR-ranked fallback (`GetAdamFallbackCoordinatorCandidates`) when `>= 2` MNs exist (`3.00%` = `0.47430000 KRISTA`/block in PoS accrued in `rewarddb`; `20.00%` PoW block producer = `3.16200000 KRISTA` + `100%` tx fees, immediate `vout[0]` folding matching flush; `17.00%` PoS Staker = `2.68770000 KRISTA` + `100%` tx fees immediate coinstake).
+  * **ADAM Miner Committee (`30.00%` Net Pool across `10` Non-MN Seats)**: `4.74300000 KRISTA`/block (`13,659.84 KRISTA`/day; `0.47430000 KRISTA`/solved seat in Period 0), split into `6` Coin-Lock (`250 KRISTA`, `18%`) + `4` Free Entry (`0 KRISTA`, `12%`) seats with bidirectional spillover (`nAdamThresholdModelD = 5` Mainnet/Regtest, `3` Testnet, relaxing down to `3`; `< 5` MNs fallback caps Coin-Lock at `2`), accrued in `rewarddb`.
+  * **Unclaimed LLMQ / Miner Slots**: `50%` immediate `OP_RETURN <"KTBRN">` burn + `50%` Accrued Treasury (`rewarddb`).
+  * **On-Chain PoSe Rules (`v2.3.0.0`)**: Verified lag-1 `"KTLQ"` signers and the active signing Coordinator receive **`-5`** PoSe penalty recovery; **`+5`** penalty applies **ONLY** to a missed primary Coordinator replaced on-chain; LLMQ non-signers receive **`0`** penalty (`nPoseReviveCooldownBlocks = 120` on Mainnet, `12` Testnet/Regtest).
+* **KTIP-0015 Deterministic Accrued Reward Ledger (`rewarddb`)**: Active from Block `1` (`BASE_NETWORK`). Passive MN (`10%`), LLMQ Signer (`40%`), PoS Coordinator (`3%`), and ADAM Miner Committee (`30%`) rewards accrue deterministically in `rewarddb` under each payout script (`scriptPayout` / optional `scriptOperatorPayout` via `AppendDip3OrDirectPayment`) instead of creating dusty per-block UTXOs. Accrued balances flush automatically on-chain in 1-block-lag FIFO order (max `16` flushes/block) once an address reaches **`4.20000000 KRISTA`** in Period 0 (`max(0.01, GetBlockValue * 21 / 85)`) or after **`2,880` blocks (`24h`)** of inactivity (for balances `>= 0.0001 KRISTA`; sub-dust balances `< 0.0001 KRISTA` are burn-pruned after `259,200` blocks / `90d`). Use **`getwalletaccruedrewards`** (or `getaccruedreward "<address>"` / `getrewardledgerinfo`) to monitor pending payouts.
 
 ---
 
@@ -280,7 +299,8 @@ Limit system memory (RAM) and CPU resource consumption of your daemon by adding 
 # Limit the maximum active P2P connections (default: 256)
 maxconnections=64
 
-# Keep server active but restrict RPC to localhost
+# Keep server active, enforce BIP-324 v2 P2P transport (default: 1, protocol 71008), and restrict RPC to localhost
+v2transport=1
 server=1
 rpcallowip=127.0.0.1
 ```

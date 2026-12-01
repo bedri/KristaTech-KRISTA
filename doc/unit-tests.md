@@ -6,7 +6,7 @@ KristaTech Core includes a robust suite of tests to verify consensus changes, tr
 
 ## 1. C++ Unit Tests (`test_kristatech`)
 
-C++ unit tests target individual classes, consensus functions, and low-level algorithms. They are built using the **Boost Test Library**. The compiled `src/test/test_kristatech` binary contains **61 test suites / 326 test cases**.
+C++ unit tests target individual classes, consensus functions, and low-level algorithms. They are built using the **Boost Test Library**. The compiled `src/test/test_kristatech` binary contains **64 test suites / 347 test cases**.
 
 ### Compilation
 Unit tests are compiled automatically during the build process unless explicitly disabled:
@@ -28,12 +28,17 @@ You can run the compiled binary directly from the `src` folder:
 ```
 
 ### Key Consensus, Security & Hardening Suites
-In addition to core consensus suites (`adam_tests`, `mpa_tests`, `dip3_tests`, `mescal_tests`, `main_tests` including `bad-cs-in-pow`), the compiled binary includes expanded hardening and protocol coverage across:
-* `network_upgrades_tests` (`src/test/upgrades_tests.cpp`): Height-gated `UPGRADE_HARDENING_V1`–`V4` (`"Hardening_v4"` at Height `1`), `UPGRADE_SEGWIT` (`"SegWit"` at Height `1`), `UPGRADE_FAIRNESS`, `UPGRADE_DIP3`, epoch progression, and `StakeMinDepthV2` consensus enforcement.
-* `segwit_tests` (`src/test/segwit_tests.cpp`): `PROTOCOL_VERSION = 71002`, `NODE_WITNESS`, `CTransaction::CURRENT_VERSION = 2`, BIP-144 witness serialization & `txid`/`wtxid` non-malleability, Bech32 v0 (`kt1q`/`tk1q`/`ktrt1q`) & Bech32m v1 (`kt1p`/`tk1p`/`ktrt1p`), P2WPKH/P2WSH/P2SH-SegWit signing & verification (`WITNESS_PUBKEYTYPE`, `WITNESS_MALLEATED`, `MINIMALIF`, `CONST_SCRIPTCODE`), BIP-141 PoW & PoS block witness commitments, `MAX_STANDARD_TX_WEIGHT` & `IsWitnessStandard`, SegWit PSBT roundtrips, Core write `TxToUniv`, and `CWallet::GetStakingBalance()` SegWit exclusion.
+In addition to core consensus and script suites (`mescal_tests`, `main_tests` including `bad-cs-in-pow`, `adam_pow_limits_test`, `adam_zero_coin_pow_tx_validation_test`, and fee/value accounting), the compiled binary includes full `v2.3.0.0` (`PROTOCOL_VERSION = 71008`) coverage across:
+* `network_upgrades_tests` (`src/test/upgrades_tests.cpp`): Consolidated 3-enum `Consensus::UpgradeIndex` layout (`MAX_NETWORK_UPGRADES = 3`: `BASE_NETWORK` `"Base"` at `ALWAYS_ACTIVE = 0`, `UPGRADE_MODELD` `"ModelD"` at `200` on Mainnet/Testnet/Regtest, and `UPGRADE_TESTDUMMY` `"Test_dummy"` at `NO_ACTIVATION_HEIGHT = -1`), permanent Block-1 rules (UTXO Hygiene, Adaptive Registration PoW `20`-block challenge window, KTIP-0015 `rewarddb` activation & `21/85` vs `1/10` flush ratios), `OutOfOrderEpochProgressionTest`, `ProtocolHardeningDefaultsTest` (`nPoseReviveCooldownBlocks = 120` Mainnet / `12` Testnet, `nProUpRegCooldownBlocks = 100`), `RegtestExplicitUpgradeDefaultsTest`, and `StakeMinDepthV2ConsensusTest` (`600` Mainnet -> `#601+`, `30` Testnet).
+* `rewardledger_tests` (`src/test/rewardledger_tests.cpp`): KTIP-0015 deterministic `rewarddb` accrued reward ledger — emission-scaled flush thresholds (`4.20000000 KRISTA` Period 0, `-2.15%` quarterly decay, `0.01 KRISTA` floor) and period boundary promotion, starvation-free FIFO ordering & `16`-flush/block cap, `2,880`-block inactivity auto-flush (`>= 0.0001 KRISTA`) & `259,200`-block sub-dust `OP_RETURN <"KTBRN">` pruning, same-block flush/re-credit undo, end-to-end PoW/PoS `L-1` conservation & reorg verification, and ledger RPCs (`getrewardledgerinfo`, `getaccruedreward`, `getwalletaccruedrewards`).
+* `adam_tests` (`src/test/adam_tests.cpp`): Consolidated `#200` boundary (`mainnet_unified_200_boundary_transition_test`), `17`-algorithm `3`-permutation ADAM puzzles (`4,080` V12 permutations), adaptive `HashX11KVS` Zero-Coin Free Entry PoW (`15–19 bit` Mainnet, `20`-block challenge freshness, `240`-key cap, `adaptive_pow_curve_and_consensus_test`), `45s -> 60s -> 120s` coordinator/standby handover, `5s` R35-1 omission veto, BLS miner registration pinning, and `adamregcache_v4` reorg determinism (`bootstrap_cache_reorg_determinism_test`).
+* `mpa_tests` (`src/test/mpa_tests.cpp`): KTIP-0016 3-tier role separation (`10`-seat non-MN ADAM committee = `6` Coin-Lock `250 KRISTA` + `4` Free Entry `0 KRISTA` with bidirectional spillover; `bad-txns-powlock-deprecated` rejection of `10 KRISTA PoW-Lock`; `LLMQ_FALLBACK_COIN_LOCK_CAP = 2` for `< 5` MNs), `50/30/20` Model D net pool splits (`10%` Passive MN / `40%` Signer-Only `"KTLQ"` LLMQ / `30%` ADAM Miners [`3.00%`/seat] / `20%` Producer [`17%` Staker + `3%` PoS Coordinator]), `5 -> 9 -> 11 -> 15` (`floor(2N/3)+1`) BFT LLMQ anti-equivocation & slot sync, `OP_RETURN <"KTBRN">` zero-UTXO burn, `240`-block epoch base treasury, `PoL` self-renewal coinstakes, and MESCAL execution/hardening.
+* `dip3_tests` (`src/test/dip3_tests.cpp`): KTDIP3 `ProRegTx` / `ProUpServTx` / `ProUpRegTx` / `ProUpRevTx`, Rule 8 multi-MN per IP, KTDIP3 v2 pure operator BLS12-381 signing, mempool secondary-index conflict guards, activation parity (`BASE_NETWORK` / `UPGRADE_MODELD = 200`), canonical payout script checks, and KTIP-0016 MN PoSe lifecycle (`-5` recovery for verified `"KTLQ"` signers & active Coordinator, `+5` only for missed primary Coordinator replaced on-chain, `0` for LLMQ non-signers, and `ProUpServTx` revival after `nPoseReviveCooldownBlocks`).
+* `consensus_chaos_tests` (`src/test/consensus_chaos_tests.cpp`): Liveness state-machine invariants (`45s` Coord fallback / `60s` Committee fallback / `120s` threshold relaxation `5 -> 3`), randomized 200-trial dual-track `6 + 4 = 10`-seat election & integer `50/30/20` Model D conservation properties, deep reorg cache consistency, and adversarial slot rotation/equivocation checks.
+* `segwit_tests` (`src/test/segwit_tests.cpp`): `PROTOCOL_VERSION = 71008`, `MIN_PEER_PROTO_VERSION = 71008`, `BASE_NETWORK` + `UPGRADE_MODELD = 200`, `NODE_WITNESS`, `CTransaction::CURRENT_VERSION = 2`, BIP-144 witness serialization & `txid`/`wtxid` non-malleability, Bech32 v0 (`kt1q`/`tk1q`/`ktrt1q`) & Bech32m v1 (`kt1p`/`tk1p`/`ktrt1p`), P2WPKH/P2WSH/P2SH-SegWit signing & verification (`WITNESS_PUBKEYTYPE`, `WITNESS_MALLEATED`, `MINIMALIF`, `CONST_SCRIPTCODE`), BIP-141 PoW & PoS block witness commitments, `MAX_STANDARD_TX_WEIGHT` & `IsWitnessStandard`, SegWit PSBT roundtrips, Core write `TxToUniv`, and `CWallet::GetStakingBalance()` SegWit exclusion.
 * `DoS_tests` (`src/test/DoS_tests.cpp`): Peer banning, `CBlockHeader` ADAM deserialization size bounds, duplicate `VERACK` / pre-sync `ADAMSOL` guard, `HEADERS` pre-sync validation, and compact block `shorttxids` checks.
 * `bip324_tests` (`src/test/bip324_tests.cpp`): BIP324 v2 encrypted P2P AEAD roundtrip, AAD tamper rejection, rekeying, `ChaCha20Poly1305` error handling, and decoy flood disconnection.
-* `blockencodings_tests` (`src/test/blockencodings_tests.cpp`): Compact block serialization, prefill bounds/overflow validation, and `CBlockHeader` ADAM deserialization bounds.
+* `blockencodings_tests` (`src/test/blockencodings_tests.cpp`): Compact block serialization, prefill bounds/overflow validation, `wtxid` v2 checks, and `CBlockHeader` ADAM deserialization bounds.
 * `psbt_tests` (`src/test/psbt_tests.cpp`): BIP174 PSBT `non_witness_utxo` / `witness_utxo` enforcement, `PSBTInput::Merge` conflict rejection, `4096` input/output cap, `PSBT_IN_TAP_KEY_SIG` length enforcement, and Taproot / P2SH multisig signing and finalization.
 * `script_tests` (`src/test/script_tests.cpp`): `SCRIPT_VERIFY_TAPROOT_BIP341`, base `OP_CHECKSIG` `SCRIPT_VERIFY_NULLFAIL`, MESCAL destination extraction, and CLTV timelock solvability.
 * `rpc_tests` & `rpc_protx_tests` (`src/test/rpc_tests.cpp`): `IsAllowedHTTPRequestHost()` DNS-rebinding allowlist validation (`403 Forbidden`), `protx` integer argument parsing, RPC batch limit & range checks, and help port consistency.
@@ -42,14 +47,14 @@ In addition to core consensus suites (`adam_tests`, `mpa_tests`, `dip3_tests`, `
 ### Running Specific Tests
 You can filter execution to a single test suite or specific test cases using the `--run_test` argument:
 ```bash
-# Run core consensus, KTDIP3, upgrade, and MESCAL suites together
-./src/test/test_kristatech --run_test=adam_tests,mescal_tests,mpa_tests,dip3_tests,network_upgrades_tests,psbt_tests,rpc_protx_tests
+# Run core consensus, reward ledger, chaos, KTDIP3, upgrade, and MESCAL suites together
+./src/test/test_kristatech --run_test=adam_tests,mescal_tests,mpa_tests,dip3_tests,network_upgrades_tests,rewardledger_tests,consensus_chaos_tests,psbt_tests,rpc_protx_tests
 
 # Run all tests in a specific suite (e.g., mpa_tests)
 ./src/test/test_kristatech --run_test=mpa_tests
 
 # Run a specific test case within a suite
-./src/test/test_kristatech --run_test=mpa_tests/burn_weight_decay
+./src/test/test_kristatech --run_test=mpa_tests/modeld_adam_validator_split_and_tier_payout_test
 ```
 Run `./src/test/test_kristatech --help` to see all available Boost.Test command-line flags.
 
@@ -100,6 +105,9 @@ You can run any functional test script individually:
 ```bash
 # Run the ADAM Dual-Track & PoBLS consensus test
 python3 test/functional/consensus_adam_dualtrack_pobls.py
+
+# Run the consensus chaos & reorg determinism test
+python3 test/functional/consensus_chaos_reorg.py
 
 # Run the consensus miner registration test
 python3 test/functional/consensus_miner_registration.py

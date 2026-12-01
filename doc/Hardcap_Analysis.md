@@ -1,16 +1,20 @@
 # KRISTA Blockchain: Hard Cap & Economic Security Analysis Report (Revised Final Version)
 
-This report has been revised in light of the newly decided **210 Million KRISTA** maximum supply limit (Hard Cap), **2.15% quarterly (~90 days) decay** rate, **4,200 KRISTA** flat masternode collateral, and the unified **17 KRISTA** fixed-start emission model (eliminating temporary bootstrap reward tiers). This new structure maximizes early liquidity for quorum and masternode formation while preserving the 210M scarcity cap over a 40+ year active tail.
+**Protocol Specification:** KristaTech Core `v2.3.0.0` (`PROTOCOL_VERSION = 71008`, `MIN_PEER_PROTO_VERSION = 71008`)  
+**Authoritative KTIPs:** [KTIP-0006](./ktips/KTIP-0006_Model_D.md), [KTIP-0014](./ktips/KTIP-0014_Deterministic_Masternodes.md), [KTIP-0015](./ktips/KTIP-0015_Reward_Ledger.md), [KTIP-0016](./ktips/KTIP-0016_Role_Separation_Simplification.md)
+
+This report has been revised in light of the **210 Million KRISTA** maximum supply limit (Hard Cap), **2.15% quarterly (~90 days) decay** rate, **4,200 KRISTA** flat masternode collateral, unified **17 KRISTA** fixed-start emission model, **KTIP-0015** accrued reward ledger (`rewarddb`), and **KTIP-0016** `50 / 30 / 20` Model D security budget under strict `3`-tier role separation (`0 -> 250 -> 4,200 KRISTA`). This structure maximizes early liquidity for quorum and masternode formation while preserving the 210M scarcity cap over a 45+ year active tail without any chain reset (`Genesis hash`, `pszTimestamp`, `pchMessageStart`, and `strTreasuryPubKey` unchanged).
 
 ---
 
 ## 1. Executive Summary
 
-The new tokenomics parameters chosen for the KRISTA blockchain follow global standards like Litecoin (84M) and Bitcoin (21M), establishing high investor confidence while spreading the reward lifecycle over many decades:
+The tokenomics parameters chosen for the KRISTA blockchain follow global standards like Litecoin (84M) and Bitcoin (21M), establishing high investor confidence while spreading the reward lifecycle over many decades:
 1. **Selected Hard Cap:** **210,000,000 (210 Million) KRISTA** (exactly 10 times that of Bitcoin).
-2. **Extended Reward Lifecycle (2.15% Decay):** Starting cleanly from **17 KRISTA** at Block 2, the quarterly (~90 days / 259,200 blocks) decay rate is **2.15%**. As a result, block rewards decline smoothly without arbitrary step-downs, and **block rewards remain active for 45+ years**.
-3. **Masternode Collateral:** Updated to a flat **4,200 KRISTA** in proportion to the supply.
-4. **Uniform 17 KRISTA Launch & Unified Model D Activation (Block 200):** Eliminates any `40 -> 30 -> 20` step-down shock while minting **3,383 KRISTA** by Block 200 (unified `UPGRADE_POMBL` / `UPGRADE_MODELD` activation) and scaling organically to **84,983 KRISTA** (`79,034.19 KRISTA` net, supporting **18.82 masternodes** at `4,200 KRISTA` each) by Block 5,000 (~2 days post-launch).
+2. **Extended Reward Lifecycle (2.15% Decay):** Starting cleanly from **17 KRISTA** at Block 2, the quarterly (~90 days / `259,200` blocks) decay rate is **2.15%**. As a result, block rewards decline smoothly without arbitrary step-downs, and **block rewards remain active for 45+ years**.
+3. **Masternode Collateral:** Locked to a flat **4,200 KRISTA** under KTDIP3 (`protx`, BLS12-381) in proportion to the supply.
+4. **Uniform 17 KRISTA Launch & Unified `UPGRADE_MODELD` Activation (Block 200):** Eliminates any `40 -> 30 -> 20` step-down shock while minting **3,383 KRISTA** by Block 200 (unified `UPGRADE_MODELD = 200` across Mainnet, Testnet, and Regtest, consolidating PoS/PoL `v12`, `BIP65` CLTV, Time Protocol v2, P2PKH block signatures, Stake Min Depth v2, `10`-seat ADAM/PoMBL cooperative mining, PoBLS coordinator handover, and KTIP-0016 `50/30/20` Model D, with lag-1 `"KTLQ"` receipts auto-activating at Block `201`) and scaling organically to **84,983 KRISTA** (`79,034.19 KRISTA` net, supporting **18.82 masternodes** at `4,200 KRISTA` each) by Block 5,000 (~42 hours post-launch).
+5. **KTIP-0016 `50 / 30 / 20` Security Budget & KTIP-0015 `rewarddb`:** After the fixed **`7%`** stateless `240`-block epoch Base Treasury (`1.19000000 KRISTA`/block in Period 0), the **`93%`** net pool (`15.81000000 KRISTA`/block) allocates **`50%`** to Masternode finality (`10%` Passive MN `1.5810` + `40%` Signer-Only LLMQ `6.3240`), **`30%`** to the `10`-seat non-MN ADAM miner committee (`4.7430`: `6` Coin-Lock `18%` + `4` Free Entry `12%`, `0.4743`/seat; legacy `10 KRISTA` PoW-Lock deprecated), and **`20%`** to the Block Producer (`3.1620` + `100%` tx fees: PoW `20%` or PoS `17%` Staker `2.6877` + `3%` Coordinator `0.4743`), with deferred payouts accrued cleanly in `rewarddb` (`4.20000000 KRISTA` Period 0 flush threshold) and unclaimed slots split `50%` immediate zero-UTXO `OP_RETURN <"KTBRN">` burn / `50%` accrued treasury.
 
 ---
 
@@ -41,9 +45,9 @@ The details of the newly designed 210M model are summarized below:
 The supply and reward distribution of the network over a 100-year period based on the new 210M parameters (verified against `CMasternode::GetBlockValue` 128-bit integer decay from Block 2, where `period = (nHeight - 2) / 259200`):
 
 * **Launch & Early Consensus Activation (Blocks 0 – 5,000 / Period 0):**
-  - Block Reward: **Blocks 0–1: 0 KRISTA | Blocks 2–259,201 (Period 0): 17 KRISTA**
-  - Circulating Supply at Block 200 (Unified `UPGRADE_POMBL` / `UPGRADE_MODELD` / `nTreasuryGovernanceStartHeight`): **3,383 KRISTA** (`3,146.19 KRISTA` net after the 7.0% Developer Treasury).
-  - Circulating Supply by Height 5,000 (~42 hours): **84,983 KRISTA** (`79,034.19 KRISTA` net, supporting **18.82 masternodes** under the `4,200 KRISTA` collateral requirement — ~2.35x the 8 MN Model D committee and 3.8x the 5 MN LLMQ quorum thresholds).
+  - Block Reward: **Blocks 0–1: 0 KRISTA | Blocks 2–259,201 (Period 0): 17 KRISTA** (`BASE_NETWORK = 0` enforces Block-1 SegWit/Taproot, UTXO Hygiene `OP_RETURN <"KTBRN">` & `240`-block epoch base treasury, Adaptive Registration PoW `HashX11KVS`, KTDIP3, and KTIP-0015 `rewarddb`).
+  - Circulating Supply at Block 200 (Unified `UPGRADE_MODELD` = `200`, `nAdamQuorumEnforcementHeight` = `200`, `nTreasuryGovernanceStartHeight` = `200`): **3,383 KRISTA** (`3,146.19 KRISTA` net after the `7.0%` stateless `240`-block epoch Base Developer Treasury; lag-1 `"KTLQ"` LLMQ quorum receipts auto-activate at Block **`201`** via `IsModelDActive(nHeight - 1)`, and Mainnet `600`-block PoS maturity unlocks Block `2+` coinbases at Block **`601+`**).
+  - Circulating Supply by Height 5,000 (~42 hours): **84,983 KRISTA** (`79,034.19 KRISTA` net, supporting **18.82 masternodes** under the `4,200 KRISTA` collateral requirement — **~3.76x** the initial `5`-MN BFT LLMQ threshold and exceeding the full `15`-MN LLMQ quorum tier).
 * **End of Year 1 (Block 1,036,801 [4Q] / Block 1,051,199 [365d]):**
   - Block Reward: **15.93 KRISTA** (`Period 3`, 4Q) / **15.58 KRISTA** (`Period 4`, 365d)
   - Circulating Supply: **17,065,278 KRISTA** (`4Q`, 8.13% of Hard Cap) / **17,289,663 KRISTA** (`365d`, 8.23% of Hard Cap)
@@ -69,8 +73,25 @@ The supply and reward distribution of the network over a 100-year period based o
 
 ---
 
-## 4. Economic Security and Security Budget Rationales
+## 4. Economic Security, KTIP-0016 (`50 / 30 / 20`) Budget & `rewarddb` Rationales
 
-1. **Ultra-Long-Term Incentives (Sustainability):** Smooth quarterly decay (`2.15%` from Period 0 at `17 KRISTA`) eliminates abrupt bootstrap step-downs while sustaining meaningful block incentives for decades.
-2. **Scarcity and Reputation Protection:** The 210M supply limit is in line with reputable projects like Bitcoin and Litecoin and permanently protects scarcity with a `5.05M` gap reserve.
-3. **Quorum Stability & Predictable Launch:** The flat `4,200 KRISTA` collateral requirement paired with **17 KRISTA** fixed Block 2+ emission activates `UPGRADE_POMBL` & `UPGRADE_MODELD` cleanly at Block `200` and scales organically to **18.82 masternode capacity** within the first ~42 hours (Height `5,000`), stabilizing LLMQ and Model D structures without artificial bootstrap cliffs.
+1. **Ultra-Long-Term Incentives & `L-1` Supply Invariance:** Smooth quarterly decay (`2.15%` from Period 0 at `17 KRISTA`) eliminates abrupt bootstrap step-downs while sustaining meaningful block incentives for decades. Because `CMasternode::GetBlockValue` is height-pure (`L-1`, decoupled from mutable `nMoneySupply`), permanent `OP_RETURN <"KTBRN">` burns reduce circulating supply without ever re-opening emission headroom under the `210M` hard cap.
+2. **Scarcity and Reputation Protection:** The 210M supply limit is in line with reputable projects like Bitcoin and Litecoin and permanently protects scarcity with a `5.05M` (`5,051,163 KRISTA`, `2.41%`) gap reserve.
+3. **Quorum Stability & Predictable Launch:** The flat `4,200 KRISTA` collateral requirement paired with **17 KRISTA** fixed Block 2+ emission activates `UPGRADE_MODELD` cleanly at Block `200` (Mainnet, Testnet, and Regtest, with lag-1 `"KTLQ"` receipts at `201` and Mainnet PoS at `#601+`) and scales organically to **18.82 masternode capacity** within the first ~42 hours (Height `5,000`), stabilizing dynamic `5 -> 9 -> 11 -> 15` BFT LLMQ quorums (`floor(2N/3)+1`) without artificial bootstrap cliffs.
+4. **KTIP-0016 Strict 3-Tier Role Separation (`0 -> 250 -> 4,200 KRISTA`) & `50 / 30 / 20` Security Budget:** Masternodes (`4,200 KRISTA`, KTDIP3) are strictly excluded from the ADAM miner committee (`SelectAdamNodes`) and focus exclusively on BFT LLMQ signing, Passive MN payout, and PoBLS Coordinator sequencing (`Primary` via `SHA256D(adamSeed || "ADAM_MN_COORD_V6")` over matured Active MNs, `45s` XOR-ranked fallback when `>= 2` MNs exist; PoSe `-5` recovery for `"KTLQ"` signers & active signing Coordinator, `+5` penalty ONLY for missed primary Coordinator replaced on-chain, `0` penalty for LLMQ non-signers, `nPoseReviveCooldownBlocks = 120`). Meanwhile, the `10`-seat ADAM miner committee (`ADAM_MODELD_MINERS_COUNT = 10`, threshold `5` relaxing by `1` every `60s` after `120s` down to `3`, `LLMQ_FALLBACK_COIN_LOCK_CAP = 2` when `< 5` MNs) reserves **`6` seats (`18%`)** for `250 KRISTA` Coin-Lock CLTV miners (`100+` conf inputs, max `1` tx/block, `1` output/tx) and **`4` seats (`12%`)** for permissionless `0 KRISTA` Free Entry miners (`HashX11KVS` `15–19 bit` Mainnet / `12–16` Testnet / `8–12` Regtest, `20`-block freshness, `240`-block lease, cap `240`) with bidirectional spillover; the legacy `10 KRISTA` `PoW-Lock` tier is permanently removed (`"bad-txns-powlock-deprecated"`).
+
+### Period 0 Security Budget Breakdown (`93%` Net Pool = `15.81000000 KRISTA`/Block, `2,880` Blocks/Day)
+
+*(Deducting the fixed `7%` stateless `240`-block epoch Base Developer Treasury = `1.19000000 KRISTA`/block, `3,427.20 KRISTA`/day.)*
+
+| Role / Security Pool | Share of `93%` Net Pool | Period 0 / Block | Period 0 / Day (`2,880` Blocks) | Settlement (`rewarddb` / Direct) |
+| :--- | :---: | :---: | :---: | :--- |
+| **Passive Masternode** | **`10.00%`** | `1.58100000 KRISTA` | `4,553.28 KRISTA` | Accrued in `rewarddb` |
+| **Signer-Only LLMQ Quorum (`5 -> 9 -> 11 -> 15`)** | **`40.00%`** (`40% / N` per `"KTLQ"` signer) | `6.32400000 KRISTA` | `18,213.12 KRISTA` | Accrued in `rewarddb` |
+| **ADAM `10`-Seat Miner Committee (`6` CL + `4` Free)** | **`30.00%`** (`18%` CL + `12%` Free) | `4.74300000 KRISTA` (`0.47430000`/seat) | `13,659.84 KRISTA` | Accrued in `rewarddb` |
+| **Block Producer (PoW / PoS + `100%` fees)** | **`20.00%`** *(PoS: `17%` Staker + `3%` Coord)* | `3.16200000 KRISTA` *(`2.6877` + `0.4743`)* | `9,106.56 KRISTA` *(`7,740.576` + `1,365.984`)* | PoW `20%` (`vout[0]`) & PoS `17%` direct; PoS Coord `3%` accrued |
+| **Unclaimed LLMQ / Miner Slots** | `50%` Burn / `50%` Treasury | Dynamic | Dynamic | `50%` immediate `OP_RETURN <"KTBRN">`; `50%` Accrued Treasury (`rewarddb`) |
+
+### KTIP-0015 `rewarddb` & Consolidated `3`-Enum Consensus (`v2.3.0.0`)
+* **KTIP-0015 `rewarddb` Ledger:** Active from Block `1` (`BASE_NETWORK`), accumulating deferred credits and flushing clean 0-fee UTXOs under 1-block-lag FIFO at an emission-scaled threshold of **`4.20000000 KRISTA`** in Period 0 (`max(0.01, GetBlockValue * 21 / 85)`), with **`2,880`-block (`24h`)** inactivity auto-flush (`>= 0.0001 KRISTA`), **`259,200`-block (`90d`)** sub-dust burn prune (`OP_RETURN <"KTBRN">`), and a hard cap of **`16` flushes/block**.
+* **Consolidated `Consensus::UpgradeIndex` (`3` entries total):** `BASE_NETWORK` (`"Base"`, `ALWAYS_ACTIVE = 0` — base network + permanent Block-1 rules including SegWit/Taproot, UTXO Hygiene, Adaptive Registration PoW, KTDIP3, and KTIP-0015 `rewarddb`), `UPGRADE_MODELD` (`"ModelD"`, height `200` on Mainnet, Testnet, and Regtest — unified Block-200 hybrid epoch with lag-1 `"KTLQ"` receipts at `201`), and `UPGRADE_TESTDUMMY` (`"Test_dummy"`, `NO_ACTIVATION_HEIGHT = -1`). All legacy granular flags were retired into these 3 entries without changing chain identity or requiring a chain reset.

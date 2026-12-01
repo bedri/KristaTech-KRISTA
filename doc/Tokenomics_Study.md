@@ -1,8 +1,11 @@
 # KristaTech (KRISTA) Tokenomics Study & Design Proposal
 
-This study represents a comprehensive **Tokenomics (Token Economy)** design proposal prepared to maximize the financial sustainability, security incentives, and market reputation of the KristaTech (KRISTA) blockchain.
+**Protocol Specification:** KristaTech Core `v2.3.0.0` (`PROTOCOL_VERSION = 71008`, `MIN_PEER_PROTO_VERSION = 71008`)  
+**Authoritative KTIPs:** [KTIP-0006](./ktips/KTIP-0006_Model_D.md), [KTIP-0014](./ktips/KTIP-0014_Deterministic_Masternodes.md), [KTIP-0015](./ktips/KTIP-0015_Reward_Ledger.md), [KTIP-0016](./ktips/KTIP-0016_Role_Separation_Simplification.md)
 
-Instead of the temporary dummy values currently used, a new emission program is proposed that mathematically models supply, limits inflation, and establishes a healthy balance between masternodes and staking.
+This study represents a comprehensive **Tokenomics (Token Economy)** specification prepared to maximize the financial sustainability, security incentives, and market reputation of the KristaTech (KRISTA) blockchain.
+
+Instead of the legacy dummy emission values from early codebase templates, KristaTech enforces a deterministic `128`-bit integer emission program that mathematically caps supply, limits inflation, pairs a **KTIP-0015** accrued reward ledger (`rewarddb`) with **KTIP-0016** strict `3`-tier role separation (`0 -> 250 -> 4,200 KRISTA`), and establishes a balanced **`50 / 30 / 20` Model D** reward split across Masternodes, ADAM cooperative miners, and block producers. All upgrades preserve Genesis hash, `pszTimestamp`, `pchMessageStart`, and `strTreasuryPubKey` with zero chain reset.
 
 ---
 
@@ -26,32 +29,60 @@ In the original (dummy) setup, with a 30-second block time, approximately **1,05
 | :--- | :---: | :---: | :---: | :---: |
 | **Bitcoin (BTC)** | PoW | 21,000,000 BTC | 50% reduction every 4 years (Halving) | None |
 | **Dash (DASH)** | PoW/Masternode | ~18,900.000 DASH | 7.14% reduction every year (Decay) | 47.5% MN / 47.5% Miner / 5% Treasury |
-| **KRISTATECH (KRISTA)** | PoW/PoS Hybrid (ADAM/Model D) | 210,000,000 KRISTA | 2.15% reduction every ~90 days (Decay) | Option A Model D (`UPGRADE_MODELD` + `UPGRADE_FAIRNESS`): 10% Passive MN / 10% Signer LLMQ / 20% Producer (`17%` Staker + `3%` Coord in PoS) / 60% Equal Validators (`1/15` = `4.00%` each) |
+| **KRISTATECH (KRISTA)** | PoW/PoS Hybrid (ADAM/Model D `v2.3.0.0`) | 210,000,000 KRISTA | 2.15% reduction every ~90 days (Decay) | Option A Model D (`UPGRADE_MODELD`, KTIP-0016 `50/30/20`): 50% MN Infra (`10%` Passive MN + `40%` Signer-Only LLMQ) / 30% 10-Seat ADAM Miners (`6` Coin-Lock [`18%`] + `4` Free Entry [`12%`], `3.00%` each) / 20% Producer (PoW `20%`; PoS `17%` Staker + `3%` Coordinator) |
 
 ---
 
-## 3. Proposed KRISTA Tokenomics Model
+## 3. KristaTech (`v2.3.0.0`) Tokenomics & Model D Specification
 
-In order for KRISTA to protect both infrastructure providers (Masternodes) and network security (Staking) at the maximum level, and to remain a **reputable digital asset**, the following model is proposed:
+In order for KRISTA to protect both finality infrastructure (Masternodes) and active block security (PoW/PoS & ADAM cooperative mining) at the maximum level, and to remain a **reputable digital asset**, the protocol enforces the following architecture:
 
 ### 3.1. Limited Maximum Supply (Hard Cap)
-* **Proposed Hard Cap:** **210,000,000 (210 Million) KRISTA**
-* **Premine:** **0 KRISTA** (No Premine)
-* **Circulation to be Distributed via Mining/Staking:** **210,000,000 KRISTA** (100%)
+* **Hard Cap:** **210,000,000 (210 Million) KRISTA**
+* **Premine:** **0 KRISTA** (No Premine — Genesis & Block 1 emit `0 KRISTA`)
+* **Circulation to be Distributed via Mining/Staking:** **210,000,000 KRISTA** (100%, converging asymptotically at ~`204.95M` KRISTA)
 
 ### 3.2. Quarterly Emission Reduction (Decay Model from Block 2)
 The emission program launches cleanly at **17 KRISTA** per block from Block 2 (Blocks 0–1 mint `0 KRISTA`) and applies a **2.15% quarterly decay** every ~90 days (`259,200` blocks, `period = (nHeight - 2) / 259200`). Eliminating temporary bootstrap step-downs avoids supply-cliff shocks while providing sufficient early liquidity for `4,200 KRISTA` masternode formation and sustaining block rewards for over 45 years.
 
-### 3.3. Balancing Masternode & Miner-Staker Reward Distribution
-Block reward distribution is optimized to incentivize both PoW miners and PoS stakers under the Model D hybrid split:
-* **Blocks 2 - 199 (Classic PoW Period 0 Start):** 100% Miner (`15.81 KRISTA` net of 7% Treasury) to bootstrap initial coin distribution and network hash power.
-* **Blocks 200+ (Unified Option A Model D & LLMQ/PoMBL Activation under `UPGRADE_MODELD` + `UPGRADE_FAIRNESS`):** Starting cleanly at Block `200` on Mainnet and Testnet (`200` on Regtest for Model D, with PoMBL/V12 at `200` on Mainnet/Testnet and `300` on Regtest), **20% Passive+Signer-Only LLMQ (`10%` Passive MN + `10%` Signer-Only LLMQ) / 80% Active Cooperative Producer+Validators (`20%` Block Producer + `60%` 15-Seat Equal Validators)** is immediately active and enforced: **10%** passive MN (`1.5810 KRISTA` in Period 0), **10%** signer-only LLMQ (`1.5810 KRISTA`, paid 1-block lag to previous-block `vQuorumSig` signers), **60%** equal validator participants (`9.4860 KRISTA`, exact `4.00%` = `0.6324 KRISTA` per solved seat across **`15` seats** [`8 MN + 2 Coin-Lock + 3 Funded PoW-Lock + 2 Permanent Free Entry 0 KRISTA`], zero remainder when `15/15` solve), and **20%** block winner (`3.1620 KRISTA`: `20% + nFees` Coordinator in PoW; **`17%` [`2.6877 KRISTA`] + `nFees` Staker + `3%` [`0.4743 KRISTA`] Signing Coordinator** in PoS). Beyond the 20% passive/quorum share, Active Masternode infrastructure competes for **8 of 15 (`32%`)** active validator seats and holds an exact **`>= 55%` Coordinator VRF floor** (`ADAM_FAIR_COORD_V5`). (PoS stake maturity is `600` confirmations on Mainnet, making Block 2+ coinbases eligible from Block `601+`, and `30` confirmations on Testnet.)
+### 3.3. KTIP-0016 Model D (`50 / 30 / 20`) & Strict 3-Tier Role Separation
+Block reward distribution balances deterministic BFT finality, permissionless ADAM cooperative mining, and PoW/PoS block production under the KTIP-0016 Model D hybrid split:
+
+* **Blocks 2 – 199 (Classic PoW Period 0 Bootstrap under `BASE_NETWORK`):** `BASE_NETWORK` (`"Base"`, `ALWAYS_ACTIVE = 0`) enforces permanent Block-1 rules (`nHeight >= 1` directly: SegWit/Taproot, UTXO Hygiene zero-UTXO `OP_RETURN <"KTBRN">` burn & `240`-block epoch base treasury, Adaptive Registration PoW `HashX11KVS`, KTDIP3 Deterministic Masternodes, and KTIP-0015 `rewarddb`). Classic PoW miners receive **100%** of the `93%` net pool (`15.81000000 KRISTA` after the `7%` Base Treasury) to bootstrap initial coin distribution and hashpower.
+* **Blocks 200+ (Unified `UPGRADE_MODELD` & KTIP-0016 `50 / 30 / 20` Activation):** `UPGRADE_MODELD` (`"ModelD"`) activates cleanly at height **`200`** across Mainnet, Testnet, and Regtest (alongside `nAdamQuorumEnforcementHeight = 200` and `nTreasuryGovernanceStartHeight = 200`), absorbing PoS/PoL `v12`, `BIP65` CLTV, Time Protocol v2, P2PKH block signatures, Stake Min Depth v2 (`600` confs Mainnet -> PoS live at `#601+`; `30` Testnet), `10`-seat ADAM/PoMBL cooperative mining, PoBLS coordinator handover, and KTIP-0016 Model D economics. Lag-1 `"KTLQ"` LLMQ quorum receipts auto-activate at `UPGRADE_MODELD + 1` (**`201`**) via `IsModelDActive(nHeight - 1)`.
+
+After deducting the fixed **`7%`** stateless `240`-block epoch Base Developer Treasury (`1.19000000 KRISTA`/block in Period 0), the **`93%`** net distributable pool (**`15.81000000 KRISTA`/block**; **`45,532.80 KRISTA`/day** across `2,880` blocks/day) divides as follows:
+
+| Allocation | Share of `93%` Net Pool | Period 0 / Block (`15.81 KRISTA` Net) | Period 0 / Day (`2,880` Blocks) | Settlement Path (`rewarddb` / Immediate) |
+| :--- | :---: | :---: | :---: | :--- |
+| **Passive Masternode** | **`10.00%`** | `1.58100000 KRISTA` | `4,553.28 KRISTA` | Accrued in `rewarddb` (`4.20 KRISTA` threshold) |
+| **Signer-Only LLMQ Quorum** | **`40.00%`** (`40% / N` per `"KTLQ"` signer) | `6.32400000 KRISTA` | `18,213.12 KRISTA` | Accrued in `rewarddb` (dynamic `5 -> 9 -> 11 -> 15`, `floor(2N/3)+1`) |
+| **ADAM Miner Committee (`10` Seats)** | **`30.00%`** (`18%` CL + `12%` Free) | `4.74300000 KRISTA` (`0.47430000`/seat) | `13,659.84 KRISTA` | Accrued in `rewarddb` (`3.00%` per solved seat) |
+| **Block Producer (PoW / PoS)** | **`20.00%`** + `100%` tx fees | `3.16200000 KRISTA` *(PoS: `17%` `2.6877` Staker + fees; `3%` `0.4743` Coord)* | `9,106.56 KRISTA` *(PoS: `7,740.576` Staker + `1,365.984` Coord)* | PoW `20%` (`vout[0]`) & PoS `17%` immediate; PoS Coord `3%` accrued in `rewarddb` |
+| **Unclaimed LLMQ / Miner Slots** | `50%` Burn / `50%` Treasury | Dynamic | Dynamic | `50%` immediate `OP_RETURN <"KTBRN">` Burn; `50%` Accrued Treasury (`rewarddb`) |
+
+**Strict 3-Tier Role Separation (`0 -> 250 -> 4,200 KRISTA`):**
+1. **Masternodes (`4,200 KRISTA`, KTDIP3):** Strictly excluded from the ADAM miner committee (`SelectAdamNodes` removes `masternodeKeys` from `minerPool`). Masternodes perform exclusively: dynamic `5 -> 9 -> 11 -> 15` BLS12-381 LLMQ BFT signing (`4-of-5`, `7-of-9`, `8-of-11`, `11-of-15`, lag-1 `"KTLQ"` receipt, `40%` net pool signer-only), Passive MN selection (`10%`), and PoBLS Coordinator (`Primary` uniformly over matured Active MNs via `SHA256D(adamSeed || "ADAM_MN_COORD_V6")`, `45s` XOR-ranked fallback `GetAdamFallbackCoordinatorCandidates` over Active MNs when `>= 2` MNs exist; PoS Coordinator share `3%`). On-chain PoSe scoring awards **`-5` recovery** to verified `"KTLQ"` signers and the active signing Coordinator, **`+5` penalty** ONLY to a missed primary Coordinator replaced on-chain, and **`0` penalty** to LLMQ non-signers (`nPoseReviveCooldownBlocks = 120`).
+2. **Coin-Lock Miners (`250 KRISTA` CLTV, `100+` conf inputs, max `1` tx/block, `1` output/tx):** Hold **`6` dedicated seats** (`ADAM_MODELD_COIN_LOCK_TRACK_QUOTA = 6`) in the **`10`-seat** ADAM miner committee (**`18.00%`** net pool = `6 * 3.00%` = `2.84580000 KRISTA`/block, `0.47430000 KRISTA`/solved seat in Period 0).
+3. **Free Entry Miners (`0 KRISTA`, adaptive `HashX11KVS` `15–19 bit` PoW Mainnet / `12–16` Testnet / `8–12` Regtest, `20`-block challenge freshness, `240`-block lease, cap `240`, always open from Block 1):** Hold **`4` permanent permissionless seats** (`ADAM_MODELD_FREE_TRACK_QUOTA = 4`) in the **`10`-seat** ADAM miner committee (**`12.00%`** net pool = `4 * 3.00%` = `1.89720000 KRISTA`/block, `0.47430000 KRISTA`/solved seat in Period 0).
+* **Bidirectional Spillover, Thresholds & Legacy Deprecation:** `ADAM_MODELD_MINERS_COUNT = 10` (`6` Coin-Lock + `4` Free Entry with bidirectional spillover up to `10` seats). Committee signature threshold is `nAdamThresholdModelD = 5` (Mainnet & Regtest; `3` Testnet), relaxing by `1` every `60s` after `120s` down to `ADAM_MODELD_MIN_RELAXED_THRESHOLD = 3`. During LLMQ bootstrap fallback (`< 5` MNs), Coin-Lock fallback seats are capped at `LLMQ_FALLBACK_COIN_LOCK_CAP = 2`. The legacy **`10 KRISTA` Funded `PoW-Lock`** tier is deprecated and unconditionally rejected (`"bad-txns-powlock-deprecated"`).
 
 > [!NOTE]
-> Under `UPGRADE_FAIRNESS` (Block 1), **Equal Work → Equal Pay** guarantees identical per-seat rewards across every committee seat (`60% / 15 = 4.00%` across `15` seats under Option A Model D; `75% / 11 ≈ 6.818%` across `11` seats Pre-Model D) with no Coin-Lock/Open-PoW/MN seat disparity, enables live lock-preserving `PoL (3x)` renewal *(voluntary `PoB 6x` and `PoM 1.25x` were pruned in `71001`)*, and routes 100% of PoS transaction fees (`nFees`) symmetrically to the Staker (no longer burned). The Miner/Staker share never drops to 0%.
+> Under Model D (`UPGRADE_MODELD`) and KTIP-0016, **Equal Work → Equal Pay** guarantees identical per-seat rewards across all `10` ADAM miner committee seats (`30% / 10 = 3.00%` = `0.47430000 KRISTA` in Period 0 across `6` Coin-Lock and `4` Free Entry seats), enables live lock-preserving `PoL (1x–3x)` staking renewal, routes `100%` of transaction fees symmetrically to the block producer/staker, and settles deferred splits cleanly through KTIP-0015 `rewarddb` (`4.20000000 KRISTA` Period 0 flush threshold). The Miner/Staker share never drops to `0%`.
 
 ### 3.4. Flat Masternode Collateral
-To balance network security, validator participation, and hosting ROI, the masternode collateral is locked to a flat **4,200 KRISTA** starting from block 1. This enables rapid bootstrapping of the 20+ active masternodes required for LLMQ quorums since the circulating supply can easily support the collateral requirements.
+To balance network security, deterministic finality participation, and hosting ROI, the masternode collateral is locked to a flat **4,200 KRISTA** starting from block 1 under KTDIP3 (`protx`, BLS12-381). This enables rapid bootstrapping of the `5 -> 9 -> 11 -> 15` active masternodes required for BFT LLMQ quorums (`20+` nodes scaling smoothly) since the circulating supply easily supports the collateral requirement.
+
+### 3.5. Consolidated `Consensus::UpgradeIndex` Layout (`v2.3.0.0`)
+In `v2.3.0.0` (`PROTOCOL_VERSION = 71008`), consensus upgrades are consolidated into **3 canonical enum entries** in [src/consensus/params.h](../src/consensus/params.h):
+
+| `UpgradeIndex` | Name | Activation Height (Mainnet / Testnet / Regtest) | Scope |
+| :--- | :--- | :---: | :--- |
+| `BASE_NETWORK` | `"Base"` | `ALWAYS_ACTIVE (0)` | Base network + permanent Block-1 rules (`nHeight >= 1` directly): SegWit/Taproot (BIP-141/143/144/173/341/350, `NODE_WITNESS`, `wtxid` compact blocks), UTXO Hygiene (`OP_RETURN <"KTBRN">` zero-UTXO burn, `240`-block epoch base treasury), Adaptive Registration PoW (`HashX11KVS`), KTDIP3 Deterministic Masternodes, and KTIP-0015 `rewarddb`. |
+| `UPGRADE_MODELD` | `"ModelD"` | `200` / `200` / `200` | Unified Block-200 Hybrid Transition Epoch absorbing PoS/PoL `v12`, `BIP65` CLTV, Time Protocol v2, P2PKH block signatures, Stake Min Depth v2 (`600` confs Mainnet -> PoS `#601+`; `30` Testnet), `10`-seat ADAM/PoMBL cooperative mining, PoBLS coordinator handover, and KTIP-0016 Model D (`50/30/20`) economics. Lag-1 `"KTLQ"` receipts auto-activate at `201` via `IsModelDActive(nHeight - 1)`. |
+| `UPGRADE_TESTDUMMY` | `"Test_dummy"` | `NO_ACTIVATION_HEIGHT (-1)` | Standard test and upgrade harness placeholder. |
+
+*(Historical note: Prior granular upgrade flags — `UPGRADE_HARDENING_V1..V4`, `UPGRADE_ADAM_V2`, `UPGRADE_DIP3`, `UPGRADE_FAIRNESS`, `UPGRADE_SEGWIT`, `UPGRADE_UTXO_HYGIENE`, `UPGRADE_ADAPTIVE_POW`, `UPGRADE_REWARD_LEDGER`, `UPGRADE_LLMQ_RECEIPT`, `UPGRADE_POS`, `UPGRADE_BIP65`, `UPGRADE_TIME_PROTOCOL_V2`, `UPGRADE_P2PKH_BLOCK_SIGNATURES`, `UPGRADE_STAKE_MIN_DEPTH_V2`, `UPGRADE_ADAM`, and `UPGRADE_POMBL` — were retired and consolidated into these `3` entries in `v2.3.0.0` with zero consensus drift and zero chain reset.)*
 
 ---
 
@@ -61,7 +92,7 @@ Under the **17 KRISTA + 2.15% Quarterly (~90 days) Decay** model (`period = (nHe
 
 * **Launch & Early Consensus Milestones (Blocks 0 – 5,000):**
   - **Blocks 0 – 1:** **0 KRISTA** (Fair Launch — Zero Premine on Mainnet)
-  - **Block 200 (Unified Activation: `UPGRADE_ADAM` / `UPGRADE_POMBL` / `UPGRADE_MODELD` / `UPGRADE_POS`):** **17 KRISTA** per block (`3,383 KRISTA` gross / `3,146.19 KRISTA` net by Block 200) activates Dual-Track ADAM, PoS, LLMQ/PoMBL Version 12, and Balanced Model D simultaneously; `600`-block Mainnet PoS stake maturity makes Block 2+ coinbases stake-eligible from Block `601+`.
+  - **Block 200 (Unified `UPGRADE_MODELD` Activation):** **17 KRISTA** per block (`3,383 KRISTA` cumulative gross / `3,146.19 KRISTA` net by Block 200) activates PoS/PoL `v12`, `BIP65` CLTV, Time Protocol v2, P2PKH block signatures, Stake Min Depth v2, `10`-seat ADAM/PoMBL cooperative mining, PoBLS coordinator handover, and KTIP-0016 `50/30/20` Model D simultaneously (`nAdamQuorumEnforcementHeight = 200`, `nTreasuryGovernanceStartHeight = 200`). Lag-1 `"KTLQ"` LLMQ quorum receipts auto-activate at Block **`201`** via `IsModelDActive(nHeight - 1)`, and `600`-block Mainnet PoS stake maturity makes Block 2+ coinbases stake-eligible from Block **`601+`**.
   - **Cumulative Liquidity by Block 5,000 (~42 Hours):** **17 KRISTA** per block (`84,983 KRISTA` cumulative gross / `79,034.19 KRISTA` net -> 18.82 MNs theoretical max)
 * **Year 1 (Periods 0–3, Blocks 2 – 1,036,801 [4Q] / ~365d Block 1,051,199):** **17 KRISTA** decaying 2.15% every 259,200 blocks
   - Period Rewards (`0..3`): `17.00` -> `16.6345` -> `16.2769` -> `15.9269 KRISTA` (Avg **16.46 KRISTA**)
@@ -96,35 +127,30 @@ Supply Saturation Projection Graph:
 
 1. **Deflationary Structure:** Having the total supply locked at a reputable limit like 210 Million ensures that the unit value increases in the long term. The actual supply asymptotes around 204.95M, making it even more scarce.
 2. **High Lock-up Rate:** Setting the Masternode collateral to a flat 4,200 KRISTA enables a massive number of active masternodes (20+ for quorums, scaling upwards), locking up circulating supply and narrowing exchange liquidity to drive price appreciation.
-3. **Secure PoW/PoS:** Directing **80%** of net rewards (**20%** producer [`17%` Staker + `3%` Coordinator in PoS; `20%` Coordinator in PoW] + **60%** equal validator participants at exact `60% / 15 = 4.00%` [`0.6324 KRISTA` in Period 0] per solved seat across `8` MN, `2` Coin-Lock, `3` Funded PoW-Lock, and `2` Free Entry seats) to active block producers and validators incentivizes hardware hashpower, wallet uptime, and fair network participation, decentralizing security while Active Masternodes also compete for `8` of `15` (`32%`) active validator seats and retain the `>= 55%` Coordinator VRF floor (`ADAM_FAIR_COORD_V5`) alongside the `20%` passive/LLMQ pools.
+3. **Strict 3-Tier Role Separation & Balanced PoW/PoS (`50 / 30 / 20`):** Directing **`50%`** of net rewards (`10%` Passive MN [`1.5810 KRISTA`] + `40%` Signer-Only BFT LLMQ [`6.3240 KRISTA`, `40% / N` per `"KTLQ"` signer across dynamic `5 -> 9 -> 11 -> 15` quorums]) plus the `3%` PoS Coordinator share (`0.4743 KRISTA`) to deterministic KTDIP3 Masternode finality—while excluding MNs strictly from the ADAM miner committee—keeps finality and cooperative puzzle mining completely decoupled. Meanwhile, **`30%`** (`4.7430 KRISTA`) feeds the **`10`-seat** non-MN ADAM miner committee (`6` Coin-Lock [`250 KRISTA` CLTV, `18%`] + `4` Free Entry [`0 KRISTA` HashX11KVS `15–19 bit` PoW, `12%`] at `3.00%` / `0.4743 KRISTA` per solved seat), and **`20%`** (`3.1620 KRISTA` + `100%` tx fees) rewards the Block Producer (`20%` PoW or `17%` Staker [`2.6877 KRISTA`] + `3%` PoS Coordinator [`0.4743 KRISTA`]), decentralizing both hardware hashpower and live `PoL (1x–3x)` staking security.
 
 ---
 
 ## 6. Code-Level Changes
 
-The finalized implementation in the code is as follows:
+The finalized `v2.3.0.0` (`PROTOCOL_VERSION = 71008`) consensus implementation is as follows:
 
-1. **Setting the Maximum Supply Limit:**
-   Set `consensus.nMaxMoneyOut = 210000000 * COIN;` (210M) in [src/chainparams.cpp](../src/chainparams.cpp).
-2. **Updating Block Reward Logic:**
-   Update the `GetBlockValue` function in [src/masternode.cpp](../src/masternode.cpp) to enforce the Block 2 `17 KRISTA` start and 2.15% quarterly (~90 days) decay:
+1. **Setting the Maximum Supply Limit, Consolidated Upgrades & `rewarddb` Parameters:**
+   In [src/chainparams.cpp](../src/chainparams.cpp) and [src/consensus/params.h](../src/consensus/params.h):
+   - `consensus.nMaxMoneyOut = 210000000 * COIN;` (`210M` Hard Cap on Mainnet)
+   - Consolidated 3-enum `vUpgrades`: `BASE_NETWORK = 0`, `UPGRADE_MODELD = 200` (Mainnet/Testnet/Regtest), `UPGRADE_TESTDUMMY = -1`
+   - 3-tier ADAM constants: `ADAM_MODELD_MINERS_COUNT = 10` (`6` Coin-Lock + `4` Free Entry), `nAdamThresholdModelD = 5` (relaxing to `3`), `nAdamQuorumEnforcementHeight = 200`, `nTreasuryGovernanceStartHeight = 200`, `nTreasuryPayoutInterval = 240`
+   - KTIP-0015 `rewarddb` parameters: `nRewardFlushNumerator = 21`, `nRewardFlushDenominator = 85` (`4.20000000 KRISTA` Period 0 threshold), `nRewardFlushFloor = COIN / 100` (`0.01 KRISTA`), `nRewardInactivityFlushBlocks = 2880`, `nRewardMinInactivityFlush = 10000` (`0.0001 KRISTA`), `nRewardDustPruneBlocks = 259200`, `nRewardMaxFlushesPerBlock = 16`
+2. **Height-Pure `L-1` Block Reward Logic (`17 KRISTA` + `-2.15%` Quarterly Decay):**
+   `ComputeDecaySubsidyForPeriod` and `CMasternode::GetBlockValue` in [src/masternode.cpp](../src/masternode.cpp) compute deterministic 128-bit integer decay from Block 2 independently of mutable `nMoneySupply`:
    ```cpp
-   CAmount CMasternode::GetBlockValue(int nHeight)
+   static CAmount ComputeDecaySubsidyForPeriod(int period)
    {
-       CAmount maxMoneyOut = Params().GetConsensus().nMaxMoneyOut;
+       if (period < 0) return 0;
 
-       if (nMoneySupply >= maxMoneyOut) {
-           return 0;
-       }
-
-       if (nHeight <= 1) {
-           return 0; // Set premine to 0 (Genesis & Block 1 emit 0 KRISTA; 17 KRISTA starts at Block 2)
-       }
-
-       // 2.15% decay every ~90 days (259,200 blocks) from Block 2 — Deterministic 128-bit Fixed-Point Integer Math
-       int period = (nHeight - 2) / 259200;
+       // 2.15% decay every ~90 days (259,200 blocks) — Deterministic 128-bit Fixed-Point Integer Math
        static const unsigned __int128 FIXED_SCALE = 1000000000000000000ULL; // 10^18
-       static const unsigned __int128 DECAY_NUM   = 978500000000000000ULL; // 0.9785 * 10^18
+       static const unsigned __int128 DECAY_NUM   = 978500000000000000ULL;  // 0.9785 * 10^18 (-2.15%)
        unsigned __int128 factor = FIXED_SCALE;
        unsigned __int128 base = DECAY_NUM;
        int exp = period;
@@ -138,57 +164,77 @@ The finalized implementation in the code is as follows:
            }
        }
        unsigned __int128 rawSubsidy = (unsigned __int128)(17 * COIN) * factor;
-       CAmount nSubsidy = (CAmount)((rawSubsidy + (FIXED_SCALE / 2)) / FIXED_SCALE);
+       return (CAmount)((rawSubsidy + (FIXED_SCALE / 2)) / FIXED_SCALE);
+   }
 
-       if (nMoneySupply + nSubsidy > maxMoneyOut) {
-           return maxMoneyOut - nMoneySupply;
+   CAmount CMasternode::GetBlockValue(int nHeight)
+   {
+       const Consensus::Params& consensus = Params().GetConsensus();
+       CAmount maxMoneyOut = consensus.nMaxMoneyOut;
+       if (nHeight < 0 || maxMoneyOut <= 0) return 0;
+       if (nHeight == 0) return std::min(17 * COIN, maxMoneyOut);
+       if (nHeight == 1) return 0; // Zero premine at Genesis & Block 1; 17 KRISTA starts at Block 2
+
+       // L-1: Height-pure cumulative subsidy calculation (independent of mutable nMoneySupply)
+       unsigned __int128 cumEmitted = (unsigned __int128)(17 * COIN);
+       if (cumEmitted >= (unsigned __int128)maxMoneyOut) return 0;
+
+       const int blocksSinceStart = nHeight - 2;
+       const int fullPeriods = blocksSinceStart / 259200;
+       const int remBlocks = blocksSinceStart % 259200;
+
+       for (int p = 0; p < fullPeriods; ++p) {
+           const CAmount periodSubsidy = ComputeDecaySubsidyForPeriod(p);
+           if (periodSubsidy <= 0) return 0;
+           cumEmitted += (unsigned __int128)periodSubsidy * 259200ULL;
+           if (cumEmitted >= (unsigned __int128)maxMoneyOut) return 0;
        }
 
+       const CAmount nSubsidy = ComputeDecaySubsidyForPeriod(fullPeriods);
+       if (nSubsidy <= 0) return 0;
+       cumEmitted += (unsigned __int128)nSubsidy * (unsigned __int128)remBlocks;
+       if (cumEmitted >= (unsigned __int128)maxMoneyOut) return 0;
+
+       const CAmount nPriorSupply = (CAmount)cumEmitted;
+       if (nPriorSupply + nSubsidy > maxMoneyOut) {
+           return maxMoneyOut - nPriorSupply;
+       }
        return nSubsidy;
    }
    ```
-3. **Updating Split Ratios:**
-   Update the `GetMasternodePayment` function in [src/masternode.cpp](../src/masternode.cpp) to return the `10%` passive MN share (complemented by `10%` signer-only LLMQ, `60%` equal 15-seat validator participants, and `20%` block producer in [src/masternode-payments.cpp](../src/masternode-payments.cpp)):
-    ```cpp
-    CAmount CMasternode::GetMasternodePayment(int nHeight)
-    {
-        // Model D activates at block 200 on Mainnet, Testnet, and Regtest.
-        // When active, it overrides the legacy bootstrap rules below.
-        if (IsModelDActive(nHeight)) {
-            CAmount nBlockValActual = CMasternode::GetBlockValue(nHeight);
-            CAmount nTreasurySplit = (nHeight > 1) ? (nBlockValActual * 7 / 100) : 0;
-            CAmount nBlockVal = nBlockValActual - nTreasurySplit;
-            return nBlockVal * 10 / 100; // 10% MN passive pay (Option A Model D) after 7% Treasury split
-        }
+3. **KTIP-0016 `50 / 30 / 20` Split Ratios & `rewarddb` Accrual:**
+   `CMasternode::GetMasternodePayment` in [src/masternode.cpp](../src/masternode.cpp) returns the `10%` passive MN share, while `FillBlockPayee` and `ComputeBlockRewardLedgerAccounting` in [src/masternode-payments.cpp](../src/masternode-payments.cpp) enforce the full `10%` Passive MN + `40%` Signer-Only LLMQ + `30%` 10-Seat ADAM Miners (`6` Coin-Lock + `4` Free Entry) + `20%` Block Producer (`17%` Staker + `3%` PoS Coordinator in PoS) split and route deferred credits into [src/evo/rewardledger.cpp](../src/evo/rewardledger.cpp):
+   ```cpp
+   CAmount CMasternode::GetMasternodePayment(int nHeight)
+   {
+       // Model D activates at block 200 on Mainnet, Testnet, and Regtest.
+       // Prior bootstrap blocks (2..199) pay 0% passive masternode share.
+       if (IsModelDActive(nHeight)) {
+           CAmount nBlockValActual = CMasternode::GetBlockValue(nHeight);
+           CAmount nTreasurySplit = (nHeight > 1) ? (nBlockValActual * 7 / 100) : 0;
+           CAmount nBlockVal = nBlockValActual - nTreasurySplit;
+           return nBlockVal * 10 / 100; // 10% MN passive pay (KTIP-0016 Model D) after 7% Treasury split
+       }
 
-        // Legacy/Fallback Rules (prior to Model D activation):
-        // 1. Early Bootstrap (blocks 2 to 5,000): Masternodes receive no payment to allow initial setup.
-        if (nHeight <= 5000) {
-            return 0;
-        }
-
-        // 2. Late Bootstrap (blocks 5,001 to 100,000): Masternodes receive 80% of block value.
-        if (nHeight <= 100000) {
-            return CMasternode::GetBlockValue(nHeight) * 80 / 100; // %80 MN, %20 Miner-Staker
-        }
-
-        // 3. Maturation Phase (blocks 100,001+): Masternodes receive 60% of block value.
-        return CMasternode::GetBlockValue(nHeight) * 60 / 100; // %60 MN, %40 Miner-Staker
-    }
-    ```
+       return 0;
+   }
+   ```
 
 ---
 
-## 7. Developer Treasury Split
+## 7. Developer Treasury Split, Protocol Burn & KTIP-0015 `rewarddb` Settlement
 
-To secure long-term ecosystem funding, a protocol-enforced block reward split mechanism is active since block 2 on Mainnet:
+To secure long-term ecosystem funding without bloating the UTXO set, KristaTech (`v2.3.0.0`) enforces the following settlement architecture from `BASE_NETWORK` (`nHeight >= 1` for UTXO Hygiene & `rewarddb`; `nHeight >= 2` for emission; `nTreasuryGovernanceStartHeight = 200`):
 
-* **Developer Treasury (7%)**:
-  - **Deduction**: 7% of the block reward is automatically allocated to the Developer Fund Address (`KTeRC2Kj8hXcuzRohxPp2LtYFRJm2BceRoP`).
-  - **Scope**: Applies to all blocks starting from block height 2. Blocks 0 and 1 (zero premine) are exempt.
-* **Unclaimed Model D Shares (50% Protocol Burn / 50% Developer Treasury)**:
-  - Starting at block 200 (`IsModelDActive` / `UPGRADE_MODELD = 200` on Mainnet, Testnet, and Regtest), any unclaimed validator or LLMQ shares (`nUnclaimedPartSplit`) are split **50% to the Automatic Protocol Burn** (`KTburnCYcDjF1GsXa5k3tc3eZrVVbqefyWr`, permanently reducing `nMoneySupply` as pure supply deflation) and **50% to the Developer Treasury**.
+* **Stateless Epoch Base Developer Treasury (`7%`):**
+  - **Deduction & Payout Cadence:** `7%` of `GetBlockValue(nHeight)` (`1.19000000 KRISTA`/block in Period 0) is withheld from every block starting at height `2` (`GetBlockBaseTreasurySplit`) and settled cleanly once every **`240`-block epoch** (`nTreasuryPayoutInterval = 240` on Mainnet, `20` Testnet, `10` Regtest; `285.60 KRISTA`/epoch in Period 0) via `GetEpochBaseTreasuryPayout` to the Developer Fund Address (`KTeRC2Kj8hXcuzRohxPp2LtYFRJm2BceRoP`; `strTreasuryPubKey` unchanged). Blocks `0` and `1` (zero premine) are exempt.
+* **Unclaimed Model D Shares (`50%` Zero-UTXO Burn / `50%` Accrued Treasury):**
+  - Starting at Block `200` (`UPGRADE_MODELD`), any unclaimed LLMQ or ADAM miner slot shares (`nUnclaimedPartSplit`) are split **`50%` to an immediate zero-UTXO `OP_RETURN <"KTBRN">` Protocol Burn** (`BuildProtocolBurnScript`, permanently reducing circulating `nMoneySupply` beneath the height-pure `L-1` emission ceiling) and **`50%` to Accrued Treasury** credited to `DeveloperFundAddress()` inside `rewarddb`.
+* **KTIP-0015 Deterministic Accrued Reward Ledger (`rewarddb`):**
+  - Active from **Block `1`** (`BASE_NETWORK`), `rewarddb` accumulates deferred `scriptPubKey` credits for Passive MN (`10%`), Signer-Only LLMQ (`40%`), 10-Seat ADAM Miner (`30%`), PoS Coordinator (`3%`), and Unclaimed Treasury (`50%` of unclaimed slots) and flushes them as clean, 0-fee UTXOs inside `tx[0]` / `tx[1]` under 1-block-lag FIFO ordering (`SelectFlushesForHeight(nHeight)`):
+    - **Emission-Scaled Flush Threshold:** `max(0.01 KRISTA, GetBlockValue(max(2, nHeight)) * 21 / 85)` — **`4.20000000 KRISTA`** in Period 0 (`17.00 * 21 / 85 = 4.20`), decaying proportionally at `-2.15%` per quarter (`4.10970000 KRISTA` in Period 1) down to the `0.01000000 KRISTA` floor.
+    - **Inactivity Auto-Flush & Dust Prune:** Balances `>= 0.0001 KRISTA` (`10,000` sat) dormant for **`2,880` blocks (`24h`)** flush automatically; sub-dust balances `< 0.0001 KRISTA` dormant for **`259,200` blocks (`90d`)** are pruned and folded into `OP_RETURN <"KTBRN">`. Hard cap of **`16` flushes per block** (`PoW` producer `20%` + fees and `PoS` staker `17%` + fees settle immediately, folding any matching PoW flush into `vout[0]`).
 
-The 7% Developer Treasury deduction leaves a uniform **93.0%** net reward pool for validators and masternodes across every emission phase (e.g., from **17 KRISTA** to **15.81 KRISTA** during Period 0 [Blocks 2–259,201], and from **16.6345 KRISTA** to **15.470085 KRISTA** during Period 1 [Blocks 259,202–518,401]).
+The `7%` Base Developer Treasury deduction leaves a uniform **`93.0%`** net reward pool across every emission phase (`17.00 -> 15.81000000 KRISTA` during Period 0 [Blocks 2–259,201], and `16.6345 -> 15.47008500 KRISTA` during Period 1 [Blocks 259,202–518,401]).
 
-Under **KTDIP3 (`UPGRADE_DIP3 = 1` on Mainnet & Testnet)**, masternode block and quorum payouts are routed through `AppendDip3OrDirectPayment` directly to the deterministic `ProRegTx` `scriptPayout` (with an optional `nOperatorReward` basis-points split to `scriptOperatorPayout`), while LLMQ consensus participation scales dynamically (`5 -> 9 -> 11 -> 15` members via `GetTargetQuorumSize`) with the active deterministic pool.
+Under **KTDIP3** (permanently active from Block `1` under `BASE_NETWORK`), masternode passive (`10%`), LLMQ quorum (`40%`), and PoS Coordinator (`3%`) payouts are routed through `AppendDip3OrDirectPayment` to the deterministic `ProRegTx` `scriptPayout` (honoring optional `nOperatorReward` basis-points splits to `scriptOperatorPayout`) inside `rewarddb`, while BFT LLMQ participation scales dynamically (`5 -> 9 -> 11 -> 15` members via `GetTargetQuorumSize`, `floor(2N/3)+1` threshold) with the active deterministic pool.

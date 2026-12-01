@@ -7,6 +7,9 @@ Tür: Standard Track (Consensus)
 Oluşturulma Tarihi: 2026-06-16
 ```
 
+> [!NOTE]
+> **[KTIP-0015](./KTIP-0015_Reward_Ledger_TR.md) ve [KTIP-0016](./KTIP-0016_Role_Separation_Simplification_TR.md) ile Güncellendi (`v2.3.0.0`, `PROTOCOL_VERSION = 71008`):** Tarihsel `UPGRADE_POS`, `UPGRADE_POMBL` ve `UPGRADE_MODELD` bayrakları (`BIP65` CLTV, Time Protocol v2, P2PKH blok imzaları ve Stake Min Depth v2 [Mainnet'te `600` onay -> PoS `#601+` itibarıyla; Testnet `30`] dahil), `3`-enum `UpgradeIndex` yapısında (`BASE_NETWORK`, `UPGRADE_MODELD`, `UPGRADE_TESTDUMMY`) **`UPGRADE_MODELD`** (`"ModelD"`, Mainnet/Testnet/Regtest'te blok `200`) altında birleştirilmiş; eski `UPGRADE_FAIRNESS` ve `UPGRADE_HARDENING_V4` bayrakları kaldırılmıştır. Çekirdek `PoS (1x) + canlı öz-yenilemeli PoL (1x–3x)` stake ağırlıkları ve `2/3` BFT LLMQ kurul imzalama (`floor(2N/3)+1`) mekanizması korunmuştur; ancak **3 katmanlı rol ayrımı** ve **`50 / 30 / 20`** net ödül paylaşımı (`BASE_NETWORK` `rewarddb` mutabakatlı) kapsamında Çift Madencilik artık PoS Staker (`%17` + tx ücretlerinin `%100`'ü anında) ile MN PoBLS Koordinatörünü (`%3` birikimli), **`10` koltuklu** MN-dışı ADAM madenci komitesi (`6 Coin-Lock + 4 Free Entry`, net havuzun `%30`'u; `10 KRISTA PoW-Lock` `bad-txns-powlock-deprecated` ile kaldırıldı) ve `%50` Masternode havuzu (`%10` Pasif MN + `%40` 1-blok gecikmeli `"KTLQ"` [`201`] imzacı LLMQ) ile eşleştirir.
+
 ## Özet
 Bu öneri, **PoMPA (Proof of Multi-Proof Algorithm)** ağırlık modelini ve **Çift Madencilik (Dual Mining)** konsensüs mekanizmasını tanımlamaktadır. PoMPA, standart Proof-of-Stake (PoS, `1x`) üzerine `UPGRADE_FAIRNESS` (Yükseklik `1`) altında canlı kilit koruyan **Proof of Lock (`PoL`, `3x`'e kadar)** ağırlığını ekler *(gönüllü `PoB 6x` ve `PoM 1,25x` çarpanları `v2.0.0.1` / `PROTOCOL_VERSION = 71001` ile kaldırılmıştır)*. Çift Madencilik, PoS staking ile ADAM işbirlikçi PoW madenciliğinin paralel çalışmasını güvence altına alır.
 

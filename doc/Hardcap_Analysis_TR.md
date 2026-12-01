@@ -1,6 +1,9 @@
 # KRISTA Blokzinciri: Hard Cap & Ekonomik Güven Analiz Raporu (Revize Edilmiş Nihai Sürüm)
 
-Bu rapor, KRISTA ağının **210 Milyon KRISTA** maksimum arz limiti (Hard Cap), **%2,15 üç aylık (~90 günde bir) azalma (decay)** oranı, **4.200 KRISTA** sabit masternode teminatı ve blok 2'den itibaren tekdüze **17 KRISTA** sabit başlangıç emisyon modeli çerçevesinde revize edilmiştir. Bu yapı, geçici bootstrap basamaklarını kaldırarak erken likiditeyi ve 210M kıtlık dengesini 45+ yıllık aktif emisyon ömrüyle birleştirir.
+**Protokol Şartnamesi:** KristaTech Core `v2.3.0.0` (`PROTOCOL_VERSION = 71008`, `MIN_PEER_PROTO_VERSION = 71008`)  
+**Yetkili KTIP Belgeleri:** [KTIP-0006](./ktips/KTIP-0006_Model_D_TR.md), [KTIP-0014](./ktips/KTIP-0014_Deterministic_Masternodes_TR.md), [KTIP-0015](./ktips/KTIP-0015_Reward_Ledger_TR.md), [KTIP-0016](./ktips/KTIP-0016_Role_Separation_Simplification_TR.md)
+
+Bu rapor, KRISTA ağının **210 Milyon KRISTA** maksimum arz limiti (Hard Cap), **%2,15 üç aylık (~90 günde bir) azalma (decay)** oranı, **4.200 KRISTA** sabit masternode teminatı, Blok 2'den itibaren tekdüze **17 KRISTA** sabit başlangıç emisyonu, **KTIP-0015** birikimli ödül defteri (`rewarddb`) ve katı `3` katmanlı rol ayrımı (`0 -> 250 -> 4.200 KRISTA`) altında **KTIP-0016** `50 / 30 / 20` Model D güvenlik bütçesi çerçevesinde revize edilmiştir. Bu yapı, hiçbir zincir sıfırlamasına yol açmadan (`Genesis hash`, `pszTimestamp`, `pchMessageStart` ve `strTreasuryPubKey` değişmeden) erken likiditeyi ve 210M kıtlık dengesini 45+ yıllık aktif emisyon ömrüyle birleştirir.
 
 ---
 
@@ -8,9 +11,10 @@ Bu rapor, KRISTA ağının **210 Milyon KRISTA** maksimum arz limiti (Hard Cap),
 
 KRISTA blokzinciri için seçilen tokenomics parametreleri, Litecoin (84M) ve Bitcoin (21M) gibi küresel standartların izinden giderek hem yüksek yatırımcı güveni sağlamakta hem de ödül süresini onlarca yıla yaymaktadır:
 1. **Seçilen Hard Cap:** **210.000.000 (210 Milyon) KRISTA** (Bitcoin'in tam 10 katı).
-2. **Uzatılmış Ödül Ömrü (%2,15 Decay):** 2. bloktan itibaren **17 KRISTA** ile başlayarak üç aylık (~90 gün / 259.200 blokta bir) azalma oranı **%2,15** olarak uygulanır. Bu sayede ani basamak düşüşleri yaşanmadan **blok ödülleri 45+ yıl boyunca etkin kalır**.
-3. **Masternode Teminatı:** Arz ile orantılı olarak sabit **4.200 KRISTA** şeklindedir.
-4. **Tekdüze 17 KRISTA Başlangıcı ve Birleşik Model D Hizalaması (Blok 200):** `40 -> 30 -> 20 KRISTA` kademeli bootstrap düşüşü yerine Blok 2'den itibaren tekdüze **17 KRISTA** ile Blok 200'de birleşik `UPGRADE_POMBL` / `UPGRADE_MODELD` aktivasyonuna (**3.383 KRISTA**) ulaşılır ve ~42 saat içinde (Yükseklik `5.000`) dolaşımdaki **84.983 KRISTA** (net `79.034,19 KRISTA`) ile **18,82 masternode** kapasitesine erişilir.
+2. **Uzatılmış Ödül Ömrü (%2,15 Decay):** 2. bloktan itibaren **17 KRISTA** ile başlayarak üç aylık (~90 gün / `259.200` blokta bir) azalma oranı **%2,15** olarak uygulanır. Bu sayede ani basamak düşüşleri yaşanmadan **blok ödülleri 45+ yıl boyunca etkin kalır**.
+3. **Masternode Teminatı:** KTDIP3 (`protx`, BLS12-381) altında arz ile orantılı olarak sabit **4.200 KRISTA** şeklindedir.
+4. **Tekdüze 17 KRISTA Başlangıcı ve Birleşik `UPGRADE_MODELD` Aktivasyonu (Blok 200):** `40 -> 30 -> 20 KRISTA` kademeli bootstrap düşüşü yerine Blok 2'den itibaren tekdüze **17 KRISTA** ile Blok `200`'de Mainnet, Testnet ve Regtest üzerinde birleşik `UPGRADE_MODELD` aktivasyonuna (**3.383 KRISTA**; PoS/PoL `v12`, `BIP65` CLTV, Zaman Protokolü v2, P2PKH blok imzaları, Stake Min Depth v2, `10` koltuklu ADAM/PoMBL işbirlikçi madenciliği, PoBLS koordinatör devri ve KTIP-0016 `50/30/20` Model D birleştirilmiş, 1-blok gecikmeli `"KTLQ"` makbuzları ise Blok `201`'de otomatik etkinleşir) ulaşılır ve ~42 saat içinde (Yükseklik `5.000`) dolaşımdaki **84.983 KRISTA** (net `79.034,19 KRISTA`) ile **18,82 masternode** kapasitesine erişilir.
+5. **KTIP-0016 `50 / 30 / 20` Güvenlik Bütçesi ve KTIP-0015 `rewarddb`:** Sabit **`%7`** durumsuz `240`-blokluk dönemlik Temel Hazine (Dönem 0'da `1,19000000 KRISTA`/blok) düşüldükten sonra **`%93`** net havuz (`15,81000000 KRISTA`/blok); **`%50`** Masternode kesinliğine (`%10` Pasif MN `1,5810` + `%40` İmzacı-Odaklı LLMQ `6,3240`), **`%30`** MN-dışı `10` koltuklu ADAM madenci komitesine (`4,7430`: `6` Coin-Lock `%18` + `4` Free Entry `%12`, koltuk başı `0,4743`; eski `10 KRISTA` PoW-Lock kaldırılmıştır) ve **`%20`** Blok Üreticisine (`3,1620` + `%100` işlem ücretleri: PoW `%20` veya PoS `%17` Staker `2,6877` + `%3` Koordinatör `0,4743`) ayrılır. Ertelenen paylar `rewarddb` içinde (`4,20000000 KRISTA` Dönem 0 ödeme eşiği) birikir ve sahipsiz kalan koltuklar `%50` anlık sıfır-UTXO `OP_RETURN <"KTBRN">` yakımı / `%50` birikimli hazine olarak bölünür.
 
 ---
 
@@ -41,9 +45,9 @@ Yeni tasarlanan 210M modelinin detayları aşağıda özetlenmiştir:
 Yeni 210M parametrelerine göre ağın 100 yıllık dönemdeki arz ve ödül dağılımı (2. bloktan itibaren `period = (nHeight - 2) / 259200` olmak üzere `CMasternode::GetBlockValue` 128-bit tamsayı sönümlenmesine göre doğrulanmıştır):
 
 * **Başlangıç ve Erken Konsensüs Aktivasyonu (Blok 0 – 5.000 / Dönem 0):**
-  - Blok Ödülü: **Blok 0–1: 0 KRISTA | Blok 2–259.201 (Dönem 0): 17 KRISTA**
-  - Blok 200'de Dolaşımdaki Arz (Birleşik `UPGRADE_POMBL` / `UPGRADE_MODELD` / `nTreasuryGovernanceStartHeight`): **3.383 KRISTA** (%7,0 Geliştirici Hazinesi sonrası net `3.146,19 KRISTA`).
-  - Yükseklik 5.000 (~42 saat) İtibarıyla Kümülatif Arz: **84.983 KRISTA** (`79.034,19 KRISTA` net — `4.200 KRISTA` teminat altında **18,82 masternode** kapasitesi; 8 MN Model D komitesinin ~2,35 katı ve 5 MN LLMQ kvorum eşiğinin 3,8 katı).
+  - Blok Ödülü: **Blok 0–1: 0 KRISTA | Blok 2–259.201 (Dönem 0): 17 KRISTA** (`BASE_NETWORK = 0`, Blok `1`'den itibaren SegWit/Taproot, UTXO Hijyeni `OP_RETURN <"KTBRN">` ve `240`-blokluk dönemlik temel hazine, Uyarlanabilir Kayıt PoW `HashX11KVS`, KTDIP3 ve KTIP-0015 `rewarddb` kurallarını yürütür).
+  - Blok 200'de Dolaşımdaki Arz (Birleşik `UPGRADE_MODELD` = `200` / `nAdamQuorumEnforcementHeight` = `200` / `nTreasuryGovernanceStartHeight` = `200`): **3.383 KRISTA** (%7,0 durumsuz `240`-blokluk dönemlik Temel Geliştirici Hazinesi sonrası net `3.146,19 KRISTA`; 1-blok gecikmeli `"KTLQ"` LLMQ yeter çoğunluk makbuzları `IsModelDActive(nHeight - 1)` ile Blok **`201`**'de otomatik devreye girer, Mainnet `600`-blokluk PoS olgunluğu Blok `2+` coinbase çıktılarını Blok **`601+`** itibarıyla açar).
+  - Yükseklik 5.000 (~42 saat) İtibarıyla Kümülatif Arz: **84.983 KRISTA** (`79.034,19 KRISTA` net — `4.200 KRISTA` teminat altında **18,82 masternode** kapasitesi; başlangıç `5`-MN BFT LLMQ eşiğinin **~3,76 katı** olup tam `15`-MN LLMQ yeter çoğunluk kademesini aşar).
 * **1. Yıl Sonu (Blok 1.036.801 [4Ç] / Blok 1.051.199 [365g]):**
   - Blok Ödülü: **15,93 KRISTA** (`Dönem 3`, 4Ç) / **15,58 KRISTA** (`Dönem 4`, 365g)
   - Dolaşımdaki Arz: **17.065.278 KRISTA** (`4Ç`, Hard Cap'in %8,13'ü) / **17.289.663 KRISTA** (`365g`, %8,23'ü)
@@ -69,8 +73,25 @@ Yeni 210M parametrelerine göre ağın 100 yıllık dönemdeki arz ve ödül da�
 
 ---
 
-## 4. Ekonomik Güven ve Güvenlik Bütçeleri Gerekçeleri
+## 4. Ekonomik Güven, KTIP-0016 (`50 / 30 / 20`) Bütçe ve `rewarddb` Gerekçeleri
 
-1. **Aşırı Uzun Vadeli Teşvik (Sustainability):** Dönem 0'dan itibaren yumuşak `%2,15` üç aylık sönümlenme, ani bootstrap ödül düşüşlerini ortadan kaldırırken madenci ve staker katılımını onlarca yıl garanti altına alır.
-2. **Kıtlık ve Saygınlık Korunması:** 210M arz limiti, Bitcoin ve Litecoin gibi saygın projelerin ölçeğindedir ve `5,05M` rezerv boşluğuyla kıtlığı korur.
-3. **Quorum Kararlılığı ve Öngörülebilir Başlangıç:** Sabit `4.200 KRISTA` teminatı ve Blok 2'den itibaren tekdüze **17 KRISTA** blok ödülü, Blok `200` noktasında birleşik `UPGRADE_POMBL` / `UPGRADE_MODELD` aktivasyonunu başlatır ve ilk ~42 saat içinde (`5.000` yüksekliğinde) **18,82 masternode** kapasitesine ulaşarak yapay ödül şokları olmadan istikrarlı büyüme sağlar.
+1. **Aşırı Uzun Vadeli Teşvik ve `L-1` Arz Değişmezliği:** Dönem 0'dan itibaren yumuşak `%2,15` üç aylık sönümlenme, ani bootstrap ödül düşüşlerini ortadan kaldırırken madenci ve staker katılımını onlarca yıl garanti altına alır. `CMasternode::GetBlockValue` yükseklik-saf (`L-1`, değiştirilebilir `nMoneySupply` sayacından bağımsız) olduğu için kalıcı `OP_RETURN <"KTBRN">` yakımları `210M` hard cap altında yeniden emisyon alanı açmadan dolaşımdaki arzı kalıcı olarak azaltır.
+2. **Kıtlık ve Saygınlık Korunması:** 210M arz limiti, Bitcoin ve Litecoin gibi saygın projelerin ölçeğindedir ve `5,05M` (`5.051.163 KRISTA`, `%2,41`) rezerv boşluğuyla kıtlığı korur.
+3. **Quorum Kararlılığı ve Öngörülebilir Başlangıç:** Sabit `4.200 KRISTA` teminatı ve Blok 2'den itibaren tekdüze **17 KRISTA** blok ödülü, Blok `200` noktasında Mainnet, Testnet ve Regtest üzerinde birleşik `UPGRADE_MODELD` aktivasyonunu başlatır (`201`'de `"KTLQ"` makbuzları, `#601+`'de Mainnet PoS) ve ilk ~42 saat içinde (`5.000` yüksekliğinde) **18,82 masternode** kapasitesine ulaşarak yapay ödül şokları olmadan dinamik `5 -> 9 -> 11 -> 15` BFT LLMQ yeter çoğunluklarını (`floor(2N/3)+1`) stabilize eder.
+4. **KTIP-0016 Katı 3 Katmanlı Rol Ayrımı (`0 -> 250 -> 4.200 KRISTA`) ve `50 / 30 / 20` Güvenlik Bütçesi:** Masternode'lar (`4.200 KRISTA`, KTDIP3) ADAM madenci komitesinden kesin olarak dışlanır (`SelectAdamNodes`) ve yalnızca BFT LLMQ imzalama, Pasif MN ödemesi ve PoBLS Koordinatörlüğü (`Primary` olgunlaşmış Aktif MN'ler arasından `SHA256D(adamSeed || "ADAM_MN_COORD_V6")`, `>= 2` MN varsa `45s` XOR sıralı yedek devir; PoSe: `"KTLQ"` imzacıları ve imzalayan aktif Koordinatör için `-5` iyileşme, YALNIZ zincir üstünde yerine geçilen kaçırılmış birincil Koordinatör için `+5` ceza, LLMQ imzalamayanlara `0` ceza, `nPoseReviveCooldownBlocks = 120`) yürütür. Buna paralel `10` koltuklu ADAM madenci komitesi (`ADAM_MODELD_MINERS_COUNT = 10`, eşik `5` -> `120s` sonrası her `60s`'de `1` gevşeyerek `3`'e iner, `< 5` MN durumunda `LLMQ_FALLBACK_COIN_LOCK_CAP = 2`), **`6` koltuğu (`%18`)** `250 KRISTA` Coin-Lock CLTV madencilerine (`100+` onaylı girdi, blok başı maks. `1` tx, tx başı `1` çıktı) ve **`4` koltuğu (`%12`)** izinsiz `0 KRISTA` Free Entry madencilerine (`HashX11KVS` Mainnet `15–19 bit` / Testnet `12–16` / Regtest `8–12`, `20` blok tazelik, `240` blok kiralama, `240` tavan) çift yönlü taşma ile ayırır; eski `10 KRISTA` `PoW-Lock` katmanı kalıcı olarak kaldırılmıştır (`"bad-txns-powlock-deprecated"`).
+
+### Dönem 0 Güvenlik Bütçesi Dağılımı (`%93` Net Havuz = `15,81000000 KRISTA`/Blok, `2.880` Blok/Gün)
+
+*(Sabit `%7` durumsuz `240`-blokluk dönemlik Temel Geliştirici Hazinesi = `1,19000000 KRISTA`/blok, `3.427,20 KRISTA`/gün düşüldükten sonra.)*
+
+| Rol / Güvenlik Havuzu | `%93` Net Havuz Payı | Dönem 0 / Blok | Dönem 0 / Gün (`2.880` Blok) | Yerleşim (`rewarddb` / Doğrudan) |
+| :--- | :---: | :---: | :---: | :--- |
+| **Pasif Masternode** | **`%10,00`** | `1,58100000 KRISTA` | `4.553,28 KRISTA` | `rewarddb` içinde birikir |
+| **İmzacı-Odaklı LLMQ (`5 -> 9 -> 11 -> 15`)** | **`%40,00`** (`"KTLQ"` imzacısı başı `%40 / N`) | `6,32400000 KRISTA` | `18.213,12 KRISTA` | `rewarddb` içinde birikir |
+| **ADAM `10` Koltuklu Madenci Komitesi (`6` CL + `4` Free)** | **`%30,00`** (`%18` CL + `%12` Free) | `4,74300000 KRISTA` (`0,47430000`/koltuk) | `13.659,84 KRISTA` | `rewarddb` içinde birikir |
+| **Blok Üreticisi (PoW / PoS + `%100` ücretler)** | **`%20,00`** *(PoS: `%17` Staker + `%3` Koord.)* | `3,16200000 KRISTA` *(`2,6877` + `0,4743`)* | `9.106,56 KRISTA` *(`7.740,576` + `1.365,984`)* | PoW `%20` (`vout[0]`) ve PoS `%17` doğrudan; PoS Koord. `%3` birikir |
+| **Sahipsiz LLMQ / Madenci Koltukları** | `%50` Yakım / `%50` Hazine | Değişken | Değişken | `%50` anlık `OP_RETURN <"KTBRN">`; `%50` Birikimli Hazine (`rewarddb`) |
+
+### KTIP-0015 `rewarddb` ve Birleştirilmiş `3`-Enum Konsensüs (`v2.3.0.0`)
+* **KTIP-0015 `rewarddb` Defteri:** Blok `1`'den (`BASE_NETWORK`) itibaren aktiftir; ertelenen payları biriktirir ve 1-blok gecikmeli FIFO sırasıyla Dönem 0'da **`4,20000000 KRISTA`** emisyon-ölçekli eşikte (`max(0,01, GetBlockValue * 21 / 85)`), **`2.880` blok (`24s`)** hareketsizlikte (`>= 0,0001 KRISTA`) ve **`259.200` blok (`90 gün`)** toz yakım budamasında (`OP_RETURN <"KTBRN">`) blok başına azami **`16` ödeme** sınırıyla temiz `0` ücretli UTXO'lar hâlinde öder.
+* **Birleştirilmiş `Consensus::UpgradeIndex` (Toplam `3` girdi):** `BASE_NETWORK` (`"Base"`, `ALWAYS_ACTIVE = 0` — temel ağ + SegWit/Taproot, UTXO Hijyeni, Uyarlanabilir Kayıt PoW, KTDIP3 ve KTIP-0015 `rewarddb` dahil kalıcı Blok-1 kuralları), `UPGRADE_MODELD` (`"ModelD"`, Mainnet, Testnet ve Regtest üzerinde `200` — `201`'de 1-blok gecikmeli `"KTLQ"` makbuzları ile birleşik Blok-200 hibrit epoku) ve `UPGRADE_TESTDUMMY` (`"Test_dummy"`, `NO_ACTIVATION_HEIGHT = -1`). Önceki tüm ayrıntılı yükseltme bayrakları zincir kimliği değişmeden ve zincir sıfırlanmadan bu 3 girdi altında emekliye ayrılmıştır.

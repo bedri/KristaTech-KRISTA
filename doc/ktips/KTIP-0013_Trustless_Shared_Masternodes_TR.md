@@ -9,6 +9,12 @@ Güncelleme: 2026-11-24
 Gereksinimler: KTIP-0005, KTIP-0006, KTIP-0008, KTIP-0012, KTIP-0014
 ```
 
+> [!NOTE]
+> **v2.3.0.0 Bağlamı ve Güncel Ekonomi Varsayımları ([KTIP-0015](./KTIP-0015_Reward_Ledger_TR.md), [KTIP-0016](./KTIP-0016_Role_Separation_Simplification_TR.md), `PROTOCOL_VERSION = 71008`):** KTIP-0013 **Taslak (Ertelendi — Olgunluk Dönemi Yol Haritası)** statüsünde kalmakla birlikte `v2.3.0.0` aşağıda anılan bazı temel varsayımları güncellemiştir:
+> - **3 Katmanlı Rol Ayrımı ve `50 / 30 / 20` Model D Dağılımı (KTIP-0016):** Aşağıda `Track 2A` olarak geçen `10 KRISTA PoW-Lock` kaldırılmış (`bad-txns-powlock-deprecated`), ağda sade `0 -> 250 -> 4.200 KRISTA` merdiveni bırakılmıştır (`PoS/PoL`, `6` Coin-Lock `250 KRISTA` + `4` Ücretsiz Giriş `0 KRISTA` ADAM koltuğu ve `4.200 KRISTA` MN'ler). Masternode'lar ADAM doğrulayıcı koltuklarından tamamen ayrılmıştır (`%0` ADAM koltuk ödemesi) ve bunun yerine **`%93` net havuzun `%10` Pasif MN + `%40` İmzacı Odaklı LLMQ = `%50`** payını (ayrıca PoS bloklarında `%3` PoS Koordinatör payını) alır.
+> - **Azalan Çıktı Yelpazesi ve `rewarddb` Birikimi (KTIP-0015):** MN'lerin ADAM koltuklarından ayrılması blok başına aktif MN ödülü sayısını `14..24` yerine `1` Pasif MN + `5..15` LLMQ imzacısına (`6..16` MN ödülü; birleştirme öncesi en fazla `30..80` ortak çıktı) düşürür. Ayrıca Blok `1` itibarıyla aktif **KTIP-0015 `rewarddb`** (`4,20000000 KRISTA` Dönem 0 eşiği, `2.880` blok hareketsizlik ödemesi, blok başı azami `16` ödeme), `scriptPubKey` bazlı biriktirme yaparak olası gelecek `CProRegTx` v3 çoklu ödemelerinin `chainstate` şişmesine yol açmadan yerleşmesini sağlar.
+> - **`UpgradeIndex` Konsolidasyonu (`15 -> 3`):** Aşağıda geçen `UPGRADE_HARDENING_V3` ve `UPGRADE_SEGWIT = 1` bayrakları **`BASE_NETWORK`** (`ALWAYS_ACTIVE = 0`, Blok-1 SegWit/Taproot ve KTDIP3 `blsPoP` kuralları) altında konsolide edilmiş olup diğer girdiler **`UPGRADE_MODELD`** (`200`, Mainnet/Testnet/Regtest) ve **`UPGRADE_TESTDUMMY`** (`-1`) olarak sadeleştirilmiştir.
+
 ## Özet (Abstract)
 Bu revize teknik şartname; **KTDIP3 (`KTIP-0014`)** deterministik masternode altyapısı, **Taproot (`kt1p...` / BIP341)**, **Schnorr (`BIP340`)**, **BIP68/CSV göreceli zaman kilitleri**, **BIP174 PSBT** ve **konsensüs seviyesinde Çoklu Ödeme (Multi-Payee) ödül bölüştürmesi** üzerine kurulu, en fazla **`5` ortağın** (`>= %20` pay ile) `4.200 KRISTA` teminatı **operatör emaneti olmadan (zero-operator-custody)** ortaklaşa işletmesini sağlayan protokolü tanımlar.
 

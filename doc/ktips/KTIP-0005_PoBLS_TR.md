@@ -7,6 +7,9 @@ Tür: Standard Track (Consensus)
 Oluşturulma Tarihi: 2026-06-16
 ```
 
+> [!NOTE]
+> **[KTIP-0015](./KTIP-0015_Reward_Ledger_TR.md) ve [KTIP-0016](./KTIP-0016_Role_Separation_Simplification_TR.md) ile Güncellendi (`v2.3.0.0`, `PROTOCOL_VERSION = 71008`):** Tarihsel `UPGRADE_DIP3` ve `UPGRADE_HARDENING_V4` bayrakları `3`-enum konsolidasyonunda (`BASE_NETWORK`, `UPGRADE_MODELD`, `UPGRADE_TESTDUMMY`) ayrı `UpgradeIndex` girdileri olmaktan çıkarılmıştır: KTDIP3 deterministik Masternode'lar (BLS12-381 `protx`) ve Free Entry BLS+PoP sabitlemesi Blok `1`'den itibaren **`BASE_NETWORK`** (`ALWAYS_ACTIVE = 0`) altında kalıcıdır; v12 PoBLS koordinatör imzalama ve `2/3` BFT LLMQ birleştirme (`floor(2N/3)+1`: `5'te 4`..`15'te 11`) ise **`UPGRADE_MODELD`** (`200`, 1-blok gecikmeli `"KTLQ"` `201`) ile etkinleşir. **3 katmanlı rol ayrımı** uyarınca `10 KRISTA PoW-Lock` kaldırılmıştır (`bad-txns-powlock-deprecated`); `<blsPubKey(48B)> <blsPoP(96B)> OP_2DROP` yalnızca **`10` koltuklu** (`6 + 4`) komitedeki `Coin-Lock` (`250 KRISTA`) ve `Free Entry` (`0 KRISTA`) madencilerinde (`%30` net havuz) yer alırken, Aktif Masternode'lar (`4.200 KRISTA`) yalnızca LLMQ (`%40`), Pasif MN (`%10`) ve PoBLS Koordinatörlüğü (`SHA256D(adamSeed || "ADAM_MN_COORD_V6")`, `>= 2` MN varken Aktif MN'ler üzerinde `45s` XOR sıralı `GetAdamFallbackCoordinatorCandidates` devri, `%3` PoS Koordinatör payı) yürütür ve tüm paylar **`50 / 30 / 20`** modelinde `rewarddb` (`KTIP-0015`) ile ödenir.
+
 ## Özet
 Bu teklif, KRISTA ağında uygulanan hibrit ECDSA/BLS12-381 kriptografik yetkilendirme ve imza mekanizması olan **PoBLS (Proof of BLS)** protokolünü tanımlamaktadır. PoBLS, doğrulayıcı düğümlerin (validator nodes), ağın standart secp256k1 (ECDSA) adres altyapısıyla kimlik bağını ve uyumluluğunu korurken, BLS12-381 eğrisini kullanarak deterministik imzalama işlemlerini (blok koordinatör imzaları ve VRF seed kanıtları gibi) gerçekleştirmesine olanak tanır.
 
