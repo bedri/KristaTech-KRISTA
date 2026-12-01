@@ -36,6 +36,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <map>
 #include <mutex>
 #include <stdint.h>
@@ -498,12 +499,17 @@ UniValue getmininginfo(const JSONRPCRequest& request)
             "  \"pooledtx\": n              (numeric) The size of the mem pool\n"
             "  \"testnet\": true|false      (boolean) If using testnet or not\n"
             "  \"chain\": \"xxxx\",         (string) current network name as defined in BIP70 (main, test, regtest)\n"
+            "  \"adam_adaptive_pow_active\": true|false, (boolean) Whether UPGRADE_ADAPTIVE_POW is active for registration puzzles\n"
+            "  \"adam_zerocoin_pow_bits\": n, (numeric) Current required leading-zero bits for Zero-Coin (0 KRISTA) registration PoW\n"
+            "  \"adam_powlock_pow_bits\": n   (numeric) Current required leading-zero bits for Funded PoW-Lock (10 KRISTA) registration PoW\n"
             "}\n"
 
             "\nExamples:\n" +
             HelpExampleCli("getmininginfo", "") + HelpExampleRpc("getmininginfo", ""));
 
     LOCK(cs_main);
+
+    const CAdamAdaptivePoWStats powStats = GetAdamAdaptivePoWStats();
 
     UniValue obj(UniValue::VOBJ);
     obj.push_back(Pair("blocks", (int)chainActive.Height()));
@@ -516,6 +522,9 @@ UniValue getmininginfo(const JSONRPCRequest& request)
     obj.push_back(Pair("pooledtx", (uint64_t)mempool.size()));
     obj.push_back(Pair("testnet", Params().NetworkID() == CBaseChainParams::TESTNET));
     obj.push_back(Pair("chain", Params().NetworkIDString()));
+    obj.push_back(Pair("adam_adaptive_pow_active", powStats.fAdaptiveActive));
+    obj.push_back(Pair("adam_zerocoin_pow_bits", powStats.nZeroCoinBits));
+    obj.push_back(Pair("adam_powlock_pow_bits", powStats.nFundedPoWBits));
 #ifdef ENABLE_WALLET
     obj.push_back(Pair("generate", getgenerate(request)));
     obj.push_back(Pair("hashespersec", gethashespersec(request)));
@@ -1494,6 +1503,134 @@ UniValue getadamminers(const JSONRPCRequest& request)
     return result;
 }
 
+UniValue getadammininginfo(const JSONRPCRequest& request)
+{
+    if (request.fHelp || request.params.size() != 0)
+        throw std::runtime_error(
+            "getadammininginfo\n"
+            "\nReturns live ADAM validator track pool metrics, adaptive registration PoW targets, and estimated daily rewards.\n"
+            "\nResult:\n"
+            "{\n"
+            "  \"blocks\": n,                        (numeric) Current tip block height\n"
+            "  \"next_height\": n,                   (numeric) Next block height being evaluated\n"
+            "  \"model_d_active\": true|false,       (boolean) Whether Model D validator split is active at next_height\n"
+            "  \"block_reward\": x.xxxxxxxx,         (numeric) Total gross block reward at next_height\n"
+            "  \"validator_share_per_seat\": x.xxxx, (numeric) Model D payout per solved committee seat (4.00% of net reward)\n"
+            "  \"blocks_per_day\": n,                (numeric) Target blocks per 24h day\n"
+            "  \"adaptive_pow\": { ... },            (object) Current adaptive registration PoW status for Zero-Coin & PoW-Lock\n"
+            "  \"tracks\": { ... }                   (object) Per-track pool count, seats, selection %, and estimated daily KRISTA\n"
+            "}\n"
+            "\nExamples:\n"
+            + HelpExampleCli("getadammininginfo", "") + HelpExampleRpc("getadammininginfo", "")
+        );
+
+    LOCK(cs_main);
+
+    const Consensus::Params& consensus = Params().GetConsensus();
+    const CAdamAdaptivePoWStats stats = GetAdamAdaptivePoWStats();
+    const int nEvalHeight = stats.nEvalHeight;
+    const bool fModelDActive = IsModelDActive(nEvalHeight);
+    const int nModelDHeight = consensus.vUpgrades[Consensus::UPGRADE_MODELD].nActivationHeight;
+    const int nRefRewardHeight = fModelDActive ? nEvalHeight : std::max(nEvalHeight, nModelDHeight);
+    const CAmount nEvalBlockReward = CMasternode::GetBlockValue(nEvalHeight);
+    const CAmount nSeatPayout = GetModelDValidatorSeatPayout(nRefRewardHeight);
+    const int64_t nBlocksPerDay = 86400 / std::max<int64_t>(1, consensus.nTargetSpacing);
+
+    int nMnSeats = 0;
+    int nCoinLockSeats = 0;
+    int nOpenPoWSeats = 0;
+    int nZeroSeats = 0;
+    consensus.GetAdamTrackQuotas(nRefRewardHeight, nMnSeats, nCoinLockSeats, nOpenPoWSeats, nZeroSeats);
+    const int nFundedPoWSeats = std::max(0, nOpenPoWSeats - nZeroSeats);
+
+    const int nFundedLeaseBlocks =
+        ((Params().NetworkID() == CBaseChainParams::TESTNET || Params().NetworkID() == CBaseChainParams::REGTEST) &&
+         IsModelDActive(nEvalHeight))
+            ? 100
+            : 2880;
+    const int nZeroLeaseBlocks = GetZeroCoinRegPeriod(nEvalHeight);
+
+    auto buildAdaptivePowTrackObj = [](size_t activePool, size_t poolCap, int baseBits, int extraBits, int bits,
+                                       uint64_t multiplier, const uint256& target, int challengeWin, int leaseBlocks) {
+        UniValue obj(UniValue::VOBJ);
+        obj.pushKV("active_pool", (uint64_t)activePool);
+        if (poolCap > 0) {
+            obj.pushKV("pool_cap", (uint64_t)poolCap);
+        }
+        obj.pushKV("base_bits", baseBits);
+        obj.pushKV("extra_bits", extraBits);
+        obj.pushKV("bits", bits);
+        obj.pushKV("multiplier", (uint64_t)multiplier);
+        obj.pushKV("target", target.GetHex());
+        obj.pushKV("challenge_window", challengeWin);
+        obj.pushKV("lease_blocks", leaseBlocks);
+        return obj;
+    };
+
+    UniValue adaptivePowObj(UniValue::VOBJ);
+    adaptivePowObj.pushKV("active", stats.fAdaptiveActive);
+    adaptivePowObj.pushKV("activation_height", stats.nActivationHeight);
+    adaptivePowObj.pushKV("zerocoin", buildAdaptivePowTrackObj(
+        stats.nZeroCoinCount,
+        MAX_ZEROCOIN_BOOTSTRAP_MINERS_FAIRNESS,
+        stats.nZeroCoinBaseBits,
+        stats.nZeroCoinExtraBits,
+        stats.nZeroCoinBits,
+        stats.nZeroCoinMultiplier,
+        stats.zeroCoinTarget,
+        stats.nZeroCoinChallengeWindow,
+        nZeroLeaseBlocks));
+    adaptivePowObj.pushKV("pow_lock", buildAdaptivePowTrackObj(
+        stats.nFundedPoWCount,
+        0,
+        stats.nFundedPoWBaseBits,
+        stats.nFundedPoWExtraBits,
+        stats.nFundedPoWBits,
+        stats.nFundedPoWMultiplier,
+        stats.fundedPoWTarget,
+        stats.nFundedPoWChallengeWindow,
+        nFundedLeaseBlocks));
+
+    struct TrackSpec {
+        const char* key;
+        size_t activePool;
+        int seats;
+        size_t poolCap;
+    };
+    const TrackSpec trackSpecs[] = {
+        { "masternode",   stats.nMasternodeCount, nMnSeats,        0 },
+        { "coin_lock",    stats.nCoinLockCount,   nCoinLockSeats,  0 },
+        { "pow_lock",     stats.nFundedPoWCount,  nFundedPoWSeats, 0 },
+        { "zerocoin_pow", stats.nZeroCoinCount,   nZeroSeats,      MAX_ZEROCOIN_BOOTSTRAP_MINERS_FAIRNESS },
+    };
+
+    UniValue tracksObj(UniValue::VOBJ);
+    for (const TrackSpec& spec : trackSpecs) {
+        const CAdamTrackEstimate est = EstimateAdamTrackEconomy(spec.activePool, spec.seats, nRefRewardHeight, consensus.nTargetSpacing);
+        UniValue tObj(UniValue::VOBJ);
+        tObj.pushKV("active_pool", (uint64_t)spec.activePool);
+        tObj.pushKV("seats", spec.seats);
+        if (spec.poolCap > 0) {
+            tObj.pushKV("pool_cap", (uint64_t)spec.poolCap);
+        }
+        tObj.pushKV("est_selection_pct", std::round(est.dSelectionProb * 10000.0) / 100.0);
+        tObj.pushKV("est_daily_hits", std::round(est.dEstDailyHits * 100.0) / 100.0);
+        tObj.pushKV("est_daily_krista", ValueFromAmount(est.nEstDailyReward));
+        tracksObj.pushKV(spec.key, tObj);
+    }
+
+    UniValue result(UniValue::VOBJ);
+    result.pushKV("blocks", stats.nTipHeight);
+    result.pushKV("next_height", nEvalHeight);
+    result.pushKV("model_d_active", fModelDActive);
+    result.pushKV("block_reward", ValueFromAmount(nEvalBlockReward));
+    result.pushKV("validator_share_per_seat", ValueFromAmount(nSeatPayout));
+    result.pushKV("blocks_per_day", (int64_t)nBlocksPerDay);
+    result.pushKV("adaptive_pow", adaptivePowObj);
+    result.pushKV("tracks", tracksObj);
+    return result;
+}
+
 static std::atomic<bool> g_fCancelMinerPoWReg{false};
 
 void CancelMinerPoWRegistration()
@@ -1753,6 +1890,7 @@ UniValue registerminer(const JSONRPCRequest& request)
         uint256 target;
         int64_t currentHeight = 0;
         int challengeHeight = 0;
+        int extraBits = 0;
         const bool fAutoChallenge = (request.params.size() <= 1 || request.params[1].isNull() || request.params[1].get_str().empty());
         {
             LOCK2(cs_main, pwalletMain->cs_wallet);
@@ -1794,11 +1932,11 @@ UniValue registerminer(const JSONRPCRequest& request)
                 if (!pubkey.IsCompressed()) {
                     throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "PoW-Lock registration requires a compressed public key");
                 }
-                nAmount = POW_LOCK_REGISTRATION_AMOUNT;
-                target = GetMinerPoWLimit(Params().NetworkIDString());
                 if (challengeHeight < (currentHeight + 1) - 100) {
                     throw JSONRPCError(RPC_INVALID_PARAMETER, "Challenge block hash is older than 100 blocks");
                 }
+                nAmount = POW_LOCK_REGISTRATION_AMOUNT;
+                target = GetAdaptiveMinerPoWLimit(currentHeight + 1, pindexChallenge, nullptr, &extraBits);
             } else if (fKeyUnfundedInPool) {
                 throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS,
                     strprintf("Miner key is already active in the ADAM bootstrap pool; upgrading to Funded PoW-Lock requires at least 10.01 KRISTA with %d confirmations",
@@ -1807,7 +1945,7 @@ UniValue registerminer(const JSONRPCRequest& request)
                 if (!pubkey.IsCompressed()) {
                     throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Zero-Coin PoW registration requires a compressed public key");
                 }
-                const int nAllowedChallengeLag = ADAM_ZEROCOIN_CHALLENGE_WINDOW_V2 - 2;
+                const int nAllowedChallengeLag = std::max(1, GetZeroCoinChallengeWindow(currentHeight + 1) - 2);
                 if (challengeHeight < (currentHeight + 1) - nAllowedChallengeLag) {
                     throw JSONRPCError(RPC_INVALID_PARAMETER,
                         strprintf("Challenge block hash is too old for Zero-Coin PoW registration (must be within the last %d blocks)", nAllowedChallengeLag));
@@ -1849,7 +1987,7 @@ UniValue registerminer(const JSONRPCRequest& request)
                     }
                 }
                 nAmount = 0;
-                target = GetZeroCoinPoWLimit(Params().NetworkIDString());
+                target = GetAdaptiveZeroCoinPoWLimit(currentHeight + 1, pindexChallenge, nullptr, &extraBits);
                 LOCK(mempool.cs);
                 if (mempool.mapNextTx.count(zeroCoinSentinel) > 0) {
                     throw JSONRPCError(RPC_MISC_ERROR, "Another Zero-Coin PoW registration is already pending in mempool for the next block; please retry after the next block");
@@ -1869,53 +2007,74 @@ UniValue registerminer(const JSONRPCRequest& request)
         if (!minerBlsPubKey.IsValid() || !minerBlsPoP.SignPoP(minerBlsKey) || !minerBlsPoP.IsValid()) {
             throw JSONRPCError(RPC_WALLET_ERROR, "Failed to sign BLS proof-of-possession for miner registration");
         }
-        unsigned char powHeaderBuf[80];
-        if (nAmount == 0) {
-            BuildZeroCoinRegistrationHeaderPrefix(challengeHash, pubkey, powHeaderBuf, minerBlsPubKey);
-        } else {
-            BuildMinerPoWRegistrationHeaderPrefix(challengeHash, pubkey, powHeaderBuf, minerBlsPubKey);
-        }
         uint32_t nonce = 0;
         uint256 puzzleHash;
-        LogPrintf("registerminer pow: Starting CPU search (%s) for challenge %s...\n",
-                  nAmount == 0 ? "Zero-Coin HashX11KVS" : "Funded HashX11KVS",
-                  challengeHash.ToString());
-        const uint32_t cancelMask = 0xFFU;
-        const uint32_t mempoolCheckMask = 0x7FFU;
+        const int nSolverThreads = (int)GetArg("-genproclimit", -1);
         while (true) {
-            WriteLE32(powHeaderBuf + 76, nonce);
-            puzzleHash = HashX11KVS(powHeaderBuf, powHeaderBuf + 80);
-            if (puzzleHash <= target) {
-                break;
+            unsigned char powHeaderBuf[80];
+            if (nAmount == 0) {
+                BuildZeroCoinRegistrationHeaderPrefix(challengeHash, pubkey, powHeaderBuf, minerBlsPubKey);
+            } else {
+                BuildMinerPoWRegistrationHeaderPrefix(challengeHash, pubkey, powHeaderBuf, minerBlsPubKey);
             }
-            nonce++;
-            if ((nonce & cancelMask) == 0) {
+            LogPrintf("registerminer pow: Starting CPU search (%s, extra_bits=%d) for challenge %s...\n",
+                      nAmount == 0 ? "Zero-Coin HashX11KVS" : "Funded HashX11KVS",
+                      extraBits,
+                      challengeHash.ToString());
+            bool fCancelled = false;
+            bool fMempoolConflict = false;
+            bool fDrifted = false;
+            uint32_t pollCount = 0;
+            const bool fSolved = SolveMinerRegistrationPoW(powHeaderBuf, target, nSolverThreads, nonce, puzzleHash, [&]() -> bool {
                 if (ShutdownRequested() || IsMinerPoWRegistrationCancelled()) {
-                    throw JSONRPCError(RPC_INTERNAL_ERROR, "PoW search cancelled");
+                    fCancelled = true;
+                    return true;
                 }
-            }
-            if ((nonce & mempoolCheckMask) == 0) {
-                if (nAmount == 0) {
-                    LOCK(mempool.cs);
-                    if (mempool.mapNextTx.count(zeroCoinSentinel) > 0) {
-                        throw JSONRPCError(RPC_MISC_ERROR, "Another Zero-Coin PoW registration entered mempool for the next block; please retry after the next block");
+                if ((pollCount++ & 0x7U) == 0) {
+                    if (nAmount == 0) {
+                        LOCK(mempool.cs);
+                        if (mempool.mapNextTx.count(zeroCoinSentinel) > 0) {
+                            fMempoolConflict = true;
+                            return true;
+                        }
                     }
-                }
-                if (fAutoChallenge) {
-                    LOCK(cs_main);
-                    const int nMaxDrift = (nAmount == 0) ? 6 : 50;
-                    if (chainActive.Tip() && chainActive.Height() - challengeHeight >= nMaxDrift) {
-                        currentHeight = chainActive.Height();
-                        challengeHeight = currentHeight;
-                        challengeHash = chainActive.Tip()->GetBlockHash();
-                        if (nAmount == 0) {
-                            BuildZeroCoinRegistrationHeaderPrefix(challengeHash, pubkey, powHeaderBuf, minerBlsPubKey);
-                        } else {
-                            BuildMinerPoWRegistrationHeaderPrefix(challengeHash, pubkey, powHeaderBuf, minerBlsPubKey);
+                    if (fAutoChallenge) {
+                        LOCK(cs_main);
+                        const int nMaxDrift = (nAmount == 0)
+                            ? (Params().GetConsensus().NetworkUpgradeActive(currentHeight + 1, Consensus::UPGRADE_ADAPTIVE_POW) ? 12 : 6)
+                            : 50;
+                        if (chainActive.Tip() && chainActive.Height() - challengeHeight >= nMaxDrift) {
+                            fDrifted = true;
+                            return true;
                         }
                     }
                 }
+                return false;
+            });
+            if (fCancelled) {
+                throw JSONRPCError(RPC_INTERNAL_ERROR, "PoW search cancelled");
             }
+            if (fMempoolConflict) {
+                throw JSONRPCError(RPC_MISC_ERROR, "Another Zero-Coin PoW registration entered mempool for the next block; please retry after the next block");
+            }
+            if (fDrifted || (!fSolved && fAutoChallenge)) {
+                LOCK(cs_main);
+                if (!chainActive.Tip()) {
+                    throw JSONRPCError(RPC_CLIENT_IN_INITIAL_DOWNLOAD, "Chain tip is not available");
+                }
+                currentHeight = chainActive.Height();
+                CBlockIndex* pindexNewChal = chainActive.Tip();
+                challengeHeight = pindexNewChal->nHeight;
+                challengeHash = pindexNewChal->GetBlockHash();
+                target = (nAmount == 0)
+                    ? GetAdaptiveZeroCoinPoWLimit(currentHeight + 1, pindexNewChal, nullptr, &extraBits)
+                    : GetAdaptiveMinerPoWLimit(currentHeight + 1, pindexNewChal, nullptr, &extraBits);
+                continue;
+            }
+            if (!fSolved) {
+                throw JSONRPCError(RPC_INTERNAL_ERROR, "PoW search failed to find a valid nonce");
+            }
+            break;
         }
         LogPrintf("registerminer pow: Found solution! nonce=%u, hash=%s\n", nonce, puzzleHash.ToString());
 

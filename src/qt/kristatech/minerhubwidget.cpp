@@ -236,8 +236,8 @@ void MinerHubWidget::initMinerHub()
     titleFont.setPointSize(14);
     lblMinerHubTitle->setFont(titleFont);
 
-    lblMinerHubSubtitle = new QLabel(tr("Cooperative CPU & GPU Mining — start free with 0 KRISTA or lock coins for priority seats."), minerHubCard);
-    lblMinerHubSubtitle->setToolTip(tr("<qt><b>Dual-Track ADAM MPA (Model D — 15 seats):</b> 8 Active Masternodes • 2 Coin-Lock (250 KRISTA) • 5 Open PoW (3 Funded 10 KRISTA + 2 Free 0 KRISTA).<br/><b>Coordinator VRF Weight:</b> Proportional capital 4,200 : 250 : 10 (55% Active Masternode floor under Model D; 75% Pre-Model D).</qt>"));
+    lblMinerHubSubtitle = new QLabel(tr("Cooperative CPU & GPU Mining — validators sleep idle until VRF-elected (no 24/7 CPU burn): 0 → 10 → 250 KRISTA."), minerHubCard);
+    lblMinerHubSubtitle->setToolTip(tr("<qt><b>Dual-Track ADAM MPA (Model D — 15 seats):</b> 8 Active Masternodes • 2 Coin-Lock (250 KRISTA) • 5 Open PoW (3 Funded 10 KRISTA + 2 Free 0 KRISTA).<br/><b>Idle-Until-Elected CPU Model:</b> Registered nodes burn zero CPU while waiting and solve only 1 short puzzle per elected block.<br/><b>Progression Ladder:</b> 0 KRISTA (Free Entry) &rarr; 10 KRISTA (Priority PoW-Lock) &rarr; PoS Staking / 250 KRISTA (Coin-Lock) &rarr; 4,200 KRISTA (Masternode).<br/><b>Coordinator VRF Weight:</b> Proportional capital 4,200 : 250 : 10 (55% Active Masternode floor under Model D).</qt>"));
     titleCol->addWidget(lblMinerHubTitle);
     titleCol->addWidget(lblMinerHubSubtitle);
 
@@ -321,7 +321,7 @@ void MinerHubWidget::initMinerHub()
     QHBoxLayout* vrfLayout = new QHBoxLayout(coordVrfStripFrame);
     vrfLayout->setContentsMargins(14, 8, 14, 8);
     vrfLayout->setSpacing(14);
-    lblCoordVrfSummary = new QLabel(tr("Coordinator Selection Weight: Active Masternode (4,200) • Coin-Lock (250) • PoW-Lock (10) — 55% MN floor (Model D)"), coordVrfStripFrame);
+    lblCoordVrfSummary = new QLabel(tr("Idle-until-elected CPU model (0 → 10 → 250 → 4,200 KRISTA ladder) • Coordinator VRF Weight: MN (4,200) : Coin-Lock (250) : PoW-Lock (10)"), coordVrfStripFrame);
     lblCoordVrfSummary->setWordWrap(true);
     lblMatureUtxoSummary = new QLabel(tr("Mature Balance (100+ conf): —"), coordVrfStripFrame);
     lblMatureUtxoSummary->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
@@ -1669,52 +1669,133 @@ void MinerHubWidget::refreshMinerHubStatus()
         }
 
         const bool fLocked = pwalletMain && pwalletMain->IsLocked();
-        const size_t nMaxBootstrapSeats = (size_t)(Params().GetConsensus().GetAdamMinersCount(nTipHeight + 1) + 2);
-        const size_t nFundedPoolNow = GetFundedAdamMinerPoolCount(nTipHeight);
-        const bool fOpenEntryActive = Params().GetConsensus().IsAdamOpenEntryActive(nTipHeight + 1);
+        const Consensus::Params& consensus = Params().GetConsensus();
+        const size_t nMaxBootstrapSeats = (size_t)(consensus.GetAdamMinersCount(nNextHeight) + 2);
+        const CAdamAdaptivePoWStats powStats = GetAdamAdaptivePoWStats(nTipHeight);
+        const size_t nFundedPoolNow = powStats.nMasternodeCount + powStats.nCoinLockCount + powStats.nFundedPoWCount;
+        const bool fOpenEntryActive = consensus.IsAdamOpenEntryActive(nNextHeight);
         const bool fZeroBootstrapOpen = fOpenEntryActive || (nFundedPoolNow < nMaxBootstrapSeats);
         const CAmount availBal = pwalletMain->GetAvailableBalance();
 
+        int nMnSeats = 0, nCoinLockSeats = 0, nOpenPoWSeats = 0, nZeroSeats = 0;
+        consensus.GetAdamTrackQuotas(nNextHeight, nMnSeats, nCoinLockSeats, nOpenPoWSeats, nZeroSeats);
+        const int nFundedPoWSeats = std::max(0, nOpenPoWSeats - nZeroSeats);
+        const bool fModelDNow = IsModelDActive(nNextHeight);
+        const int nModelDActHeight = consensus.vUpgrades[Consensus::UPGRADE_MODELD].nActivationHeight;
+        const int nRefRewardHeight = fModelDNow ? nNextHeight : std::max(nNextHeight, nModelDActHeight);
+
+        const CAdamTrackEstimate estCoinLock = EstimateAdamTrackEconomy(powStats.nCoinLockCount, nCoinLockSeats, nRefRewardHeight, nSpacingSec);
+        const CAdamTrackEstimate estPoWLock  = EstimateAdamTrackEconomy(powStats.nFundedPoWCount, nFundedPoWSeats, nRefRewardHeight, nSpacingSec);
+        const CAdamTrackEstimate estZeroPoW  = EstimateAdamTrackEconomy(powStats.nZeroCoinCount, nZeroSeats, nRefRewardHeight, nSpacingSec);
+
+        const QLocale loc;
+        auto formatDailyEst = [&](const CAdamTrackEstimate& est) -> QString {
+            const double dailyKrista = static_cast<double>(est.nEstDailyReward) / static_cast<double>(COIN);
+            const QString valStr = loc.toString(dailyKrista, 'f', dailyKrista >= 100.0 ? 1 : 2);
+            return fModelDNow
+                ? tr("~%1 KRISTA/d").arg(valStr)
+                : tr("~%1 KRISTA/d @#%2").arg(valStr, loc.toString(nModelDActHeight));
+        };
+        auto formatChancePct = [&](const CAdamTrackEstimate& est) -> QString {
+            const double pct = est.dSelectionProb * 100.0;
+            return loc.toString(pct, 'f', pct >= 10.0 ? 1 : 2);
+        };
+        auto formatAdaptiveDiff = [&](int bits, uint64_t mult) -> QString {
+            return (mult > 1)
+                ? tr("%1-bit (%2x)").arg(bits).arg(loc.toString((qulonglong)mult))
+                : tr("%1-bit (1x)").arg(bits);
+        };
+
         if (lblTrackCoinLockMeta) {
+            QString walletLine;
             if (nActiveCoinLockRem > 0) {
                 double remHrs = (nActiveCoinLockRem * (double)nSpacingSec) / 3600.0;
-                lblTrackCoinLockMeta->setText(
-                    (nActiveCoinLockRem == 1
-                        ? tr("Active in wallet: 1 block (~%1h) remaining").arg(QLocale().toString(remHrs, 'f', 1))
-                        : tr("Active in wallet: %1 blocks (~%2h) remaining").arg(QLocale().toString(nActiveCoinLockRem), QLocale().toString(remHrs, 'f', 1))));
+                walletLine = (nActiveCoinLockRem == 1
+                    ? tr("Active in wallet: 1 block (~%1h) remaining").arg(loc.toString(remHrs, 'f', 1))
+                    : tr("Active in wallet: %1 blocks (~%2h) remaining").arg(loc.toString(nActiveCoinLockRem), loc.toString(remHrs, 'f', 1)));
             } else if (nMaturePoWBal >= MINER_REGISTRATION_LOCK_AMOUNT + (COIN / 100)) {
-                lblTrackCoinLockMeta->setText(tr("Ready: 250+ mature KRISTA available"));
+                walletLine = tr("Ready: 250+ mature KRISTA available");
             } else {
-                lblTrackCoinLockMeta->setText(tr("Requires >= 250.01 mature KRISTA (100+ conf)"));
+                walletLine = tr("Requires >= 250.01 mature KRISTA (100+ conf)");
+            }
+            const QString econLine = tr("Pool: %1 active (%2 seats) • %3% • %4")
+                .arg(loc.toString((qulonglong)powStats.nCoinLockCount),
+                     QString::number(nCoinLockSeats),
+                     formatChancePct(estCoinLock),
+                     formatDailyEst(estCoinLock));
+            lblTrackCoinLockMeta->setText(walletLine + "\n" + econLine);
+            if (cardTrackCoinLock) {
+                cardTrackCoinLock->setToolTip(tr("<qt><b>Track 1B — Coin-Lock (250 KRISTA):</b> Refundable 2,880-block (~24h) CLTV lock.<br/>• Active Pool: <b>%1</b> miners sharing <b>%2</b> dedicated seats.<br/>• Est. Selection Chance: <b>%3%</b>/block (%4).<br/>• <b>Idle CPU:</b> Sleeps idle unless VRF-elected; earns PoS/validator progression toward 4,200 KRISTA MN.</qt>")
+                    .arg(loc.toString((qulonglong)powStats.nCoinLockCount),
+                         QString::number(nCoinLockSeats),
+                         formatChancePct(estCoinLock),
+                         formatDailyEst(estCoinLock)));
             }
         }
 
         if (lblTrackPoWLockMeta) {
+            QString walletLine;
             if (nActiveFundedPoWRem > 0) {
                 double remHrs = (nActiveFundedPoWRem * (double)nSpacingSec) / 3600.0;
-                lblTrackPoWLockMeta->setText(
-                    (nActiveFundedPoWRem == 1
-                        ? tr("Active in wallet: 1 block (~%1h) remaining").arg(QLocale().toString(remHrs, 'f', 1))
-                        : tr("Active in wallet: %1 blocks (~%2h) remaining").arg(QLocale().toString(nActiveFundedPoWRem), QLocale().toString(remHrs, 'f', 1))));
+                walletLine = (nActiveFundedPoWRem == 1
+                    ? tr("Active in wallet: 1 block (~%1h) remaining").arg(loc.toString(remHrs, 'f', 1))
+                    : tr("Active in wallet: %1 blocks (~%2h) remaining").arg(loc.toString(nActiveFundedPoWRem), loc.toString(remHrs, 'f', 1)));
             } else if (nMaturePoWBal >= POW_LOCK_REGISTRATION_AMOUNT + (COIN / 100)) {
-                lblTrackPoWLockMeta->setText(tr("Ready: 10+ mature KRISTA available"));
+                walletLine = tr("Ready: 10+ mature KRISTA available");
             } else {
-                lblTrackPoWLockMeta->setText(tr("Requires >= 10.01 mature KRISTA (100+ conf)"));
+                walletLine = tr("Requires >= 10.01 mature KRISTA (100+ conf)");
+            }
+            const QString econLine = tr("Pool: %1 • Diff: %2 • %3% (%4)")
+                .arg(loc.toString((qulonglong)powStats.nFundedPoWCount),
+                     formatAdaptiveDiff(powStats.nFundedPoWBits, powStats.nFundedPoWMultiplier),
+                     formatChancePct(estPoWLock),
+                     formatDailyEst(estPoWLock));
+            lblTrackPoWLockMeta->setText(walletLine + "\n" + econLine);
+            if (cardTrackPoWLock) {
+                cardTrackPoWLock->setToolTip(tr("<qt><b>Track 2A — Priority PoW-Lock (10 KRISTA):</b> Refundable 2,880-block (~24h) CLTV + adaptive anti-Sybil puzzle.<br/>• Active Pool: <b>%1</b> miners (%2 priority seats, up to %3 Open PoW).<br/>• Current Reg Difficulty: <b>%4</b> (%5, 100-block challenge window).<br/>• Est. Selection Chance: <b>%6%</b>/block (%7).<br/>• <b>Idle CPU:</b> Sleeps idle between elected blocks — earn 10→250 KRISTA to climb to Coin-Lock.</qt>")
+                    .arg(loc.toString((qulonglong)powStats.nFundedPoWCount),
+                         QString::number(nFundedPoWSeats),
+                         QString::number(nOpenPoWSeats),
+                         formatAdaptiveDiff(powStats.nFundedPoWBits, powStats.nFundedPoWMultiplier),
+                         powStats.fAdaptiveActive ? tr("Adaptive active") : tr("Adaptive @#%1").arg(loc.toString(powStats.nActivationHeight)),
+                         formatChancePct(estPoWLock),
+                         formatDailyEst(estPoWLock)));
             }
         }
 
         if (lblTrackZeroPoWMeta) {
+            QString walletLine;
             if (nActiveZeroPoWRem > 0) {
-                lblTrackZeroPoWMeta->setText(
-                    (nActiveZeroPoWRem == 1
-                        ? tr("Active Zero-PoW lease: 1 block remaining")
-                        : tr("Active Zero-PoW lease: %1 blocks remaining").arg(QLocale().toString(nActiveZeroPoWRem))));
+                walletLine = (nActiveZeroPoWRem == 1
+                    ? tr("Active Zero-PoW lease: 1 block remaining")
+                    : tr("Active Zero-PoW lease: %1 blocks remaining").arg(loc.toString(nActiveZeroPoWRem)));
             } else if (fOpenEntryActive) {
-                lblTrackZeroPoWMeta->setText(tr("OPEN-ENTRY ACTIVE — 1 permanent 0-KRISTA seat (Funded Pool: %1)").arg(QLocale().toString((qulonglong)nFundedPoolNow)));
+                walletLine = tr("OPEN-ENTRY ACTIVE — %1 permanent 0-KRISTA seats (Funded: %2)")
+                    .arg(QString::number(nZeroSeats), loc.toString((qulonglong)nFundedPoolNow));
             } else if (fZeroBootstrapOpen) {
-                lblTrackZeroPoWMeta->setText(tr("OPEN — Funded Pool %1 / %2 (< %2)").arg(QLocale().toString((qulonglong)nFundedPoolNow), QLocale().toString((qulonglong)nMaxBootstrapSeats)));
+                walletLine = tr("OPEN — Funded Pool %1 / %2 (< %2)")
+                    .arg(loc.toString((qulonglong)nFundedPoolNow), loc.toString((qulonglong)nMaxBootstrapSeats));
             } else {
-                lblTrackZeroPoWMeta->setText(tr("CLOSED — Funded Pool %1 / %2 (>= %2)").arg(QLocale().toString((qulonglong)nFundedPoolNow), QLocale().toString((qulonglong)nMaxBootstrapSeats)));
+                walletLine = tr("CLOSED — Funded Pool %1 / %2 (>= %2)")
+                    .arg(loc.toString((qulonglong)nFundedPoolNow), loc.toString((qulonglong)nMaxBootstrapSeats));
+            }
+            const QString econLine = tr("Pool: %1/%2 • Diff: %3 • %4% (%5)")
+                .arg(loc.toString((qulonglong)powStats.nZeroCoinCount),
+                     loc.toString((qulonglong)MAX_ZEROCOIN_BOOTSTRAP_MINERS_FAIRNESS),
+                     formatAdaptiveDiff(powStats.nZeroCoinBits, powStats.nZeroCoinMultiplier),
+                     formatChancePct(estZeroPoW),
+                     formatDailyEst(estZeroPoW));
+            lblTrackZeroPoWMeta->setText(walletLine + "\n" + econLine);
+            if (cardTrackZeroPoW) {
+                cardTrackZeroPoW->setToolTip(tr("<qt><b>Track 2C — Free Entry Zero-Coin (0 KRISTA):</b> 240-block (~2h) zero-collateral seat.<br/>• Active Pool: <b>%1 / %2</b> miners sharing <b>%3</b> Open-Entry seats.<br/>• Current Reg Difficulty: <b>%4</b> (%5, %6-block challenge window).<br/>• Est. Selection Chance: <b>%7%</b>/block (%8).<br/>• <b>Starter Track:</b> Ideal for 0 KRISTA — save 10 KRISTA to upgrade to Priority PoW-Lock (24h lock + 10x lower turnover).</qt>")
+                    .arg(loc.toString((qulonglong)powStats.nZeroCoinCount),
+                         loc.toString((qulonglong)MAX_ZEROCOIN_BOOTSTRAP_MINERS_FAIRNESS),
+                         QString::number(nZeroSeats),
+                         formatAdaptiveDiff(powStats.nZeroCoinBits, powStats.nZeroCoinMultiplier),
+                         powStats.fAdaptiveActive ? tr("Adaptive active") : tr("Adaptive @#%1").arg(loc.toString(powStats.nActivationHeight)),
+                         QString::number(powStats.nZeroCoinChallengeWindow),
+                         formatChancePct(estZeroPoW),
+                         formatDailyEst(estZeroPoW)));
             }
         }
 
@@ -1757,7 +1838,8 @@ void MinerHubWidget::refreshMinerHubStatus()
 
         if (btnRegZeroPoW && !isSolvingPoWReg.load()) {
             const bool hasMature10 = (nMaturePoWBal >= POW_LOCK_REGISTRATION_AMOUNT + (COIN / 100));
-            btnRegZeroPoW->setToolTip(tr("<qt><b>Zero-Coin Open PoW Entry</b> (1 permanent Open-Entry seat for 0-KRISTA newcomers, plus fallback seats when Funded Pool &lt; 13)</qt>"));
+            btnRegZeroPoW->setToolTip(tr("<qt><b>Zero-Coin Open PoW Entry</b> (%1 permanent Open-Entry seats for 0-KRISTA newcomers, plus fallback seats when Funded Pool &lt; %2 • %3-bit reg PoW)</qt>")
+                .arg(QString::number(nZeroSeats), loc.toString((qulonglong)nMaxBootstrapSeats), QString::number(powStats.nZeroCoinBits)));
             if (fPendingPoW) {
                 btnRegZeroPoW->setEnabled(false);
                 btnRegZeroPoW->setText(tr("PoW Seat Pending..."));
@@ -2510,16 +2592,35 @@ void MinerHubWidget::startPoWRegistration(const QString& targetAddress)
         {
             QWidget* host = window ? static_cast<QWidget*>(window) : static_cast<QWidget*>(this);
             showHideOp(true);
+            const CAdamAdaptivePoWStats powStats = GetAdamAdaptivePoWStats();
+            const int nUiThreads = std::max(1, spinMinerThreads ? spinMinerThreads->value() : 4);
+            auto estSolveSecs = [&](int bits) -> int {
+                const uint64_t expectedHashes = (bits >= 0 && bits < 60) ? (uint64_t{1} << bits) : (uint64_t{1} << 30);
+                const uint64_t hashRate = uint64_t{2200} * static_cast<uint64_t>(nUiThreads);
+                return std::max(1, static_cast<int>((expectedHashes + hashRate - 1) / hashRate));
+            };
+            const int powLockEstSec = estSolveSecs(powStats.nFundedPoWBits);
+            const int zeroCoinEstSec = estSolveSecs(powStats.nZeroCoinBits);
+
             DefaultDialog* dialog = new DefaultDialog(host);
             QString targetLine = targetAddress.isEmpty()
                 ? QString()
                 : tr("<br/>• <b>Target Miner Address:</b> <code>%1</code>").arg(targetAddress.toHtmlEscaped());
             QString summary = tr("<b>Register Open PoW Validator Seat</b>%1<br/><br/>"
-                                 "• <b>Block Share:</b> Equal 1/15 validator share (4.00% Model D; 1/11 ~6.82% Pre-Model D) per solved puzzle (up to 5 Open PoW seats/block under Model D).<br/>"
-                                 "• <b>Priority Mode (if 10+ mature KRISTA available):</b> Locks <b>10 KRISTA</b> inside your own wallet via refundable CLTV (~2,900 blocks / ~24h) + <b>10</b> proportional Coordinator VRF weight (priority seats over 0-KRISTA).<br/>"
-                                 "• <b>Free Entry Mode (if &lt; 10 mature KRISTA):</b> Registers with <b>0 KRISTA</b> collateral (240-block lease, 0 Coordinator VRF weight, 2 permanent Open-Entry seats under Model D + fallback seats if Funded Pool &lt; 17).<br/>"
-                                 "• <b>Network Fee:</b> Standard transaction fee (&lt; 0.01 KRISTA).<br/><br/>"
-                                 "Solve registration puzzle and broadcast now?").arg(targetLine);
+                                 "• <b>Block Share &amp; CPU Model:</b> Equal 1/15 validator share (4.00% Model D) per solved puzzle (up to 5 Open PoW seats/block). Validators <b>sleep idle</b> until VRF-elected — no 24/7 CPU burn.<br/>"
+                                 "• <b>Priority Mode (if 10+ mature KRISTA):</b> Refundable <b>10 KRISTA</b> CLTV lock (~2,900 blocks / ~24h) + <b>10</b> Coordinator VRF weight • Current PoW: <b>%2-bit (%3x)</b> (~%4s on %5t).<br/>"
+                                 "• <b>Free Entry Mode (if &lt; 10 mature KRISTA):</b> <b>0 KRISTA</b> collateral (240-block lease, %6-block challenge window, 0 VRF weight) • Current PoW: <b>%7-bit (%8x)</b> (~%9s on %5t).<br/>"
+                                 "• <b>Progression Ladder:</b> 0 KRISTA &rarr; 10 KRISTA PoW-Lock &rarr; PoS / 250 KRISTA Coin-Lock &rarr; 4,200 KRISTA MN • Fee &lt; 0.01 KRISTA.<br/><br/>"
+                                 "Solve registration puzzle and broadcast now?")
+                .arg(targetLine)
+                .arg(powStats.nFundedPoWBits)
+                .arg(QLocale().toString((qulonglong)powStats.nFundedPoWMultiplier))
+                .arg(powLockEstSec)
+                .arg(nUiThreads)
+                .arg(powStats.nZeroCoinChallengeWindow)
+                .arg(powStats.nZeroCoinBits)
+                .arg(QLocale().toString((qulonglong)powStats.nZeroCoinMultiplier))
+                .arg(zeroCoinEstSec);
             dialog->setText(tr("Confirm Open PoW Registration"), summary, tr("REGISTER"), tr("CANCEL"), true);
             bool okConfirm = openDialogWithOpaqueBackgroundY(dialog, window, 3, 5);
             dialog->deleteLater();

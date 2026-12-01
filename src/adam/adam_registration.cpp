@@ -21,8 +21,11 @@
 #include "utilstrencodings.h"
 
 #include <algorithm>
+#include <cmath>
 #include <map>
+#include <mutex>
 #include <set>
+#include <thread>
 
 bool IsModelDActive(int nHeight) {
     return Params().GetConsensus().NetworkUpgradeActive(nHeight, Consensus::UPGRADE_MODELD);
@@ -86,6 +89,255 @@ int GetZeroCoinRegPeriod(int nHeight) {
     return ADAM_ZEROCOIN_POW_REG_PERIOD_V2;
 }
 
+int GetZeroCoinChallengeWindow(int nHeight) {
+    const int evalHeight = std::max(0, nHeight);
+    return Params().GetConsensus().NetworkUpgradeActive(evalHeight, Consensus::UPGRADE_ADAPTIVE_POW)
+        ? ADAM_ZEROCOIN_CHALLENGE_WINDOW_V3
+        : ADAM_ZEROCOIN_CHALLENGE_WINDOW_V2;
+}
+
+int GetBasePoWLeadingZeroBits(const std::string& networkId, bool fZeroCoin) {
+    if (networkId == "main") {
+        return 15;
+    } else if (networkId == "test") {
+        return fZeroCoin ? 12 : 13;
+    }
+    return 8;
+}
+
+int GetAdaptivePoWExtraBits(size_t nActiveTrackCount, bool fZeroCoin) {
+    if (fZeroCoin) {
+        if (nActiveTrackCount < 20) return 0;
+        if (nActiveTrackCount < 40) return 1;
+        if (nActiveTrackCount < 80) return 2;
+        if (nActiveTrackCount < 160) return 3;
+        return 4;
+    }
+    if (nActiveTrackCount < 30) return 0;
+    if (nActiveTrackCount < 60) return 1;
+    if (nActiveTrackCount < 120) return 2;
+    if (nActiveTrackCount < 240) return 3;
+    if (nActiveTrackCount < 480) return 4;
+    return 5;
+}
+
+uint256 ComputeAdaptivePoWTarget(const std::string& networkId, size_t nActiveTrackCount, bool fZeroCoin) {
+    const uint256 base = fZeroCoin ? GetZeroCoinPoWLimit(networkId) : GetMinerPoWLimit(networkId);
+    const int extraBits = GetAdaptivePoWExtraBits(nActiveTrackCount, fZeroCoin);
+    if (extraBits <= 0) {
+        return base;
+    }
+    arith_uint256 target = UintToArith256(base);
+    target >>= extraBits;
+    return ArithToUint256(target);
+}
+
+static uint256 GetAdaptiveTrackPoWLimit(
+    int nSpendHeight,
+    const CBlockIndex* pindexChallenge,
+    const CCoinsViewCache* pView,
+    bool fZeroCoin,
+    int* pExtraBitsOut,
+    size_t* pActiveCountOut)
+{
+    if (pExtraBitsOut) *pExtraBitsOut = 0;
+    if (pActiveCountOut) *pActiveCountOut = 0;
+
+    const std::string& netId = Params().NetworkIDString();
+    const uint256 baseTarget = fZeroCoin ? GetZeroCoinPoWLimit(netId) : GetMinerPoWLimit(netId);
+    const int evalHeight = std::max(0, nSpendHeight);
+    if (!pindexChallenge || !Params().GetConsensus().NetworkUpgradeActive(evalHeight, Consensus::UPGRADE_ADAPTIVE_POW)) {
+        return baseTarget;
+    }
+
+    size_t nActiveCount = 0;
+    if (fZeroCoin) {
+        GetAdamMinerPool(pindexChallenge->nHeight, pView, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &nActiveCount);
+    } else {
+        std::set<CPubKey> fundedPoWKeys;
+        GetAdamMinerPool(pindexChallenge->nHeight, pView, nullptr, nullptr, nullptr, nullptr, &fundedPoWKeys);
+        nActiveCount = fundedPoWKeys.size();
+    }
+
+    const int extraBits = GetAdaptivePoWExtraBits(nActiveCount, fZeroCoin);
+    if (pExtraBitsOut) *pExtraBitsOut = extraBits;
+    if (pActiveCountOut) *pActiveCountOut = nActiveCount;
+    return ComputeAdaptivePoWTarget(netId, nActiveCount, fZeroCoin);
+}
+
+uint256 GetAdaptiveMinerPoWLimit(int nSpendHeight, const CBlockIndex* pindexChallenge, const CCoinsViewCache* pView, int* pExtraBitsOut, size_t* pActiveCountOut) {
+    return GetAdaptiveTrackPoWLimit(nSpendHeight, pindexChallenge, pView, false, pExtraBitsOut, pActiveCountOut);
+}
+
+uint256 GetAdaptiveZeroCoinPoWLimit(int nSpendHeight, const CBlockIndex* pindexChallenge, const CCoinsViewCache* pView, int* pExtraBitsOut, size_t* pActiveCountOut) {
+    return GetAdaptiveTrackPoWLimit(nSpendHeight, pindexChallenge, pView, true, pExtraBitsOut, pActiveCountOut);
+}
+
+CAmount GetModelDValidatorSeatPayout(int nHeight) {
+    if (nHeight < 2) {
+        return 0;
+    }
+    const CAmount nBlockValActual = CMasternode::GetBlockValue(nHeight);
+    if (nBlockValActual <= 0) {
+        return 0;
+    }
+    const CAmount nTreasurySplit = nBlockValActual * 7 / 100;
+    const CAmount nNetBlockVal = nBlockValActual - nTreasurySplit;
+    const CAmount nPartSplitTotal = nNetBlockVal * 60 / 100;
+    return nPartSplitTotal / Consensus::Params::ADAM_MODELD_MINERS_COUNT;
+}
+
+CAdamTrackEstimate EstimateAdamTrackEconomy(size_t nActivePool, int nSeats, int nRefHeight, int64_t nTargetSpacingSecs) {
+    CAdamTrackEstimate est;
+    est.nSeats = std::max(0, nSeats);
+    est.nActivePool = nActivePool;
+    est.nSeatPayout = GetModelDValidatorSeatPayout(nRefHeight);
+    const int64_t nSpacing = std::max<int64_t>(1, nTargetSpacingSecs);
+    est.nBlocksPerDay = 86400 / nSpacing;
+    if (est.nSeats > 0) {
+        const size_t nDenom = std::max<size_t>(1, nActivePool);
+        est.dSelectionProb = std::min(1.0, static_cast<double>(est.nSeats) / static_cast<double>(nDenom));
+        est.dEstDailyHits = static_cast<double>(est.nBlocksPerDay) * est.dSelectionProb;
+        const double dDailySat = static_cast<double>(est.nSeatPayout) * est.dEstDailyHits;
+        est.nEstDailyReward = static_cast<CAmount>(std::llround(dDailySat));
+    }
+    return est;
+}
+
+CAdamAdaptivePoWStats GetAdamAdaptivePoWStats(int nTipHeight) {
+    LOCK(cs_main);
+    CAdamAdaptivePoWStats stats;
+    const Consensus::Params& consensus = Params().GetConsensus();
+    const std::string& netId = Params().NetworkIDString();
+
+    CBlockIndex* pindexTip = nullptr;
+    if (nTipHeight < 0) {
+        pindexTip = chainActive.Tip();
+    } else if (nTipHeight <= chainActive.Height()) {
+        pindexTip = chainActive[nTipHeight];
+    } else {
+        pindexTip = chainActive.Tip();
+    }
+
+    stats.nTipHeight = pindexTip ? pindexTip->nHeight : 0;
+    stats.nEvalHeight = stats.nTipHeight + 1;
+    stats.nActivationHeight = consensus.vUpgrades[Consensus::UPGRADE_ADAPTIVE_POW].nActivationHeight;
+    stats.fAdaptiveActive = consensus.NetworkUpgradeActive(stats.nEvalHeight, Consensus::UPGRADE_ADAPTIVE_POW);
+
+    std::set<CPubKey> mnKeys, coinLockKeys, fundedPoWKeys, bootstrapKeys;
+    size_t nZeroActive = 0;
+    std::vector<CPubKey> fullPool = GetAdamMinerPool(
+        pindexTip ? pindexTip->nHeight : -1,
+        nullptr,
+        &mnKeys,
+        &coinLockKeys,
+        nullptr,
+        nullptr,
+        &fundedPoWKeys,
+        &bootstrapKeys,
+        nullptr,
+        nullptr,
+        &nZeroActive);
+
+    stats.nMasternodeCount = mnKeys.size();
+    stats.nCoinLockCount = coinLockKeys.size();
+    stats.nFundedPoWCount = fundedPoWKeys.size();
+    stats.nZeroCoinCount = nZeroActive;
+    stats.nBootstrapCount = bootstrapKeys.size();
+    stats.nTotalPoolCount = fullPool.size();
+
+    stats.nZeroCoinBaseBits = GetBasePoWLeadingZeroBits(netId, true);
+    stats.nZeroCoinExtraBits = stats.fAdaptiveActive ? GetAdaptivePoWExtraBits(stats.nZeroCoinCount, true) : 0;
+    stats.nZeroCoinBits = stats.nZeroCoinBaseBits + stats.nZeroCoinExtraBits;
+    stats.nZeroCoinMultiplier = (stats.nZeroCoinExtraBits >= 0 && stats.nZeroCoinExtraBits < 63)
+        ? (uint64_t{1} << stats.nZeroCoinExtraBits)
+        : uint64_t{1};
+    stats.zeroCoinTarget = stats.fAdaptiveActive
+        ? ComputeAdaptivePoWTarget(netId, stats.nZeroCoinCount, true)
+        : GetZeroCoinPoWLimit(netId);
+    stats.nZeroCoinChallengeWindow = GetZeroCoinChallengeWindow(stats.nEvalHeight);
+
+    stats.nFundedPoWBaseBits = GetBasePoWLeadingZeroBits(netId, false);
+    stats.nFundedPoWExtraBits = stats.fAdaptiveActive ? GetAdaptivePoWExtraBits(stats.nFundedPoWCount, false) : 0;
+    stats.nFundedPoWBits = stats.nFundedPoWBaseBits + stats.nFundedPoWExtraBits;
+    stats.nFundedPoWMultiplier = (stats.nFundedPoWExtraBits >= 0 && stats.nFundedPoWExtraBits < 63)
+        ? (uint64_t{1} << stats.nFundedPoWExtraBits)
+        : uint64_t{1};
+    stats.fundedPoWTarget = stats.fAdaptiveActive
+        ? ComputeAdaptivePoWTarget(netId, stats.nFundedPoWCount, false)
+        : GetMinerPoWLimit(netId);
+    stats.nFundedPoWChallengeWindow = 100;
+
+    return stats;
+}
+
+bool SolveMinerRegistrationPoW(
+    const unsigned char prefix76[76],
+    const uint256& target,
+    int nThreads,
+    uint32_t& nonceOut,
+    uint256& hashOut,
+    const std::function<bool()>& fnShouldAbort)
+{
+    if (fnShouldAbort && fnShouldAbort()) {
+        return false;
+    }
+
+    const int hw = std::max(1, (int)std::thread::hardware_concurrency());
+    const int nWorkers = (nThreads > 0) ? std::min(nThreads, hw) : std::min(4, hw);
+
+    std::atomic<bool> fDone(false);
+    std::atomic<bool> fSolved(false);
+    std::mutex mtxWin;
+
+    auto runWorker = [&](int tid) {
+        unsigned char buf[80];
+        memcpy(buf, prefix76, 76);
+        uint64_t checkCtr = 0;
+        for (uint64_t n = static_cast<uint64_t>(tid); n <= 0xFFFFFFFFULL; n += static_cast<uint64_t>(nWorkers)) {
+            if ((checkCtr++ & 0xFFU) == 0) {
+                if (fDone.load(std::memory_order_relaxed)) {
+                    return;
+                }
+                if (tid == 0 && fnShouldAbort && fnShouldAbort()) {
+                    fDone.store(true, std::memory_order_relaxed);
+                    return;
+                }
+            }
+            const uint32_t nonce = static_cast<uint32_t>(n);
+            WriteLE32(buf + 76, nonce);
+            const uint256 hash = HashX11KVS(buf, buf + 80);
+            if (hash <= target) {
+                std::lock_guard<std::mutex> lock(mtxWin);
+                if (!fSolved.load(std::memory_order_relaxed)) {
+                    nonceOut = nonce;
+                    hashOut = hash;
+                    fSolved.store(true, std::memory_order_relaxed);
+                }
+                fDone.store(true, std::memory_order_relaxed);
+                return;
+            }
+        }
+    };
+
+    if (nWorkers <= 1) {
+        runWorker(0);
+    } else {
+        std::vector<std::thread> threads;
+        threads.reserve(nWorkers);
+        for (int tid = 0; tid < nWorkers; ++tid) {
+            threads.emplace_back(runWorker, tid);
+        }
+        for (auto& t : threads) {
+            if (t.joinable()) {
+                t.join();
+            }
+        }
+    }
+
+    return fSolved.load(std::memory_order_relaxed);
+}
+
 static void BuildRegistrationHeaderPrefix(const char tag4[4], const char suffixV4[7],
                                           const uint256& challenge, const CPubKey& pubkey,
                                           unsigned char outPrefix76[76], const CBLSPubKey& blsPubKey) {
@@ -137,6 +389,7 @@ static std::map<uint256, std::set<CPubKey>> mapMaturedPoolCache;
 static std::map<uint256, std::map<CPubKey, CBLSPubKey>> mapPoolBlsCache;
 static std::map<uint256, size_t> mapExplicitPoolCountCache;
 static std::map<uint256, size_t> mapFundedPoolCountCache;
+static std::map<uint256, size_t> mapZeroCoinPoolCountCache;
 static std::map<uint256, std::vector<CCachedBlockRegEntry>> mapBlockRegCache;
 static std::set<CPubKey> cachedBootstrapKeys;
 static int cachedBootstrapScannedUpTo = 0;
@@ -153,6 +406,7 @@ static void ClearMinerPoolMemoryCaches() {
     mapPoolBlsCache.clear();
     mapExplicitPoolCountCache.clear();
     mapFundedPoolCountCache.clear();
+    mapZeroCoinPoolCountCache.clear();
 }
 
 static void ExtractBlockMinerRegEntries(const CBlock& block, int nBlockHeight, std::vector<CCachedBlockRegEntry>& vecEntriesOut) {
@@ -410,7 +664,7 @@ void InitializeAdamMinerRegCache(bool fForceRescan) {
     }
 }
 
-std::vector<CPubKey> GetAdamMinerPool(int nHeight, const CCoinsViewCache* pView, std::set<CPubKey>* pMasternodeKeysOut, std::set<CPubKey>* pCoinLockKeysOut, size_t* pExplicitCountOut, size_t* pFundedCountOut, std::set<CPubKey>* pFundedPoWKeysOut, std::set<CPubKey>* pBootstrapKeysOut, std::set<CPubKey>* pMaturedKeysOut, std::map<CPubKey, CBLSPubKey>* pPoolBlsKeysOut) {
+std::vector<CPubKey> GetAdamMinerPool(int nHeight, const CCoinsViewCache* pView, std::set<CPubKey>* pMasternodeKeysOut, std::set<CPubKey>* pCoinLockKeysOut, size_t* pExplicitCountOut, size_t* pFundedCountOut, std::set<CPubKey>* pFundedPoWKeysOut, std::set<CPubKey>* pBootstrapKeysOut, std::set<CPubKey>* pMaturedKeysOut, std::map<CPubKey, CBLSPubKey>* pPoolBlsKeysOut, size_t* pZeroCoinCountOut) {
     LOCK(cs_main);
     LOCK(cs_miner_pool_cache);
     const CCoinsViewCache* coinsView = pView ? pView : pcoinsTip;
@@ -482,6 +736,9 @@ std::vector<CPubKey> GetAdamMinerPool(int nHeight, const CCoinsViewCache* pView,
         }
         if (pFundedCountOut) {
             *pFundedCountOut = mapFundedPoolCountCache[cacheHash];
+        }
+        if (pZeroCoinCountOut) {
+            *pZeroCoinCountOut = mapZeroCoinPoolCountCache[cacheHash];
         }
         return mapMinerPoolCache[cacheHash];
     }
@@ -630,7 +887,7 @@ std::vector<CPubKey> GetAdamMinerPool(int nHeight, const CCoinsViewCache* pView,
                     }
 
                     const int nMaxChallengeAge = isZeroCoinEntry
-                        ? ADAM_ZEROCOIN_CHALLENGE_WINDOW_V2
+                        ? GetZeroCoinChallengeWindow(pindex->nHeight)
                         : 100;
                     bool challengeValid = false;
                     auto miChallenge = mapBlockIndex.find(entry.challenge);
@@ -771,9 +1028,9 @@ std::vector<CPubKey> GetAdamMinerPool(int nHeight, const CCoinsViewCache* pView,
     // 2. Admit newest distinct Zero-Coin PoW keys (up to MAX_ZEROCOIN_BOOTSTRAP_MINERS_FAIRNESS) while nFundedValidatorCount < 13,
     //    OR always when IsAdamOpenEntryActive(currentRefHeight + 1) is active (1 permanent Open-Entry seat for 0-KRISTA newcomers).
     populateBootstrapCoinbaseKeys();
+    size_t nAdmittedZeroCoin = 0;
     const bool fOpenEntry = Params().GetConsensus().IsAdamOpenEntryActive(currentRefHeight + 1);
     if (fOpenEntry || nFundedValidatorCount < maxBootstrapPoolSize) {
-        size_t nAdmittedZeroCoin = 0;
         for (const auto& zKey : zeroCoinKeysOrdered) {
             if (fundedValidatorKeys.count(zKey) || bootstrapKeys.count(zKey)) continue;
             if (nAdmittedZeroCoin >= maxZeroCoinCap) break;
@@ -811,6 +1068,9 @@ std::vector<CPubKey> GetAdamMinerPool(int nHeight, const CCoinsViewCache* pView,
     if (pFundedCountOut) {
         *pFundedCountOut = nFundedValidatorCount;
     }
+    if (pZeroCoinCountOut) {
+        *pZeroCoinCountOut = nAdmittedZeroCoin;
+    }
 
     std::vector<CPubKey> resultPool;
     for (const auto& key : uniqueKeys) {
@@ -827,6 +1087,7 @@ std::vector<CPubKey> GetAdamMinerPool(int nHeight, const CCoinsViewCache* pView,
         mapPoolBlsCache[cacheHash] = poolBlsKeys;
         mapExplicitPoolCountCache[cacheHash] = nExplicitValidatorCount;
         mapFundedPoolCountCache[cacheHash] = nFundedValidatorCount;
+        mapZeroCoinPoolCountCache[cacheHash] = nAdmittedZeroCoin;
     }
     return resultPool;
 }

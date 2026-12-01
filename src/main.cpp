@@ -546,11 +546,12 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, const C
             if (zLockTime >= LOCKTIME_THRESHOLD || zLockTime < nNextHeight + nMinZeroPeriod || zLockTime > nNextHeight + 5760) {
                 return state.DoS(20, false, REJECT_INVALID, "bad-zerocoin-pow-locktime");
             }
-            const int nMempoolChallengeWindow = ADAM_ZEROCOIN_CHALLENGE_WINDOW_V2 - 2;
+            const int nMempoolChallengeWindow = std::max(1, GetZeroCoinChallengeWindow(nNextHeight) - 2);
             bool challengeValid = false;
+            CBlockIndex* pindexChallenge = nullptr;
             auto miChallenge = mapBlockIndex.find(zChallenge);
             if (miChallenge != mapBlockIndex.end() && miChallenge->second) {
-                CBlockIndex* pindexChallenge = miChallenge->second;
+                pindexChallenge = miChallenge->second;
                 if (pindexChallenge->nHeight >= 0 && pindexChallenge->nHeight <= chainActive.Height() &&
                     chainActive[pindexChallenge->nHeight] &&
                     chainActive[pindexChallenge->nHeight]->GetBlockHash() == zChallenge &&
@@ -560,6 +561,15 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, const C
             }
             if (!challengeValid) {
                 return state.DoS(20, false, REJECT_INVALID, "bad-zerocoin-pow-challenge");
+            }
+            if (zNonce.size() != 4) {
+                return state.DoS(20, false, REJECT_INVALID, "bad-txns-zerocoin-pow-invalid");
+            }
+            const uint32_t zNonceVal = (uint32_t)zNonce[0] | ((uint32_t)zNonce[1] << 8) |
+                                       ((uint32_t)zNonce[2] << 16) | ((uint32_t)zNonce[3] << 24);
+            const uint256 effectiveZeroTarget = GetAdaptiveZeroCoinPoWLimit(nNextHeight, pindexChallenge);
+            if (ComputeZeroCoinRegistrationHash(zNonceVal, zChallenge, zPubKey, zBlsPk) > effectiveZeroTarget) {
+                return state.DoS(20, false, REJECT_INVALID, "bad-txns-zerocoin-pow-invalid");
             }
         }
         for (const CTxIn& txin : tx.vin) {
@@ -606,7 +616,6 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, const C
         if (!fZeroCoinPoW && chainActive.Tip() != nullptr) {
             const int nNextHeight = chainActive.Height() + 1;
             const bool fDualTrackNext = IsAdamDualTrackActive(nNextHeight);
-            const uint256 powLimitTarget = GetMinerPoWLimit(Params().NetworkIDString());
             int nRegPeriod = 2880;
             if ((Params().NetworkID() == CBaseChainParams::TESTNET || Params().NetworkID() == CBaseChainParams::REGTEST) &&
                 IsModelDActive(nNextHeight)) {
@@ -646,17 +655,20 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, const C
                         return state.DoS(20, false, REJECT_INVALID, "bad-txns-powlock-invalid-key");
                     }
                     bool fChallengeFresh = false;
+                    CBlockIndex* pindexChal = nullptr;
                     auto miChal = mapBlockIndex.find(hashChallenge);
                     if (miChal != mapBlockIndex.end() && miChal->second &&
                         miChal->second->nHeight >= 0 && miChal->second->nHeight <= chainActive.Height() &&
                         chainActive[miChal->second->nHeight] == miChal->second &&
                         miChal->second->nHeight >= nNextHeight - 100 && miChal->second->nHeight < nNextHeight) {
                         fChallengeFresh = true;
+                        pindexChal = miChal->second;
                     }
                     if (!fChallengeFresh) {
                         return state.Invalid(false, REJECT_NONSTANDARD, "bad-txns-powlock-stale-challenge",
                             "Funded PoW-Lock challenge block must be on active chain within the last 100 blocks");
                     }
+                    const uint256 powLimitTarget = GetAdaptiveMinerPoWLimit(nNextHeight, pindexChal);
                     const uint32_t nRegNonce = (uint32_t)vchNonce[0] | ((uint32_t)vchNonce[1] << 8) |
                                                ((uint32_t)vchNonce[2] << 16) | ((uint32_t)vchNonce[3] << 24);
                     if (ComputeMinerPoWRegistrationHash(nRegNonce, hashChallenge, regPubKey, regBlsPk) > powLimitTarget) {
@@ -1652,7 +1664,9 @@ bool CheckTxInputs(const CTransaction& tx, CValidationState& state, const CCoins
             return state.DoS(100, false, REJECT_INVALID, "bad-txns-zerocoin-nonzero-out");
         }
         bool puzzleValid = false;
-        const uint256 zeroCoinTarget = GetZeroCoinPoWLimit(::Params().NetworkIDString());
+        const int evalSpendHeight = std::max(0, nSpendHeight);
+        const bool fAdaptivePowActive = ::Params().GetConsensus().NetworkUpgradeActive(evalSpendHeight, Consensus::UPGRADE_ADAPTIVE_POW);
+        uint256 zeroCoinTarget = GetZeroCoinPoWLimit(::Params().NetworkIDString());
         std::vector<unsigned char> nonce;
         uint256 challenge;
         CPubKey pubkey;
@@ -1662,16 +1676,40 @@ bool CheckTxInputs(const CTransaction& tx, CValidationState& state, const CCoins
         CBLSSignature blsPoP;
         if (MatchPoWLockRegistration(tx.vout[0].scriptPubKey, nonce, challenge, pubkey, lockTime, pubkeyHash, &blsPk, &blsPoP)) {
             const CBlockIndex* pindexInputsTip = nullptr;
-            if (!inputs.GetBestBlock().IsNull()) {
+            const CBlockIndex* pindexChallenge = nullptr;
+            {
                 LOCK(cs_main);
-                auto miTip = mapBlockIndex.find(inputs.GetBestBlock());
-                if (miTip != mapBlockIndex.end()) {
-                    pindexInputsTip = miTip->second;
+                if (!inputs.GetBestBlock().IsNull()) {
+                    auto miTip = mapBlockIndex.find(inputs.GetBestBlock());
+                    if (miTip != mapBlockIndex.end()) {
+                        pindexInputsTip = miTip->second;
+                    }
+                }
+                if (fAdaptivePowActive) {
+                    auto miChal = mapBlockIndex.find(challenge);
+                    if (miChal != mapBlockIndex.end()) {
+                        pindexChallenge = miChal->second;
+                    }
                 }
             }
             std::string strBlsErr;
-            if (!CheckRegistrationBlsBinding(pubkey, blsPk, blsPoP, std::max(0, nSpendHeight), pindexInputsTip, &inputs, false, strBlsErr)) {
+            if (!CheckRegistrationBlsBinding(pubkey, blsPk, blsPoP, evalSpendHeight, pindexInputsTip, &inputs, false, strBlsErr)) {
                 return state.DoS(100, false, REJECT_INVALID, strBlsErr);
+            }
+            if (fAdaptivePowActive) {
+                const int nMaxWindow = GetZeroCoinChallengeWindow(evalSpendHeight);
+                const bool fChallengeFresh =
+                    pindexInputsTip != nullptr &&
+                    pindexChallenge != nullptr &&
+                    pindexChallenge->nHeight >= 0 &&
+                    pindexChallenge->nHeight <= pindexInputsTip->nHeight &&
+                    pindexInputsTip->GetAncestor(pindexChallenge->nHeight) == pindexChallenge &&
+                    pindexChallenge->nHeight >= evalSpendHeight - nMaxWindow &&
+                    pindexChallenge->nHeight < evalSpendHeight;
+                if (!fChallengeFresh) {
+                    return state.DoS(100, false, REJECT_INVALID, "bad-txns-zerocoin-stale-challenge");
+                }
+                zeroCoinTarget = GetAdaptiveZeroCoinPoWLimit(evalSpendHeight, pindexChallenge, &inputs);
             }
             if (pubkey.IsValid() && pubkey.IsCompressed() && pubkey.GetID() == pubkeyHash && nonce.size() == 4) {
                 uint32_t nNonce = nonce[0] | (nonce[1] << 8) | (nonce[2] << 16) | (nonce[3] << 24);
@@ -2227,7 +2265,6 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
     std::vector<PrecomputedTransactionData> precomTxData;
     precomTxData.reserve(block.vtx.size()); // Required so that pointers to individual precomTxData don't get invalidated
     const bool fDualTrackBlock = IsAdamDualTrackActive(pindex->nHeight);
-    const uint256 minerPowLimit = GetMinerPoWLimit(Params().NetworkIDString());
     std::map<CBLSPubKey, CPubKey> seenBlockRegBls;
     auto checkBlockRegBls = [&](const CPubKey& regPubKey, const CBLSPubKey& regBlsPk, const CBLSSignature& regBlsPoP) -> bool {
         std::string strBlsErr;
@@ -2322,17 +2359,20 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
                                 REJECT_INVALID, "bad-txns-powlock-invalid-key");
                         }
                         bool fChallengeFresh = false;
+                        CBlockIndex* pindexChal = nullptr;
                         auto miChal = mapBlockIndex.find(hashChallenge);
                         if (miChal != mapBlockIndex.end() && miChal->second && pindex->pprev &&
                             miChal->second->nHeight >= 0 && miChal->second->nHeight <= pindex->pprev->nHeight &&
                             pindex->pprev->GetAncestor(miChal->second->nHeight) == miChal->second &&
                             miChal->second->nHeight >= pindex->nHeight - 100 && miChal->second->nHeight < pindex->nHeight) {
                             fChallengeFresh = true;
+                            pindexChal = miChal->second;
                         }
                         if (!fChallengeFresh) {
                             return state.DoS(100, error("ConnectBlock() : funded PoW-Lock challenge block stale or not in ancestor chain"),
                                 REJECT_INVALID, "bad-txns-powlock-stale-challenge");
                         }
+                        const uint256 minerPowLimit = GetAdaptiveMinerPoWLimit(pindex->nHeight, pindexChal, &view);
                         const uint32_t nRegNonce = (uint32_t)vchNonce[0] | ((uint32_t)vchNonce[1] << 8) |
                                                    ((uint32_t)vchNonce[2] << 16) | ((uint32_t)vchNonce[3] << 24);
                         if (ComputeMinerPoWRegistrationHash(nRegNonce, hashChallenge, regPubKey, regBlsPk) > minerPowLimit) {
@@ -2847,7 +2887,7 @@ bool static ConnectTip(CValidationState& state, CBlockIndex* pindexNew, const CB
                 CBLSPubKey zBlsPk;
                 CBLSSignature zBlsPoP;
                 const int nMinZeroPeriod = GetZeroCoinRegPeriod(nNextHeight);
-                const int nMaxChallengeAge = ADAM_ZEROCOIN_CHALLENGE_WINDOW_V2;
+                const int nMaxChallengeAge = GetZeroCoinChallengeWindow(nNextHeight);
                 std::string strBlsErr;
                 if (staleZeroTx.vout.size() != 1 ||
                     !MatchPoWLockRegistration(staleZeroTx.vout[0].scriptPubKey, zNonce, zChallenge, zPubKey, zLockTime, zPubKeyHash, &zBlsPk, &zBlsPoP) ||

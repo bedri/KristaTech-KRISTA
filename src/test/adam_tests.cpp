@@ -3565,6 +3565,7 @@ BOOST_AUTO_TEST_CASE(mainnet_unified_200_boundary_transition_test)
     BOOST_CHECK_EQUAL(consensus.vUpgrades[Consensus::UPGRADE_MODELD].nActivationHeight, 200);
     BOOST_CHECK_EQUAL(consensus.vUpgrades[Consensus::UPGRADE_LLMQ_RECEIPT].nActivationHeight, 201);
     BOOST_CHECK_EQUAL(consensus.vUpgrades[Consensus::UPGRADE_UTXO_HYGIENE].nActivationHeight, 1);
+    BOOST_CHECK_EQUAL(consensus.vUpgrades[Consensus::UPGRADE_ADAPTIVE_POW].nActivationHeight, 300);
     BOOST_CHECK_EQUAL(consensus.nTreasuryPayoutInterval, 2880);
     BOOST_CHECK_EQUAL(consensus.nTreasuryGovernanceStartHeight, 200);
     BOOST_CHECK_EQUAL(consensus.nAdamQuorumEnforcementHeight, 200);
@@ -3578,8 +3579,11 @@ BOOST_AUTO_TEST_CASE(mainnet_unified_200_boundary_transition_test)
     BOOST_CHECK(NextEpoch(200, consensus) == Optional<int>(Consensus::UPGRADE_LLMQ_RECEIPT));
     BOOST_CHECK(NextActivationHeight(200, consensus) == Optional<int>(201));
     BOOST_CHECK_EQUAL(CurrentEpoch(201, consensus), (int)Consensus::UPGRADE_LLMQ_RECEIPT);
-    BOOST_CHECK(NextEpoch(201, consensus) == nullopt);
-    BOOST_CHECK(NextActivationHeight(201, consensus) == nullopt);
+    BOOST_CHECK(NextEpoch(201, consensus) == Optional<int>(Consensus::UPGRADE_ADAPTIVE_POW));
+    BOOST_CHECK(NextActivationHeight(201, consensus) == Optional<int>(300));
+    BOOST_CHECK_EQUAL(CurrentEpoch(300, consensus), (int)Consensus::UPGRADE_ADAPTIVE_POW);
+    BOOST_CHECK(NextEpoch(300, consensus) == nullopt);
+    BOOST_CHECK(NextActivationHeight(300, consensus) == nullopt);
 
     BOOST_CHECK(!consensus.HasStakeMinAgeOrDepth(199, 5000, 99, 5000 - 3599));
     BOOST_CHECK(consensus.HasStakeMinAgeOrDepth(199, 5000, 99, 5000 - 3600));
@@ -3942,6 +3946,253 @@ BOOST_AUTO_TEST_CASE(mainnet_unified_200_boundary_transition_test)
 
         connectSyntheticBlock(blk, h);
     }
+}
+
+BOOST_AUTO_TEST_CASE(adaptive_pow_curve_and_consensus_test)
+{
+    // 1. Exact step boundaries for Zero-Coin and Funded PoW-Lock
+    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(0, true), 0);
+    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(19, true), 0);
+    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(20, true), 1);
+    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(39, true), 1);
+    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(40, true), 2);
+    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(79, true), 2);
+    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(80, true), 3);
+    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(159, true), 3);
+    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(160, true), 4);
+    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(240, true), 4);
+
+    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(0, false), 0);
+    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(29, false), 0);
+    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(30, false), 1);
+    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(59, false), 1);
+    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(60, false), 2);
+    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(119, false), 2);
+    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(120, false), 3);
+    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(239, false), 3);
+    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(240, false), 4);
+    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(479, false), 4);
+    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(480, false), 5);
+    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(1000, false), 5);
+
+    // 2. Leading zero bits and arithmetic shift verification across networks
+    BOOST_CHECK_EQUAL(GetBasePoWLeadingZeroBits("main", true), 15);
+    BOOST_CHECK_EQUAL(GetBasePoWLeadingZeroBits("main", false), 15);
+    BOOST_CHECK_EQUAL(GetBasePoWLeadingZeroBits("test", true), 12);
+    BOOST_CHECK_EQUAL(GetBasePoWLeadingZeroBits("test", false), 13);
+    BOOST_CHECK_EQUAL(GetBasePoWLeadingZeroBits("regtest", true), 8);
+    BOOST_CHECK_EQUAL(GetBasePoWLeadingZeroBits("regtest", false), 8);
+
+    BOOST_CHECK(ComputeAdaptivePoWTarget("main", 0, true) == GetZeroCoinPoWLimit("main"));
+    BOOST_CHECK_EQUAL(ComputeAdaptivePoWTarget("main", 20, true).GetHex(),
+                      uint256S("0000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff").GetHex());
+    BOOST_CHECK_EQUAL(ComputeAdaptivePoWTarget("main", 160, true).GetHex(),
+                      uint256S("00001fffffffffffffffffffffffffffffffffffffffffffffffffffffffffff").GetHex());
+    BOOST_CHECK_EQUAL(ComputeAdaptivePoWTarget("main", 480, false).GetHex(),
+                      uint256S("00000fffffffffffffffffffffffffffffffffffffffffffffffffffffffffff").GetHex());
+    BOOST_CHECK_EQUAL(ComputeAdaptivePoWTarget("regtest", 20, true).GetHex(),
+                      uint256S("007fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff").GetHex());
+    BOOST_CHECK_EQUAL(ComputeAdaptivePoWTarget("regtest", 40, true).GetHex(),
+                      uint256S("003fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff").GetHex());
+
+    // 3. Challenge window and Model D track economy math
+    {
+        ScopedChainParams mainCheck(CBaseChainParams::MAIN);
+        BOOST_CHECK_EQUAL(GetZeroCoinChallengeWindow(299), 10);
+        BOOST_CHECK_EQUAL(GetZeroCoinChallengeWindow(300), 20);
+        BOOST_CHECK_EQUAL(GetModelDValidatorSeatPayout(200), 63240000);
+        const CAdamTrackEstimate floorEst = EstimateAdamTrackEconomy(240, 2, 200, 30);
+        BOOST_CHECK_EQUAL(floorEst.nSeatPayout, 63240000);
+        BOOST_CHECK_CLOSE(floorEst.dSelectionProb * 100.0, 200.0 / 240.0, 1e-6);
+        BOOST_CHECK_EQUAL(floorEst.nEstDailyReward, (CAmount)63240000 * 24);
+    }
+
+    // 4. Parallel registration solver (nThreads = 2) meets 10-bit Regtest target
+    {
+        CKey solveKey;
+        solveKey.MakeNewKey(true);
+        const CBLSPubKey solveBls = DeriveTestBlsPubKey(solveKey);
+        const uint256 ch = uint256S("abababababababababababababababababababababababababababababababab");
+        const uint256 target10 = ComputeAdaptivePoWTarget("regtest", 40, true);
+        unsigned char prefix76[76];
+        BuildZeroCoinRegistrationHeaderPrefix(ch, solveKey.GetPubKey(), prefix76, solveBls);
+        uint32_t solvedNonce = 0;
+        uint256 solvedHash;
+        BOOST_REQUIRE(SolveMinerRegistrationPoW(prefix76, target10, 2, solvedNonce, solvedHash, std::function<bool()>()));
+        BOOST_CHECK(solvedHash <= target10);
+        BOOST_CHECK(ComputeZeroCoinRegistrationHash(solvedNonce, ch, solveKey.GetPubKey(), solveBls) == solvedHash);
+    }
+
+    // 5. Consensus CheckInputs enforcement at UPGRADE_ADAPTIVE_POW (Regtest height 800+)
+    SelectParams(CBaseChainParams::REGTEST);
+    BOOST_CHECK_EQUAL(GetZeroCoinChallengeWindow(799), 10);
+    BOOST_CHECK_EQUAL(GetZeroCoinChallengeWindow(800), 20);
+
+    CBlockIndex* pOrigTip = chainActive.Tip();
+    std::unique_ptr<CBlockIndex> tempGenesis;
+    uint256 tempGenesisHash;
+    std::vector<uint256> vHashes;
+    std::vector<CBlockIndex*> vIndices;
+    CCoinsView dummyView;
+    CCoinsViewCache testCoins(&dummyView);
+
+    if (!pOrigTip) {
+        tempGenesisHash = Params().GenesisBlock().GetHash();
+        tempGenesis.reset(new CBlockIndex(Params().GenesisBlock()));
+        tempGenesis->nHeight = 0;
+        tempGenesis->pprev = nullptr;
+        auto insG = mapBlockIndex.insert(std::make_pair(tempGenesisHash, tempGenesis.get()));
+        tempGenesis->phashBlock = &(insG.first->first);
+        tempGenesis->BuildSkip();
+        chainActive.SetTip(tempGenesis.get());
+    }
+    CBlockIndex* pPrev = chainActive.Tip();
+    BOOST_REQUIRE(pPrev != nullptr);
+    testCoins.SetBestBlock(pPrev->GetBlockHash());
+    BumpAdamStateGen();
+    InitializeAdamMinerRegCache(true);
+
+    auto appendRegtestBlock = [&](const std::vector<CTransaction>& extraTxs) -> CBlockIndex* {
+        const int h = pPrev->nHeight + 1;
+        CBlock blk;
+        blk.nVersion = 12;
+        blk.hashPrevBlock = pPrev->GetBlockHash();
+        blk.nTime = pPrev->nTime + 30;
+        blk.nNonce = (uint32_t)h;
+        CMutableTransaction cb;
+        cb.vin.push_back(CTxIn(COutPoint(), CScript() << h << OP_0));
+        cb.vout.push_back(CTxOut(0, CScript()));
+        blk.vtx.push_back(cb);
+        for (const auto& tx : extraTxs) blk.vtx.push_back(tx);
+        blk.hashMerkleRoot = BlockMerkleRoot(blk);
+        uint256 bh = blk.GetHash();
+        vHashes.push_back(bh);
+        CBlockIndex* pIdx = new CBlockIndex(blk);
+        pIdx->nHeight = h;
+        pIdx->pprev = pPrev;
+        auto ins = mapBlockIndex.insert(std::make_pair(vHashes.back(), pIdx));
+        pIdx->phashBlock = &(ins.first->first);
+        pIdx->BuildSkip();
+        CDiskBlockPos pos;
+        WriteBlockToDisk(blk, pos);
+        pIdx->nFile = pos.nFile;
+        pIdx->nDataPos = pos.nPos;
+        pIdx->nStatus |= BLOCK_HAVE_DATA;
+        vIndices.push_back(pIdx);
+        chainActive.SetTip(pIdx);
+        testCoins.SetBestBlock(bh);
+        RegisterBlockAdamActivity(blk, h, &testCoins);
+        pPrev = pIdx;
+        return pIdx;
+    };
+
+    while (pPrev->nHeight < 778) {
+        appendRegtestBlock({});
+    }
+    static const COutPoint zeroCoinSentinel(uint256S("0000000000000000000000000000000000000000000000000000000000000001"), 0);
+    const uint256 baseRegZeroTarget = GetZeroCoinPoWLimit("regtest");
+    std::vector<CKey> poolZeroKeys(20);
+    for (int i = 0; i < 20; ++i) {
+        poolZeroKeys[i].MakeNewKey(true);
+        const int hNext = pPrev->nHeight + 1;
+        const uint256 ch = pPrev->GetBlockHash();
+        const CBLSPubKey zBls = DeriveTestBlsPubKey(poolZeroKeys[i]);
+        const uint32_t zNonce = SolveZeroCoinPoWForTest(poolZeroKeys[i].GetPubKey(), ch, baseRegZeroTarget, zBls);
+        CMutableTransaction ztx;
+        ztx.vin.push_back(CTxIn(zeroCoinSentinel));
+        ztx.vout.push_back(CTxOut(0, BuildTestPoWLockScript(poolZeroKeys[i], ch, zNonce, hNext + 260)));
+        appendRegtestBlock({CTransaction(ztx)});
+    }
+    // Block height is now 798; append block 799 cleanly so chainActive.Height() == 799 (nSpendHeight == 800)
+    while (pPrev->nHeight < 799) {
+        appendRegtestBlock({});
+    }
+    BOOST_REQUIRE_EQUAL(pPrev->nHeight, 799);
+
+    size_t nZeroActive799 = 0;
+    GetAdamMinerPool(799, &testCoins, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &nZeroActive799);
+    BOOST_REQUIRE_EQUAL(nZeroActive799, 20U);
+
+    int extraBitsOut = 0;
+    size_t activeCountOut = 0;
+    const uint256 adaptiveZeroTarget800 = GetAdaptiveZeroCoinPoWLimit(800, pPrev, &testCoins, &extraBitsOut, &activeCountOut);
+    BOOST_CHECK_EQUAL(extraBitsOut, 1);
+    BOOST_CHECK_EQUAL(activeCountOut, 20U);
+    BOOST_CHECK(adaptiveZeroTarget800 < baseRegZeroTarget);
+
+    CKey probeKey;
+    probeKey.MakeNewKey(true);
+    const CBLSPubKey probeBls = DeriveTestBlsPubKey(probeKey);
+    const uint256 ch799 = pPrev->GetBlockHash();
+    uint32_t weakNonce = 0;
+    bool foundWeak = false;
+    for (uint32_t n = 0; n < 1000000; ++n) {
+        const uint256 h = ComputeZeroCoinRegistrationHash(n, ch799, probeKey.GetPubKey(), probeBls);
+        if (h <= baseRegZeroTarget && h > adaptiveZeroTarget800) {
+            weakNonce = n;
+            foundWeak = true;
+            break;
+        }
+    }
+    BOOST_REQUIRE(foundWeak);
+
+    // 5a. Baseline-only nonce (8-bit > 9-bit adaptive) MUST fail CheckInputs at nSpendHeight == 800
+    {
+        CMutableTransaction mtxWeak;
+        mtxWeak.vin.push_back(CTxIn(zeroCoinSentinel));
+        mtxWeak.vout.push_back(CTxOut(0, BuildTestPoWLockScript(probeKey, ch799, weakNonce, 800 + 260)));
+        CTransaction txWeak(mtxWeak);
+        PrecomputedTransactionData preWeak(txWeak);
+        CValidationState stWeak;
+        BOOST_CHECK(!CheckInputs(txWeak, stWeak, testCoins, true, MANDATORY_SCRIPT_VERIFY_FLAGS, false, preWeak));
+        BOOST_CHECK_EQUAL(stWeak.GetRejectReason(), "bad-txns-zerocoin-pow-invalid");
+    }
+
+    // 5b. Stale challenge > 20 blocks (height 779 at nSpendHeight == 800 -> lag 21) MUST fail
+    {
+        CBlockIndex* pIdx779 = chainActive[779];
+        BOOST_REQUIRE(pIdx779 != nullptr);
+        const uint256 ch779 = pIdx779->GetBlockHash();
+        const uint256 adaptive779 = GetAdaptiveZeroCoinPoWLimit(800, pIdx779, &testCoins);
+        const uint32_t staleNonce = SolveZeroCoinPoWForTest(probeKey.GetPubKey(), ch779, adaptive779, probeBls);
+        CMutableTransaction mtxStale;
+        mtxStale.vin.push_back(CTxIn(zeroCoinSentinel));
+        mtxStale.vout.push_back(CTxOut(0, BuildTestPoWLockScript(probeKey, ch779, staleNonce, 800 + 260)));
+        CTransaction txStale(mtxStale);
+        PrecomputedTransactionData preStale(txStale);
+        CValidationState stStale;
+        BOOST_CHECK(!CheckInputs(txStale, stStale, testCoins, true, MANDATORY_SCRIPT_VERIFY_FLAGS, false, preStale));
+        BOOST_CHECK_EQUAL(stStale.GetRejectReason(), "bad-txns-zerocoin-stale-challenge");
+    }
+
+    // 5c. Challenge within new 20-block window (height 780 at nSpendHeight == 800 -> lag 20) + 9-bit PoW MUST PASS!
+    {
+        CBlockIndex* pIdx780 = chainActive[780];
+        BOOST_REQUIRE(pIdx780 != nullptr);
+        const uint256 ch780 = pIdx780->GetBlockHash();
+        const uint256 adaptive780 = GetAdaptiveZeroCoinPoWLimit(800, pIdx780, &testCoins);
+        const uint32_t validNonce = SolveZeroCoinPoWForTest(probeKey.GetPubKey(), ch780, adaptive780, probeBls);
+        CMutableTransaction mtxOk;
+        mtxOk.vin.push_back(CTxIn(zeroCoinSentinel));
+        mtxOk.vout.push_back(CTxOut(0, BuildTestPoWLockScript(probeKey, ch780, validNonce, 800 + 260)));
+        CTransaction txOk(mtxOk);
+        PrecomputedTransactionData preOk(txOk);
+        CValidationState stOk;
+        BOOST_CHECK_MESSAGE(CheckInputs(txOk, stOk, testCoins, true, MANDATORY_SCRIPT_VERIFY_FLAGS, false, preOk), stOk.GetRejectReason());
+    }
+
+    for (const uint256& h : vHashes) {
+        mapBlockIndex.erase(h);
+    }
+    for (CBlockIndex* pIdx : vIndices) {
+        delete pIdx;
+    }
+    chainActive.SetTip(pOrigTip);
+    if (tempGenesis) {
+        mapBlockIndex.erase(tempGenesisHash);
+    }
+    BumpAdamStateGen();
+    InitializeAdamMinerRegCache(true);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

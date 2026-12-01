@@ -217,6 +217,7 @@ extern UniValue submitblock(const JSONRPCRequest& request);
 extern UniValue estimatefee(const JSONRPCRequest& request);
 extern UniValue estimatesmartfee(const JSONRPCRequest& request);
 extern UniValue getadamminers(const JSONRPCRequest& request);
+extern UniValue getadammininginfo(const JSONRPCRequest& request);
 extern UniValue registerminer(const JSONRPCRequest& request);
 extern void CancelMinerPoWRegistration();
 extern void ResetMinerPoWRegistrationCancel();

@@ -250,6 +250,12 @@ BOOST_AUTO_TEST_CASE(adam_pow_limits_test)
     // Mainnet equalizes Zero-Coin and Funded PoW-Lock registration work (15 zero bits); Testnet Zero-Coin is larger target
     BOOST_CHECK(mainZeroLimit == mainMinerLimit);
     BOOST_CHECK(testZeroLimit > testMinerLimit);
+
+    // Baseline adaptive targets with 0 active miners must equal baseline limits
+    BOOST_CHECK(ComputeAdaptivePoWTarget("main", 0, true) == mainZeroLimit);
+    BOOST_CHECK(ComputeAdaptivePoWTarget("main", 0, false) == mainMinerLimit);
+    BOOST_CHECK(ComputeAdaptivePoWTarget("main", 160, true) < mainZeroLimit);
+    BOOST_CHECK(ComputeAdaptivePoWTarget("main", 480, false) < mainMinerLimit);
 }
 
 BOOST_AUTO_TEST_CASE(adam_pow_registration_script_matching_test)

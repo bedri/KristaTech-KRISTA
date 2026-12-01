@@ -93,6 +93,10 @@ const struct NUInfo NetworkUpgradeInfo[Consensus::MAX_NETWORK_UPGRADES] = {
                 /*.strInfo =*/ "OP_RETURN zero-UTXO protocol burn, intra-block recipient coalescing, and height-pure 24h epoch base treasury payout",
         },
         {
+                /*.strName =*/ "Adaptive_PoW",
+                /*.strInfo =*/ "Dynamic pool-scaled adaptive registration PoW difficulty for Zero-Coin and Funded PoW-Lock tracks with 20-block Zero-Coin challenge window",
+        },
+        {
                 /*.strName =*/ "Test_dummy",
                 /*.strInfo =*/ "Test dummy info",
         },

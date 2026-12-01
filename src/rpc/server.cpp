@@ -363,6 +363,7 @@ static const CRPCCommand vRPCCommands[] =
         {"util", "estimatefee", &estimatefee, true },
         { "util","estimatesmartfee",       &estimatesmartfee,       true  },
         { "mining", "getadamminers",       &getadamminers,          true  },
+        { "mining", "getadammininginfo",   &getadammininginfo,      true  },
         { "mining", "registerminer",       &registerminer,          true  },
         { "mining", "setblsprivkey",       &setblsprivkey,          true  },
 

@@ -16,6 +16,7 @@
 #include "script/script.h"
 #include "script/standard.h"
 #include <atomic>
+#include <functional>
 #include <vector>
 #include <map>
 #include <set>
@@ -144,6 +145,7 @@ static const size_t MAX_ZEROCOIN_BOOTSTRAP_MINERS_V2 = 16;
 static const size_t MAX_ZEROCOIN_BOOTSTRAP_MINERS_FAIRNESS = 240;
 static const int ADAM_ZEROCOIN_POW_REG_PERIOD_V2 = 240;
 static const int ADAM_ZEROCOIN_CHALLENGE_WINDOW_V2 = 10;
+static const int ADAM_ZEROCOIN_CHALLENGE_WINDOW_V3 = 20;
 static const int ADAM_VRF_KEY_MATURITY = 100;
 
 /**
@@ -186,7 +188,7 @@ CPubKey GetAdamDeterministicPubKey(int index);
  * Active Masternode keys (4,200 KRISTA), Coin-Lock keys (250 KRISTA), the count of
  * explicitly registered validators, and the count of funded validators (Active MNs + Coin-Lock + Funded PoW-Lock).
  */
-std::vector<CPubKey> GetAdamMinerPool(int nHeight = -1, const CCoinsViewCache* pView = nullptr, std::set<CPubKey>* pMasternodeKeysOut = nullptr, std::set<CPubKey>* pCoinLockKeysOut = nullptr, size_t* pExplicitCountOut = nullptr, size_t* pFundedCountOut = nullptr, std::set<CPubKey>* pFundedPoWKeysOut = nullptr, std::set<CPubKey>* pBootstrapKeysOut = nullptr, std::set<CPubKey>* pMaturedKeysOut = nullptr, std::map<CPubKey, CBLSPubKey>* pPoolBlsKeysOut = nullptr);
+std::vector<CPubKey> GetAdamMinerPool(int nHeight = -1, const CCoinsViewCache* pView = nullptr, std::set<CPubKey>* pMasternodeKeysOut = nullptr, std::set<CPubKey>* pCoinLockKeysOut = nullptr, size_t* pExplicitCountOut = nullptr, size_t* pFundedCountOut = nullptr, std::set<CPubKey>* pFundedPoWKeysOut = nullptr, std::set<CPubKey>* pBootstrapKeysOut = nullptr, std::set<CPubKey>* pMaturedKeysOut = nullptr, std::map<CPubKey, CBLSPubKey>* pPoolBlsKeysOut = nullptr, size_t* pZeroCoinCountOut = nullptr);
 
 /**
  * Return detailed read-only validator pool entries (pubkey, track, unlock_height) for RPC / UI.
@@ -351,9 +353,57 @@ void ProcessOrphanAdamSolutions(const uint256& hash);
 static constexpr size_t MAX_ADAMSOL_SYNC_PER_PEER = 32;
 std::vector<CAdamSolutionMsg> CollectCachedAdamSolutionsForTip(const uint256& hashPrevBlock, size_t nMaxCount = MAX_ADAMSOL_SYNC_PER_PEER);
 
+struct CAdamAdaptivePoWStats {
+    int nTipHeight = 0;
+    int nEvalHeight = 0;
+    bool fAdaptiveActive = false;
+    int nActivationHeight = 0;
+
+    size_t nMasternodeCount = 0;
+    size_t nCoinLockCount = 0;
+    size_t nFundedPoWCount = 0;
+    size_t nZeroCoinCount = 0;
+    size_t nBootstrapCount = 0;
+    size_t nTotalPoolCount = 0;
+
+    int nZeroCoinBaseBits = 0;
+    int nZeroCoinExtraBits = 0;
+    int nZeroCoinBits = 0;
+    uint64_t nZeroCoinMultiplier = 1;
+    uint256 zeroCoinTarget;
+    int nZeroCoinChallengeWindow = ADAM_ZEROCOIN_CHALLENGE_WINDOW_V2;
+
+    int nFundedPoWBaseBits = 0;
+    int nFundedPoWExtraBits = 0;
+    int nFundedPoWBits = 0;
+    uint64_t nFundedPoWMultiplier = 1;
+    uint256 fundedPoWTarget;
+    int nFundedPoWChallengeWindow = 100;
+};
+
 uint256 GetMinerPoWLimit(const std::string& networkId);
 uint256 GetZeroCoinPoWLimit(const std::string& networkId);
 int GetZeroCoinRegPeriod(int nHeight);
+int GetZeroCoinChallengeWindow(int nHeight);
+int GetBasePoWLeadingZeroBits(const std::string& networkId, bool fZeroCoin);
+int GetAdaptivePoWExtraBits(size_t nActiveTrackCount, bool fZeroCoin);
+uint256 ComputeAdaptivePoWTarget(const std::string& networkId, size_t nActiveTrackCount, bool fZeroCoin);
+uint256 GetAdaptiveMinerPoWLimit(int nSpendHeight, const CBlockIndex* pindexChallenge, const CCoinsViewCache* pView = nullptr, int* pExtraBitsOut = nullptr, size_t* pActiveCountOut = nullptr);
+uint256 GetAdaptiveZeroCoinPoWLimit(int nSpendHeight, const CBlockIndex* pindexChallenge, const CCoinsViewCache* pView = nullptr, int* pExtraBitsOut = nullptr, size_t* pActiveCountOut = nullptr);
+struct CAdamTrackEstimate {
+    int nSeats = 0;
+    size_t nActivePool = 0;
+    CAmount nSeatPayout = 0;
+    int64_t nBlocksPerDay = 2880;
+    double dSelectionProb = 0.0;
+    double dEstDailyHits = 0.0;
+    CAmount nEstDailyReward = 0;
+};
+
+CAmount GetModelDValidatorSeatPayout(int nHeight);
+CAdamTrackEstimate EstimateAdamTrackEconomy(size_t nActivePool, int nSeats, int nRefHeight, int64_t nTargetSpacingSecs);
+CAdamAdaptivePoWStats GetAdamAdaptivePoWStats(int nTipHeight = -1);
+bool SolveMinerRegistrationPoW(const unsigned char prefix76[76], const uint256& target, int nThreads, uint32_t& nonceOut, uint256& hashOut, const std::function<bool()>& fnShouldAbort);
 void BuildMinerPoWRegistrationHeaderPrefix(const uint256& challenge, const CPubKey& pubkey, unsigned char outPrefix76[76], const CBLSPubKey& blsPubKey);
 uint256 ComputeMinerPoWRegistrationHash(uint32_t nNonce, const uint256& challenge, const CPubKey& pubkey, const CBLSPubKey& blsPubKey);
 void BuildZeroCoinRegistrationHeaderPrefix(const uint256& challenge, const CPubKey& pubkey, unsigned char outPrefix76[76], const CBLSPubKey& blsPubKey);

@@ -186,6 +186,7 @@ public:
         consensus.vUpgrades[Consensus::UPGRADE_SEGWIT].nActivationHeight                 = 1;
         consensus.vUpgrades[Consensus::UPGRADE_LLMQ_RECEIPT].nActivationHeight           = 201;
         consensus.vUpgrades[Consensus::UPGRADE_UTXO_HYGIENE].nActivationHeight           = 1;
+        consensus.vUpgrades[Consensus::UPGRADE_ADAPTIVE_POW].nActivationHeight           = 300;
 
         /**
          * The message start string is designed to be unlikely to occur in normal data.
@@ -306,6 +307,7 @@ public:
         consensus.vUpgrades[Consensus::UPGRADE_SEGWIT].nActivationHeight                    = 1;
         consensus.vUpgrades[Consensus::UPGRADE_LLMQ_RECEIPT].nActivationHeight              = 201;
         consensus.vUpgrades[Consensus::UPGRADE_UTXO_HYGIENE].nActivationHeight              = 1;
+        consensus.vUpgrades[Consensus::UPGRADE_ADAPTIVE_POW].nActivationHeight              = 300;
 
         /**
          * The message start string is designed to be unlikely to occur in normal data.
@@ -439,6 +441,7 @@ public:
         consensus.vUpgrades[Consensus::UPGRADE_SEGWIT].nActivationHeight                    = 1;
         consensus.vUpgrades[Consensus::UPGRADE_LLMQ_RECEIPT].nActivationHeight              = 201;
         consensus.vUpgrades[Consensus::UPGRADE_UTXO_HYGIENE].nActivationHeight              = 777;
+        consensus.vUpgrades[Consensus::UPGRADE_ADAPTIVE_POW].nActivationHeight              = 800;
 
         /**
          * The message start string is designed to be unlikely to occur in normal data.

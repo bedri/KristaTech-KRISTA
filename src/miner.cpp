@@ -1075,8 +1075,6 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
         }
         int nZeroCoinTxInBlock = 0;
         const bool fDualTrackBlock = IsAdamDualTrackActive(nHeight);
-        const uint256 minerPowTarget = GetMinerPoWLimit(Params().NetworkIDString());
-        const uint256 zeroCoinPowTarget = GetZeroCoinPoWLimit(Params().NetworkIDString());
         std::map<CBLSPubKey, CPubKey> seenBlockRegBls;
         int nCoinLockTxInBlock = 0;
         int nPoWLockTxInBlock = 0;
@@ -1185,12 +1183,33 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
                         }
                         const uint32_t nRegNonce = (uint32_t)vchNonce[0] | ((uint32_t)vchNonce[1] << 8) |
                                                    ((uint32_t)vchNonce[2] << 16) | ((uint32_t)vchNonce[3] << 24);
+                        const CBlockIndex* pindexChal = nullptr;
+                        {
+                            auto miChal = mapBlockIndex.find(hashChallenge);
+                            if (miChal != mapBlockIndex.end()) {
+                                pindexChal = miChal->second;
+                            }
+                        }
+                        if (!fZeroCoinPoW || Params().GetConsensus().NetworkUpgradeActive(nHeight, Consensus::UPGRADE_ADAPTIVE_POW)) {
+                            const int nMaxWindow = fZeroCoinPoW ? GetZeroCoinChallengeWindow(nHeight) : 100;
+                            const bool fChalValid =
+                                pindexChal != nullptr && pindexPrev != nullptr &&
+                                pindexChal->nHeight >= 0 && pindexChal->nHeight <= pindexPrev->nHeight &&
+                                pindexPrev->GetAncestor(pindexChal->nHeight) == pindexChal &&
+                                pindexChal->nHeight >= nHeight - nMaxWindow && pindexChal->nHeight < nHeight;
+                            if (!fChalValid) {
+                                fInvalidRegLockTx = true;
+                                break;
+                            }
+                        }
                         if (fZeroCoinPoW) {
+                            const uint256 zeroCoinPowTarget = GetAdaptiveZeroCoinPoWLimit(nHeight, pindexChal);
                             if (ComputeZeroCoinRegistrationHash(nRegNonce, hashChallenge, regPubKey, regBlsPk) > zeroCoinPowTarget) {
                                 fInvalidRegLockTx = true;
                                 break;
                             }
                         } else {
+                            const uint256 minerPowTarget = GetAdaptiveMinerPoWLimit(nHeight, pindexChal);
                             if (ComputeMinerPoWRegistrationHash(nRegNonce, hashChallenge, regPubKey, regBlsPk) > minerPowTarget) {
                                 fInvalidRegLockTx = true;
                                 break;

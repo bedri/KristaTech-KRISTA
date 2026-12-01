@@ -342,15 +342,17 @@ void AutoRegisterMiner(CWallet* pwallet, const CPubKey& pubkey)
             uint256 challengeHash;
             uint256 target;
             int64_t currentHeight = 0;
+            int extraBits = 0;
             {
                 LOCK2(cs_main, pwallet->cs_wallet);
-                if (chainActive.Tip()) {
-                    challengeHash = chainActive.Tip()->GetBlockHash();
+                CBlockIndex* pindexChallenge = chainActive.Tip();
+                if (pindexChallenge) {
+                    challengeHash = pindexChallenge->GetBlockHash();
                 } else {
                     LogPrintf("AutoRegisterMiner: Chain tip is null. Cannot perform PoW registration.\n");
                     return;
                 }
-                currentHeight = chainActive.Height();
+                currentHeight = pindexChallenge->nHeight;
                 const size_t nBootstrapGateCount = GetFundedAdamMinerPoolCount(currentHeight);
                 const size_t maxBootstrapPoolSize = (size_t)(Params().GetConsensus().GetAdamMinersCount(currentHeight + 1) + 2);
                 const bool fDualTrackNext = IsAdamDualTrackActive(currentHeight + 1);
@@ -372,7 +374,7 @@ void AutoRegisterMiner(CWallet* pwallet, const CPubKey& pubkey)
                         return;
                     }
                     nAmount = POW_LOCK_REGISTRATION_AMOUNT;
-                    target = GetMinerPoWLimit(Params().NetworkIDString());
+                    target = GetAdaptiveMinerPoWLimit(currentHeight + 1, pindexChallenge, nullptr, &extraBits);
                 } else if (!fKeyUnfundedInPool && !fWalletHasActiveZeroCoinSeat &&
                            (Params().GetConsensus().IsAdamOpenEntryActive(currentHeight + 1) || nBootstrapGateCount < maxBootstrapPoolSize)) {
                     if (!pubkey.IsCompressed()) {
@@ -380,7 +382,7 @@ void AutoRegisterMiner(CWallet* pwallet, const CPubKey& pubkey)
                         return;
                     }
                     nAmount = 0;
-                    target = GetZeroCoinPoWLimit(Params().NetworkIDString());
+                    target = GetAdaptiveZeroCoinPoWLimit(currentHeight + 1, pindexChallenge, nullptr, &extraBits);
                     LOCK(mempool.cs);
                     if (mempool.mapNextTx.count(zeroCoinSentinel) > 0) {
                         LogPrintf("AutoRegisterMiner: Another Zero-Coin PoW registration is already pending in mempool; deferring until next block.\n");
@@ -418,39 +420,35 @@ void AutoRegisterMiner(CWallet* pwallet, const CPubKey& pubkey)
             }
             uint32_t nonce = 0;
             uint256 puzzleHash;
-            LogPrintf("AutoRegisterMiner: Starting PoW search (%s) for challenge %s...\n",
+            LogPrintf("AutoRegisterMiner: Starting PoW search (%s, extra_bits=%d) for challenge %s...\n",
                       nAmount == 0 ? "Zero-Coin HashX11KVS" : "Funded HashX11KVS",
+                      extraBits,
                       challengeHash.ToString());
             bool fOutdated = false;
-            const uint32_t cancelMask = 0xFFU;
-            const uint32_t stateCheckMask = 0x7FFU;
-            const int nMaxSearchBlockDrift = (nAmount == 0) ? 6 : 50;
-            while (true) {
-                WriteLE32(powHeaderBuf + 76, nonce);
-                puzzleHash = HashX11KVS(powHeaderBuf, powHeaderBuf + 80);
-                if (puzzleHash <= target) {
-                    break;
+            bool fAbortExit = false;
+            uint32_t pollCount = 0;
+            const int nSolverThreads = (int)GetArg("-genproclimit", -1);
+            const int nMaxSearchBlockDrift = (nAmount == 0)
+                ? (Params().GetConsensus().NetworkUpgradeActive(currentHeight + 1, Consensus::UPGRADE_ADAPTIVE_POW) ? 12 : 6)
+                : 50;
+            const bool fSolved = SolveMinerRegistrationPoW(powHeaderBuf, target, nSolverThreads, nonce, puzzleHash, [&]() -> bool {
+                if (ShutdownRequested() || !fGenerateBitcoins) {
+                    LogPrintf("AutoRegisterMiner: PoW search cancelled due to shutdown\n");
+                    fAbortExit = true;
+                    return true;
                 }
-                nonce++;
-                if ((nonce & cancelMask) == 0) {
-                    if (ShutdownRequested() || !fGenerateBitcoins) {
-                        LogPrintf("AutoRegisterMiner: PoW search cancelled due to shutdown\n");
-                        return;
-                    }
-                }
-                if ((nonce & stateCheckMask) == 0) {
+                if ((pollCount++ & 0x7U) == 0) {
                     int nTipHeightNow = 0;
                     {
                         LOCK(cs_main);
                         nTipHeightNow = chainActive.Height();
                     }
                     if (nTipHeightNow - currentHeight >= nMaxSearchBlockDrift) {
-                        LogPrintf("AutoRegisterMiner: Challenge hash is outdated (tip height: %d vs challenge height: %d). Restarting PoW search with latest block...\n", 
+                        LogPrintf("AutoRegisterMiner: Challenge hash is outdated (tip height: %d vs challenge height: %d). Restarting PoW search with latest block...\n",
                             nTipHeightNow, currentHeight);
                         fOutdated = true;
-                        break;
+                        return true;
                     }
-                    // Abort PoW search if we got registered in active pool in the meantime
                     {
                         LOCK(cs_main);
                         std::set<CPubKey> mnKeys, coinLockKeys, fundedPoWKeys;
@@ -460,18 +458,22 @@ void AutoRegisterMiner(CWallet* pwallet, const CPubKey& pubkey)
                                 const bool isNowFunded = mnKeys.count(key) || coinLockKeys.count(key) || fundedPoWKeys.count(key);
                                 if (nAmount == 0 || isNowFunded) {
                                     LogPrintf("AutoRegisterMiner: Key %s is now registered in the pool. Aborting PoW search.\n", pubkey.GetID().ToString());
-                                    return;
+                                    fAbortExit = true;
+                                    return true;
                                 }
                             }
                         }
                     }
-                    if (ShutdownRequested() || !fGenerateBitcoins) return;
-                    // Abort PoW search if a registration was broadcasted to the mempool in the meantime
+                    if (ShutdownRequested() || !fGenerateBitcoins) {
+                        fAbortExit = true;
+                        return true;
+                    }
                     {
                         LOCK(mempool.cs);
                         if (nAmount == 0 && mempool.mapNextTx.count(zeroCoinSentinel) > 0) {
                             LogPrintf("AutoRegisterMiner: Another Zero-Coin PoW registration entered the mempool. Deferring until next block.\n");
-                            return;
+                            fAbortExit = true;
+                            return true;
                         }
                         for (const auto& entry : mempool.mapTx) {
                             const CTransaction& tx = entry.GetTx();
@@ -482,7 +484,8 @@ void AutoRegisterMiner(CWallet* pwallet, const CPubKey& pubkey)
                                 if (MatchCoinLockRegistration(vout.scriptPubKey, pkey, lockTime, pubkeyHash)) {
                                     if (pkey == pubkey) {
                                         LogPrintf("AutoRegisterMiner: A registration for key %s is now in the mempool. Aborting PoW search.\n", pubkey.GetID().ToString());
-                                        return;
+                                        fAbortExit = true;
+                                        return true;
                                     }
                                 }
                                 std::vector<unsigned char> vchNonce;
@@ -490,15 +493,20 @@ void AutoRegisterMiner(CWallet* pwallet, const CPubKey& pubkey)
                                 if (MatchPoWLockRegistration(vout.scriptPubKey, vchNonce, challenge, pkey, lockTime, pubkeyHash)) {
                                     if (pkey == pubkey) {
                                         LogPrintf("AutoRegisterMiner: A registration for key %s is now in the mempool. Aborting PoW search.\n", pubkey.GetID().ToString());
-                                        return;
+                                        fAbortExit = true;
+                                        return true;
                                     }
                                 }
                             }
                         }
                     }
                 }
+                return false;
+            });
+            if (fAbortExit) {
+                return;
             }
-            if (fOutdated) {
+            if (fOutdated || !fSolved) {
                 continue; // Restart the outer loop to get a fresh challenge!
             }
             

@@ -5,6 +5,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include "hash.h"
+#include "primitives/transaction.h"
 #include "utilstrencodings.h"
 #include "test/test_kristatech.h"
 
@@ -124,9 +125,15 @@ BOOST_AUTO_TEST_CASE(siphash)
                      (uint64_t(x+4)<<32)|(uint64_t(x+5)<<40)|(uint64_t(x+6)<<48)|(uint64_t(x+7)<<56));
     }
 
+    CMutableTransaction mtxV1;
+    mtxV1.nVersion = 1;
+    CHashWriter ssV1(SER_DISK, CLIENT_VERSION);
+    ssV1 << CTransaction(mtxV1);
+    BOOST_CHECK_EQUAL(SipHashUint256(1, 2, ssV1.GetHash()), 0x79751e980c2a0a35ULL);
+
     CHashWriter ss(SER_DISK, CLIENT_VERSION);
     ss << CTransaction();
-    BOOST_CHECK_EQUAL(SipHashUint256(1, 2, ss.GetHash()), 0x79751e980c2a0a35ULL);
+    BOOST_CHECK_EQUAL(SipHashUint256(1, 2, ss.GetHash()), 0x0ade131195b255c8ULL);
 
     // Check consistency between CSipHasher and SipHashUint256[Extra].
     FastRandomContext ctx;
