@@ -15,6 +15,7 @@
 #include "adam.h"
 #include "chainparams.h"
 #include "evo/deterministicmns.h"
+#include "evo/rewardledger.h"
 #include "main.h"
 #include "masternode.h"
 #include "miner.h"
@@ -565,6 +566,7 @@ QWidget* StatsWidget::buildOverviewPage()
     AddKeyValueRow(balCol, cardBalanceBreakdown, tr("Miner CLTV Locks (250/10):"), lblBalCltvVal, infoRowKeys, infoRowVals, rowDividers, true);
     dividerOtherLock = AddKeyValueRow(balCol, cardBalanceBreakdown, tr("Manual Locked Coins:"), lblBalOtherLockVal, infoRowKeys, infoRowVals, rowDividers, true, &lblBalOtherLockKey);
     AddKeyValueRow(balCol, cardBalanceBreakdown, tr("Immature (<%1 conf):").arg(Params().GetConsensus().nCoinbaseMaturity + 1), lblBalImmatureVal, infoRowKeys, infoRowVals, rowDividers, true);
+    AddKeyValueRow(balCol, cardBalanceBreakdown, tr("Accruing Rewards (Live):"), lblBalAccruedVal, infoRowKeys, infoRowVals, rowDividers, true);
     AddKeyValueRow(balCol, cardBalanceBreakdown, tr("Pending (Unconfirmed):"), lblBalPendingVal, infoRowKeys, infoRowVals, rowDividers, false);
     balCol->addStretch(1);
 
@@ -2353,6 +2355,7 @@ void StatsWidget::refreshStats()
     CAmount unconfirmed = 0;
     CAmount immature = 0;
     CAmount locked = 0;
+    CAmount accrued = 0;
     bool stakingActive = false;
     if (walletModel) {
         const interfaces::WalletBalances bal = walletModel->GetWalletBalances();
@@ -2360,6 +2363,7 @@ void StatsWidget::refreshStats()
         avail = std::max<CAmount>(0, bal.balance - locked);
         unconfirmed = bal.unconfirmed_balance;
         immature = bal.immature_balance;
+        accrued = bal.accrued_balance;
         stakingActive = !walletModel->isWalletLocked() && walletModel->isStakingStatusActive();
     }
     const CAmount totalWallet = avail + locked + immature + unconfirmed;
@@ -2589,6 +2593,25 @@ void StatsWidget::refreshStats()
 
     lblBalImmatureVal->setText(QString("%1 (%2)").arg(formatAmountPlain(immature, true), pctStr(immature)));
     lblBalImmatureVal->setToolTip(formatAmountPlain(immature, false));
+    if (lblBalAccruedVal) {
+        const CAmount flushThresh = rewardledger::GetRewardFlushThreshold(std::max(2, height + 1));
+        const double accruedPct = (flushThresh > 0)
+            ? std::min(999.9, 100.0 * static_cast<double>(accrued) / static_cast<double>(flushThresh))
+            : 0.0;
+        lblBalAccruedVal->setText(tr("%1 / %2 (%3%)")
+            .arg(formatAmountPlain(accrued, true), formatAmountPlain(flushThresh, true))
+            .arg(accruedPct, 0, 'f', 1));
+        lblBalAccruedVal->setToolTip(tr(
+            "Live KTIP-0015 Reward Ledger balance awaiting 0-fee on-chain auto-flush:\n"
+            "• Accrued Balance: %1\n"
+            "• Auto-Flush Threshold (Block #%2): %3 (%4%)\n"
+            "• Inactivity Fallback: Auto-flushes spendable balances (>= 0.0001 KRISTA) after %5 blocks without new credits.")
+            .arg(formatAmountPlain(accrued, false))
+            .arg(height + 1)
+            .arg(formatAmountPlain(flushThresh, false))
+            .arg(accruedPct, 0, 'f', 1)
+            .arg(Params().GetConsensus().nRewardInactivityFlushBlocks));
+    }
     lblBalPendingVal->setText(QString("%1 (%2)").arg(formatAmountPlain(unconfirmed, true), pctStr(unconfirmed)));
     lblBalPendingVal->setToolTip(formatAmountPlain(unconfirmed, false));
 

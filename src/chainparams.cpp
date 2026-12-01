@@ -160,6 +160,13 @@ public:
 
         consensus.nTreasuryGovernanceStartHeight = 200;
         consensus.nTreasuryPayoutInterval = 240;
+        consensus.nRewardFlushNumerator = 21;
+        consensus.nRewardFlushDenominator = 85;
+        consensus.nRewardFlushFloor = COIN / 100;
+        consensus.nRewardInactivityFlushBlocks = 2880;
+        consensus.nRewardMinInactivityFlush = 10000;
+        consensus.nRewardDustPruneBlocks = 259200;
+        consensus.nRewardMaxFlushesPerBlock = 16;
         consensus.nAdamCoordWeightV2Height = 1;
         consensus.nAdamOpenEntryHeight = 1;
         consensus.nLlmqWitnessIsolationHeight = 1;
@@ -187,6 +194,7 @@ public:
         consensus.vUpgrades[Consensus::UPGRADE_LLMQ_RECEIPT].nActivationHeight           = 201;
         consensus.vUpgrades[Consensus::UPGRADE_UTXO_HYGIENE].nActivationHeight           = 1;
         consensus.vUpgrades[Consensus::UPGRADE_ADAPTIVE_POW].nActivationHeight           = 1;
+        consensus.vUpgrades[Consensus::UPGRADE_REWARD_LEDGER].nActivationHeight          = 1;
 
         /**
          * The message start string is designed to be unlikely to occur in normal data.
@@ -281,6 +289,13 @@ public:
 
         consensus.nTreasuryGovernanceStartHeight = 200;
         consensus.nTreasuryPayoutInterval = 20;
+        consensus.nRewardFlushNumerator = 1;
+        consensus.nRewardFlushDenominator = 10;
+        consensus.nRewardFlushFloor = COIN / 100;
+        consensus.nRewardInactivityFlushBlocks = 60;
+        consensus.nRewardMinInactivityFlush = 10000;
+        consensus.nRewardDustPruneBlocks = 1000;
+        consensus.nRewardMaxFlushesPerBlock = 16;
         consensus.nAdamCoordWeightV2Height = 1;
         consensus.nAdamOpenEntryHeight = 1;
         consensus.nLlmqWitnessIsolationHeight = 1;
@@ -308,6 +323,7 @@ public:
         consensus.vUpgrades[Consensus::UPGRADE_LLMQ_RECEIPT].nActivationHeight              = 201;
         consensus.vUpgrades[Consensus::UPGRADE_UTXO_HYGIENE].nActivationHeight              = 1;
         consensus.vUpgrades[Consensus::UPGRADE_ADAPTIVE_POW].nActivationHeight              = 1;
+        consensus.vUpgrades[Consensus::UPGRADE_REWARD_LEDGER].nActivationHeight             = 1;
 
         /**
          * The message start string is designed to be unlikely to occur in normal data.
@@ -410,6 +426,13 @@ public:
 
         consensus.nTreasuryGovernanceStartHeight = 100;
         consensus.nTreasuryPayoutInterval = 10;
+        consensus.nRewardFlushNumerator = 1;
+        consensus.nRewardFlushDenominator = 10;
+        consensus.nRewardFlushFloor = COIN / 100;
+        consensus.nRewardInactivityFlushBlocks = 20;
+        consensus.nRewardMinInactivityFlush = 10000;
+        consensus.nRewardDustPruneBlocks = 200;
+        consensus.nRewardMaxFlushesPerBlock = 16;
         consensus.nAdamCoordWeightV2Height = 1;
         consensus.nAdamOpenEntryHeight = 1;
         consensus.nLlmqWitnessIsolationHeight = 1;
@@ -442,6 +465,7 @@ public:
         consensus.vUpgrades[Consensus::UPGRADE_LLMQ_RECEIPT].nActivationHeight              = 201;
         consensus.vUpgrades[Consensus::UPGRADE_UTXO_HYGIENE].nActivationHeight              = 777;
         consensus.vUpgrades[Consensus::UPGRADE_ADAPTIVE_POW].nActivationHeight              = 800;
+        consensus.vUpgrades[Consensus::UPGRADE_REWARD_LEDGER].nActivationHeight             = 850;
 
         /**
          * The message start string is designed to be unlikely to occur in normal data.

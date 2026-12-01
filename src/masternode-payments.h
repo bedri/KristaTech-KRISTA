@@ -9,11 +9,14 @@
 #define MASTERNODE_PAYMENTS_H
 
 #include "amount.h"
+#include "evo/rewardledger.h"
 #include "primitives/block.h"
 #include "primitives/transaction.h"
 #include "pubkey.h"
 
 #include <cstdint>
+#include <string>
+#include <utility>
 #include <vector>
 
 class CBlockIndex;
@@ -23,12 +26,35 @@ namespace llmq { class CQuorumSignature; }
 
 static constexpr uint8_t PROTOCOL_BURN_TAG[5] = {'K', 'T', 'B', 'R', 'N'};
 
+struct CModelDBlockAccounting {
+    bool fRewardLedgerActive{false};
+    bool fHasModelDPayment{false};
+    CAmount nBaseTreasurySplit{0};
+    CAmount nEpochTreasuryPayout{0};
+    CAmount nUnclaimedBurnSplit{0};
+    CAmount nUnclaimedTreasurySplit{0};
+    CAmount nTotalDeferredCredits{0};
+    std::vector<std::pair<CScript, CAmount>> vCreditedPayments;
+    rewardledger::CRewardFlushSelection flushes;
+    CAmount nTotalProtocolBurn{0};
+};
+
 CScript BuildProtocolBurnScript();
 bool IsProtocolBurnScript(const CScript& script);
 bool IsUtxoHygieneActive(int nHeight);
 CAmount GetBlockBaseTreasurySplit(int nHeight);
 CAmount GetEpochBaseTreasuryPayout(int nHeight);
-CAmount GetExpectedBlockMintLimit(int nHeight);
+CAmount GetExpectedBlockMintLimit(int nHeight, const CModelDBlockAccounting* pAccounting = nullptr);
+
+bool ComputeBlockRewardLedgerAccounting(
+    const CBlock& block,
+    int nBlockHeight,
+    const CBlockIndex* pindexPrev,
+    const CCoinsViewCache* pView,
+    CModelDBlockAccounting& out,
+    const rewardledger::CRewardLedgerManager* pLedger = nullptr,
+    bool fIncludeFlushes = true,
+    std::string* pStrErrOut = nullptr);
 
 bool IsLlmqReceiptRequired(int nBlockHeight, const CBlockIndex* pindexPrev, dip3::CDeterministicMNList* pPrevDip3Out = nullptr);
 bool IsBlockPayeeValid(const CBlock& block, int nBlockHeight, const CCoinsViewCache* pView = nullptr);

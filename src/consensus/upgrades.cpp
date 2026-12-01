@@ -97,6 +97,10 @@ const struct NUInfo NetworkUpgradeInfo[Consensus::MAX_NETWORK_UPGRADES] = {
                 /*.strInfo =*/ "Dynamic pool-scaled adaptive registration PoW difficulty for Zero-Coin and Funded PoW-Lock tracks with 20-block Zero-Coin challenge window",
         },
         {
+                /*.strName =*/ "Reward_Ledger",
+                /*.strInfo =*/ "KTIP-0015 deterministic accrued reward ledger with emission-scaled threshold (4.20 KRISTA at Period 0) and 24h inactivity auto-flush",
+        },
+        {
                 /*.strName =*/ "Test_dummy",
                 /*.strInfo =*/ "Test dummy info",
         },

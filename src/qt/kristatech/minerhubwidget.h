@@ -117,6 +117,8 @@ private:
     QLabel* lblStatEarnedVal = nullptr;
     QLabel* lblStatImmatureTitle = nullptr;
     QLabel* lblStatImmatureVal = nullptr;
+    QLabel* lblStatAccruedTitle = nullptr;
+    QLabel* lblStatAccruedVal = nullptr;
     QLabel* lblRosterSection = nullptr;
     QLabel* lblRosterCount = nullptr;
     QTableWidget* tableMyMiners = nullptr;

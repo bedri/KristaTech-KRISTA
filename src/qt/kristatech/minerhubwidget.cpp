@@ -22,6 +22,7 @@
 #include "masternode.h"
 #include "activemasternodeman.h"
 #include "evo/deterministicmns.h"
+#include "evo/rewardledger.h"
 #include "llmq.h"
 #include "wallet/wallet.h"
 
@@ -458,6 +459,7 @@ void MinerHubWidget::initMinerHub()
     createStatBox(lblStatHitsTitle, lblStatHitsVal, tr("Rewards Won"));
     createStatBox(lblStatEarnedTitle, lblStatEarnedVal, tr("Total Earned"));
     createStatBox(lblStatImmatureTitle, lblStatImmatureVal, tr("Immature (%1 Conf)").arg(Params().GetConsensus().nCoinbaseMaturity + 1));
+    createStatBox(lblStatAccruedTitle, lblStatAccruedVal, tr("Accruing (Auto-Flush)"));
     cardLayout->addWidget(statsStripFrame);
 
     // Row 4: Registered Miners Roster Header (2 clean rows to avoid squeezing search/pills)
@@ -839,10 +841,10 @@ void MinerHubWidget::updateMinerHubTheme()
 
     QString statTitleCss = QString(".QLabel { color: %1; font-size: 12px; font-weight: 600; background: transparent; border: none; }").arg(textSecondary);
     QString statValCss = QString(".QLabel { color: %1; font-size: 14px; font-weight: bold; background: transparent; border: none; }").arg(textPrimary);
-    for (QLabel* lbl : {lblStatMyMinersTitle, lblStatHitsTitle, lblStatEarnedTitle, lblStatImmatureTitle}) {
+    for (QLabel* lbl : {lblStatMyMinersTitle, lblStatHitsTitle, lblStatEarnedTitle, lblStatImmatureTitle, lblStatAccruedTitle}) {
         if (lbl) lbl->setStyleSheet(statTitleCss);
     }
-    for (QLabel* lbl : {lblStatMyMinersVal, lblStatHitsVal, lblStatEarnedVal, lblStatImmatureVal}) {
+    for (QLabel* lbl : {lblStatMyMinersVal, lblStatHitsVal, lblStatEarnedVal, lblStatImmatureVal, lblStatAccruedVal}) {
         if (lbl) lbl->setStyleSheet(statValCss);
     }
 
@@ -1591,6 +1593,37 @@ void MinerHubWidget::refreshMinerHubStatus()
     lblStatImmatureVal->setText(immatureStr);
     lblStatImmatureVal->setToolTip(immatureTip);
     if (lblStatImmatureTitle) lblStatImmatureTitle->setToolTip(immatureTip);
+
+    CAmount nAccruedBalance = 0;
+    if (rewardLedgerManager) {
+        rewardLedgerManager->ForEachEntry([&](const CScript& script, const rewardledger::CAccruedRewardEntry& entry) {
+            if (IsMine(*pwalletMain, script) & ISMINE_SPENDABLE) {
+                nAccruedBalance += entry.nBalance;
+            }
+        });
+    }
+    const CAmount nFlushThreshold = rewardledger::GetRewardFlushThreshold(nNextHeight);
+    const double dAccruedPct = (nFlushThreshold > 0)
+        ? std::min(999.9, 100.0 * static_cast<double>(nAccruedBalance) / static_cast<double>(nFlushThreshold))
+        : 0.0;
+    const QString threshStr = BitcoinUnits::floorWithUnit(displayUnit, nFlushThreshold, false, BitcoinUnits::separatorAlways, true);
+    const QString accruedStr = BitcoinUnits::floorWithUnit(displayUnit, nAccruedBalance, false, BitcoinUnits::separatorAlways, true);
+    if (lblStatAccruedTitle) {
+        lblStatAccruedTitle->setText(tr("Accruing (Auto @ %1)").arg(threshStr));
+    }
+    if (lblStatAccruedVal) {
+        const QString accruedTip = tr("<qt><b>Live KTIP-0015 Reward Ledger Balance:</b> %1<br/>"
+                                      "• Auto-Flush Threshold (Block #%2): %3 (%4%)<br/>"
+                                      "• Automatic 0-fee UTXO payout once threshold is reached or after %5 blocks without new credits.</qt>")
+            .arg(accruedStr)
+            .arg(nNextHeight)
+            .arg(threshStr)
+            .arg(dAccruedPct, 0, 'f', 1)
+            .arg(Params().GetConsensus().nRewardInactivityFlushBlocks);
+        lblStatAccruedVal->setText(tr("%1 (%2%)").arg(accruedStr).arg(dAccruedPct, 0, 'f', 1));
+        lblStatAccruedVal->setToolTip(accruedTip);
+        if (lblStatAccruedTitle) lblStatAccruedTitle->setToolTip(accruedTip);
+    }
 
     lblRosterSection->setText(tr("My Registered Miner Addresses & Live Block #%1 Committee Status:").arg(QLocale().toString(nNextHeight)));
 

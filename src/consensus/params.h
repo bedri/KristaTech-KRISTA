@@ -48,6 +48,7 @@ enum UpgradeIndex : uint32_t {
     UPGRADE_LLMQ_RECEIPT,
     UPGRADE_UTXO_HYGIENE,
     UPGRADE_ADAPTIVE_POW,
+    UPGRADE_REWARD_LEDGER,
     // NOTE: Also add new upgrades to NetworkUpgradeInfo in upgrades.cpp
     UPGRADE_TESTDUMMY,
     MAX_NETWORK_UPGRADES,
@@ -184,6 +185,15 @@ struct Params {
     // Treasury governance parameters
     int nTreasuryGovernanceStartHeight;
     int nTreasuryPayoutInterval{240};
+
+    // KTIP-0015 Reward Ledger parameters
+    int64_t nRewardFlushNumerator{21};
+    int64_t nRewardFlushDenominator{85};
+    CAmount nRewardFlushFloor{COIN / 100};
+    int nRewardInactivityFlushBlocks{2880};
+    CAmount nRewardMinInactivityFlush{10000};
+    int nRewardDustPruneBlocks{259200};
+    int nRewardMaxFlushesPerBlock{16};
 
     // burn addresses
     std::map<std::string, int> mBurnAddresses = {};

@@ -86,15 +86,22 @@ CAmount GetEpochBaseTreasuryPayout(int nHeight)
     return (CAmount)sum128;
 }
 
-CAmount GetExpectedBlockMintLimit(int nHeight)
+CAmount GetExpectedBlockMintLimit(int nHeight, const CModelDBlockAccounting* pAccounting)
 {
     const CAmount nBlockValActual = CMasternode::GetBlockValue(nHeight);
-    if (!IsUtxoHygieneActive(nHeight)) {
+    const bool fRewardLedger = (pAccounting && pAccounting->fRewardLedgerActive) || rewardledger::IsRewardLedgerActive(nHeight);
+    if (!IsUtxoHygieneActive(nHeight) && !fRewardLedger) {
         return nBlockValActual;
     }
     const CAmount nBaseTreasury = GetBlockBaseTreasurySplit(nHeight);
     const CAmount nEpochTreasury = GetEpochBaseTreasuryPayout(nHeight);
-    const __int128 limit128 = (__int128)nBlockValActual - (__int128)nBaseTreasury + (__int128)nEpochTreasury;
+    __int128 limit128 = (__int128)nBlockValActual - (__int128)nBaseTreasury + (__int128)nEpochTreasury;
+    if (pAccounting && pAccounting->fRewardLedgerActive) {
+        if (pAccounting->fHasModelDPayment) {
+            limit128 -= (__int128)pAccounting->nTotalDeferredCredits;
+        }
+        limit128 += (__int128)pAccounting->flushes.nTotalFlushed + (__int128)pAccounting->flushes.nTotalDustBurned;
+    }
     return (limit128 > 0) ? (CAmount)limit128 : 0;
 }
 
@@ -420,107 +427,149 @@ static bool MatchExpectedPayees(
     return true;
 }
 
-bool IsBlockPayeeValid(const CBlock& block, int nBlockHeight, const CCoinsViewCache* pView)
-{
-    LOCK(cs_main);
-    const CCoinsViewCache* coinsView = pView ? pView : pcoinsTip;
-    const bool fPoS = block.IsProofOfStake();
-    if (nBlockHeight > 1 || IsAdamValidatorSplitActive(nBlockHeight)) {
-        if (block.vtx.size() < (fPoS ? 2 : 1)) {
-            return false;
-        }
-    }
-    const CTransaction* pTxNew = (block.vtx.size() >= (fPoS ? 2 : 1)) ? &(fPoS ? block.vtx[1] : block.vtx[0]) : nullptr;
+namespace {
 
-    CBlockIndex* pindexPrev = nullptr;
-    if (IsAdamValidatorSplitActive(nBlockHeight) && (g_fAdamStateInitialized || Params().IsRegTestNet())) {
-        LOCK(cs_main);
-        auto it = mapBlockIndex.find(block.hashPrevBlock);
-        if (it != mapBlockIndex.end()) {
-            pindexPrev = it->second;
-        }
-    }
+struct EvaluatedModelDBlock {
+    bool fPoS{false};
+    bool fUtxoHygiene{false};
+    bool fRewardLedgerActive{false};
+    const CTransaction* pTxNew{nullptr};
+    CBlockIndex* pindexPrev{nullptr};
 
-    CAmount nBlockValActual = CMasternode::GetBlockValue(nBlockHeight);
-    CAmount nTreasurySplit = (nBlockHeight > 1) ? (nBlockValActual * 7 / 100) : 0;
-    CAmount nBlockVal = nBlockValActual - nTreasurySplit;
-    CAmount nMNSplit = nBlockVal * 10 / 100;
-    CAmount nLLMQSplitTotal = nBlockVal * 10 / 100;
-    CAmount nPartSplitTotal = nBlockVal * 60 / 100;
+    CAmount nBlockValActual{0};
+    CAmount nTreasurySplit{0};
+    CAmount nBlockVal{0};
+    CAmount nMNSplit{0};
+    CAmount nLLMQSplitTotal{0};
+    CAmount nPartSplitTotal{0};
+    CAmount nUnclaimedPartSplit{0};
+
+    bool hasModelDPayment{false};
+    bool hasActiveValidatorSplit{false};
+    bool fRequireCoordPosPayment{false};
+    bool fRequireLlmqReceipt{false};
+    size_t nReceiptOutIdx{std::numeric_limits<size_t>::max()};
 
     std::vector<std::pair<CScript, CAmount>> vPassiveMnPayments;
     std::vector<std::pair<CScript, CAmount>> vLlmqPayments;
     std::vector<std::pair<CScript, CAmount>> vExpectedPartPayments;
     std::vector<std::vector<std::pair<CScript, CAmount>>> vEligibleCoordPayOptions;
-    CAmount nUnclaimedPartSplit = 0;
+};
+
+bool EvaluateBlockModelDSplits(
+    const CBlock& block,
+    int nBlockHeight,
+    const CBlockIndex* pindexPrevOverride,
+    const CCoinsViewCache* pView,
+    EvaluatedModelDBlock& out,
+    bool fLogErrors,
+    std::string* pStrErrOut)
+{
+    LOCK(cs_main);
+    const CCoinsViewCache* coinsView = pView ? pView : pcoinsTip;
+    out = EvaluatedModelDBlock();
+    out.fPoS = block.IsProofOfStake();
+    out.fUtxoHygiene = IsUtxoHygieneActive(nBlockHeight);
+    out.fRewardLedgerActive = rewardledger::IsRewardLedgerActive(nBlockHeight);
+
+    if (nBlockHeight > 1 || IsAdamValidatorSplitActive(nBlockHeight)) {
+        if (block.vtx.size() < (out.fPoS ? 2 : 1)) {
+            if (pStrErrOut) *pStrErrOut = "missing-coinbase-or-coinstake";
+            return false;
+        }
+    }
+    out.pTxNew = (block.vtx.size() >= (out.fPoS ? 2 : 1)) ? &(out.fPoS ? block.vtx[1] : block.vtx[0]) : nullptr;
+
+    if (pindexPrevOverride) {
+        out.pindexPrev = const_cast<CBlockIndex*>(pindexPrevOverride);
+    } else if (IsAdamValidatorSplitActive(nBlockHeight) && (g_fAdamStateInitialized || Params().IsRegTestNet())) {
+        auto it = mapBlockIndex.find(block.hashPrevBlock);
+        if (it != mapBlockIndex.end()) {
+            out.pindexPrev = it->second;
+        }
+    }
+
+    out.nBlockValActual = CMasternode::GetBlockValue(nBlockHeight);
+    out.nTreasurySplit = (nBlockHeight > 1) ? (out.nBlockValActual * 7 / 100) : 0;
+    out.nBlockVal = out.nBlockValActual - out.nTreasurySplit;
+    out.nMNSplit = out.nBlockVal * 10 / 100;
+    out.nLLMQSplitTotal = out.nBlockVal * 10 / 100;
+    out.nPartSplitTotal = out.nBlockVal * 60 / 100;
+
     CScript expectedMnPayee;
     CPubKey passiveWinnerOwner;
-    const bool hasModelDPayment = IsModelDActive(nBlockHeight) &&
+    out.hasModelDPayment = IsModelDActive(nBlockHeight) &&
         (g_fAdamStateInitialized || Params().IsRegTestNet()) &&
-        pindexPrev &&
-        GetModelDPassiveMasternodePayee(nBlockHeight, pindexPrev, expectedMnPayee, coinsView, &passiveWinnerOwner);
-    bool hasActiveValidatorSplit = false;
-    bool fRequireCoordPosPayment = false;
+        out.pindexPrev &&
+        GetModelDPassiveMasternodePayee(nBlockHeight, out.pindexPrev, expectedMnPayee, coinsView, &passiveWinnerOwner);
 
     dip3::CDeterministicMNList dip3List;
     const dip3::CDeterministicMNList* pDip3List = nullptr;
-    if (deterministicMNManager && pindexPrev) {
-        dip3List = deterministicMNManager->GetListForBlock(pindexPrev);
+    if (deterministicMNManager && out.pindexPrev) {
+        dip3List = deterministicMNManager->GetListForBlock(out.pindexPrev);
         pDip3List = &dip3List;
     }
 
-    size_t nReceiptOutIdx = std::numeric_limits<size_t>::max();
-    bool fRequireLlmqReceipt = false;
-    if (hasModelDPayment) {
+    if (out.hasModelDPayment) {
         CAmount nPaidLlmqTotal = 0;
-        AppendDip3OrDirectPayment(pDip3List, passiveWinnerOwner, expectedMnPayee, nMNSplit, vPassiveMnPayments);
+        AppendDip3OrDirectPayment(pDip3List, passiveWinnerOwner, expectedMnPayee, out.nMNSplit, out.vPassiveMnPayments);
 
         dip3::CDeterministicMNList prevDip3List;
-        fRequireLlmqReceipt = IsLlmqReceiptRequired(nBlockHeight, pindexPrev, &prevDip3List);
-        if (fRequireLlmqReceipt) {
-            if (!pTxNew) {
+        out.fRequireLlmqReceipt = IsLlmqReceiptRequired(nBlockHeight, out.pindexPrev, &prevDip3List);
+        if (out.fRequireLlmqReceipt) {
+            if (!out.pTxNew) {
+                if (pStrErrOut) *pStrErrOut = "missing-txnew-for-ktlq";
                 return false;
             }
             llmq::CQuorumSignature qsigReceipt;
             bool fFoundReceipt = false;
-            if (!llmq::ExtractLlmqReceiptFromTx(*pTxNew, qsigReceipt, fFoundReceipt, &nReceiptOutIdx) || !fFoundReceipt) {
-                LogPrintf("%s : Missing or malformed KTLQ receipt in block %s (height %d)\n",
-                          __func__, block.GetHash().ToString().c_str(), nBlockHeight);
+            if (!llmq::ExtractLlmqReceiptFromTx(*out.pTxNew, qsigReceipt, fFoundReceipt, &out.nReceiptOutIdx) || !fFoundReceipt) {
+                if (fLogErrors) {
+                    LogPrintf("%s : Missing or malformed KTLQ receipt in block %s (height %d)\n",
+                              __func__, block.GetHash().ToString().c_str(), nBlockHeight);
+                }
+                if (pStrErrOut) *pStrErrOut = "missing-or-malformed-ktlq";
                 return false;
             }
-            const llmq::CQuorum quorumPrev = llmq::GetActiveQuorum(nBlockHeight - 1, pindexPrev->pprev, nullptr);
+            const llmq::CQuorum quorumPrev = llmq::GetActiveQuorum(nBlockHeight - 1, out.pindexPrev->pprev, nullptr);
             if (quorumPrev.members.empty() ||
-                !qsigReceipt.Verify(pindexPrev->GetBlockHash(), quorumPrev, pindexPrev->pprev, BLSDomain::LLMQ_BLOCK, pindexPrev->nHeight)) {
-                LogPrintf("%s : Invalid KTLQ receipt quorum signature in block %s (height %d)\n",
-                          __func__, block.GetHash().ToString().c_str(), nBlockHeight);
+                !qsigReceipt.Verify(out.pindexPrev->GetBlockHash(), quorumPrev, out.pindexPrev->pprev, BLSDomain::LLMQ_BLOCK, out.pindexPrev->nHeight)) {
+                if (fLogErrors) {
+                    LogPrintf("%s : Invalid KTLQ receipt quorum signature in block %s (height %d)\n",
+                              __func__, block.GetHash().ToString().c_str(), nBlockHeight);
+                }
+                if (pStrErrOut) *pStrErrOut = "invalid-ktlq-signature";
                 return false;
             }
             ComputeModelDLlmqPayments(
-                nBlockHeight, pindexPrev, coinsView, pDip3List, nLLMQSplitTotal,
-                vLlmqPayments, nPaidLlmqTotal, &quorumPrev, &prevDip3List, &qsigReceipt);
+                nBlockHeight, out.pindexPrev, coinsView, pDip3List, out.nLLMQSplitTotal,
+                out.vLlmqPayments, nPaidLlmqTotal, &quorumPrev, &prevDip3List, &qsigReceipt);
         } else {
-            ComputeModelDLlmqPayments(nBlockHeight, pindexPrev, coinsView, pDip3List, nLLMQSplitTotal, vLlmqPayments, nPaidLlmqTotal);
+            ComputeModelDLlmqPayments(nBlockHeight, out.pindexPrev, coinsView, pDip3List, out.nLLMQSplitTotal, out.vLlmqPayments, nPaidLlmqTotal);
         }
 
-        uint256 hashAdamSeed = GetAdamSeed(pindexPrev);
+        uint256 hashAdamSeed = GetAdamSeed(out.pindexPrev);
         std::vector<CPubKey> vMiners;
         std::vector<CPubKey> vStandbyMiners;
         CPubKey coordinator;
         SelectAdamNodes(hashAdamSeed, Params().GetConsensus(), vMiners, coordinator, nBlockHeight, coinsView, &vStandbyMiners);
 
-        hasActiveValidatorSplit = true;
+        out.hasActiveValidatorSplit = true;
         const std::vector<CPubKey>& vBlockCommittee = block.vAdamMiners;
         std::vector<std::vector<unsigned char>> vBlockCommitteeSols(
             block.vAdamSolutions.begin(),
             block.vAdamSolutions.begin() + std::min(block.vAdamSolutions.size(), vBlockCommittee.size()));
 
-        const int64_t nBlockTimeDiff = std::max<int64_t>(0, block.GetBlockTime() - pindexPrev->GetBlockTime());
+        const int64_t nBlockTimeDiff = std::max<int64_t>(0, block.GetBlockTime() - out.pindexPrev->GetBlockTime());
         if (!vBlockCommittee.empty() && vBlockCommittee != vMiners) {
             if (!ValidateAdamCommitteeForTime(
                     block.hashPrevBlock, hashAdamSeed, nBlockHeight, nBlockTimeDiff,
                     block.nBits, block.nVersion, vBlockCommittee, vBlockCommitteeSols,
                     vMiners, vStandbyMiners, nullptr, nullptr, coinsView)) {
-                LogPrintf("%s : Invalid standby validator substitution in block %s\n", __func__, block.GetHash().ToString().c_str());
+                if (fLogErrors) {
+                    LogPrintf("%s : Invalid standby validator substitution in block %s\n", __func__, block.GetHash().ToString().c_str());
+                }
+                if (pStrErrOut) *pStrErrOut = "invalid-standby-substitution";
                 return false;
             }
         }
@@ -547,13 +596,13 @@ bool IsBlockPayeeValid(const CBlock& block, int nBlockHeight, const CCoinsViewCa
 
         CAmount nPaidPartTotal = 0;
         ComputeModelDValidatorSeatPayments(
-            nBlockHeight, nBlockVal, nPartSplitTotal, vMiners, vActivePartMiners,
-            coinsView, pindexPrev, vExpectedPartPayments, nPaidPartTotal);
+            nBlockHeight, out.nBlockVal, out.nPartSplitTotal, vMiners, vActivePartMiners,
+            coinsView, out.pindexPrev, out.vExpectedPartPayments, nPaidPartTotal);
 
-        nUnclaimedPartSplit = (nPartSplitTotal - nPaidPartTotal) + (nLLMQSplitTotal - nPaidLlmqTotal);
+        out.nUnclaimedPartSplit = (out.nPartSplitTotal - nPaidPartTotal) + (out.nLLMQSplitTotal - nPaidLlmqTotal);
 
-        if (fPoS) {
-            const CAmount nCoordPoSShare = nBlockVal * 3 / 100;
+        if (out.fPoS) {
+            const CAmount nCoordPoSShare = out.nBlockVal * 3 / 100;
             if (nCoordPoSShare > 0) {
                 std::vector<CPubKey> vEligibleCoords;
                 const bool fAllowRot = (nBlockTimeDiff >= ADAM_FALLBACK_COORDINATOR_TIMEOUT_SECS);
@@ -564,17 +613,17 @@ bool IsBlockPayeeValid(const CBlock& block, int nBlockHeight, const CCoinsViewCa
                     }
                 };
                 if (!block.vAdamCoordinatorSig.empty()) {
-                    if (coordinator.IsValid() && VerifyAdamCoordinatorSig(block, coordinator, &hashBlock, nBlockHeight, pindexPrev)) {
+                    if (coordinator.IsValid() && VerifyAdamCoordinatorSig(block, coordinator, &hashBlock, nBlockHeight, out.pindexPrev)) {
                         addCoordCandidate(coordinator);
                     } else if (fAllowRot && !block.vAdamMiners.empty()) {
                         const std::map<CPubKey, std::vector<unsigned char>> emptySolutions;
                         const std::vector<CPubKey>& vFbMiners = !vMiners.empty() ? vMiners : block.vAdamMiners;
                         CPubKey activeFb, prevFb;
                         int rotIdx = 0;
-                        if (GetAdamFallbackCoordinatorForSlot(hashAdamSeed, nBlockHeight, nBlockTimeDiff, vFbMiners, emptySolutions, activeFb, prevFb, rotIdx, pindexPrev)) {
-                            if (activeFb.IsValid() && VerifyAdamCoordinatorSig(block, activeFb, &hashBlock, nBlockHeight, pindexPrev)) {
+                        if (GetAdamFallbackCoordinatorForSlot(hashAdamSeed, nBlockHeight, nBlockTimeDiff, vFbMiners, emptySolutions, activeFb, prevFb, rotIdx, out.pindexPrev)) {
+                            if (activeFb.IsValid() && VerifyAdamCoordinatorSig(block, activeFb, &hashBlock, nBlockHeight, out.pindexPrev)) {
                                 addCoordCandidate(activeFb);
-                            } else if (prevFb.IsValid() && VerifyAdamCoordinatorSig(block, prevFb, &hashBlock, nBlockHeight, pindexPrev)) {
+                            } else if (prevFb.IsValid() && VerifyAdamCoordinatorSig(block, prevFb, &hashBlock, nBlockHeight, out.pindexPrev)) {
                                 addCoordCandidate(prevFb);
                             }
                         }
@@ -586,7 +635,7 @@ bool IsBlockPayeeValid(const CBlock& block, int nBlockHeight, const CCoinsViewCa
                         const std::vector<CPubKey>& vFbMiners = !vMiners.empty() ? vMiners : block.vAdamMiners;
                         CPubKey activeFb, prevFb;
                         int rotIdx = 0;
-                        if (GetAdamFallbackCoordinatorForSlot(hashAdamSeed, nBlockHeight, nBlockTimeDiff, vFbMiners, emptySolutions, activeFb, prevFb, rotIdx, pindexPrev)) {
+                        if (GetAdamFallbackCoordinatorForSlot(hashAdamSeed, nBlockHeight, nBlockTimeDiff, vFbMiners, emptySolutions, activeFb, prevFb, rotIdx, out.pindexPrev)) {
                             addCoordCandidate(activeFb);
                             addCoordCandidate(prevFb);
                         }
@@ -597,26 +646,126 @@ bool IsBlockPayeeValid(const CBlock& block, int nBlockHeight, const CCoinsViewCa
                     CScript fbScript = ResolveCollateralOrPubKeyScript(ck, nullptr, nBlockHeight, coinsView);
                     AppendDip3OrDirectPayment(pDip3List, ck, fbScript, nCoordPoSShare, vOpt);
                     if (!vOpt.empty()) {
-                        vEligibleCoordPayOptions.push_back(std::move(vOpt));
+                        out.vEligibleCoordPayOptions.push_back(std::move(vOpt));
                     }
                 }
-                fRequireCoordPosPayment = coordinator.IsValid() || !vEligibleCoordPayOptions.empty();
+                out.fRequireCoordPosPayment = coordinator.IsValid() || !out.vEligibleCoordPayOptions.empty();
             }
         }
     }
 
-    const bool fUtxoHygiene = IsUtxoHygieneActive(nBlockHeight);
-    std::vector<bool> vOutUsed(pTxNew ? pTxNew->vout.size() : 0, false);
-    if (fRequireLlmqReceipt && nReceiptOutIdx < vOutUsed.size()) {
-        vOutUsed[nReceiptOutIdx] = true;
+    return true;
+}
+
+} // namespace
+
+bool ComputeBlockRewardLedgerAccounting(
+    const CBlock& block,
+    int nBlockHeight,
+    const CBlockIndex* pindexPrev,
+    const CCoinsViewCache* pView,
+    CModelDBlockAccounting& out,
+    const rewardledger::CRewardLedgerManager* pLedger,
+    bool fIncludeFlushes,
+    std::string* pStrErrOut)
+{
+    out = CModelDBlockAccounting();
+    EvaluatedModelDBlock eval;
+    if (!EvaluateBlockModelDSplits(block, nBlockHeight, pindexPrev, pView, eval, false, pStrErrOut)) {
+        return false;
     }
-    if (fUtxoHygiene && pTxNew && pTxNew->vout.size() > (fPoS ? 1U : 0U)) {
+
+    out.fRewardLedgerActive = eval.fRewardLedgerActive;
+    out.fHasModelDPayment = eval.hasModelDPayment;
+    out.nBaseTreasurySplit = eval.nTreasurySplit;
+    out.nEpochTreasuryPayout = (eval.fUtxoHygiene || eval.fRewardLedgerActive)
+        ? GetEpochBaseTreasuryPayout(nBlockHeight)
+        : eval.nTreasurySplit;
+
+    const bool hasBurn = eval.fRewardLedgerActive || eval.fUtxoHygiene || !Params().GetConsensus().mBurnAddresses.empty();
+    out.nUnclaimedBurnSplit = hasBurn ? (eval.nUnclaimedPartSplit / 2) : 0;
+    out.nUnclaimedTreasurySplit = eval.nUnclaimedPartSplit - out.nUnclaimedBurnSplit;
+
+    if (eval.fRewardLedgerActive && eval.hasModelDPayment) {
+        std::vector<std::pair<CScript, CAmount>> vRawCredits;
+        vRawCredits.insert(vRawCredits.end(), eval.vPassiveMnPayments.begin(), eval.vPassiveMnPayments.end());
+        vRawCredits.insert(vRawCredits.end(), eval.vLlmqPayments.begin(), eval.vLlmqPayments.end());
+        vRawCredits.insert(vRawCredits.end(), eval.vExpectedPartPayments.begin(), eval.vExpectedPartPayments.end());
+        if (eval.fPoS && eval.fRequireCoordPosPayment) {
+            if (eval.vEligibleCoordPayOptions.empty()) {
+                if (pStrErrOut) *pStrErrOut = "missing-pos-coordinator-signature";
+                return false;
+            }
+            vRawCredits.insert(vRawCredits.end(), eval.vEligibleCoordPayOptions[0].begin(), eval.vEligibleCoordPayOptions[0].end());
+        }
+        if (out.nUnclaimedTreasurySplit > 0) {
+            const CScript treasuryScript = GetScriptForDestination(DecodeDestination(Params().DeveloperFundAddress()));
+            vRawCredits.emplace_back(treasuryScript, out.nUnclaimedTreasurySplit);
+        }
+        CoalescePayments(vRawCredits, out.vCreditedPayments);
+        for (const auto& item : out.vCreditedPayments) {
+            out.nTotalDeferredCredits += item.second;
+        }
+    }
+
+    if (eval.fRewardLedgerActive && fIncludeFlushes && pLedger) {
+        pLedger->SelectFlushesForHeight(nBlockHeight, out.flushes);
+    }
+    out.nTotalProtocolBurn = out.nUnclaimedBurnSplit + out.flushes.nTotalDustBurned;
+    return true;
+}
+
+bool IsBlockPayeeValid(const CBlock& block, int nBlockHeight, const CCoinsViewCache* pView)
+{
+    LOCK(cs_main);
+    EvaluatedModelDBlock eval;
+    if (!EvaluateBlockModelDSplits(block, nBlockHeight, nullptr, pView, eval, true, nullptr)) {
+        return false;
+    }
+
+    const bool fPoS = eval.fPoS;
+    const bool fUtxoHygiene = eval.fUtxoHygiene;
+    const bool fRewardLedger = eval.fRewardLedgerActive;
+    const CTransaction* pTxNew = eval.pTxNew;
+    const CBlockIndex* pindexPrev = eval.pindexPrev;
+    const CAmount nBlockValActual = eval.nBlockValActual;
+    const CAmount nTreasurySplit = eval.nTreasurySplit;
+    const CAmount nBlockVal = eval.nBlockVal;
+    const CAmount nMNSplit = eval.nMNSplit;
+    const CAmount nLLMQSplitTotal = eval.nLLMQSplitTotal;
+    const CAmount nPartSplitTotal = eval.nPartSplitTotal;
+    const CAmount nUnclaimedPartSplit = eval.nUnclaimedPartSplit;
+    const bool hasModelDPayment = eval.hasModelDPayment;
+
+    rewardledger::CRewardFlushSelection ledgerFlushes;
+    if (fRewardLedger && rewardLedgerManager) {
+        rewardLedgerManager->SelectFlushesForHeight(nBlockHeight, ledgerFlushes);
+    }
+
+    auto isScheduledFlushOutput = [&](const CTxOut& out) -> bool {
+        if (!fRewardLedger) {
+            return false;
+        }
+        for (const auto& fl : ledgerFlushes.vFlushes) {
+            if (fl.first == out.scriptPubKey && fl.second == out.nValue) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    std::vector<bool> vOutUsed(pTxNew ? pTxNew->vout.size() : 0, false);
+    if (eval.fRequireLlmqReceipt && eval.nReceiptOutIdx < vOutUsed.size()) {
+        vOutUsed[eval.nReceiptOutIdx] = true;
+    }
+    if ((fUtxoHygiene || fRewardLedger) && pTxNew && pTxNew->vout.size() > (fPoS ? 1U : 0U)) {
         const size_t nProducerOutIdx = fPoS ? 1 : 0;
         vOutUsed[nProducerOutIdx] = true;
         if (fPoS) {
             for (size_t splitIdx = 2; splitIdx < pTxNew->vout.size(); ++splitIdx) {
                 if (pTxNew->vout[splitIdx].scriptPubKey == pTxNew->vout[1].scriptPubKey &&
-                    pTxNew->vout[splitIdx].nValue > nBlockValActual) {
+                    pTxNew->vout[splitIdx].nValue > nBlockValActual &&
+                    !isScheduledFlushOutput(pTxNew->vout[splitIdx])) {
                     vOutUsed[splitIdx] = true;
                 } else {
                     break;
@@ -628,9 +777,12 @@ bool IsBlockPayeeValid(const CBlock& block, int nBlockHeight, const CCoinsViewCa
     // Validate Developer Treasury and Protocol Burn splits for all blocks starting after block 1
     if (nBlockHeight > 1 && pTxNew) {
         const CTransaction& txNew = *pTxNew;
-        const bool hasBurn = fUtxoHygiene || !Params().GetConsensus().mBurnAddresses.empty();
-        const CAmount nExpectedBurn = hasBurn ? (nUnclaimedPartSplit / 2) : 0;
-        const CAmount nExpectedTreasury = (fUtxoHygiene ? GetEpochBaseTreasuryPayout(nBlockHeight) : nTreasurySplit) + (nUnclaimedPartSplit - nExpectedBurn);
+        const bool hasBurn = fRewardLedger || fUtxoHygiene || !Params().GetConsensus().mBurnAddresses.empty();
+        const CAmount nUnclaimedBurn = hasBurn ? (nUnclaimedPartSplit / 2) : 0;
+        const CAmount nExpectedBurn = nUnclaimedBurn + ledgerFlushes.nTotalDustBurned;
+        const CAmount nExpectedTreasury = fRewardLedger
+            ? GetEpochBaseTreasuryPayout(nBlockHeight)
+            : ((fUtxoHygiene ? GetEpochBaseTreasuryPayout(nBlockHeight) : nTreasurySplit) + (nUnclaimedPartSplit - nUnclaimedBurn));
 
         // Validate Treasury output
         if (nExpectedTreasury > 0) {
@@ -650,12 +802,12 @@ bool IsBlockPayeeValid(const CBlock& block, int nBlockHeight, const CCoinsViewCa
             }
         }
 
-        // Validate automatic Protocol Burn output (50% of nUnclaimedPartSplit)
+        // Validate automatic Protocol Burn output (50% of nUnclaimedPartSplit + ledger dust prunes)
         if (nExpectedBurn > 0) {
             bool foundBurn = false;
             CScript burnScript;
             std::string strBurnLabel = "OP_RETURN:KTBRN";
-            if (fUtxoHygiene) {
+            if (fUtxoHygiene || fRewardLedger) {
                 burnScript = BuildProtocolBurnScript();
             } else {
                 strBurnLabel = Params().GetConsensus().mBurnAddresses.begin()->first;
@@ -676,7 +828,34 @@ bool IsBlockPayeeValid(const CBlock& block, int nBlockHeight, const CCoinsViewCa
         }
     }
 
+    auto validateRewardLedgerFlushes = [&](const CTransaction& txCheck) -> bool {
+        if (eval.fRequireCoordPosPayment && eval.vEligibleCoordPayOptions.empty()) {
+            LogPrintf("%s : Missing PoS coordinator signature / candidate in block %s\n", __func__, block.GetHash().ToString().c_str());
+            return false;
+        }
+        std::vector<std::pair<CScript, CAmount>> vRemainingFlushes = ledgerFlushes.vFlushes;
+        if (!fPoS && !txCheck.vout.empty()) {
+            const CAmount nBaseProducer = (eval.hasActiveValidatorSplit && hasModelDPayment)
+                ? (nBlockVal - (nMNSplit + nLLMQSplitTotal + nPartSplitTotal))
+                : (nBlockValActual - nTreasurySplit);
+            for (auto it = vRemainingFlushes.begin(); it != vRemainingFlushes.end(); ++it) {
+                if (it->first == txCheck.vout[0].scriptPubKey) {
+                    if (txCheck.vout[0].nValue >= nBaseProducer + it->second) {
+                        vRemainingFlushes.erase(it);
+                    }
+                    break;
+                }
+            }
+        }
+        return MatchExpectedPayees(txCheck, vOutUsed, vRemainingFlushes, "reward ledger flush", true);
+    };
+
     if (!IsAdamValidatorSplitActive(nBlockHeight)) {
+        if (fRewardLedger && !ledgerFlushes.vFlushes.empty()) {
+            if (!pTxNew || !validateRewardLedgerFlushes(*pTxNew)) {
+                return false;
+            }
+        }
         return true;
     }
 
@@ -690,14 +869,15 @@ bool IsBlockPayeeValid(const CBlock& block, int nBlockHeight, const CCoinsViewCa
         if (!pindexPrev) {
             LogPrintf("%s : Failed to find parent block index for block %s\n", __func__, block.GetHash().ToString().c_str());
             return false;
-        } else if (hasActiveValidatorSplit) {
+        } else if (eval.hasActiveValidatorSplit) {
             const size_t nProducerOutIdx = txNew.IsCoinStake() ? 1 : 0;
             if (nProducerOutIdx < vOutUsed.size()) {
                 vOutUsed[nProducerOutIdx] = true;
                 if (txNew.IsCoinStake()) {
-                    for (size_t splitIdx = 2; splitIdx < txNew.vout.size(); ++splitIdx) {
-                        if (txNew.vout[splitIdx].scriptPubKey == txNew.vout[1].scriptPubKey &&
-                            txNew.vout[splitIdx].nValue > nBlockValActual) {
+                    for (size_t splitIdx = 2; splitIdx < pTxNew->vout.size(); ++splitIdx) {
+                        if (pTxNew->vout[splitIdx].scriptPubKey == pTxNew->vout[1].scriptPubKey &&
+                            pTxNew->vout[splitIdx].nValue > nBlockValActual &&
+                            !isScheduledFlushOutput(pTxNew->vout[splitIdx])) {
                             vOutUsed[splitIdx] = true;
                         } else {
                             break;
@@ -706,7 +886,11 @@ bool IsBlockPayeeValid(const CBlock& block, int nBlockHeight, const CCoinsViewCa
                 }
             }
 
-            if (fUtxoHygiene) {
+            if (fRewardLedger) {
+                if (!validateRewardLedgerFlushes(txNew)) {
+                    return false;
+                }
+            } else if (fUtxoHygiene) {
                 auto matchCoalesced = [&](const std::vector<std::pair<CScript, CAmount>>& vRaw, std::vector<bool>& vUsed, bool fLogMissing) -> bool {
                     std::vector<std::pair<CScript, CAmount>> vCoalesced;
                     CoalescePayments(vRaw, vCoalesced);
@@ -733,18 +917,18 @@ bool IsBlockPayeeValid(const CBlock& block, int nBlockHeight, const CCoinsViewCa
 
                 std::vector<std::pair<CScript, CAmount>> vBaseRaw;
                 if (hasModelDPayment) {
-                    vBaseRaw.insert(vBaseRaw.end(), vPassiveMnPayments.begin(), vPassiveMnPayments.end());
-                    vBaseRaw.insert(vBaseRaw.end(), vLlmqPayments.begin(), vLlmqPayments.end());
+                    vBaseRaw.insert(vBaseRaw.end(), eval.vPassiveMnPayments.begin(), eval.vPassiveMnPayments.end());
+                    vBaseRaw.insert(vBaseRaw.end(), eval.vLlmqPayments.begin(), eval.vLlmqPayments.end());
                 }
-                vBaseRaw.insert(vBaseRaw.end(), vExpectedPartPayments.begin(), vExpectedPartPayments.end());
+                vBaseRaw.insert(vBaseRaw.end(), eval.vExpectedPartPayments.begin(), eval.vExpectedPartPayments.end());
 
-                if (!fRequireCoordPosPayment) {
+                if (!eval.fRequireCoordPosPayment) {
                     if (!matchCoalesced(vBaseRaw, vOutUsed, true)) {
                         return false;
                     }
                 } else {
                     bool foundCoord = false;
-                    for (const auto& coordOpt : vEligibleCoordPayOptions) {
+                    for (const auto& coordOpt : eval.vEligibleCoordPayOptions) {
                         std::vector<std::pair<CScript, CAmount>> vCombined = vBaseRaw;
                         vCombined.insert(vCombined.end(), coordOpt.begin(), coordOpt.end());
                         std::vector<bool> vTryUsed = vOutUsed;
@@ -761,26 +945,21 @@ bool IsBlockPayeeValid(const CBlock& block, int nBlockHeight, const CCoinsViewCa
                 }
             } else {
                 if (hasModelDPayment) {
-                    // 0. Validate Passive Masternode Split (exact 10% of net block value, split if operator reward configured)
-                    if (!MatchExpectedPayees(txNew, vOutUsed, vPassiveMnPayments, "passive masternode", true)) {
+                    if (!MatchExpectedPayees(txNew, vOutUsed, eval.vPassiveMnPayments, "passive masternode", true)) {
                         return false;
                     }
-
-                    // 1. Validate LLMQ Quorum Split (signer-only, or full quorum before first LLMQ-signed block)
-                    if (!MatchExpectedPayees(txNew, vOutUsed, vLlmqPayments, "LLMQ", true)) {
+                    if (!MatchExpectedPayees(txNew, vOutUsed, eval.vLlmqPayments, "LLMQ", true)) {
                         return false;
                     }
                 }
 
-                // 2. Validate Participant Validators Split (60% Model D / 75% Pre-Model D)
-                if (!MatchExpectedPayees(txNew, vOutUsed, vExpectedPartPayments, "validator participant", true)) {
+                if (!MatchExpectedPayees(txNew, vOutUsed, eval.vExpectedPartPayments, "validator participant", true)) {
                     return false;
                 }
 
-                // 3. Validate PoS Signing Coordinator Split (3% Model D / 5% Pre-Model D)
-                if (fRequireCoordPosPayment) {
+                if (eval.fRequireCoordPosPayment) {
                     bool foundCoord = false;
-                    for (const auto& coordOpt : vEligibleCoordPayOptions) {
+                    for (const auto& coordOpt : eval.vEligibleCoordPayOptions) {
                         std::vector<bool> vTryUsed = vOutUsed;
                         if (MatchExpectedPayees(txNew, vTryUsed, coordOpt, "PoS coordinator", false)) {
                             vOutUsed = std::move(vTryUsed);
@@ -793,6 +972,10 @@ bool IsBlockPayeeValid(const CBlock& block, int nBlockHeight, const CCoinsViewCa
                         return false;
                     }
                 }
+            }
+        } else if (fRewardLedger && !ledgerFlushes.vFlushes.empty()) {
+            if (!validateRewardLedgerFlushes(txNew)) {
+                return false;
             }
         }
     }
@@ -807,6 +990,11 @@ void FillBlockPayee(CMutableTransaction& txNew, const CBlockIndex* pindexPrev, b
 
     int nHeight = pindexPrev->nHeight + 1;
     const bool fUtxoHygiene = IsUtxoHygieneActive(nHeight);
+    const bool fRewardLedger = rewardledger::IsRewardLedgerActive(nHeight);
+    rewardledger::CRewardFlushSelection ledgerFlushes;
+    if (fRewardLedger && rewardLedgerManager) {
+        rewardLedgerManager->SelectFlushesForHeight(nHeight, ledgerFlushes);
+    }
 
     // Calculate Developer Treasury split
     CAmount nBlockValActual = CMasternode::GetBlockValue(nHeight);
@@ -908,11 +1096,16 @@ void FillBlockPayee(CMutableTransaction& txNew, const CBlockIndex* pindexPrev, b
             const CAmount totalModelDSplits = nMNSplit + nLLMQSplitTotal + nPartSplitTotal;
             totalMasternodePayments = nMNSplit + nPaidLlmqTotal + nPaidPartTotal + nCoordPoSShare;
 
-            std::vector<std::pair<CScript, CAmount>> vPayOutputs = vAllModelDPayments;
-            if (fUtxoHygiene) {
-                std::vector<std::pair<CScript, CAmount>> vCoalesced;
-                CoalescePayments(vAllModelDPayments, vCoalesced);
-                vPayOutputs = std::move(vCoalesced);
+            std::vector<std::pair<CScript, CAmount>> vPayOutputs;
+            if (fRewardLedger) {
+                vPayOutputs = ledgerFlushes.vFlushes;
+            } else {
+                vPayOutputs = vAllModelDPayments;
+                if (fUtxoHygiene) {
+                    std::vector<std::pair<CScript, CAmount>> vCoalesced;
+                    CoalescePayments(vAllModelDPayments, vCoalesced);
+                    vPayOutputs = std::move(vCoalesced);
+                }
             }
 
             if (fProofOfStake) {
@@ -935,7 +1128,7 @@ void FillBlockPayee(CMutableTransaction& txNew, const CBlockIndex* pindexPrev, b
                 txNew.vout[outputs].nValue -= remainderToSubtract;
             } else {
                 CAmount nProducerAmt = nBlockVal - totalModelDSplits; // Exactly 20% (nCoordSplit)
-                if (fUtxoHygiene && !txNew.vout.empty()) {
+                if ((fUtxoHygiene || fRewardLedger) && !txNew.vout.empty()) {
                     for (auto it = vPayOutputs.begin(); it != vPayOutputs.end(); ++it) {
                         if (it->first == txNew.vout[0].scriptPubKey) {
                             nProducerAmt += it->second;
@@ -973,14 +1166,31 @@ void FillBlockPayee(CMutableTransaction& txNew, const CBlockIndex* pindexPrev, b
         } else {
             txNew.vout[0].nValue = nBlockValActual - nTreasurySplit;
         }
+        if (fRewardLedger && !ledgerFlushes.vFlushes.empty()) {
+            if (!fProofOfStake && !txNew.vout.empty()) {
+                for (auto it = ledgerFlushes.vFlushes.begin(); it != ledgerFlushes.vFlushes.end(); ++it) {
+                    if (it->first == txNew.vout[0].scriptPubKey) {
+                        txNew.vout[0].nValue += it->second;
+                        ledgerFlushes.vFlushes.erase(it);
+                        break;
+                    }
+                }
+            }
+            for (const auto& fOut : ledgerFlushes.vFlushes) {
+                txNew.vout.emplace_back(fOut.second, fOut.first);
+            }
+        }
     }
 
     // Append Developer Treasury and Protocol Burn outputs
     if (nHeight > 1) {
-        const bool hasBurn = fUtxoHygiene || !Params().GetConsensus().mBurnAddresses.empty();
-        const CAmount nProtocolBurnSplit = hasBurn ? (nUnclaimedPartSplit / 2) : 0;
-        const CAmount nUnclaimedTreasurySplit = nUnclaimedPartSplit - nProtocolBurnSplit;
-        const CAmount nTreasuryOutVal = (fUtxoHygiene ? GetEpochBaseTreasuryPayout(nHeight) : nTreasurySplit) + nUnclaimedTreasurySplit;
+        const bool hasBurn = fRewardLedger || fUtxoHygiene || !Params().GetConsensus().mBurnAddresses.empty();
+        const CAmount nUnclaimedBurn = hasBurn ? (nUnclaimedPartSplit / 2) : 0;
+        const CAmount nProtocolBurnSplit = nUnclaimedBurn + ledgerFlushes.nTotalDustBurned;
+        const CAmount nUnclaimedTreasurySplit = nUnclaimedPartSplit - nUnclaimedBurn;
+        const CAmount nTreasuryOutVal = fRewardLedger
+            ? GetEpochBaseTreasuryPayout(nHeight)
+            : ((fUtxoHygiene ? GetEpochBaseTreasuryPayout(nHeight) : nTreasurySplit) + nUnclaimedTreasurySplit);
 
         if (nTreasuryOutVal > 0) {
             CTxOut outTreasury;
@@ -991,7 +1201,7 @@ void FillBlockPayee(CMutableTransaction& txNew, const CBlockIndex* pindexPrev, b
 
         if (nProtocolBurnSplit > 0) {
             CTxOut outBurn;
-            if (fUtxoHygiene) {
+            if (fUtxoHygiene || fRewardLedger) {
                 outBurn.scriptPubKey = BuildProtocolBurnScript();
             } else {
                 const std::string& strBurnAddr = Params().GetConsensus().mBurnAddresses.begin()->first;

@@ -23,6 +23,7 @@
 #include "walletmodel.h"
 
 #include "evo/deterministicmns.h"
+#include "evo/rewardledger.h"
 #include "init.h"
 #include "masternode-sync.h"
 #include "masternode.h"
@@ -1108,7 +1109,16 @@ void TopBar::updateBalances(const interfaces::WalletBalances& newBalance)
     const QString strLocked = GUIUtil::formatBalance(nLockedBalance, nDisplayUnit);
     const QString strImmature = GUIUtil::formatBalance(newBalance.immature_balance, nDisplayUnit);
     const QString strPending = GUIUtil::formatBalance(newBalance.unconfirmed_balance, nDisplayUnit);
+    const QString strAccrued = GUIUtil::formatBalance(newBalance.accrued_balance, nDisplayUnit);
     const QString strTotal = GUIUtil::formatBalance(nTotalBalance, nDisplayUnit);
+    int nNextH = 2;
+    {
+        TRY_LOCK(cs_main, lockMain);
+        if (lockMain && chainActive.Tip()) {
+            nNextH = std::max(2, chainActive.Height() + 1);
+        }
+    }
+    const QString strThresh = GUIUtil::formatBalance(rewardledger::GetRewardFlushThreshold(nNextH), nDisplayUnit);
 
     ui->labelAmountTopPiv->setText(strAvail);
     if (labelLockedTopPiv) {
@@ -1117,6 +1127,8 @@ void TopBar::updateBalances(const interfaces::WalletBalances& newBalance)
         } else if (newBalance.immature_balance + newBalance.unconfirmed_balance > 0) {
             labelLockedTopPiv->setText(tr("Pending: %1").arg(
                 GUIUtil::formatBalance(newBalance.immature_balance + newBalance.unconfirmed_balance, nDisplayUnit)));
+        } else if (newBalance.accrued_balance > 0) {
+            labelLockedTopPiv->setText(tr("Accruing: %1").arg(strAccrued));
         } else {
             labelLockedTopPiv->setText(tr("Total: %1").arg(strTotal));
         }
@@ -1128,8 +1140,9 @@ void TopBar::updateBalances(const interfaces::WalletBalances& newBalance)
         "• <b>Available (Spendable):</b> %2<br/>"
         "• <b>Locked Collateral (MN / Coin-Lock / PoW-Lock):</b> %3<br/>"
         "• <b>Immature (100-block maturity):</b> %4<br/>"
-        "• <b>Pending (Unconfirmed):</b> %5</qt>")
-        .arg(strTotal, strAvail, strLocked, strImmature, strPending);
+        "• <b>Pending (Unconfirmed):</b> %5<br/>"
+        "• <b>Accruing Rewards (Live, auto @ %6):</b> %7</qt>")
+        .arg(strTotal, strAvail, strLocked, strImmature, strPending, strThresh, strAccrued);
     ui->labelAmountTopPiv->setToolTip(balTooltip);
     if (labelLockedTopPiv) {
         labelLockedTopPiv->setToolTip(balTooltip);

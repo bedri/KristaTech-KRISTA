@@ -21,6 +21,7 @@
 #include "activemasternodeconfig.h"
 #include "adam.h"
 #include "evo/deterministicmns.h"
+#include "evo/rewardledger.h"
 #include "addrman.h"
 #include "amount.h"
 #include "checkpoints.h"
@@ -263,6 +264,7 @@ void PrepareShutdown()
         pcoinsdbview = NULL;
         delete pblocktree;
         pblocktree = NULL;
+        rewardLedgerManager.reset();
         deterministicMNManager.reset();
         delete pScriptDB;
         pScriptDB = NULL;
@@ -1559,6 +1561,7 @@ bool AppInit2()
                 pcoinsdbview = NULL;
                 delete pblocktree;
                 pblocktree = NULL;
+                rewardLedgerManager.reset();
                 deterministicMNManager.reset();
                 delete pScriptDB;
                 pScriptDB = NULL;
@@ -1566,6 +1569,7 @@ bool AppInit2()
                 pScriptDB = new CScriptDB(0, false, fReindex);
                 pblocktree = new CBlockTreeDB(nBlockTreeDBCache, false, fReindex);
                 deterministicMNManager.reset(new dip3::CDeterministicMNManager(4 << 20, false, fReindex));
+                rewardLedgerManager.reset(new rewardledger::CRewardLedgerManager(4 << 20, false, fReindex));
                 pcoinsdbview = new CCoinsViewDB(nCoinDBCache, false, fReindex);
                 pcoinscatcher = new CCoinsViewErrorCatcher(pcoinsdbview);
                 pcoinsTip = new CCoinsViewCache(pcoinscatcher);
@@ -1667,6 +1671,13 @@ bool AppInit2()
                                 }
                             } else {
                                 strLoadError = _("Deterministic masternode database (evodb) is out of sync with chainstate. Please rebuild with -reindex.");
+                                fVerifyingBlocks = false;
+                                break;
+                            }
+                        }
+                        if (tip && tip->nHeight > 0 && rewardledger::IsRewardLedgerActive(tip->nHeight) && rewardLedgerManager) {
+                            if (rewardLedgerManager->GetTipBlockHash() != tip->GetBlockHash()) {
+                                strLoadError = _("Reward ledger database (rewarddb) is out of sync with chainstate. Please rebuild with -reindex.");
                                 fVerifyingBlocks = false;
                                 break;
                             }

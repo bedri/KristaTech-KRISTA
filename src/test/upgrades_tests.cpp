@@ -7,6 +7,7 @@
 
 #include "chainparams.h"
 #include "consensus/upgrades.h"
+#include "evo/rewardledger.h"
 #include "optional.h"
 #include "test/test_kristatech.h"
 
@@ -289,12 +290,41 @@ BOOST_AUTO_TEST_CASE(AdaptivePowUpgradeMetadataTest)
     BOOST_CHECK_EQUAL(DefaultActivation[Consensus::UPGRADE_ADAPTIVE_POW], 800);
 }
 
+BOOST_AUTO_TEST_CASE(RewardLedgerUpgradeMetadataTest)
+{
+    BOOST_CHECK_EQUAL(std::string(NetworkUpgradeInfo[Consensus::UPGRADE_REWARD_LEDGER].strName), "Reward_Ledger");
+    BOOST_CHECK_EQUAL(DefaultActivation[Consensus::UPGRADE_REWARD_LEDGER], 850);
+
+    SelectParams(CBaseChainParams::MAIN);
+    BOOST_CHECK_EQUAL(Params().GetConsensus().vUpgrades[Consensus::UPGRADE_REWARD_LEDGER].nActivationHeight, 1);
+    BOOST_CHECK_EQUAL(Params().GetConsensus().nRewardFlushNumerator, 21);
+    BOOST_CHECK_EQUAL(Params().GetConsensus().nRewardFlushDenominator, 85);
+    BOOST_CHECK(!Params().GetConsensus().NetworkUpgradeActive(0, Consensus::UPGRADE_REWARD_LEDGER));
+    BOOST_CHECK(Params().GetConsensus().NetworkUpgradeActive(1, Consensus::UPGRADE_REWARD_LEDGER));
+    BOOST_CHECK_EQUAL(rewardledger::GetRewardFlushThreshold(1), 420000000LL);
+    BOOST_CHECK_EQUAL(rewardledger::GetRewardFlushThreshold(2), 420000000LL);
+
+    SelectParams(CBaseChainParams::TESTNET);
+    BOOST_CHECK_EQUAL(Params().GetConsensus().vUpgrades[Consensus::UPGRADE_REWARD_LEDGER].nActivationHeight, 1);
+    BOOST_CHECK_EQUAL(Params().GetConsensus().nRewardFlushNumerator, 1);
+    BOOST_CHECK_EQUAL(Params().GetConsensus().nRewardFlushDenominator, 10);
+    BOOST_CHECK(!Params().GetConsensus().NetworkUpgradeActive(0, Consensus::UPGRADE_REWARD_LEDGER));
+    BOOST_CHECK(Params().GetConsensus().NetworkUpgradeActive(1, Consensus::UPGRADE_REWARD_LEDGER));
+    BOOST_CHECK_EQUAL(rewardledger::GetRewardFlushThreshold(2), 170000000LL);
+
+    SelectParams(CBaseChainParams::REGTEST);
+    BOOST_CHECK_EQUAL(DefaultActivation[Consensus::UPGRADE_REWARD_LEDGER], 850);
+    BOOST_CHECK_EQUAL(Params().GetConsensus().nRewardFlushNumerator, 1);
+    BOOST_CHECK_EQUAL(Params().GetConsensus().nRewardFlushDenominator, 10);
+    BOOST_CHECK_EQUAL(rewardledger::GetRewardFlushThreshold(850), 170000000LL);
+}
+
 BOOST_AUTO_TEST_CASE(OutOfOrderEpochProgressionTest)
 {
     const Consensus::Params& mainParams = Params(CBaseChainParams::MAIN).GetConsensus();
     BOOST_CHECK_EQUAL(CurrentEpoch(0, mainParams), (int)Consensus::BASE_NETWORK);
     BOOST_CHECK(NextActivationHeight(0, mainParams) == Optional<int>(1));
-    BOOST_CHECK_EQUAL(CurrentEpoch(1, mainParams), (int)Consensus::UPGRADE_ADAPTIVE_POW);
+    BOOST_CHECK_EQUAL(CurrentEpoch(1, mainParams), (int)Consensus::UPGRADE_REWARD_LEDGER);
     BOOST_CHECK_EQUAL(mainParams.nAdamBootstrapLimit, 2500);
     BOOST_CHECK_EQUAL(mainParams.nAdamOpenEntryHeight, 1);
     BOOST_CHECK_EQUAL(mainParams.nTreasuryGovernanceStartHeight, 200);
@@ -308,7 +338,7 @@ BOOST_AUTO_TEST_CASE(OutOfOrderEpochProgressionTest)
     BOOST_CHECK(NextActivationHeight(201, mainParams) == nullopt);
 
     const Consensus::Params& testParams = Params(CBaseChainParams::TESTNET).GetConsensus();
-    BOOST_CHECK_EQUAL(CurrentEpoch(1, testParams), (int)Consensus::UPGRADE_ADAPTIVE_POW);
+    BOOST_CHECK_EQUAL(CurrentEpoch(1, testParams), (int)Consensus::UPGRADE_REWARD_LEDGER);
     BOOST_CHECK(NextActivationHeight(1, testParams) == Optional<int>(200));
     BOOST_CHECK_EQUAL(CurrentEpoch(200, testParams), (int)Consensus::UPGRADE_MODELD);
     BOOST_CHECK(NextEpoch(200, testParams) == Optional<int>(Consensus::UPGRADE_LLMQ_RECEIPT));

@@ -18,6 +18,7 @@
 #include "validation_adam.h"
 #include "validation_treasury.h"
 #include "evo/deterministicmns.h"
+#include "evo/rewardledger.h"
 
 #include "addrman.h"
 #include "amount.h"
@@ -2083,6 +2084,19 @@ DisconnectResult DisconnectBlock(CBlock& block, CBlockIndex* pindex, CCoinsViewC
 
     // move best block pointer to prevout block
     view.SetBestBlock(pindex->pprev->GetBlockHash());
+    if (fClean && rewardLedgerManager && pindex->nHeight > 0 && rewardledger::IsRewardLedgerActive(pindex->nHeight)) {
+        const uint256 expectedPrevHash = (pindex->pprev && pindex->pprev->phashBlock && rewardledger::IsRewardLedgerActive(pindex->nHeight - 1))
+            ? pindex->pprev->GetBlockHash()
+            : uint256();
+        if (!fVerifyingBlocks || rewardLedgerManager->GetTipBlockHash() == pindex->GetBlockHash()) {
+            if (!rewardLedgerManager->UndoBlock(pindex->GetBlockHash(), expectedPrevHash, fVerifyingBlocks)) {
+                if (!fVerifyingBlocks) {
+                    error("%s: rewarddb UndoBlock failed for %s", __func__, pindex->GetBlockHash().ToString());
+                    fClean = false;
+                }
+            }
+        }
+    }
     if (fClean && !fVerifyingBlocks) {
         UnpinBLSPubKeysAtHeight(pindex->nHeight, pindex->GetBlockHash());
         if (deterministicMNManager && pindex->nHeight > 0) {
@@ -2259,6 +2273,40 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
                 return false;
             }
             fHasPreparedDip3List = true;
+        }
+    }
+
+    CModelDBlockAccounting rewardAccounting;
+    rewardledger::CRewardLedgerDiff preparedRewardDiff;
+    bool fHasPreparedRewardDiff = false;
+    bool fUseRewardAccountingForMint = false;
+    if (pindex->nHeight > 0 && rewardledger::IsRewardLedgerActive(pindex->nHeight)) {
+        const uint256 prevHash = (pindex->pprev && pindex->pprev->phashBlock) ? pindex->pprev->GetBlockHash() : uint256();
+        const bool fLedgerAligned = !rewardLedgerManager || rewardLedgerManager->IsTipAlignedForParent(pindex->nHeight, prevHash);
+        if (!fVerifyingBlocks || fLedgerAligned) {
+            if (rewardLedgerManager && !fLedgerAligned) {
+                return state.Error(strprintf("rewarddb out of sync with parent block %s (height %d); restart with -reindex",
+                    prevHash.ToString(), pindex->nHeight - 1));
+            }
+            if (!fJustCheck || fAlreadyChecked) {
+                if (!IsBlockPayeeValid(block, pindex->nHeight, &view)) {
+                    return state.DoS(100, error("ConnectBlock() : invalid reward ledger payee in block %s", pindex->GetBlockHash().ToString()),
+                        REJECT_INVALID, "bad-cb-payee");
+                }
+            }
+            std::string strLedgerErr;
+            if (!ComputeBlockRewardLedgerAccounting(block, pindex->nHeight, pindex->pprev, &view, rewardAccounting, rewardLedgerManager.get(), true, &strLedgerErr)) {
+                return state.DoS(100, error("ConnectBlock() : reward ledger accounting failed (%s)", strLedgerErr),
+                    REJECT_INVALID, "bad-cb-payee");
+            }
+            fUseRewardAccountingForMint = true;
+            if (rewardLedgerManager) {
+                if (!rewardLedgerManager->PrepareBlock(pindex->GetBlockHash(), prevHash, pindex->nHeight,
+                        rewardAccounting.vCreditedPayments, rewardAccounting.flushes, preparedRewardDiff, &strLedgerErr)) {
+                    return state.Error(strprintf("ConnectBlock() : reward ledger PrepareBlock failed: %s", strLedgerErr));
+                }
+                fHasPreparedRewardDiff = true;
+            }
         }
     }
 
@@ -2493,7 +2541,8 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
     LogPrint(BCLog::BENCH, "      - Connect %u transactions: %.2fms (%.3fms/tx, %.3fms/txin) [%.2fs]\n", (unsigned)block.vtx.size(), 0.001 * (nTime1 - nTimeStart), 0.001 * (nTime1 - nTimeStart) / block.vtx.size(), nInputs <= 1 ? 0 : 0.001 * (nTime1 - nTimeStart) / (nInputs - 1), nTimeConnect * 0.000001);
 
     // Fee redistribution applies symmetrically to PoW and PoS producers.
-    CAmount nExpectedMint = GetExpectedBlockMintLimit(pindex->pprev->nHeight + 1);
+    CAmount nExpectedMint = GetExpectedBlockMintLimit(pindex->pprev->nHeight + 1,
+        fUseRewardAccountingForMint ? &rewardAccounting : nullptr);
     nExpectedMint += nFees;
 
     //Check that the block does not overmint
@@ -2537,10 +2586,15 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
         if (!pblocktree->WriteTxIndex(vPos))
             return AbortNode(state, "Failed to write transaction index");
 
-    // Persist deterministic MN list to evodb before mutating global supply / view / caches
+    // Persist deterministic MN list to evodb and accrued reward ledger to rewarddb before mutating global supply / view / caches
     if (!fJustCheck && !fVerifyingBlocks && fHasPreparedDip3List && deterministicMNManager) {
         if (!deterministicMNManager->CommitBlockList(pindex->GetBlockHash(), preparedDip3List, uint256())) {
             return AbortNode(state, "Failed to commit deterministic MN list to evodb");
+        }
+    }
+    if (!fJustCheck && fHasPreparedRewardDiff && rewardLedgerManager) {
+        if (!rewardLedgerManager->CommitBlock(preparedRewardDiff, !IsInitialBlockDownload(), fVerifyingBlocks)) {
+            return AbortNode(state, "Failed to commit reward ledger state to rewarddb");
         }
     }
 
@@ -2673,6 +2727,9 @@ bool FlushStateToDisk(CValidationState& state, FlushStateMode mode)
                             }
                         }
                         if (deterministicMNManager->PruneLists(vPruneHashes)) {
+                            if (rewardLedgerManager) {
+                                rewardLedgerManager->PruneUndos(vPruneHashes);
+                            }
                             nLastEvodbPrunedHeight = nPruneUpTo;
                         }
                     }
@@ -3722,6 +3779,10 @@ bool CheckBlock(const CBlock& block, CValidationState& state, bool fCheckPOW, bo
                     pindexPrev->nHeight > 0 && !deterministicMNManager->HasListForBlock(pindexPrev->GetBlockHash())) {
                     fBlockOfflineSync = true;
                 }
+            }
+            if (rewardledger::IsRewardLedgerActive(nHeight) && rewardLedgerManager &&
+                !rewardLedgerManager->IsTipAlignedForParent(nHeight, pindexPrev->phashBlock ? pindexPrev->GetBlockHash() : uint256())) {
+                fBlockOfflineSync = true;
             }
         }
     }
@@ -4909,6 +4970,9 @@ bool CVerifyDB::VerifyDB(CCoinsView* coinsview, int nCheckLevel, int nCheckDepth
         ~SecVerifyingBlocks() {
             fVerifyingBlocks = false;
             nMoneySupply = nSavedMoneySupply;
+            if (rewardLedgerManager) {
+                rewardLedgerManager->ReloadFromDiskIfDirty();
+            }
         }
     } secVerifyingBlocks;
 

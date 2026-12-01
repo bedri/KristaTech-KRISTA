@@ -12,6 +12,8 @@
 #include "checkpoints.h"
 #include "clientversion.h"
 #include "consensus/upgrades.h"
+#include "evo/deterministicmns.h"
+#include "evo/rewardledger.h"
 #include "kernel.h"
 #include "llmq.h"
 #include "main.h"
@@ -323,6 +325,71 @@ UniValue blockToJSON(const CBlock& block, const CBlockIndex* blockindex, bool tx
                     result.push_back(Pair("protocolBurn", ValueFromAmount(nProtocolBurn)));
                 }
             }
+        }
+
+        if (blockindex && rewardledger::IsRewardLedgerActive(blockindex->nHeight)) {
+            UniValue ledgerObj(UniValue::VOBJ);
+            ledgerObj.pushKV("flushThreshold", ValueFromAmount(rewardledger::GetRewardFlushThreshold(blockindex->nHeight)));
+
+            const bool fHavePrevDip3 = !blockindex->pprev || blockindex->pprev->nHeight == 0 ||
+                !deterministicMNManager || deterministicMNManager->HasListForBlock(blockindex->pprev->GetBlockHash());
+            CModelDBlockAccounting acct;
+            bool fComputedAcct = false;
+            if (blockindex->pprev && fHavePrevDip3) {
+                fComputedAcct = ComputeBlockRewardLedgerAccounting(
+                    block, blockindex->nHeight, blockindex->pprev, nullptr, acct, nullptr, false);
+            }
+            if (fComputedAcct) {
+                ledgerObj.pushKV("creditedTotal", ValueFromAmount(acct.nTotalDeferredCredits));
+                UniValue creditsArr(UniValue::VARR);
+                for (const auto& item : acct.vCreditedPayments) {
+                    UniValue entry(UniValue::VOBJ);
+                    CTxDestination dest;
+                    if (ExtractDestination(item.first, dest)) {
+                        entry.pushKV("address", EncodeDestination(dest));
+                    } else {
+                        entry.pushKV("scriptPubKey", HexStr(item.first.begin(), item.first.end()));
+                    }
+                    entry.pushKV("amount", ValueFromAmount(item.second));
+                    creditsArr.push_back(entry);
+                }
+                ledgerObj.pushKV("credits", creditsArr);
+            }
+
+            if (block.vtx.size() >= (block.IsProofOfStake() ? 2 : 1)) {
+                const CTransaction& txPayee = block.IsProofOfStake() ? block.vtx[1] : block.vtx[0];
+                const CAmount nBlockValActual = CMasternode::GetBlockValue(blockindex->nHeight);
+                const CAmount nEpochTreas = GetEpochBaseTreasuryPayout(blockindex->nHeight);
+                const CScript treasuryScript = GetScriptForDestination(DecodeDestination(Params().DeveloperFundAddress()));
+                size_t startIdx = 1;
+                if (block.IsProofOfStake()) {
+                    startIdx = 2;
+                    while (startIdx < txPayee.vout.size() &&
+                           txPayee.vout[startIdx].scriptPubKey == txPayee.vout[1].scriptPubKey &&
+                           txPayee.vout[startIdx].nValue > nBlockValActual) {
+                        ++startIdx;
+                    }
+                }
+                bool fSkippedTreas = false;
+                int nFlushedOutputs = 0;
+                CAmount nFlushedOutputsTotal = 0;
+                for (size_t oi = startIdx; oi < txPayee.vout.size(); ++oi) {
+                    const CTxOut& out = txPayee.vout[oi];
+                    if (out.scriptPubKey.IsUnspendable()) {
+                        continue;
+                    }
+                    if (!fSkippedTreas && nEpochTreas > 0 && out.scriptPubKey == treasuryScript && out.nValue == nEpochTreas) {
+                        fSkippedTreas = true;
+                        continue;
+                    }
+                    ++nFlushedOutputs;
+                    nFlushedOutputsTotal += out.nValue;
+                }
+                ledgerObj.pushKV("flushedOutputs", nFlushedOutputs);
+                ledgerObj.pushKV("flushedOutputsTotal", ValueFromAmount(nFlushedOutputsTotal));
+            }
+
+            result.push_back(Pair("rewardLedger", ledgerObj));
         }
     }
 
@@ -1717,5 +1784,118 @@ UniValue getblockindexstats(const JSONRPCRequest& request) {
 
     return ret;
 
+}
+
+UniValue getrewardledgerinfo(const JSONRPCRequest& request)
+{
+    if (request.fHelp || request.params.size() != 0)
+        throw std::runtime_error(
+            "getrewardledgerinfo\n"
+            "\nReturns global state and parameters of the KTIP-0015 deterministic accrued reward ledger.\n"
+            "\nResult:\n"
+            "{\n"
+            "  \"active\": true|false,                  (boolean) whether UPGRADE_REWARD_LEDGER is active at the chain tip\n"
+            "  \"activationHeight\": n,                 (numeric) upgrade activation height\n"
+            "  \"tipHeight\": n,                        (numeric) last block height committed to rewarddb (-1 if not active)\n"
+            "  \"tipBlockHash\": \"hash\",              (string) last block hash committed to rewarddb\n"
+            "  \"flushThreshold\": x.xxxx,              (numeric) current emission-scaled auto-flush threshold in KRISTA\n"
+            "  \"flushFloor\": x.xxxx,                  (numeric) minimum floor threshold in KRISTA\n"
+            "  \"inactivityFlushBlocks\": n,            (numeric) blocks of inactivity before spendable balance auto-flushes\n"
+            "  \"minInactivityFlush\": x.xxxx,          (numeric) minimum balance eligible for inactivity auto-flush\n"
+            "  \"dustPruneBlocks\": n,                  (numeric) blocks of inactivity before sub-dust balances burn\n"
+            "  \"maxFlushesPerBlock\": n,               (numeric) maximum auto-flush outputs per block\n"
+            "  \"accountCount\": n,                     (numeric) number of scripts with non-zero accrued balance\n"
+            "  \"totalAccrued\": x.xxxx,                (numeric) total accrued KRISTA awaiting flush across all accounts\n"
+            "  \"pendingThresholdQueue\": n,            (numeric) accounts ready for threshold auto-flush\n"
+            "  \"pendingInactivityQueue\": n            (numeric) accounts ready for inactivity auto-flush\n"
+            "}\n"
+            "\nExamples:\n" +
+            HelpExampleCli("getrewardledgerinfo", "") + HelpExampleRpc("getrewardledgerinfo", ""));
+
+    LOCK(cs_main);
+    const Consensus::Params& consensus = Params().GetConsensus();
+    const int nTipH = chainActive.Height();
+    const int nNextH = std::max(1, nTipH + 1);
+    const CAmount nThresh = rewardledger::GetRewardFlushThreshold(nNextH);
+
+    size_t nThreshReady = 0;
+    size_t nInactReady = 0;
+    if (rewardLedgerManager) {
+        rewardLedgerManager->GetPendingQueueCounts(nNextH, nThreshReady, nInactReady);
+    }
+
+    UniValue obj(UniValue::VOBJ);
+    obj.pushKV("active", UniValue(rewardledger::IsRewardLedgerActive(nTipH)));
+    obj.pushKV("activationHeight", consensus.vUpgrades[Consensus::UPGRADE_REWARD_LEDGER].nActivationHeight);
+    obj.pushKV("tipHeight", rewardLedgerManager ? rewardLedgerManager->GetTipHeight() : -1);
+    obj.pushKV("tipBlockHash", rewardLedgerManager ? rewardLedgerManager->GetTipBlockHash().GetHex() : uint256().GetHex());
+    obj.pushKV("flushThreshold", ValueFromAmount(nThresh));
+    obj.pushKV("flushFloor", ValueFromAmount(consensus.nRewardFlushFloor));
+    obj.pushKV("inactivityFlushBlocks", consensus.nRewardInactivityFlushBlocks);
+    obj.pushKV("minInactivityFlush", ValueFromAmount(consensus.nRewardMinInactivityFlush));
+    obj.pushKV("dustPruneBlocks", consensus.nRewardDustPruneBlocks);
+    obj.pushKV("maxFlushesPerBlock", consensus.nRewardMaxFlushesPerBlock);
+    obj.pushKV("accountCount", static_cast<int64_t>(rewardLedgerManager ? rewardLedgerManager->GetAccountCount() : 0));
+    obj.pushKV("totalAccrued", ValueFromAmount(rewardLedgerManager ? rewardLedgerManager->GetTotalAccrued() : 0));
+    obj.pushKV("pendingThresholdQueue", static_cast<int64_t>(nThreshReady));
+    obj.pushKV("pendingInactivityQueue", static_cast<int64_t>(nInactReady));
+    return obj;
+}
+
+UniValue getaccruedreward(const JSONRPCRequest& request)
+{
+    if (request.fHelp || request.params.size() != 1)
+        throw std::runtime_error(
+            "getaccruedreward \"address\"\n"
+            "\nReturns the live accrued reward ledger balance and flush status for a KRISTA address.\n"
+            "\nArguments:\n"
+            "1. \"address\"    (string, required) The KRISTA address to query\n"
+            "\nExamples:\n" +
+            HelpExampleCli("getaccruedreward", "\"KT...\"") + HelpExampleRpc("getaccruedreward", "\"KT...\""));
+
+    const std::string strAddr = request.params[0].get_str();
+    const CTxDestination dest = DecodeDestination(strAddr);
+    if (!IsValidDestination(dest)) {
+        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid KRISTA address");
+    }
+    const CScript script = GetScriptForDestination(dest);
+
+    LOCK(cs_main);
+    const Consensus::Params& consensus = Params().GetConsensus();
+    const int nTipH = chainActive.Height();
+    const int nNextH = std::max(1, nTipH + 1);
+    const CAmount nThresh = rewardledger::GetRewardFlushThreshold(nNextH);
+
+    rewardledger::CAccruedRewardEntry entry;
+    const bool fHasEntry = rewardLedgerManager && rewardLedgerManager->GetEntry(script, entry);
+    const CAmount nBalance = fHasEntry ? entry.nBalance : 0;
+    const double dProgress = (nThresh > 0) ? (100.0 * static_cast<double>(nBalance) / static_cast<double>(nThresh)) : 0.0;
+    const int nBlocksSince = fHasEntry ? std::max(0, nTipH - entry.nLastCreditHeight) : 0;
+    const int nBlocksUntilInact = fHasEntry ? std::max(0, consensus.nRewardInactivityFlushBlocks - nBlocksSince) : 0;
+
+    bool fEligibleNext = false;
+    if (fHasEntry && rewardLedgerManager && rewardledger::IsRewardLedgerActive(nNextH)) {
+        rewardledger::CRewardFlushSelection flushes;
+        rewardLedgerManager->SelectFlushesForHeight(nNextH, flushes);
+        for (const auto& fl : flushes.vFlushes) {
+            if (fl.first == script) {
+                fEligibleNext = true;
+                break;
+            }
+        }
+    }
+
+    UniValue obj(UniValue::VOBJ);
+    obj.pushKV("address", strAddr);
+    obj.pushKV("hasEntry", UniValue(fHasEntry));
+    obj.pushKV("balance", ValueFromAmount(nBalance));
+    obj.pushKV("flushThreshold", ValueFromAmount(nThresh));
+    obj.pushKV("progressPct", dProgress);
+    obj.pushKV("firstCreditHeight", fHasEntry ? entry.nFirstCreditHeight : 0);
+    obj.pushKV("lastCreditHeight", fHasEntry ? entry.nLastCreditHeight : 0);
+    obj.pushKV("blocksSinceLastCredit", nBlocksSince);
+    obj.pushKV("blocksUntilInactivityFlush", nBlocksUntilInact);
+    obj.pushKV("eligibleForNextFlush", UniValue(fEligibleNext));
+    return obj;
 }
 

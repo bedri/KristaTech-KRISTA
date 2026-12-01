@@ -4,6 +4,7 @@
 
 #include "adam.h"
 #include "evo/deterministicmns.h"
+#include "evo/rewardledger.h"
 #include "arith_uint256.h"
 #include "blocksignature.h"
 #include "base58.h"
@@ -3566,13 +3567,14 @@ BOOST_AUTO_TEST_CASE(mainnet_unified_200_boundary_transition_test)
     BOOST_CHECK_EQUAL(consensus.vUpgrades[Consensus::UPGRADE_LLMQ_RECEIPT].nActivationHeight, 201);
     BOOST_CHECK_EQUAL(consensus.vUpgrades[Consensus::UPGRADE_UTXO_HYGIENE].nActivationHeight, 1);
     BOOST_CHECK_EQUAL(consensus.vUpgrades[Consensus::UPGRADE_ADAPTIVE_POW].nActivationHeight, 1);
+    BOOST_CHECK_EQUAL(consensus.vUpgrades[Consensus::UPGRADE_REWARD_LEDGER].nActivationHeight, 1);
     BOOST_CHECK_EQUAL(consensus.nTreasuryPayoutInterval, 240);
     BOOST_CHECK_EQUAL(consensus.nTreasuryGovernanceStartHeight, 200);
     BOOST_CHECK_EQUAL(consensus.nAdamQuorumEnforcementHeight, 200);
     BOOST_CHECK_EQUAL(consensus.nAdamOpenEntryHeight, 1);
     BOOST_CHECK_EQUAL(consensus.nAdamBootstrapLimit, 2500);
     BOOST_CHECK_EQUAL(consensus.nAdamThresholdBootstrapLimit, 50000);
-    BOOST_CHECK_EQUAL(CurrentEpoch(1, consensus), (int)Consensus::UPGRADE_ADAPTIVE_POW);
+    BOOST_CHECK_EQUAL(CurrentEpoch(1, consensus), (int)Consensus::UPGRADE_REWARD_LEDGER);
     BOOST_CHECK(NextEpoch(199, consensus) == Optional<int>(Consensus::UPGRADE_POS));
     BOOST_CHECK(NextActivationHeight(199, consensus) == Optional<int>(200));
     BOOST_CHECK_EQUAL(CurrentEpoch(200, consensus), (int)Consensus::UPGRADE_MODELD);
@@ -3595,6 +3597,7 @@ BOOST_AUTO_TEST_CASE(mainnet_unified_200_boundary_transition_test)
     BOOST_REQUIRE(pOrigTip->GetBlockHash() == Params().GenesisBlock().GetHash());
 
     std::unique_ptr<dip3::CDeterministicMNManager> origMgr = std::move(deterministicMNManager);
+    std::unique_ptr<rewardledger::CRewardLedgerManager> origRewardMgr = std::move(rewardLedgerManager);
     const bool fOrigPingInit = g_fAdamStateInitialized;
     std::vector<uint256> vCreatedHashes;
     std::vector<CBlockIndex*> vCreatedIndices;
@@ -3602,6 +3605,7 @@ BOOST_AUTO_TEST_CASE(mainnet_unified_200_boundary_transition_test)
     struct Cleanup {
         CBlockIndex* origTip;
         std::unique_ptr<dip3::CDeterministicMNManager> origM;
+        std::unique_ptr<rewardledger::CRewardLedgerManager> origR;
         bool origPingInit;
         std::vector<uint256>& hashes;
         std::vector<CBlockIndex*>& indices;
@@ -3614,15 +3618,17 @@ BOOST_AUTO_TEST_CASE(mainnet_unified_200_boundary_transition_test)
             }
             chainActive.SetTip(origTip);
             for (CBlockIndex* p : indices) delete p;
+            rewardLedgerManager = std::move(origR);
             deterministicMNManager = std::move(origM);
             InitializeAdamMinerRegCache(true);
             llmq::ClearQuorumCache();
             boost::system::error_code ec;
             fs::remove(GetBlockPosFilename(CDiskBlockPos(99, 0), "blk"), ec);
         }
-    } cleanup{pOrigTip, std::move(origMgr), fOrigPingInit, vCreatedHashes, vCreatedIndices};
+    } cleanup{pOrigTip, std::move(origMgr), std::move(origRewardMgr), fOrigPingInit, vCreatedHashes, vCreatedIndices};
 
     deterministicMNManager.reset(new dip3::CDeterministicMNManager(1 << 20, true, true));
+    rewardLedgerManager.reset(new rewardledger::CRewardLedgerManager(1 << 20, true, true));
     InitializeAdamMinerRegCache(true);
     llmq::ClearQuorumCache();
     g_fAdamStateInitialized = true;
@@ -3670,6 +3676,21 @@ BOOST_AUTO_TEST_CASE(mainnet_unified_200_boundary_transition_test)
         chainActive.SetTip(pIdx);
         CValidationState stDip3;
         BOOST_REQUIRE(deterministicMNManager->ProcessBlock(blk, pIdx, stDip3, *pcoinsTip, false));
+        if (rewardledger::IsRewardLedgerActive(h) && rewardLedgerManager) {
+            CModelDBlockAccounting acct;
+            std::string strLedgerErr;
+            BOOST_REQUIRE_MESSAGE(
+                ComputeBlockRewardLedgerAccounting(blk, h, pPrev, pcoinsTip, acct, rewardLedgerManager.get(), true, &strLedgerErr),
+                strLedgerErr);
+            rewardledger::CRewardLedgerDiff diff;
+            const uint256 prevLedgerHash = (pPrev && pPrev->phashBlock && rewardledger::IsRewardLedgerActive(h - 1))
+                ? pPrev->GetBlockHash()
+                : uint256();
+            BOOST_REQUIRE_MESSAGE(
+                rewardLedgerManager->PrepareBlock(blkHash, prevLedgerHash, h, acct.vCreditedPayments, acct.flushes, diff, &strLedgerErr),
+                strLedgerErr);
+            BOOST_REQUIRE(rewardLedgerManager->CommitBlock(diff, false, false));
+        }
         RegisterBlockAdamActivity(blk, h, pcoinsTip, false);
         pPrev = pIdx;
         return pIdx;
@@ -3905,43 +3926,61 @@ BOOST_AUTO_TEST_CASE(mainnet_unified_200_boundary_transition_test)
         BOOST_CHECK(IsBlockPayeeValid(blk, h, pcoinsTip));
 
         if (h == 200) {
-            // #199 had no LLMQ sigs -> unclaimed LLMQ split is split 50/50 between Treasury and Burn
-            bool hasTreasury = false, hasBurn = false;
-            size_t treasuryIdx = 0;
+            // #199 had no LLMQ sigs -> unclaimed LLMQ split is split 50/50 between Burn (immediate OP_RETURN) and Treasury (rewarddb under UPGRADE_REWARD_LEDGER)
+            bool hasDirectTreasury = false, hasBurn = false;
+            size_t burnIdx = 0;
             for (size_t idx = 0; idx < blk.vtx[0].vout.size(); ++idx) {
                 if (blk.vtx[0].vout[idx].scriptPubKey == treasuryScript && blk.vtx[0].vout[idx].nValue > 0) {
-                    hasTreasury = true;
-                    treasuryIdx = idx;
+                    hasDirectTreasury = true;
                 }
                 if (blk.vtx[0].vout[idx].scriptPubKey == burnScript && blk.vtx[0].vout[idx].nValue > 0) {
                     hasBurn = true;
+                    burnIdx = idx;
                 }
             }
-            BOOST_CHECK(hasTreasury);
+            BOOST_CHECK(!hasDirectTreasury);
             BOOST_CHECK(hasBurn);
 
-            // Tampering treasury payout by 1 satoshi must be rejected
+            CModelDBlockAccounting acct200;
+            BOOST_REQUIRE(ComputeBlockRewardLedgerAccounting(blk, h, pPrev, pcoinsTip, acct200, rewardLedgerManager.get(), true));
+            CAmount creditedTreasury200 = 0;
+            for (const auto& cr : acct200.vCreditedPayments) {
+                if (cr.first == treasuryScript) creditedTreasury200 += cr.second;
+            }
+            BOOST_CHECK_GT(creditedTreasury200, 0);
+
+            // Tampering burn payout by 1 satoshi must be rejected
             CBlock tampered = blk;
             CMutableTransaction tamperedCb(tampered.vtx[0]);
-            tamperedCb.vout[treasuryIdx].nValue -= 1;
+            tamperedCb.vout[burnIdx].nValue -= 1;
             tampered.vtx[0] = tamperedCb;
             BOOST_CHECK(!IsBlockPayeeValid(tampered, h, pcoinsTip));
         } else {
-            // #201 and #202 pay all 4 LLMQ signers from the previous block (1-block lag)
+            // #201 and #202 credit all 4 LLMQ signers from the previous block (1-block lag) into rewarddb
+            CModelDBlockAccounting acctH;
+            BOOST_REQUIRE(ComputeBlockRewardLedgerAccounting(blk, h, pPrev, pcoinsTip, acctH, rewardLedgerManager.get(), true));
             for (const CPubKey& prevSigner : mapBlockLlmqSigners[h - 1]) {
                 const CScript signerScript = GetScriptForDestination(prevSigner.GetID());
-                bool paid = false;
-                for (const CTxOut& out : blk.vtx[0].vout) {
-                    if (out.scriptPubKey == signerScript && out.nValue > 0) {
-                        paid = true;
-                        break;
+                CAmount creditedAmt = 0;
+                for (const auto& cr : acctH.vCreditedPayments) {
+                    if (cr.first == signerScript) {
+                        creditedAmt += cr.second;
                     }
                 }
-                BOOST_CHECK_MESSAGE(paid, "Expected 1-block-lag LLMQ signer payout");
+                BOOST_CHECK_MESSAGE(creditedAmt > 0, "Expected 1-block-lag LLMQ signer ledger credit");
             }
         }
 
         connectSyntheticBlock(blk, h);
+
+        if (h > 200) {
+            for (const CPubKey& prevSigner : mapBlockLlmqSigners[h - 1]) {
+                rewardledger::CAccruedRewardEntry signerEntry;
+                BOOST_CHECK_MESSAGE(
+                    rewardLedgerManager->GetEntry(GetScriptForDestination(prevSigner.GetID()), signerEntry) && signerEntry.nBalance > 0,
+                    "Expected committed 1-block-lag LLMQ signer balance in rewarddb");
+            }
+        }
     }
 }
 

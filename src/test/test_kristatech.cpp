@@ -10,6 +10,7 @@
 #include "test_kristatech.h"
 
 #include "main.h"
+#include "evo/rewardledger.h"
 #include "random.h"
 #include "script/scriptdb.h"
 #include "script/sigcache.h"
@@ -51,6 +52,7 @@ TestingSetup::TestingSetup()
         mapArgs["-datadir"] = pathTemp.string();
         pScriptDB = new CScriptDB(1 << 20, true, false);
         pblocktree = new CBlockTreeDB(1 << 20, true);
+        rewardLedgerManager.reset(new rewardledger::CRewardLedgerManager(1 << 20, true, true));
         pcoinsdbview = new CCoinsViewDB(1 << 23, true);
         pcoinsTip = new CCoinsViewCache(pcoinsdbview);
         InitBlockIndex();
@@ -76,6 +78,7 @@ TestingSetup::~TestingSetup()
         delete pcoinsTip;
         delete pcoinsdbview;
         delete pblocktree;
+        rewardLedgerManager.reset();
         delete pScriptDB;
         pScriptDB = nullptr;
         fs::remove_all(pathTemp);

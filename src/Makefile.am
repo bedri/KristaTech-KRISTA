@@ -81,6 +81,7 @@ BITCOIN_CORE_H = \
   adam.h \
   adam/adam_internal.h \
   evo/deterministicmns.h \
+  evo/rewardledger.h \
   addrdb.h \
   addrman.h \
   allocators.h \
@@ -232,6 +233,7 @@ libbitcoin_server_a_SOURCES = \
   adam/adam_puzzle.cpp \
   adam/adam_registration.cpp \
   evo/deterministicmns.cpp \
+  evo/rewardledger.cpp \
   addrdb.cpp \
   addrman.cpp \
   bloom.cpp \

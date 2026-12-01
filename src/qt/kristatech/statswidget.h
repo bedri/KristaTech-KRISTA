@@ -270,6 +270,7 @@ private:
     QLabel* lblBalOtherLockVal = nullptr;
     QFrame* dividerOtherLock = nullptr;
     QLabel* lblBalImmatureVal = nullptr;
+    QLabel* lblBalAccruedVal = nullptr;
     QLabel* lblBalPendingVal = nullptr;
 
     QFrame* cardActivity = nullptr;

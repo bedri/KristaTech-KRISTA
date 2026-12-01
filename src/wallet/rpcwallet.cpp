@@ -12,6 +12,7 @@
 #include "base58.h"
 #include "coincontrol.h"
 #include "core_io.h"
+#include "evo/rewardledger.h"
 #include "init.h"
 #include "key_io.h"
 #include "net.h"
@@ -3040,6 +3041,15 @@ UniValue getwalletinfo(const JSONRPCRequest& request)
     obj.push_back(Pair("unconfirmed_balance", ValueFromAmount(pwalletMain->GetUnconfirmedBalance())));
     obj.push_back(Pair("immature_balance",    ValueFromAmount(pwalletMain->GetImmatureBalance())));
     obj.push_back(Pair("locked_balance",      ValueFromAmount(pwalletMain->GetLockedCoins())));
+    CAmount nAccruedRewards = 0;
+    if (rewardLedgerManager) {
+        rewardLedgerManager->ForEachEntry([&](const CScript& script, const rewardledger::CAccruedRewardEntry& entry) {
+            if (IsMine(*pwalletMain, script) & ISMINE_SPENDABLE) {
+                nAccruedRewards += entry.nBalance;
+            }
+        });
+    }
+    obj.push_back(Pair("accrued_rewards",     ValueFromAmount(nAccruedRewards)));
     obj.push_back(Pair("txcount", (int)pwalletMain->mapWallet.size()));
     obj.push_back(Pair("keypoololdest", pwalletMain->GetOldestKeyPoolTime()));
 
@@ -3288,6 +3298,64 @@ UniValue walletprocesspsbt(const JSONRPCRequest& request)
     return result;
 }
 
+UniValue getwalletaccruedrewards(const JSONRPCRequest& request)
+{
+    if (request.fHelp || request.params.size() > 1)
+        throw std::runtime_error(
+            "getwalletaccruedrewards ( includeWatchOnly )\n"
+            "\nReturns all KTIP-0015 accrued reward ledger entries belonging to this wallet.\n"
+            "\nArguments:\n"
+            "1. includeWatchOnly    (boolean, optional, default=false) Include watch-only addresses\n"
+            "\nExamples:\n" +
+            HelpExampleCli("getwalletaccruedrewards", "") + HelpExampleRpc("getwalletaccruedrewards", ""));
+
+    EnsureWallet();
+
+    bool fIncludeWatchOnly = false;
+    if (request.params.size() > 0 && !request.params[0].isNull()) {
+        fIncludeWatchOnly = request.params[0].get_bool();
+    }
+
+    LOCK2(cs_main, pwalletMain->cs_wallet);
+
+    const int nTipH = chainActive.Height();
+    const int nNextH = std::max(1, nTipH + 1);
+    const CAmount nThresh = rewardledger::GetRewardFlushThreshold(nNextH);
+    const isminefilter filter = fIncludeWatchOnly ? ISMINE_ALL : ISMINE_SPENDABLE;
+
+    CAmount nTotalAccrued = 0;
+    UniValue entriesArr(UniValue::VARR);
+    if (rewardLedgerManager) {
+        rewardLedgerManager->ForEachEntry([&](const CScript& script, const rewardledger::CAccruedRewardEntry& entry) {
+            if (!(IsMine(*pwalletMain, script) & filter)) {
+                return;
+            }
+            nTotalAccrued += entry.nBalance;
+            UniValue item(UniValue::VOBJ);
+            CTxDestination dest;
+            if (ExtractDestination(script, dest)) {
+                item.pushKV("address", EncodeDestination(dest));
+            } else {
+                item.pushKV("scriptPubKey", HexStr(script.begin(), script.end()));
+            }
+            item.pushKV("balance", ValueFromAmount(entry.nBalance));
+            const double dProgress = (nThresh > 0)
+                ? (100.0 * static_cast<double>(entry.nBalance) / static_cast<double>(nThresh))
+                : 0.0;
+            item.pushKV("progressPct", dProgress);
+            item.pushKV("firstCreditHeight", entry.nFirstCreditHeight);
+            item.pushKV("lastCreditHeight", entry.nLastCreditHeight);
+            entriesArr.push_back(item);
+        });
+    }
+
+    UniValue obj(UniValue::VOBJ);
+    obj.pushKV("totalAccrued", ValueFromAmount(nTotalAccrued));
+    obj.pushKV("flushThreshold", ValueFromAmount(nThresh));
+    obj.pushKV("entries", entriesArr);
+    return obj;
+}
+
 extern UniValue dumpprivkey(const JSONRPCRequest& request); // in rpcdump.cpp
 extern UniValue importprivkey(const JSONRPCRequest& request);
 extern UniValue importaddress(const JSONRPCRequest& request);
@@ -3316,6 +3384,7 @@ const CRPCCommand vWalletRPCCommands[] =
         { "wallet",             "gettransaction",           &gettransaction,           false },
         { "wallet",             "getstakesplitthreshold",   &getstakesplitthreshold,   false },
         { "wallet",             "getunconfirmedbalance",    &getunconfirmedbalance,    false },
+        { "wallet",             "getwalletaccruedrewards",  &getwalletaccruedrewards,  false },
         { "wallet",             "getwalletinfo",            &getwalletinfo,            false },
         { "wallet",             "importprivkey",            &importprivkey,            true  },
         { "wallet",             "importwallet",             &importwallet,             true  },

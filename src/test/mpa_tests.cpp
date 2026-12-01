@@ -5,6 +5,7 @@
 #include "adam.h"
 #include "blocksignature.h"
 #include "evo/deterministicmns.h"
+#include "evo/rewardledger.h"
 #include "kernel.h"
 #include "llmq.h"
 #include "main.h"
@@ -2311,6 +2312,8 @@ BOOST_AUTO_TEST_CASE(llmq_signer_only_payout_and_pose_test)
     llmq::ClearQuorumCache();
     std::unique_ptr<dip3::CDeterministicMNManager> origMgr = std::move(deterministicMNManager);
     deterministicMNManager.reset(new dip3::CDeterministicMNManager(1 << 20, true, true));
+    std::unique_ptr<rewardledger::CRewardLedgerManager> origRewardMgr = std::move(rewardLedgerManager);
+    rewardLedgerManager.reset(new rewardledger::CRewardLedgerManager(1 << 20, true, true));
 
     const bool origPingInit = g_fAdamStateInitialized;
     g_fAdamStateInitialized = true;
@@ -2346,6 +2349,23 @@ BOOST_AUTO_TEST_CASE(llmq_signer_only_payout_and_pose_test)
         return pIdx;
     };
 
+    auto commitEmptyLedgerBlock = [&](CBlockIndex* pIdx) {
+        if (!pIdx || !rewardledger::IsRewardLedgerActive(pIdx->nHeight) || !rewardLedgerManager) {
+            return;
+        }
+        const uint256 prevH = (pIdx->pprev && pIdx->pprev->phashBlock && rewardledger::IsRewardLedgerActive(pIdx->nHeight - 1))
+            ? pIdx->pprev->GetBlockHash()
+            : uint256();
+        rewardledger::CRewardLedgerDiff diff;
+        rewardledger::CRewardFlushSelection emptyFlushes;
+        std::vector<std::pair<CScript, CAmount>> emptyCredits;
+        std::string strErr;
+        BOOST_REQUIRE_MESSAGE(
+            rewardLedgerManager->PrepareBlock(pIdx->GetBlockHash(), prevH, pIdx->nHeight, emptyCredits, emptyFlushes, diff, &strErr),
+            strErr);
+        BOOST_REQUIRE(rewardLedgerManager->CommitBlock(diff, false, false));
+    };
+
     // Seed empty DIP3 lists across heights 1..494 so evodb has every DIP3 parent block before epoch 500's C-2 snapshot (498)
     while (pPrev->nHeight < 494) {
         CBlockIndex* pIdx = appendSimpleBlock(pPrev->nHeight + 1);
@@ -2354,6 +2374,7 @@ BOOST_AUTO_TEST_CASE(llmq_signer_only_payout_and_pose_test)
         bEmpty.hashPrevBlock = pIdx->pprev->GetBlockHash();
         CValidationState st;
         BOOST_REQUIRE(deterministicMNManager->ProcessBlock(bEmpty, pIdx, st, *pcoinsTip, false));
+        commitEmptyLedgerBlock(pIdx);
     }
 
     // Build 5 DIP3 MNs and register via PROTX_REG in block 495 (strictly before epoch 500 C-2 snapshot height 498)
@@ -2421,6 +2442,7 @@ BOOST_AUTO_TEST_CASE(llmq_signer_only_payout_and_pose_test)
     {
         CValidationState st;
         BOOST_REQUIRE(deterministicMNManager->ProcessBlock(blk501, pIdx501, st, *pcoinsTip, false));
+        commitEmptyLedgerBlock(pIdx501);
     }
 
     while (pPrev->nHeight < 508) {
@@ -2430,6 +2452,7 @@ BOOST_AUTO_TEST_CASE(llmq_signer_only_payout_and_pose_test)
         bEmpty.hashPrevBlock = pIdx->pprev->GetBlockHash();
         CValidationState st;
         BOOST_REQUIRE(deterministicMNManager->ProcessBlock(bEmpty, pIdx, st, *pcoinsTip, false));
+        commitEmptyLedgerBlock(pIdx);
     }
     InitializeAdamMinerRegCache(true);
 
@@ -2518,6 +2541,7 @@ BOOST_AUTO_TEST_CASE(llmq_signer_only_payout_and_pose_test)
     {
         CValidationState st;
         BOOST_REQUIRE(deterministicMNManager->ProcessBlock(blk509, pIdx509, st, *pcoinsTip, false));
+        commitEmptyLedgerBlock(pIdx509);
         const dip3::CDeterministicMNList list509 = deterministicMNManager->GetListForBlock(pIdx509);
         for (size_t idx = 0; idx < 5; ++idx) {
             const uint256& ptxHash = mapColToProTx.at(q509.members[idx].collateralOutpoint);
@@ -2599,57 +2623,54 @@ BOOST_AUTO_TEST_CASE(llmq_signer_only_payout_and_pose_test)
         }
         return sum;
     };
-    auto countScriptOutputs = [&](const CTransaction& cbTx, const CScript& scr) -> int {
-        int count = 0;
-        for (const CTxOut& o : cbTx.vout) {
-            if (o.scriptPubKey == scr) {
-                ++count;
+    auto ledgerCreditFor = [&](const CModelDBlockAccounting& acct, const CScript& scr) -> CAmount {
+        CAmount sum = 0;
+        for (const auto& cr : acct.vCreditedPayments) {
+            if (cr.first == scr) {
+                sum += cr.second;
             }
         }
-        return count;
+        return sum;
     };
-    // UPGRADE_UTXO_HYGIENE (Testnet 210) is active at 510: Model D splits are coalesced by scriptPubKey
-    // and folded into vout[0] if matching coord510.
+    // UPGRADE_REWARD_LEDGER (Testnet 1) is active at 510: vout pays producer (20%), immediate OP_RETURN <"KTBRN"> burn,
+    // and KTLQ receipt, while Passive MN (10%), LLMQ signers 0..3 (4/5), and unclaimed treasury route into rewarddb.
+    CModelDBlockAccounting acct510;
+    BOOST_REQUIRE(ComputeBlockRewardLedgerAccounting(blk510, 510, pIdx509, pcoinsTip, acct510, rewardLedgerManager.get(), true));
+    BOOST_CHECK_EQUAL(sumScriptOutputs(blk510.vtx[0], coordScr510), nBaseProd20);
     for (size_t idx = 0; idx < 5; ++idx) {
         const CScript scr = GetScriptForDestination(q509.members[idx].pubKeyMasternode.GetID());
-        const CAmount expAmt = (scr == coordScr510 ? nBaseProd20 : 0) +
-                               (scr == passiveScr510 ? nMNSplit510 : 0) +
-                               (idx < 4 ? nPerLlmqMember : 0);
-        BOOST_CHECK_EQUAL(sumScriptOutputs(blk510.vtx[0], scr), expAmt);
-        BOOST_CHECK_EQUAL(countScriptOutputs(blk510.vtx[0], scr), expAmt > 0 ? 1 : 0);
+        BOOST_CHECK_EQUAL(sumScriptOutputs(blk510.vtx[0], scr), (scr == coordScr510) ? nBaseProd20 : 0);
+        const CAmount expLedgerAmt = (scr == passiveScr510 ? nMNSplit510 : 0) +
+                                     (idx < 4 ? nPerLlmqMember : 0);
+        BOOST_CHECK_EQUAL(ledgerCreditFor(acct510, scr), expLedgerAmt);
     }
 
-    // Check 50/50 OP_RETURN Burn & Unclaimed Treasury (base 7% withheld for epoch 520)
+    // Check 50/50 OP_RETURN Burn (immediate) & Unclaimed Treasury (accrued to rewarddb; base 7% withheld for epoch 520)
     const CAmount nPaidLlmq4 = 4 * nPerLlmqMember;
     const CAmount nExpectedUnclaimed510 = nPartPool + (nLlmqPool - nPaidLlmq4);
     const CAmount nExpectedBurn510 = nExpectedUnclaimed510 / 2;
     BOOST_CHECK_EQUAL(GetEpochBaseTreasuryPayout(510), 0);
-    const CAmount nExpectedTreasury510 = GetEpochBaseTreasuryPayout(510) + (nExpectedUnclaimed510 - nExpectedBurn510);
+    const CAmount nExpectedTreasury510 = nExpectedUnclaimed510 - nExpectedBurn510;
     const CScript treasuryScr510 = GetScriptForDestination(DecodeDestination(Params().DeveloperFundAddress()));
     const CScript burnScr510 = BuildProtocolBurnScript();
-    bool foundBurn510 = false, foundTreasury510 = false;
+    bool foundBurn510 = false, foundDirectTreasury510 = false;
     for (const CTxOut& o : blk510.vtx[0].vout) {
         if (o.scriptPubKey == burnScr510 && o.nValue == nExpectedBurn510) foundBurn510 = true;
-        if (o.scriptPubKey == treasuryScr510 && o.nValue == nExpectedTreasury510) foundTreasury510 = true;
+        if (o.scriptPubKey == treasuryScr510 && o.nValue > 0) foundDirectTreasury510 = true;
     }
     BOOST_CHECK(foundBurn510);
-    BOOST_CHECK(foundTreasury510);
+    BOOST_CHECK(!foundDirectTreasury510);
+    BOOST_CHECK_EQUAL(ledgerCreditFor(acct510, treasuryScr510), nExpectedTreasury510);
 
-    // Reject tampering: diverting member 0's LLMQ payout to treasury MUST fail
+    // Reject tampering: diverting 1 satoshi from OP_RETURN protocol burn to treasury MUST fail
     {
         CBlock bad510 = blk510;
         CMutableTransaction badCb(bad510.vtx[0]);
-        CScript member0Scr = GetScriptForDestination(q509.members[0].pubKeyMasternode.GetID());
         bool deducted = false;
         for (auto& o : badCb.vout) {
-            if (o.scriptPubKey == member0Scr && o.nValue >= nPerLlmqMember) {
-                o.nValue -= nPerLlmqMember;
-                if (o.nValue == 0) {
-                    o.scriptPubKey = treasuryScr510;
-                    o.nValue = nPerLlmqMember;
-                } else {
-                    badCb.vout.emplace_back(nPerLlmqMember, treasuryScr510);
-                }
+            if (o.scriptPubKey == burnScr510 && o.nValue == nExpectedBurn510) {
+                o.nValue -= 1;
+                badCb.vout.emplace_back(1, treasuryScr510);
                 deducted = true;
                 break;
             }
@@ -2764,15 +2785,16 @@ BOOST_AUTO_TEST_CASE(llmq_signer_only_payout_and_pose_test)
         CBlock blk510Full = blk510;
         blk510Full.vtx[0] = cb510Full;
         BOOST_CHECK(IsBlockPayeeValid(blk510Full, 510, pcoinsTip));
+        CModelDBlockAccounting acct510Full;
+        BOOST_REQUIRE(ComputeBlockRewardLedgerAccounting(blk510Full, 510, pIdx509, pcoinsTip, acct510Full, rewardLedgerManager.get(), true));
         for (size_t idx = 0; idx < 5; ++idx) {
             const CScript scr = GetScriptForDestination(q509.members[idx].pubKeyMasternode.GetID());
-            const CAmount expFull = (scr == coordScr510 ? nBaseProd20 : 0) +
-                                    (scr == passiveScr510 ? nMNSplit510 : 0) +
-                                    nPerLlmqMember;
-            BOOST_CHECK_EQUAL(sumScriptOutputs(blk510Full.vtx[0], scr), expFull);
+            const CAmount expFull = (scr == passiveScr510 ? nMNSplit510 : 0) + nPerLlmqMember;
+            BOOST_CHECK_EQUAL(ledgerCreditFor(acct510Full, scr), expFull);
         }
         const CScript m4Scr = GetScriptForDestination(q509.members[4].pubKeyMasternode.GetID());
-        BOOST_CHECK_EQUAL(sumScriptOutputs(blk510Full.vtx[0], m4Scr) - sumScriptOutputs(blk510.vtx[0], m4Scr), nPerLlmqMember);
+        BOOST_CHECK_EQUAL(ledgerCreditFor(acct510Full, m4Scr) - ledgerCreditFor(acct510, m4Scr), nPerLlmqMember);
+        BOOST_CHECK_EQUAL(acct510.nTotalProtocolBurn - acct510Full.nTotalProtocolBurn, nPerLlmqMember / 2);
         {
             LOCK(cs_quorum_sigs);
             mapQuorumBlockSigs.erase(blk509.GetHash());
@@ -2815,6 +2837,7 @@ BOOST_AUTO_TEST_CASE(llmq_signer_only_payout_and_pose_test)
     }
     llmq::ClearQuorumCache();
     g_fAdamStateInitialized = origPingInit;
+    rewardLedgerManager = std::move(origRewardMgr);
     deterministicMNManager = std::move(origMgr);
     InitializeAdamMinerRegCache(true);
 }

@@ -7,6 +7,7 @@
 
 #include "interface/wallet.h"
 #include "wallet.h"
+#include "evo/rewardledger.h"
 
 namespace interfaces {
 
@@ -39,6 +40,13 @@ namespace interfaces {
             }
         }
         result.locked_balance = m_wallet.GetLockedCoins();
+        if (rewardLedgerManager) {
+            rewardLedgerManager->ForEachEntry([&](const CScript& script, const rewardledger::CAccruedRewardEntry& entry) {
+                if (IsMine(m_wallet, script) & ISMINE_SPENDABLE) {
+                    result.accrued_balance += entry.nBalance;
+                }
+            });
+        }
         return result;
     }
 
