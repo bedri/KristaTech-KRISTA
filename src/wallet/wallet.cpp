@@ -2147,7 +2147,7 @@ CAmount CWallet::GetAvailableBalance(isminefilter& filter, bool useCache, int mi
 CAmount CWallet::GetStakingBalance() const
 {
     LOCK2(cs_main, cs_wallet);
-    const int nMinStakeDepth = Params().GetConsensus().NetworkUpgradeActive(std::max(0, chainActive.Height() + 1), Consensus::UPGRADE_STAKE_MIN_DEPTH_V2) ?
+    const int nMinStakeDepth = Params().GetConsensus().NetworkUpgradeActive(std::max(0, chainActive.Height() + 1), Consensus::UPGRADE_MODELD) ?
             Params().GetConsensus().nStakeMinDepthV2 : Params().GetConsensus().nStakeMinDepth;
     const CAmount collateralAmount = fMasterNode ? CMasternode::GetMasternodeNodeCollateral(chainActive.Height()) : 0;
     return std::max(CAmount(0), loopTxsBalance(
@@ -2493,7 +2493,7 @@ bool CWallet::AvailableCoins(std::vector<COutput>* pCoins,      // --> populates
         LOCK2(cs_main, cs_wallet);
         const int nChainHeight = chainActive.Height();
         const int64_t nMedianTimePast = chainActive.Tip() ? chainActive.Tip()->GetMedianTimePast() : GetAdjustedTime();
-        const int nMinStakeDepth = Params().GetConsensus().NetworkUpgradeActive(std::max(0, nChainHeight + 1), Consensus::UPGRADE_STAKE_MIN_DEPTH_V2) ?
+        const int nMinStakeDepth = Params().GetConsensus().NetworkUpgradeActive(std::max(0, nChainHeight + 1), Consensus::UPGRADE_MODELD) ?
             Params().GetConsensus().nStakeMinDepthV2 : Params().GetConsensus().nStakeMinDepth;
         const CAmount nCollateralAmount = CMasternode::GetMasternodeNodeCollateral(nChainHeight);
         const CScript devFundScript = (nCoinType == STAKEABLE_COINS)
@@ -3309,8 +3309,8 @@ bool CWallet::CreateCoinStake(
     pStakerStatus->SetLastTip(pindexPrev);
     pStakerStatus->SetLastCoins((int) availableCoins->size());
 
-    // P2PKH block signatures were not accepted before v5 update.
-    bool onlyP2PK = !consensus.NetworkUpgradeActive(pindexPrev->nHeight + 1, Consensus::UPGRADE_P2PKH_BLOCK_SIGNATURES);
+    // P2PKH block signatures were not accepted before ModelD update.
+    bool onlyP2PK = !consensus.NetworkUpgradeActive(pindexPrev->nHeight + 1, Consensus::UPGRADE_MODELD);
 
     // Kernel Search
     CAmount nCredit;

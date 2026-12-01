@@ -17,60 +17,11 @@
 const struct NUInfo NetworkUpgradeInfo[Consensus::MAX_NETWORK_UPGRADES] = {
         {
                 /*.strName =*/ "Base",
-                /*.strInfo =*/ "KristaTech network",
-        },
-        {
-                /*.strName =*/ "PoS",
-                /*.strInfo =*/ "Proof of Stake Consensus activation",
-        },
-        {
-                /*.strName =*/ "BIP65",
-                /*.strInfo =*/ "CLTV (BIP65) activation - start block v5",
-        },
-
-        {
-                /*.strName =*/ "time_protocol_v2",
-                /*.strInfo =*/ "new message sigs - start block v7 - time protocol - zc spend v4",
-        },
-        {
-                /*.strName =*/ "p2pkh_block_signatures",
-                /*.strInfo =*/ "activation of p2pkh block signatures",
-        },
-        {
-                /*.strName =*/ "Stake_min_depth_v2",
-                /*.strInfo =*/ "Increases the stake min depth",
-        },
-        {
-                /*.strName =*/ "ADAM",
-                /*.strInfo =*/ "ADAM cooperative hybrid consensus activation (10-seat Coin-Lock + Free miner committee)",
-        },
-        {
-                /*.strName =*/ "POMBL",
-                /*.strInfo =*/ "Multi-Proof-Algorithm (PoMBL) consensus activation",
+                /*.strInfo =*/ "KristaTech base network (SegWit/Taproot, UTXO Hygiene, Adaptive Registration PoW, and Reward Ledger active from Block 1)",
         },
         {
                 /*.strName =*/ "ModelD",
-                /*.strInfo =*/ "KTIP-0016 3-tier role-separated Model D activation (50% MN/LLMQ, 30% ADAM miners, 20% Producer)",
-        },
-        {
-                /*.strName =*/ "SegWit",
-                /*.strInfo =*/ "BIP141/143/144 Segregated Witness and native witness BIP340/341/342 Taproot",
-        },
-        {
-                /*.strName =*/ "LLMQ_Receipt",
-                /*.strInfo =*/ "Hash-committed 99-byte lag-1 KTLQ quorum receipt for signer-only LLMQ payouts",
-        },
-        {
-                /*.strName =*/ "UTXO_Hygiene",
-                /*.strInfo =*/ "OP_RETURN zero-UTXO protocol burn, intra-block recipient coalescing, and height-pure 2h epoch base treasury payout",
-        },
-        {
-                /*.strName =*/ "Adaptive_PoW",
-                /*.strInfo =*/ "Dynamic pool-scaled adaptive registration PoW difficulty for Zero-Coin Free Entry track with 20-block challenge window",
-        },
-        {
-                /*.strName =*/ "Reward_Ledger",
-                /*.strInfo =*/ "KTIP-0015 deterministic accrued reward ledger with emission-scaled threshold (4.20 KRISTA at Period 0) and 24h inactivity auto-flush",
+                /*.strInfo =*/ "Unified Hybrid Transition Epoch (v12 PoS/PoL, BIP65 CLTV, Time Protocol v2, P2PKH block signatures, Stake Min Depth v2, 10-seat ADAM/PoMBL, and KTIP-0016 Model D; lag-1 KTLQ receipts active from activation + 1)",
         },
         {
                 /*.strName =*/ "Test_dummy",

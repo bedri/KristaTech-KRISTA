@@ -321,7 +321,7 @@ UniValue generate(const JSONRPCRequest& request)
     }
 
     const Consensus::Params& consensus = Params().GetConsensus();
-    bool fPoS = consensus.NetworkUpgradeActive(nHeight + 1, Consensus::UPGRADE_POS);
+    bool fPoS = consensus.NetworkUpgradeActive(nHeight + 1, Consensus::UPGRADE_MODELD);
 
     EnsureWallet();
     if (fPoS) {
@@ -404,7 +404,7 @@ UniValue generate(const JSONRPCRequest& request)
 
         // Check PoS if needed.
         if (!fPoS)
-            fPoS = consensus.NetworkUpgradeActive(nHeight + 1, Consensus::UPGRADE_POS);
+            fPoS = consensus.NetworkUpgradeActive(nHeight + 1, Consensus::UPGRADE_MODELD);
     }
 
     const int nGenerated = blockHashes.size();
@@ -499,7 +499,7 @@ UniValue getmininginfo(const JSONRPCRequest& request)
             "  \"pooledtx\": n              (numeric) The size of the mem pool\n"
             "  \"testnet\": true|false      (boolean) If using testnet or not\n"
             "  \"chain\": \"xxxx\",         (string) current network name as defined in BIP70 (main, test, regtest)\n"
-            "  \"adam_adaptive_pow_active\": true|false, (boolean) Whether UPGRADE_ADAPTIVE_POW is active for registration puzzles\n"
+            "  \"adam_adaptive_pow_active\": true|false, (boolean) Whether Adaptive Registration PoW (active from Block 1) is active for registration puzzles\n"
             "  \"adam_zerocoin_pow_bits\": n (numeric) Current required leading-zero bits for Zero-Coin (0 KRISTA) registration PoW\n"
             "}\n"
 
@@ -799,7 +799,7 @@ UniValue getblocktemplate(const JSONRPCRequest& request)
                     }
                     if (hasCachedSol) {
                         int nNextHeight = pindexPrevTmp->nHeight + 1;
-                        int nVersion = consensus.NetworkUpgradeActive(nNextHeight, Consensus::UPGRADE_POMBL) ? 12 : 11;
+                        int nVersion = consensus.NetworkUpgradeActive(nNextHeight, Consensus::UPGRADE_MODELD) ? 12 : 3;
                         CBlockHeader dummyHeader;
                         dummyHeader.nVersion = nVersion;
                         unsigned int nBits = GetNextWorkRequired(pindexPrevTmp, &dummyHeader);
@@ -999,7 +999,7 @@ UniValue getblocktemplate(const JSONRPCRequest& request)
     UpdateTime(pblock, pindexPrev);
     pblock->nNonce = 0;
 
-    const bool fSegWitActive = Params().GetConsensus().NetworkUpgradeActive(pindexPrev->nHeight + 1, Consensus::UPGRADE_SEGWIT);
+    const bool fSegWitActive = (pindexPrev->nHeight + 1 >= 1);
 
     UniValue aCaps(UniValue::VARR); aCaps.push_back("proposal");
 
@@ -1975,7 +1975,7 @@ UniValue registerminer(const JSONRPCRequest& request)
                     }
                     if (fAutoChallenge) {
                         LOCK(cs_main);
-                        const int nMaxDrift = Params().GetConsensus().NetworkUpgradeActive(currentHeight + 1, Consensus::UPGRADE_ADAPTIVE_POW) ? 12 : 6;
+                        const int nMaxDrift = (currentHeight + 1 >= 1) ? 12 : 6;
                         if (chainActive.Tip() && chainActive.Height() - challengeHeight >= nMaxDrift) {
                             fDrifted = true;
                             return true;

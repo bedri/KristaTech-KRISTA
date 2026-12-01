@@ -276,7 +276,7 @@ bool CBlockTreeDB::LoadBlockIndexGuts(boost::function<CBlockIndex*(const uint256
                 pindexNew->nFlags = diskindex.nFlags;
                 pindexNew->vStakeModifier = diskindex.vStakeModifier;
 
-                // if (!Params().GetConsensus().NetworkUpgradeActive(pindexNew->nHeight, Consensus::UPGRADE_POS)) {
+                // if (!Params().GetConsensus().NetworkUpgradeActive(pindexNew->nHeight, Consensus::UPGRADE_MODELD)) {
                 //     if (!CheckProofOfWork(pindexNew->GetBlockHash(), pindexNew->nBits))
                 //         return error("LoadBlockIndex() : CheckProofOfWork failed: %s", pindexNew->ToString());
                 // }

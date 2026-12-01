@@ -379,7 +379,7 @@ void AutoRegisterMiner(CWallet* pwallet, const CPubKey& pubkey)
             bool fAbortExit = false;
             uint32_t pollCount = 0;
             const int nSolverThreads = (int)GetArg("-genproclimit", -1);
-            const int nMaxSearchBlockDrift = Params().GetConsensus().NetworkUpgradeActive(currentHeight + 1, Consensus::UPGRADE_ADAPTIVE_POW) ? 12 : 6;
+            const int nMaxSearchBlockDrift = (currentHeight + 1 >= 1) ? 12 : 6;
             const bool fSolved = SolveMinerRegistrationPoW(powHeaderBuf, target, nSolverThreads, nonce, puzzleHash, [&]() -> bool {
                 if (ShutdownRequested() || !fGenerateBitcoins) {
                     LogPrintf("AutoRegisterMiner: PoW search cancelled due to shutdown\n");

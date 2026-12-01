@@ -18,7 +18,7 @@ namespace rewardledger {
 
 bool IsRewardLedgerActive(int nHeight)
 {
-    return nHeight >= 0 && Params().GetConsensus().NetworkUpgradeActive(nHeight, Consensus::UPGRADE_REWARD_LEDGER);
+    return nHeight >= 1;
 }
 
 CAmount GetRewardFlushThreshold(int nHeight)

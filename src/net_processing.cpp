@@ -2467,7 +2467,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         }
 
         CBlockHeader dummyHeader;
-        if (consensus.NetworkUpgradeActive(nNextHeight, Consensus::UPGRADE_POMBL)) {
+        if (consensus.NetworkUpgradeActive(nNextHeight, Consensus::UPGRADE_MODELD)) {
             dummyHeader.nVersion = 12;
         } else {
             dummyHeader.nVersion = 11;
@@ -2738,7 +2738,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             // Validate block structure, transactions, solutions, PoS signature/kernel, and UTXO/reward rules before relaying or signing
             fProposalValid = CheckBlock(msg.block, state, true, true, false, pProposalView);
             if (fProposalValid) {
-                const bool enableP2PKH = consensus.NetworkUpgradeActive(nProposalHeight, Consensus::UPGRADE_P2PKH_BLOCK_SIGNATURES);
+                const bool enableP2PKH = consensus.NetworkUpgradeActive(nProposalHeight, Consensus::UPGRADE_MODELD);
                 if (!CheckWork(msg.block, pindexPrev) ||
                     !ContextualCheckBlockHeader(msg.block, state, pindexPrev, /*fCheckQuorumSig=*/false) ||
                     !ContextualCheckBlock(msg.block, state, pindexPrev)) {
@@ -2755,6 +2755,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
                 if (fProposalValid && pindexPrev == chainActive.Tip() && pcoinsTip && pcoinsTip->GetBestBlock() == pindexPrev->GetBlockHash()) {
                     CCoinsViewCache viewNew(pcoinsTip);
                     CBlockIndex indexDummy(msg.block);
+                    indexDummy.phashBlock = &blockHash;
                     indexDummy.pprev = pindexPrev;
                     indexDummy.nHeight = nProposalHeight;
                     if (!ConnectBlock(msg.block, state, &indexDummy, viewNew, true, true)) {
@@ -3206,7 +3207,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
                 return true;
             }
             const int nTipNextHeight = chainActive.Tip()->nHeight + 1;
-            if (consensus.NetworkUpgradeActive(nTipNextHeight, Consensus::UPGRADE_POMBL) && msg.block.nVersion != 12) {
+            if (consensus.NetworkUpgradeActive(nTipNextHeight, Consensus::UPGRADE_MODELD) && msg.block.nVersion != 12) {
                 Misbehaving(pfrom->GetId(), 20);
                 return true;
             }
@@ -3269,11 +3270,11 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
                 return true;
             }
             nProposalHeight = pindexPrev->nHeight + 1;
-            if (consensus.NetworkUpgradeActive(nProposalHeight, Consensus::UPGRADE_POMBL) && msg.block.nVersion != 12) {
+            if (consensus.NetworkUpgradeActive(nProposalHeight, Consensus::UPGRADE_MODELD) && msg.block.nVersion != 12) {
                 Misbehaving(pfrom->GetId(), 20);
                 return true;
             }
-            enableP2PKH = consensus.NetworkUpgradeActive(nProposalHeight, Consensus::UPGRADE_P2PKH_BLOCK_SIGNATURES);
+            enableP2PKH = consensus.NetworkUpgradeActive(nProposalHeight, Consensus::UPGRADE_MODELD);
 
             CValidationState stateTime;
             if (!CheckBlockTime(msg.block, stateTime, pindexPrev) ||
@@ -3357,7 +3358,9 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             if (CheckBlock(msg.block, state, false, true, false, pcoinsTip) &&
                 ContextualCheckBlock(msg.block, state, pindexPrev)) {
                 CCoinsViewCache viewNew(pcoinsTip);
+                const uint256 draftBlockHash = msg.block.GetHash();
                 CBlockIndex indexDummy(msg.block);
+                indexDummy.phashBlock = &draftBlockHash;
                 indexDummy.pprev = pindexPrev;
                 indexDummy.nHeight = nProposalHeight;
                 if (ConnectBlock(msg.block, state, &indexDummy, viewNew, true, true)) {

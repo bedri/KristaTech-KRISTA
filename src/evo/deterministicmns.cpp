@@ -829,7 +829,7 @@ bool CDeterministicMNManager::ProcessBlock(const CBlock& block,
                 }
             }
         }
-        if (pindex->pprev->pprev && Params().GetConsensus().NetworkUpgradeActive(pindex->nHeight, Consensus::UPGRADE_LLMQ_RECEIPT)) {
+        if (pindex->pprev->pprev && Params().GetConsensus().NetworkUpgradeActive(pindex->nHeight - 1, Consensus::UPGRADE_MODELD)) {
             const CTransaction* pTxNew = block.IsProofOfStake()
                 ? (block.vtx.size() > 1 ? &block.vtx[1] : nullptr)
                 : (!block.vtx.empty() ? &block.vtx[0] : nullptr);

@@ -107,7 +107,8 @@ BOOST_AUTO_TEST_CASE(threshold_formula_and_decay_test)
     {
         ScopedRewardChainParams mainScope(CBaseChainParams::MAIN);
         const Consensus::Params& consensus = Params().GetConsensus();
-        BOOST_CHECK_EQUAL(consensus.vUpgrades[Consensus::UPGRADE_REWARD_LEDGER].nActivationHeight, 1);
+        BOOST_CHECK(!rewardledger::IsRewardLedgerActive(0));
+        BOOST_CHECK(rewardledger::IsRewardLedgerActive(1));
         BOOST_CHECK_EQUAL(consensus.nRewardFlushNumerator, 21);
         BOOST_CHECK_EQUAL(consensus.nRewardFlushDenominator, 85);
         BOOST_CHECK_EQUAL(consensus.nRewardFlushFloor, COIN / 100);
@@ -148,9 +149,9 @@ BOOST_AUTO_TEST_CASE(threshold_formula_and_decay_test)
 
     {
         ScopedRewardChainParams regScope(CBaseChainParams::REGTEST);
-        BOOST_CHECK(!rewardledger::IsRewardLedgerActive(849));
-        BOOST_CHECK(rewardledger::IsRewardLedgerActive(850));
-        BOOST_CHECK_EQUAL(rewardledger::GetRewardFlushThreshold(850), 170000000LL);
+        BOOST_CHECK(!rewardledger::IsRewardLedgerActive(0));
+        BOOST_CHECK(rewardledger::IsRewardLedgerActive(1));
+        BOOST_CHECK_EQUAL(rewardledger::GetRewardFlushThreshold(1), 170000000LL);
     }
 }
 
@@ -161,11 +162,12 @@ BOOST_AUTO_TEST_CASE(fifo_no_starvation_and_cap_test)
     const CAmount nThresh = rewardledger::GetRewardFlushThreshold(850);
     BOOST_REQUIRE_EQUAL(nThresh, 170000000LL); // 1.70 KRISTA
 
-    uint256 prevHash;
-    // Activate at height 850 (parent 849 is pre-activation -> prevHash in PrepareBlock is null)
+    // Initialize ledger at Block-1 activation before advancing to height 850
+    const uint256 h1 = MakeSyntheticHash(1, 1);
+    CommitLedgerStep(mgr, h1, uint256(), 1, {}, rewardledger::CRewardFlushSelection());
     const uint256 h850 = MakeSyntheticHash(1, 850);
-    CommitLedgerStep(mgr, h850, prevHash, 850, {}, rewardledger::CRewardFlushSelection());
-    prevHash = h850;
+    CommitLedgerStep(mgr, h850, h1, 850, {}, rewardledger::CRewardFlushSelection());
+    uint256 prevHash = h850;
 
     // Account 0 starts accruing at height 851 with 1.00 KRISTA (below 1.70 threshold)
     CKey kStarve;
@@ -272,11 +274,14 @@ BOOST_AUTO_TEST_CASE(inactivity_flush_and_dust_prune_test)
     const CScript scrSpendable = MakeKeyScript(401);
     const CScript scrDust = MakeKeyScript(402);
 
+    const uint256 h1 = MakeSyntheticHash(2, 1);
+    CommitLedgerStep(mgr, h1, uint256(), 1, {}, rewardledger::CRewardFlushSelection());
+
     const uint256 h850 = MakeSyntheticHash(2, 850);
     CommitLedgerStep(
         mgr,
         h850,
-        uint256(),
+        h1,
         850,
         {{scrSpendable, 10000}, {scrDust, 9999}},
         rewardledger::CRewardFlushSelection());
@@ -327,8 +332,11 @@ BOOST_AUTO_TEST_CASE(same_block_flush_and_credit_undo_test)
     rewardledger::CRewardLedgerManager mgr(1 << 20, true, true);
     const CScript scr = MakeKeyScript(501);
 
+    const uint256 h1 = MakeSyntheticHash(3, 1);
+    CommitLedgerStep(mgr, h1, uint256(), 1, {}, rewardledger::CRewardFlushSelection());
+
     const uint256 h850 = MakeSyntheticHash(3, 850);
-    CommitLedgerStep(mgr, h850, uint256(), 850, {{scr, 1 * COIN}}, rewardledger::CRewardFlushSelection());
+    CommitLedgerStep(mgr, h850, h1, 850, {{scr, 1 * COIN}}, rewardledger::CRewardFlushSelection());
 
     const uint256 h855 = MakeSyntheticHash(3, 855);
     CommitLedgerStep(mgr, h855, h850, 855, {{scr, 80000000LL}}, rewardledger::CRewardFlushSelection());
@@ -371,11 +379,14 @@ BOOST_AUTO_TEST_CASE(same_block_flush_and_credit_undo_test)
     BOOST_CHECK_EQUAL(mgr.GetTipHeight(), 855);
     BOOST_CHECK(mgr.GetTipBlockHash() == h855);
 
-    // Test Undoing down across 855 -> 850 -> activation 850 -> empty null tip
+    // Test Undoing down across 855 -> 850 -> activation block 1 -> empty null tip
     BOOST_REQUIRE(mgr.UndoBlock(h855, h850, false));
     BOOST_REQUIRE(mgr.GetEntry(scr, restored));
     BOOST_CHECK_EQUAL(restored.nBalance, 1 * COIN);
-    BOOST_REQUIRE(mgr.UndoBlock(h850, uint256(), false));
+    BOOST_REQUIRE(mgr.UndoBlock(h850, h1, false));
+    BOOST_CHECK_EQUAL(mgr.GetTotalAccrued(), 0);
+    BOOST_CHECK_EQUAL(mgr.GetTipHeight(), 1);
+    BOOST_REQUIRE(mgr.UndoBlock(h1, uint256(), false));
     BOOST_CHECK_EQUAL(mgr.GetTotalAccrued(), 0);
     BOOST_CHECK_EQUAL(mgr.GetTipHeight(), -1);
     BOOST_CHECK(mgr.GetTipBlockHash().IsNull());
@@ -563,6 +574,8 @@ BOOST_AUTO_TEST_CASE(end_to_end_pow_pos_conservation_and_reorg_test)
         chainActive.SetTip(pIdx);
         CValidationState st;
         BOOST_REQUIRE(deterministicMNManager->ProcessBlock(blk, pIdx, st, *pcoinsTip, false));
+        const uint256 prevL = (h > 1) ? pPrev->GetBlockHash() : uint256();
+        CommitLedgerStep(*rewardLedgerManager, pIdx->GetBlockHash(), prevL, h, {}, rewardledger::CRewardFlushSelection());
         pPrev = pIdx;
     }
     pcoinsTip->SetBestBlock(pPrev->GetBlockHash());
@@ -637,8 +650,7 @@ BOOST_AUTO_TEST_CASE(end_to_end_pow_pos_conservation_and_reorg_test)
     }
 
     // Track exact L-1 conservation across heights 850..885 (interval 10 -> epochs at 850, 860, 870, 880)
-    // Prior to 850, nMoneySupply baseline = 0, pending epoch treasury = 0 (since epoch 840 paid out 831..840, Wait:
-    // heights 841..849 accrued 9 * baseTreasurySplit under UPGRADE_UTXO_HYGIENE! Account for that exact opening pending balance!)
+    // Prior to 850, nMoneySupply baseline = 0; heights 841..849 accrued 9 * baseTreasurySplit under epoch batching. Account for that exact opening pending balance!
     __int128 nCumScheduledEmission = 0;
     __int128 nPendingEpochTreasury = 0;
     for (int h = 841; h <= 849; ++h) {
@@ -1040,8 +1052,11 @@ BOOST_AUTO_TEST_CASE(rpc_reward_ledger_test)
         CValidationState st;
         BOOST_REQUIRE(deterministicMNManager->ProcessBlock(blk, pIdx, st, *pcoinsTip, false));
         if (h == 850) {
-            // Regtest activation is 850; credit scrRpc cleanly at 850 with 0.85 KRISTA (50% of 1.70 KRISTA threshold)
-            CommitLedgerStep(*rewardLedgerManager, bh, uint256(), 850, {{scrRpc, 85000000LL}}, rewardledger::CRewardFlushSelection());
+            // Credit scrRpc cleanly at 850 with 0.85 KRISTA (50% of 1.70 KRISTA threshold)
+            CommitLedgerStep(*rewardLedgerManager, bh, pPrev->GetBlockHash(), 850, {{scrRpc, 85000000LL}}, rewardledger::CRewardFlushSelection());
+        } else {
+            const uint256 prevL = (h > 1) ? pPrev->GetBlockHash() : uint256();
+            CommitLedgerStep(*rewardLedgerManager, bh, prevL, h, {}, rewardledger::CRewardFlushSelection());
         }
         pPrev = pIdx;
     }
@@ -1049,7 +1064,7 @@ BOOST_AUTO_TEST_CASE(rpc_reward_ledger_test)
     // 1. getrewardledgerinfo
     UniValue info = InvokeLedgerRPC("getrewardledgerinfo", UniValue(UniValue::VARR));
     BOOST_CHECK_EQUAL(find_value(info, "active").get_bool(), true);
-    BOOST_CHECK_EQUAL(find_value(info, "activationHeight").get_int(), 850);
+    BOOST_CHECK_EQUAL(find_value(info, "activationHeight").get_int(), 1);
     BOOST_CHECK_EQUAL(find_value(info, "tipHeight").get_int(), 850);
     BOOST_CHECK_EQUAL(find_value(info, "tipBlockHash").get_str(), hash850.GetHex());
     BOOST_CHECK_CLOSE(find_value(info, "flushThreshold").get_real(), 1.7, 1e-6);

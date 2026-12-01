@@ -37,11 +37,11 @@ KTIP-0016 simplifies these overlapping layers without weakening KristaTech's cor
 
 ### 1. Phase 1: Removed Upgrade Gates & Legacy Parameters
 
-- **Removed `Consensus::UpgradeIndex` Entries:** `UPGRADE_HARDENING_V1`, `UPGRADE_HARDENING_V2`, `UPGRADE_ADAM_V2`, `UPGRADE_DIP3`, `UPGRADE_FAIRNESS`, `UPGRADE_HARDENING_V3`, `UPGRADE_HARDENING_V4`.
-- **Retained Clean Upgrade Schedule (`src/chainparams.cpp`):**
-  - Height `1` (Mainnet / Testnet): `UPGRADE_SEGWIT`, `UPGRADE_ADAPTIVE_POW`, `UPGRADE_UTXO_HYGIENE`, `UPGRADE_REWARD_LEDGER`.
-  - Height `200` (Mainnet / Testnet): `UPGRADE_POS`, `UPGRADE_BIP65`, `UPGRADE_TIME_PROTOCOL_V2`, `UPGRADE_P2PKH_BLOCK_SIGNATURES`, `UPGRADE_STAKE_MIN_DEPTH_V2`, `UPGRADE_ADAM`, `UPGRADE_POMBL`, `UPGRADE_MODELD`.
-  - Height `201` (Mainnet / Testnet): `UPGRADE_LLMQ_RECEIPT` (`99 B` `"KTLQ"` lag-1 receipt).
+- **Removed `Consensus::UpgradeIndex` Entries (Phase 1 + `15 -> 3` Consolidation):**
+  - First removed 7 legacy entries (`UPGRADE_HARDENING_V1..V4`, `UPGRADE_ADAM_V2`, `UPGRADE_DIP3`, `UPGRADE_FAIRNESS`), then consolidated the remaining 15 entries down to **3** (`BASE_NETWORK`, `UPGRADE_MODELD`, `UPGRADE_TESTDUMMY`, `MAX_NETWORK_UPGRADES`) across [src/consensus/params.h](../../src/consensus/params.h), [src/consensus/upgrades.cpp](../../src/consensus/upgrades.cpp), and [src/chainparams.cpp](../../src/chainparams.cpp) with **zero Mainnet/Testnet consensus drift and zero chain reset**:
+  - **`BASE_NETWORK` (`ALWAYS_ACTIVE` = `0`):** Base network plus permanent Block-1 rules (`nHeight >= 1` directly: SegWit/Taproot, UTXO Hygiene `OP_RETURN <"KTBRN">` & epoch base treasury, Adaptive Registration PoW, and KTIP-0015 Reward Ledger — absorbing `UPGRADE_SEGWIT`, `UPGRADE_UTXO_HYGIENE`, `UPGRADE_ADAPTIVE_POW`, and `UPGRADE_REWARD_LEDGER`).
+  - **`UPGRADE_MODELD` (`200` across Mainnet, Testnet, and Regtest):** Unified Hybrid Transition Epoch absorbing `UPGRADE_POS`, `UPGRADE_BIP65`, `UPGRADE_TIME_PROTOCOL_V2`, `UPGRADE_P2PKH_BLOCK_SIGNATURES`, `UPGRADE_STAKE_MIN_DEPTH_V2`, `UPGRADE_ADAM`, `UPGRADE_POMBL`, and `UPGRADE_MODELD`, with lag-1 `"KTLQ"` quorum receipts (`UPGRADE_LLMQ_RECEIPT`) auto-activating at `UPGRADE_MODELD + 1` (`201`) via `IsModelDActive(nHeight - 1)`.
+  - **`UPGRADE_TESTDUMMY` (`NO_ACTIVATION_HEIGHT` = `-1`):** Standard test/upgrade harness placeholder.
 - **Removed Obsolete Fields/Helpers:** `nAdamDualTrackHeight`, `nAdamThresholdBootstrapLimit`, `nAdamCoordWeightV2Height`, `nAdamOpenEntryHeight`, `nLlmqWitnessIsolationHeight`, `IsAdamDualTrackActive`, `IsAdamOpenEntryActive`, `IsLlmqWitnessIsolated`, `ADAM_COORD_WEIGHT_*`, `ADAM_MODELD_MASTERNODE_TRACK_QUOTA`, `ADAM_MODELD_COLLATERALIZED_TRACK_QUOTA`, `ADAM_MODELD_OPEN_POW_TRACK_QUOTA`, `ADAM_MODELD_ZERO_COIN_OPEN_SEATS`, `ADAM_MODELD_MAX_CONSENSUS_THRESHOLD`, and `ADAM_MIN_RELAXED_THRESHOLD_BOOTSTRAP`.
 
 ---

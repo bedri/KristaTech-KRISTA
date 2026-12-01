@@ -37,11 +37,11 @@ KTIP-0016, bu katman çakışmalarını çekirdek güvenliğinden taviz vermeden
 
 ### 1. Faz 1: Kaldırılan Yükseltme Kapıları ve Eski Parametreler
 
-- **Kaldırılan `UpgradeIndex` Değerleri:** `UPGRADE_HARDENING_V1`, `UPGRADE_HARDENING_V2`, `UPGRADE_ADAM_V2`, `UPGRADE_DIP3`, `UPGRADE_FAIRNESS`, `UPGRADE_HARDENING_V3`, `UPGRADE_HARDENING_V4`.
-- **Korunan Yükseltme Takvimi ([src/chainparams.cpp](../../src/chainparams.cpp)):**
-  - Blok `1` (Mainnet / Testnet): `UPGRADE_SEGWIT`, `UPGRADE_ADAPTIVE_POW`, `UPGRADE_UTXO_HYGIENE`, `UPGRADE_REWARD_LEDGER`.
-  - Blok `200` (Mainnet / Testnet): `UPGRADE_POS`, `UPGRADE_BIP65`, `UPGRADE_TIME_PROTOCOL_V2`, `UPGRADE_P2PKH_BLOCK_SIGNATURES`, `UPGRADE_STAKE_MIN_DEPTH_V2`, `UPGRADE_ADAM`, `UPGRADE_POMBL`, `UPGRADE_MODELD`.
-  - Blok `201` (Mainnet / Testnet): `UPGRADE_LLMQ_RECEIPT` (`99 B` `"KTLQ"` 1-blok gecikmeli makbuz).
+- **Kaldırılan ve `15 -> 3` Enums ile Konsolide Edilen `UpgradeIndex` Değerleri ([src/consensus/params.h](../../src/consensus/params.h), [src/consensus/upgrades.cpp](../../src/consensus/upgrades.cpp), [src/chainparams.cpp](../../src/chainparams.cpp)):**
+  - Önce tarihsel `7` ölü bayrak (`UPGRADE_HARDENING_V1..V4`, `UPGRADE_ADAM_V2`, `UPGRADE_DIP3`, `UPGRADE_FAIRNESS`) kaldırıldı; ardından kalan `15` yükseltme bayrağı Mainnet/Testnet konsensüsünde sıfır sapma ve **zincir sıfırlaması gerektirmeden** **`3` temiz enum** altında birleştirildi (`BASE_NETWORK`, `UPGRADE_MODELD`, `UPGRADE_TESTDUMMY`, `MAX_NETWORK_UPGRADES`):
+  - **`BASE_NETWORK` (`ALWAYS_ACTIVE` = `0`):** Temel ağ ve Blok `1`'den (`nHeight >= 1`) kalıcı aktif kurallar (SegWit/Taproot, UTXO Hijyeni, Uyarlanabilir Kayıt PoW ve KTIP-0015 Ödül Defteri — eski `UPGRADE_SEGWIT`, `UPGRADE_UTXO_HYGIENE`, `UPGRADE_ADAPTIVE_POW`, `UPGRADE_REWARD_LEDGER`).
+  - **`UPGRADE_MODELD` (Mainnet, Testnet ve Regtest'te `200`):** `UPGRADE_POS`, `UPGRADE_BIP65`, `UPGRADE_TIME_PROTOCOL_V2`, `UPGRADE_P2PKH_BLOCK_SIGNATURES`, `UPGRADE_STAKE_MIN_DEPTH_V2`, `UPGRADE_ADAM`, `UPGRADE_POMBL` ve `UPGRADE_MODELD`'yi tek hibrit geçiş epokunda toplar; 1-blok gecikmeli `"KTLQ"` LLMQ makbuzları (`UPGRADE_LLMQ_RECEIPT`) `IsModelDActive(nHeight - 1)` üzerinden otomatik olarak **`201`**'de devreye girer.
+  - **`UPGRADE_TESTDUMMY` (`NO_ACTIVATION_HEIGHT` = `-1`):** Test çerçevesi yer tutucusu.
 - **Kaldırılan Alan/Yardımcılar:** `nAdamDualTrackHeight`, `nAdamThresholdBootstrapLimit`, `nAdamCoordWeightV2Height`, `nAdamOpenEntryHeight`, `nLlmqWitnessIsolationHeight`, `IsAdamDualTrackActive`, `IsAdamOpenEntryActive`, `IsLlmqWitnessIsolated`, `ADAM_COORD_WEIGHT_*` ve eski `8/2/3/2` kota sabitleri.
 
 ---

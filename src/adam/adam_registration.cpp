@@ -75,7 +75,7 @@ int GetZeroCoinRegPeriod(int nHeight) {
 
 int GetZeroCoinChallengeWindow(int nHeight) {
     const int evalHeight = std::max(0, nHeight);
-    return Params().GetConsensus().NetworkUpgradeActive(evalHeight, Consensus::UPGRADE_ADAPTIVE_POW)
+    return (evalHeight >= 1)
         ? ADAM_ZEROCOIN_CHALLENGE_WINDOW_V3
         : ADAM_ZEROCOIN_CHALLENGE_WINDOW_V2;
 }
@@ -115,7 +115,7 @@ uint256 GetAdaptiveZeroCoinPoWLimit(int nSpendHeight, const CBlockIndex* pindexC
     const std::string& netId = Params().NetworkIDString();
     const uint256 baseTarget = GetZeroCoinPoWLimit(netId);
     const int evalHeight = std::max(0, nSpendHeight);
-    if (!pindexChallenge || !Params().GetConsensus().NetworkUpgradeActive(evalHeight, Consensus::UPGRADE_ADAPTIVE_POW)) {
+    if (!pindexChallenge || evalHeight < 1) {
         return baseTarget;
     }
 
@@ -176,8 +176,8 @@ CAdamAdaptivePoWStats GetAdamAdaptivePoWStats(int nTipHeight) {
 
     stats.nTipHeight = pindexTip ? pindexTip->nHeight : 0;
     stats.nEvalHeight = stats.nTipHeight + 1;
-    stats.nActivationHeight = consensus.vUpgrades[Consensus::UPGRADE_ADAPTIVE_POW].nActivationHeight;
-    stats.fAdaptiveActive = consensus.NetworkUpgradeActive(stats.nEvalHeight, Consensus::UPGRADE_ADAPTIVE_POW);
+    stats.nActivationHeight = 1;
+    stats.fAdaptiveActive = (stats.nEvalHeight >= 1);
 
     std::set<CPubKey> mnKeys, coinLockKeys, bootstrapKeys;
     size_t nZeroActive = 0;
@@ -743,7 +743,7 @@ std::vector<CPubKey> GetAdamMinerPool(int nHeight, const CCoinsViewCache* pView,
             // Sound CLTV time-travel check when coinsView is strictly ahead of pindexTip:
             // under active BIP65 with lockTime > pindexTip->nHeight, the output could not have been spent at pindexTip.
             if (fViewAheadOfTip && entry.lockTime > pindexTip->nHeight && entry.lockTime < LOCKTIME_THRESHOLD &&
-                Params().GetConsensus().NetworkUpgradeActive(nConfirmedHeight, Consensus::UPGRADE_BIP65)) {
+                Params().GetConsensus().NetworkUpgradeActive(nConfirmedHeight, Consensus::UPGRADE_MODELD)) {
                 return true;
             }
             return false;

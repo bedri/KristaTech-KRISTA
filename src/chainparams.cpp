@@ -167,21 +167,9 @@ public:
         strDeveloperFundAddress = "KTeRC2Kj8hXcuzRohxPp2LtYFRJm2BceRoP";
 
         // Network upgrades
-        consensus.vUpgrades[Consensus::BASE_NETWORK].nActivationHeight                   = Consensus::NetworkUpgrade::ALWAYS_ACTIVE;
-        consensus.vUpgrades[Consensus::UPGRADE_TESTDUMMY].nActivationHeight              = Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
-        consensus.vUpgrades[Consensus::UPGRADE_POS].nActivationHeight                    = 200;
-        consensus.vUpgrades[Consensus::UPGRADE_BIP65].nActivationHeight                  = 200;
-        consensus.vUpgrades[Consensus::UPGRADE_TIME_PROTOCOL_V2].nActivationHeight       = 200;
-        consensus.vUpgrades[Consensus::UPGRADE_P2PKH_BLOCK_SIGNATURES].nActivationHeight = 200;
-        consensus.vUpgrades[Consensus::UPGRADE_STAKE_MIN_DEPTH_V2].nActivationHeight     = 200;
-        consensus.vUpgrades[Consensus::UPGRADE_ADAM].nActivationHeight                   = 200;
-        consensus.vUpgrades[Consensus::UPGRADE_POMBL].nActivationHeight                  = 200;
-        consensus.vUpgrades[Consensus::UPGRADE_MODELD].nActivationHeight                 = 200;
-        consensus.vUpgrades[Consensus::UPGRADE_SEGWIT].nActivationHeight                 = 1;
-        consensus.vUpgrades[Consensus::UPGRADE_LLMQ_RECEIPT].nActivationHeight           = 201;
-        consensus.vUpgrades[Consensus::UPGRADE_UTXO_HYGIENE].nActivationHeight           = 1;
-        consensus.vUpgrades[Consensus::UPGRADE_ADAPTIVE_POW].nActivationHeight           = 1;
-        consensus.vUpgrades[Consensus::UPGRADE_REWARD_LEDGER].nActivationHeight          = 1;
+        consensus.vUpgrades[Consensus::BASE_NETWORK].nActivationHeight      = Consensus::NetworkUpgrade::ALWAYS_ACTIVE;
+        consensus.vUpgrades[Consensus::UPGRADE_MODELD].nActivationHeight    = 200;
+        consensus.vUpgrades[Consensus::UPGRADE_TESTDUMMY].nActivationHeight = Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
 
         /**
          * The message start string is designed to be unlikely to occur in normal data.
@@ -283,21 +271,9 @@ public:
         strDeveloperFundAddress = "ktEooARF3HdV8w59LUc5jaHrS7GBL7974Uy";
 
         // Network upgrades
-        consensus.vUpgrades[Consensus::BASE_NETWORK].nActivationHeight                      = Consensus::NetworkUpgrade::ALWAYS_ACTIVE;
-        consensus.vUpgrades[Consensus::UPGRADE_TESTDUMMY].nActivationHeight                 = Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
-        consensus.vUpgrades[Consensus::UPGRADE_POS].nActivationHeight                       = 200;
-        consensus.vUpgrades[Consensus::UPGRADE_BIP65].nActivationHeight                     = 200;
-        consensus.vUpgrades[Consensus::UPGRADE_TIME_PROTOCOL_V2].nActivationHeight          = 200;
-        consensus.vUpgrades[Consensus::UPGRADE_P2PKH_BLOCK_SIGNATURES].nActivationHeight    = 200;
-        consensus.vUpgrades[Consensus::UPGRADE_STAKE_MIN_DEPTH_V2].nActivationHeight        = 200;
-        consensus.vUpgrades[Consensus::UPGRADE_ADAM].nActivationHeight                      = 200;
-        consensus.vUpgrades[Consensus::UPGRADE_POMBL].nActivationHeight                     = 200;
-        consensus.vUpgrades[Consensus::UPGRADE_MODELD].nActivationHeight                    = 200;
-        consensus.vUpgrades[Consensus::UPGRADE_SEGWIT].nActivationHeight                    = 1;
-        consensus.vUpgrades[Consensus::UPGRADE_LLMQ_RECEIPT].nActivationHeight              = 201;
-        consensus.vUpgrades[Consensus::UPGRADE_UTXO_HYGIENE].nActivationHeight              = 1;
-        consensus.vUpgrades[Consensus::UPGRADE_ADAPTIVE_POW].nActivationHeight              = 1;
-        consensus.vUpgrades[Consensus::UPGRADE_REWARD_LEDGER].nActivationHeight             = 1;
+        consensus.vUpgrades[Consensus::BASE_NETWORK].nActivationHeight      = Consensus::NetworkUpgrade::ALWAYS_ACTIVE;
+        consensus.vUpgrades[Consensus::UPGRADE_MODELD].nActivationHeight    = 200;
+        consensus.vUpgrades[Consensus::UPGRADE_TESTDUMMY].nActivationHeight = Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
 
         /**
          * The message start string is designed to be unlikely to occur in normal data.
@@ -407,26 +383,9 @@ public:
         strDeveloperFundAddress = "kt5KNitasi4bEHbQQCrpy6445nJD7uSVNux";
 
         // Network upgrades
-        consensus.vUpgrades[Consensus::BASE_NETWORK].nActivationHeight =
-                Consensus::NetworkUpgrade::ALWAYS_ACTIVE;
-        consensus.vUpgrades[Consensus::UPGRADE_TESTDUMMY].nActivationHeight =
-                Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
-        consensus.vUpgrades[Consensus::UPGRADE_POS].nActivationHeight           = 251;
-        consensus.vUpgrades[Consensus::UPGRADE_BIP65].nActivationHeight         =
-                Consensus::NetworkUpgrade::ALWAYS_ACTIVE;
-        consensus.vUpgrades[Consensus::UPGRADE_TIME_PROTOCOL_V2].nActivationHeight          =
-                Consensus::NetworkUpgrade::ALWAYS_ACTIVE;
-        consensus.vUpgrades[Consensus::UPGRADE_P2PKH_BLOCK_SIGNATURES].nActivationHeight       = 200;
-        consensus.vUpgrades[Consensus::UPGRADE_STAKE_MIN_DEPTH_V2].nActivationHeight        =
-                Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
-        consensus.vUpgrades[Consensus::UPGRADE_ADAM].nActivationHeight                      = 200;
-        consensus.vUpgrades[Consensus::UPGRADE_POMBL].nActivationHeight                     = 200;
-        consensus.vUpgrades[Consensus::UPGRADE_MODELD].nActivationHeight                    = 200;
-        consensus.vUpgrades[Consensus::UPGRADE_SEGWIT].nActivationHeight                    = 1;
-        consensus.vUpgrades[Consensus::UPGRADE_LLMQ_RECEIPT].nActivationHeight              = 201;
-        consensus.vUpgrades[Consensus::UPGRADE_UTXO_HYGIENE].nActivationHeight              = 777;
-        consensus.vUpgrades[Consensus::UPGRADE_ADAPTIVE_POW].nActivationHeight              = 800;
-        consensus.vUpgrades[Consensus::UPGRADE_REWARD_LEDGER].nActivationHeight             = 850;
+        consensus.vUpgrades[Consensus::BASE_NETWORK].nActivationHeight      = Consensus::NetworkUpgrade::ALWAYS_ACTIVE;
+        consensus.vUpgrades[Consensus::UPGRADE_MODELD].nActivationHeight    = 200;
+        consensus.vUpgrades[Consensus::UPGRADE_TESTDUMMY].nActivationHeight = Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
 
         /**
          * The message start string is designed to be unlikely to occur in normal data.

@@ -1185,10 +1185,8 @@ static UniValue SoftForkMajorityDesc(int version, const CBlockIndex* pindex, con
     case 4:
     case 5:
     case 6:
-        idx = Consensus::UPGRADE_BIP65;
-        break;
     case 7:
-        idx = Consensus::UPGRADE_TIME_PROTOCOL_V2;
+        idx = Consensus::UPGRADE_MODELD;
         break;
     default:
         rv.push_back(Pair("status", false));
@@ -1776,8 +1774,8 @@ UniValue getrewardledgerinfo(const JSONRPCRequest& request)
             "\nReturns global state and parameters of the KTIP-0015 deterministic accrued reward ledger.\n"
             "\nResult:\n"
             "{\n"
-            "  \"active\": true|false,                  (boolean) whether UPGRADE_REWARD_LEDGER is active at the chain tip\n"
-            "  \"activationHeight\": n,                 (numeric) upgrade activation height\n"
+            "  \"active\": true|false,                  (boolean) whether Reward Ledger (active from Block 1) is active at the chain tip\n"
+            "  \"activationHeight\": n,                 (numeric) upgrade activation height (1)\n"
             "  \"tipHeight\": n,                        (numeric) last block height committed to rewarddb (-1 if not active)\n"
             "  \"tipBlockHash\": \"hash\",              (string) last block hash committed to rewarddb\n"
             "  \"flushThreshold\": x.xxxx,              (numeric) current emission-scaled auto-flush threshold in KRISTA\n"
@@ -1808,7 +1806,7 @@ UniValue getrewardledgerinfo(const JSONRPCRequest& request)
 
     UniValue obj(UniValue::VOBJ);
     obj.pushKV("active", UniValue(rewardledger::IsRewardLedgerActive(nTipH)));
-    obj.pushKV("activationHeight", consensus.vUpgrades[Consensus::UPGRADE_REWARD_LEDGER].nActivationHeight);
+    obj.pushKV("activationHeight", 1);
     obj.pushKV("tipHeight", rewardLedgerManager ? rewardLedgerManager->GetTipHeight() : -1);
     obj.pushKV("tipBlockHash", rewardLedgerManager ? rewardLedgerManager->GetTipBlockHash().GetHex() : uint256().GetHex());
     obj.pushKV("flushThreshold", ValueFromAmount(nThresh));

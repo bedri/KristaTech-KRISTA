@@ -5,9 +5,11 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include "adam.h"
 #include "chainparams.h"
 #include "consensus/upgrades.h"
 #include "evo/rewardledger.h"
+#include "masternode-payments.h"
 #include "optional.h"
 #include "test/test_kristatech.h"
 
@@ -174,127 +176,87 @@ BOOST_AUTO_TEST_CASE(ProtocolHardeningDefaultsTest)
     BOOST_CHECK_EQUAL(Params().GetConsensus().nProUpRegCooldownBlocks, 100);
 }
 
-BOOST_AUTO_TEST_CASE(LlmqReceiptUpgradeMetadataTest)
+BOOST_AUTO_TEST_CASE(ConsolidatedThreeUpgradeLayoutTest)
 {
-    BOOST_CHECK_EQUAL(std::string(NetworkUpgradeInfo[Consensus::UPGRADE_LLMQ_RECEIPT].strName), "LLMQ_Receipt");
-    BOOST_CHECK_EQUAL(DefaultActivation[Consensus::UPGRADE_LLMQ_RECEIPT], 201);
+    BOOST_CHECK_EQUAL(static_cast<uint32_t>(Consensus::MAX_NETWORK_UPGRADES), 3U);
+    BOOST_CHECK_EQUAL(std::string(NetworkUpgradeInfo[Consensus::BASE_NETWORK].strName), "Base");
+    BOOST_CHECK_EQUAL(std::string(NetworkUpgradeInfo[Consensus::UPGRADE_MODELD].strName), "ModelD");
+    BOOST_CHECK_EQUAL(std::string(NetworkUpgradeInfo[Consensus::UPGRADE_TESTDUMMY].strName), "Test_dummy");
+    BOOST_CHECK_EQUAL(DefaultActivation[Consensus::UPGRADE_MODELD], 200);
+
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_MODELD, DefaultActivation[Consensus::UPGRADE_MODELD]);
+    for (const CBaseChainParams::Network net : {CBaseChainParams::MAIN, CBaseChainParams::TESTNET, CBaseChainParams::REGTEST}) {
+        SelectParams(net);
+        const Consensus::Params& consensus = Params().GetConsensus();
+        BOOST_CHECK_EQUAL(consensus.vUpgrades[Consensus::BASE_NETWORK].nActivationHeight,
+                          (int)Consensus::NetworkUpgrade::ALWAYS_ACTIVE);
+        BOOST_CHECK_EQUAL(consensus.vUpgrades[Consensus::UPGRADE_MODELD].nActivationHeight, 200);
+        BOOST_CHECK_EQUAL(consensus.vUpgrades[Consensus::UPGRADE_TESTDUMMY].nActivationHeight,
+                          (int)Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
+        BOOST_CHECK(consensus.NetworkUpgradeActive(0, Consensus::BASE_NETWORK));
+        BOOST_CHECK(!consensus.NetworkUpgradeActive(199, Consensus::UPGRADE_MODELD));
+        BOOST_CHECK(consensus.NetworkUpgradeActive(200, Consensus::UPGRADE_MODELD));
+
+        // Permanent Block-1 rules: UTXO Hygiene, Adaptive Registration PoW window, and Reward Ledger
+        BOOST_CHECK(!IsUtxoHygieneActive(0));
+        BOOST_CHECK(IsUtxoHygieneActive(1));
+        BOOST_CHECK(!rewardledger::IsRewardLedgerActive(0));
+        BOOST_CHECK(rewardledger::IsRewardLedgerActive(1));
+        BOOST_CHECK_EQUAL(GetZeroCoinChallengeWindow(0), 10);
+        BOOST_CHECK_EQUAL(GetZeroCoinChallengeWindow(1), 20);
+    }
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_MODELD, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
 
     SelectParams(CBaseChainParams::MAIN);
-    BOOST_CHECK_EQUAL(Params().GetConsensus().vUpgrades[Consensus::UPGRADE_LLMQ_RECEIPT].nActivationHeight, 201);
-    BOOST_CHECK(!Params().GetConsensus().NetworkUpgradeActive(200, Consensus::UPGRADE_LLMQ_RECEIPT));
-    BOOST_CHECK(Params().GetConsensus().NetworkUpgradeActive(201, Consensus::UPGRADE_LLMQ_RECEIPT));
-
-    SelectParams(CBaseChainParams::TESTNET);
-    BOOST_CHECK_EQUAL(Params().GetConsensus().vUpgrades[Consensus::UPGRADE_LLMQ_RECEIPT].nActivationHeight, 201);
-    BOOST_CHECK(!Params().GetConsensus().NetworkUpgradeActive(200, Consensus::UPGRADE_LLMQ_RECEIPT));
-    BOOST_CHECK(Params().GetConsensus().NetworkUpgradeActive(201, Consensus::UPGRADE_LLMQ_RECEIPT));
-
-    SelectParams(CBaseChainParams::REGTEST);
-}
-
-BOOST_AUTO_TEST_CASE(UtxoHygieneUpgradeMetadataTest)
-{
-    BOOST_CHECK_EQUAL(std::string(NetworkUpgradeInfo[Consensus::UPGRADE_UTXO_HYGIENE].strName), "UTXO_Hygiene");
-    BOOST_CHECK_EQUAL(DefaultActivation[Consensus::UPGRADE_UTXO_HYGIENE], 777);
-
-    SelectParams(CBaseChainParams::MAIN);
-    BOOST_CHECK_EQUAL(Params().GetConsensus().vUpgrades[Consensus::UPGRADE_UTXO_HYGIENE].nActivationHeight, 1);
     BOOST_CHECK_EQUAL(Params().GetConsensus().nTreasuryPayoutInterval, 240);
-    BOOST_CHECK(!Params().GetConsensus().NetworkUpgradeActive(0, Consensus::UPGRADE_UTXO_HYGIENE));
-    BOOST_CHECK(Params().GetConsensus().NetworkUpgradeActive(1, Consensus::UPGRADE_UTXO_HYGIENE));
-
-    SelectParams(CBaseChainParams::TESTNET);
-    BOOST_CHECK_EQUAL(Params().GetConsensus().vUpgrades[Consensus::UPGRADE_UTXO_HYGIENE].nActivationHeight, 1);
-    BOOST_CHECK_EQUAL(Params().GetConsensus().nTreasuryPayoutInterval, 20);
-    BOOST_CHECK(!Params().GetConsensus().NetworkUpgradeActive(0, Consensus::UPGRADE_UTXO_HYGIENE));
-    BOOST_CHECK(Params().GetConsensus().NetworkUpgradeActive(1, Consensus::UPGRADE_UTXO_HYGIENE));
-
-    SelectParams(CBaseChainParams::REGTEST);
-    BOOST_CHECK_EQUAL(DefaultActivation[Consensus::UPGRADE_UTXO_HYGIENE], 777);
-    BOOST_CHECK_EQUAL(Params().GetConsensus().nTreasuryPayoutInterval, 10);
-}
-
-BOOST_AUTO_TEST_CASE(AdaptivePowUpgradeMetadataTest)
-{
-    BOOST_CHECK_EQUAL(std::string(NetworkUpgradeInfo[Consensus::UPGRADE_ADAPTIVE_POW].strName), "Adaptive_PoW");
-    BOOST_CHECK_EQUAL(DefaultActivation[Consensus::UPGRADE_ADAPTIVE_POW], 800);
-
-    SelectParams(CBaseChainParams::MAIN);
-    BOOST_CHECK_EQUAL(Params().GetConsensus().vUpgrades[Consensus::UPGRADE_ADAPTIVE_POW].nActivationHeight, 1);
-    BOOST_CHECK(!Params().GetConsensus().NetworkUpgradeActive(0, Consensus::UPGRADE_ADAPTIVE_POW));
-    BOOST_CHECK(Params().GetConsensus().NetworkUpgradeActive(1, Consensus::UPGRADE_ADAPTIVE_POW));
-
-    SelectParams(CBaseChainParams::TESTNET);
-    BOOST_CHECK_EQUAL(Params().GetConsensus().vUpgrades[Consensus::UPGRADE_ADAPTIVE_POW].nActivationHeight, 1);
-    BOOST_CHECK(!Params().GetConsensus().NetworkUpgradeActive(0, Consensus::UPGRADE_ADAPTIVE_POW));
-    BOOST_CHECK(Params().GetConsensus().NetworkUpgradeActive(1, Consensus::UPGRADE_ADAPTIVE_POW));
-
-    SelectParams(CBaseChainParams::REGTEST);
-    BOOST_CHECK_EQUAL(DefaultActivation[Consensus::UPGRADE_ADAPTIVE_POW], 800);
-}
-
-BOOST_AUTO_TEST_CASE(RewardLedgerUpgradeMetadataTest)
-{
-    BOOST_CHECK_EQUAL(std::string(NetworkUpgradeInfo[Consensus::UPGRADE_REWARD_LEDGER].strName), "Reward_Ledger");
-    BOOST_CHECK_EQUAL(DefaultActivation[Consensus::UPGRADE_REWARD_LEDGER], 850);
-
-    SelectParams(CBaseChainParams::MAIN);
-    BOOST_CHECK_EQUAL(Params().GetConsensus().vUpgrades[Consensus::UPGRADE_REWARD_LEDGER].nActivationHeight, 1);
     BOOST_CHECK_EQUAL(Params().GetConsensus().nRewardFlushNumerator, 21);
     BOOST_CHECK_EQUAL(Params().GetConsensus().nRewardFlushDenominator, 85);
-    BOOST_CHECK(!Params().GetConsensus().NetworkUpgradeActive(0, Consensus::UPGRADE_REWARD_LEDGER));
-    BOOST_CHECK(Params().GetConsensus().NetworkUpgradeActive(1, Consensus::UPGRADE_REWARD_LEDGER));
     BOOST_CHECK_EQUAL(rewardledger::GetRewardFlushThreshold(1), 420000000LL);
     BOOST_CHECK_EQUAL(rewardledger::GetRewardFlushThreshold(2), 420000000LL);
 
     SelectParams(CBaseChainParams::TESTNET);
-    BOOST_CHECK_EQUAL(Params().GetConsensus().vUpgrades[Consensus::UPGRADE_REWARD_LEDGER].nActivationHeight, 1);
+    BOOST_CHECK_EQUAL(Params().GetConsensus().nTreasuryPayoutInterval, 20);
     BOOST_CHECK_EQUAL(Params().GetConsensus().nRewardFlushNumerator, 1);
     BOOST_CHECK_EQUAL(Params().GetConsensus().nRewardFlushDenominator, 10);
-    BOOST_CHECK(!Params().GetConsensus().NetworkUpgradeActive(0, Consensus::UPGRADE_REWARD_LEDGER));
-    BOOST_CHECK(Params().GetConsensus().NetworkUpgradeActive(1, Consensus::UPGRADE_REWARD_LEDGER));
     BOOST_CHECK_EQUAL(rewardledger::GetRewardFlushThreshold(2), 170000000LL);
 
     SelectParams(CBaseChainParams::REGTEST);
-    BOOST_CHECK_EQUAL(DefaultActivation[Consensus::UPGRADE_REWARD_LEDGER], 850);
+    BOOST_CHECK_EQUAL(Params().GetConsensus().nTreasuryPayoutInterval, 10);
     BOOST_CHECK_EQUAL(Params().GetConsensus().nRewardFlushNumerator, 1);
     BOOST_CHECK_EQUAL(Params().GetConsensus().nRewardFlushDenominator, 10);
-    BOOST_CHECK_EQUAL(rewardledger::GetRewardFlushThreshold(850), 170000000LL);
+    BOOST_CHECK_EQUAL(rewardledger::GetRewardFlushThreshold(1), 170000000LL);
 }
 
 BOOST_AUTO_TEST_CASE(OutOfOrderEpochProgressionTest)
 {
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_MODELD, DefaultActivation[Consensus::UPGRADE_MODELD]);
+    for (const CBaseChainParams::Network net : {CBaseChainParams::MAIN, CBaseChainParams::TESTNET, CBaseChainParams::REGTEST}) {
+        const Consensus::Params& params = Params(net).GetConsensus();
+        BOOST_CHECK_EQUAL(CurrentEpoch(0, params), (int)Consensus::BASE_NETWORK);
+        BOOST_CHECK_EQUAL(CurrentEpoch(1, params), (int)Consensus::BASE_NETWORK);
+        BOOST_CHECK_EQUAL(CurrentEpoch(199, params), (int)Consensus::BASE_NETWORK);
+        BOOST_CHECK(NextEpoch(0, params) == Optional<int>(Consensus::UPGRADE_MODELD));
+        BOOST_CHECK(NextEpoch(1, params) == Optional<int>(Consensus::UPGRADE_MODELD));
+        BOOST_CHECK(NextEpoch(199, params) == Optional<int>(Consensus::UPGRADE_MODELD));
+        BOOST_CHECK(NextActivationHeight(0, params) == Optional<int>(200));
+        BOOST_CHECK(NextActivationHeight(1, params) == Optional<int>(200));
+        BOOST_CHECK(NextActivationHeight(199, params) == Optional<int>(200));
+        BOOST_CHECK_EQUAL(CurrentEpoch(200, params), (int)Consensus::UPGRADE_MODELD);
+        BOOST_CHECK(NextEpoch(200, params) == nullopt);
+        BOOST_CHECK(NextActivationHeight(200, params) == nullopt);
+    }
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_MODELD, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
+
     const Consensus::Params& mainParams = Params(CBaseChainParams::MAIN).GetConsensus();
-    BOOST_CHECK_EQUAL(CurrentEpoch(0, mainParams), (int)Consensus::BASE_NETWORK);
-    BOOST_CHECK(NextActivationHeight(0, mainParams) == Optional<int>(1));
-    BOOST_CHECK_EQUAL(CurrentEpoch(1, mainParams), (int)Consensus::UPGRADE_REWARD_LEDGER);
     BOOST_CHECK_EQUAL(mainParams.nAdamBootstrapLimit, 2500);
     BOOST_CHECK_EQUAL(mainParams.nTreasuryGovernanceStartHeight, 200);
-    BOOST_CHECK(NextEpoch(1, mainParams) == Optional<int>(Consensus::UPGRADE_POS));
-    BOOST_CHECK(NextActivationHeight(1, mainParams) == Optional<int>(200));
-    BOOST_CHECK_EQUAL(CurrentEpoch(200, mainParams), (int)Consensus::UPGRADE_MODELD);
-    BOOST_CHECK(NextEpoch(200, mainParams) == Optional<int>(Consensus::UPGRADE_LLMQ_RECEIPT));
-    BOOST_CHECK(NextActivationHeight(200, mainParams) == Optional<int>(201));
-    BOOST_CHECK_EQUAL(CurrentEpoch(201, mainParams), (int)Consensus::UPGRADE_LLMQ_RECEIPT);
-    BOOST_CHECK(NextEpoch(201, mainParams) == nullopt);
-    BOOST_CHECK(NextActivationHeight(201, mainParams) == nullopt);
-
-    const Consensus::Params& testParams = Params(CBaseChainParams::TESTNET).GetConsensus();
-    BOOST_CHECK_EQUAL(CurrentEpoch(1, testParams), (int)Consensus::UPGRADE_REWARD_LEDGER);
-    BOOST_CHECK(NextActivationHeight(1, testParams) == Optional<int>(200));
-    BOOST_CHECK_EQUAL(CurrentEpoch(200, testParams), (int)Consensus::UPGRADE_MODELD);
-    BOOST_CHECK(NextEpoch(200, testParams) == Optional<int>(Consensus::UPGRADE_LLMQ_RECEIPT));
-    BOOST_CHECK(NextActivationHeight(200, testParams) == Optional<int>(201));
-    BOOST_CHECK_EQUAL(CurrentEpoch(201, testParams), (int)Consensus::UPGRADE_LLMQ_RECEIPT);
-    BOOST_CHECK(NextEpoch(201, testParams) == nullopt);
-    BOOST_CHECK(NextActivationHeight(201, testParams) == nullopt);
 }
 
 BOOST_AUTO_TEST_CASE(RegtestExplicitUpgradeDefaultsTest)
 {
-    BOOST_CHECK_EQUAL(DefaultActivation[Consensus::UPGRADE_STAKE_MIN_DEPTH_V2],
+    BOOST_CHECK_EQUAL(DefaultActivation[Consensus::UPGRADE_MODELD], 200);
+    BOOST_CHECK_EQUAL(DefaultActivation[Consensus::UPGRADE_TESTDUMMY],
                       (int)Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
-    BOOST_CHECK_EQUAL(DefaultActivation[Consensus::UPGRADE_ADAM], 200);
 
     const Consensus::Params& regParams = Params(CBaseChainParams::REGTEST).GetConsensus();
     BOOST_CHECK_EQUAL(regParams.nStakeMinDepth, 2);
@@ -315,8 +277,12 @@ BOOST_AUTO_TEST_CASE(StakeMinDepthV2ConsensusTest)
     BOOST_CHECK(!testParams.HasStakeMinAgeOrDepth(200, 100000, 200 - 29, 0));
     BOOST_CHECK(testParams.HasStakeMinAgeOrDepth(200, 100000, 200 - 30, 100000));
 
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_MODELD, DefaultActivation[Consensus::UPGRADE_MODELD]);
     const Consensus::Params& regParams = Params(CBaseChainParams::REGTEST).GetConsensus();
-    BOOST_CHECK(regParams.HasStakeMinAgeOrDepth(6000, 100, 5999, 100));
+    BOOST_CHECK(regParams.HasStakeMinAgeOrDepth(199, 100, 198, 100));
+    BOOST_CHECK(!regParams.HasStakeMinAgeOrDepth(200, 100, 199, 100));
+    BOOST_CHECK(regParams.HasStakeMinAgeOrDepth(200, 100, 198, 100));
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_MODELD, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

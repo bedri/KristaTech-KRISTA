@@ -272,10 +272,10 @@ bool CheckProofOfStake(const CBlock& block, std::string& strError, const CBlockI
     }
     const int nNextHeight = pindexPrev->nHeight + 1;
     unsigned int verifyFlags = SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_DERSIG | SCRIPT_VERIFY_CHECKSEQUENCEVERIFY | SCRIPT_VERIFY_TAPROOT | SCRIPT_VERIFY_TAPROOT_BIP341;
-    if (Params().GetConsensus().NetworkUpgradeActive(pindexPrev->nHeight, Consensus::UPGRADE_BIP65)) {
+    if (Params().GetConsensus().NetworkUpgradeActive(pindexPrev->nHeight, Consensus::UPGRADE_MODELD)) {
         verifyFlags |= SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY;
     }
-    if (Params().GetConsensus().NetworkUpgradeActive(nNextHeight, Consensus::UPGRADE_SEGWIT)) {
+    if (nNextHeight >= 1) {
         verifyFlags |= SCRIPT_VERIFY_WITNESS;
     }
     if (IsValidPoLSelfRenewal(tx, 0, stakePrevout, nNextHeight)) {
@@ -606,7 +606,7 @@ bool IsValidPoLSelfRenewal(const CTransaction& tx, unsigned int nIn, const CTxOu
 CAmount CalculateMPAWeight(const COutPoint& prevout, CAmount nAmount, int nTimeTx, const CBlockIndex* pindexPrev, int& nWeightType, const CCoinsViewCache* pView)
 {
     int nHeight = pindexPrev->nHeight + 1;
-    if (!Params().GetConsensus().NetworkUpgradeActive(nHeight, Consensus::UPGRADE_POMBL)) {
+    if (!Params().GetConsensus().NetworkUpgradeActive(nHeight, Consensus::UPGRADE_MODELD)) {
         nWeightType = MPA_WEIGHT_POS;
         return nAmount;
     }

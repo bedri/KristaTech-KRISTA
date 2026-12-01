@@ -167,7 +167,7 @@ BOOST_AUTO_TEST_CASE(taproot_rpc_hang_test)
 
 BOOST_AUTO_TEST_CASE(mpa_weight_pol_and_pob_integration_test)
 {
-    // Height 5500 -> nHeight = 5501 (above UPGRADE_POMBL activation height 200 on Mainnet)
+    // Height 5500 -> nHeight = 5501 (above UPGRADE_MODELD activation height 200 on Mainnet)
     CBlockIndex indexPrev;
     indexPrev.nHeight = 5500;
     const int nHeight = indexPrev.nHeight + 1;
@@ -1671,6 +1671,8 @@ BOOST_AUTO_TEST_CASE(mpa_security_hardening_test)
 
                 CAmount nBlockValActual = CMasternode::GetBlockValue(nModelDTestHeight);
                 CAmount nTreasurySplit = nBlockValActual * 7 / 100;
+                CAmount nEpochTreasury = GetEpochBaseTreasuryPayout(nModelDTestHeight);
+                BOOST_CHECK_EQUAL(nEpochTreasury, 10LL * nTreasurySplit);
                 CAmount nBlockVal = nBlockValActual - nTreasurySplit;
                 CAmount nMNSplit = nBlockVal * 10 / 100;
                 CAmount nLLMQSplitTotal = nBlockVal * 40 / 100;
@@ -1683,77 +1685,76 @@ BOOST_AUTO_TEST_CASE(mpa_security_hardening_test)
                 CAmount nExpectedCoord = nBlockVal - (nMNSplit + nLLMQSplitTotal + nPartSplitTotal);
 
                 BOOST_CHECK_EQUAL(testBlock.vtx[0].vout[0].nValue, nExpectedCoord);
-                BOOST_CHECK_EQUAL(testBlock.vtx[0].vout[1].nValue, nMNSplit);
+
                 CScript standbyScript = GetScriptForDestination(vStandbyModelD[0].GetID());
-                bool foundStandbyPayee = false;
-                for (const auto& out : testBlock.vtx[0].vout) {
-                    if (out.scriptPubKey == standbyScript && out.nValue == nSeatBase) {
-                        foundStandbyPayee = true;
-                        break;
-                    }
-                }
-                BOOST_CHECK(foundStandbyPayee);
-
                 CScript treasuryScript = GetScriptForDestination(DecodeDestination(Params().DeveloperFundAddress()));
-                bool foundTreasuryWithUnclaimed = false;
-                for (const auto& out : testBlock.vtx[0].vout) {
-                    if (out.scriptPubKey == treasuryScript && out.nValue == nTreasurySplit + nExpectedUnclaimedTreasury) {
-                        foundTreasuryWithUnclaimed = true;
-                        break;
-                    }
-                }
-                BOOST_CHECK(foundTreasuryWithUnclaimed);
+                CScript burnScript = BuildProtocolBurnScript();
+                const CScript legacyBurnScript = GetScriptForDestination(DecodeDestination(Params().GetConsensus().mBurnAddresses.begin()->first));
 
-                const std::string& strBurnAddr = Params().GetConsensus().mBurnAddresses.begin()->first;
-                CScript burnScript = GetScriptForDestination(DecodeDestination(strBurnAddr));
+                bool foundEpochTreasury = false;
                 bool foundProtocolBurn = false;
-                for (const auto& out : testBlock.vtx[0].vout) {
+                size_t burnOutIdx = std::numeric_limits<size_t>::max();
+                for (size_t oi = 0; oi < testBlock.vtx[0].vout.size(); ++oi) {
+                    const auto& out = testBlock.vtx[0].vout[oi];
+                    if (out.scriptPubKey == treasuryScript && out.nValue == nEpochTreasury) {
+                        foundEpochTreasury = true;
+                    }
                     if (out.scriptPubKey == burnScript && out.nValue == nExpectedBurn) {
                         foundProtocolBurn = true;
-                        break;
+                        burnOutIdx = oi;
                     }
+                    BOOST_CHECK(out.scriptPubKey != legacyBurnScript);
                 }
+                BOOST_CHECK(foundEpochTreasury);
                 BOOST_CHECK(foundProtocolBurn);
+                BOOST_REQUIRE_NE(burnOutIdx, std::numeric_limits<size_t>::max());
 
-                // Attempting to divert nExpectedUnclaimed from Developer Treasury / Protocol Burn to Passive MN Winner must be rejected!
+                // Verify deferred Model D role & validator seat credits via Reward Ledger accounting
+                auto ledgerCreditFor = [](const CModelDBlockAccounting& acct, const CScript& scr) -> CAmount {
+                    CAmount sum = 0;
+                    for (const auto& cr : acct.vCreditedPayments) {
+                        if (cr.first == scr) sum += cr.second;
+                    }
+                    return sum;
+                };
+                CBlock testBlockNoSols = testBlock;
+                testBlockNoSols.vAdamMiners = vElectedModelD;
+                std::fill(testBlockNoSols.vAdamSolutions.begin(), testBlockNoSols.vAdamSolutions.end(), std::vector<unsigned char>());
+                CModelDBlockAccounting acctCaseG, acctCaseGNoSols;
+                BOOST_REQUIRE(ComputeBlockRewardLedgerAccounting(testBlock, nModelDTestHeight, pindexPrevTest, pcoinsTip, acctCaseG, nullptr, false));
+                BOOST_REQUIRE(ComputeBlockRewardLedgerAccounting(testBlockNoSols, nModelDTestHeight, pindexPrevTest, pcoinsTip, acctCaseGNoSols, nullptr, false));
+                BOOST_CHECK(acctCaseG.fRewardLedgerActive);
+                BOOST_CHECK(acctCaseG.fHasModelDPayment);
+                BOOST_CHECK_EQUAL(acctCaseG.nEpochTreasuryPayout, nEpochTreasury);
+                BOOST_CHECK_EQUAL(acctCaseG.nUnclaimedBurnSplit, nExpectedBurn);
+                BOOST_CHECK_EQUAL(acctCaseG.nUnclaimedTreasurySplit, nExpectedUnclaimedTreasury);
+                BOOST_CHECK_EQUAL(ledgerCreditFor(acctCaseG, standbyScript) - ledgerCreditFor(acctCaseGNoSols, standbyScript), nSeatBase);
+                BOOST_CHECK_EQUAL(ledgerCreditFor(acctCaseG, treasuryScript), nExpectedUnclaimedTreasury);
+                BOOST_CHECK_EQUAL(acctCaseG.nTotalDeferredCredits, nMNSplit + nLLMQSplitTotal + nPaidPartTotal + nExpectedUnclaimedTreasury);
+
+                // Negative 1: diverting nExpectedBurn from OP_RETURN <"KTBRN"> to Producer must be rejected!
                 CBlock badDivertBlock = testBlock;
                 CMutableTransaction badTx(badDivertBlock.vtx[0]);
-                badTx.vout[1].nValue += nExpectedUnclaimedTreasury;
-                for (auto& out : badTx.vout) {
-                    if (out.scriptPubKey == treasuryScript) {
-                        out.nValue = nTreasurySplit;
-                    }
-                }
+                badTx.vout[0].nValue += nExpectedBurn;
+                badTx.vout.erase(badTx.vout.begin() + burnOutIdx);
                 badDivertBlock.vtx[0] = badTx;
                 BOOST_CHECK(!IsBlockPayeeValid(badDivertBlock, nModelDTestHeight, pcoinsTip));
 
-                // Rev 44 (Section 1): Model D payouts are unconditionally enforced in consensus
-                // once UPGRADE_HARDENING_V1 is active: stripping MN/LLMQ/Validator outputs to pay only Producer+Treasury MUST fail!
+                // Negative 2: legacy P2PKH burn script rejected under permanent Block-1 UTXO Hygiene
+                CBlock badLegacyBurnBlock = testBlock;
+                CMutableTransaction badLegTx(badLegacyBurnBlock.vtx[0]);
+                badLegTx.vout[burnOutIdx].scriptPubKey = legacyBurnScript;
+                badLegacyBurnBlock.vtx[0] = badLegTx;
+                BOOST_CHECK(!IsBlockPayeeValid(badLegacyBurnBlock, nModelDTestHeight, pcoinsTip));
+
+                // Negative 3: Producer-only coinbase stripping epoch Treasury & Burn MUST fail!
                 CBlock badProducerOnlyBlock = testBlock;
                 CMutableTransaction badProdTx;
                 badProdTx.vin = testBlock.vtx[0].vin;
                 badProdTx.vout.push_back(CTxOut(nBlockVal, GetScriptForDestination(coordModelD.GetID())));
-                badProdTx.vout.push_back(CTxOut(nTreasurySplit, treasuryScript));
+                badProdTx.vout.push_back(CTxOut(nEpochTreasury, treasuryScript));
                 badProducerOnlyBlock.vtx[0] = badProdTx;
                 BOOST_CHECK(!IsBlockPayeeValid(badProducerOnlyBlock, nModelDTestHeight, pcoinsTip));
-
-                // M-07: Substituting a canonical validator P2PKH scriptPubKey with a non-canonical script carrying the same CKeyID (e.g. TX_PUBKEY) must fail!
-                {
-                    CBlock badScriptSubstBlock = testBlock;
-                    CMutableTransaction substTx(badScriptSubstBlock.vtx[0]);
-                    bool fReplaced = false;
-                    const CScript p2pkSameKeyId = CScript() << ToByteVector(vStandbyModelD[0]) << OP_CHECKSIG;
-                    for (auto& out : substTx.vout) {
-                        if (out.scriptPubKey == standbyScript && out.nValue == nSeatBase) {
-                            out.scriptPubKey = p2pkSameKeyId;
-                            fReplaced = true;
-                            break;
-                        }
-                    }
-                    BOOST_REQUIRE(fReplaced);
-                    badScriptSubstBlock.vtx[0] = substTx;
-                    BOOST_CHECK(!IsBlockPayeeValid(badScriptSubstBlock, nModelDTestHeight, pcoinsTip));
-                }
 
                 {
                     LOCK(cs_main);
@@ -1851,6 +1852,8 @@ BOOST_AUTO_TEST_CASE(modeld_adam_validator_split_and_tier_payout_test)
 
         const CAmount nBlockValActual = CMasternode::GetBlockValue(nTestHeight);
         const CAmount nTreasurySplit = nBlockValActual * 7 / 100;
+        const CAmount nEpochTreasury = GetEpochBaseTreasuryPayout(nTestHeight);
+        BOOST_CHECK_EQUAL(nEpochTreasury, 10LL * nTreasurySplit);
         const CAmount nBlockVal = nBlockValActual - nTreasurySplit;
         const CAmount nMNSplit = nBlockVal * 10 / 100;
         const CAmount nLLMQSplitTotal = nBlockVal * 40 / 100;
@@ -1867,25 +1870,35 @@ BOOST_AUTO_TEST_CASE(modeld_adam_validator_split_and_tier_payout_test)
         BOOST_CHECK_EQUAL(v12Block.vtx[0].vout[0].nValue, nExpectedProducer);
 
         const CScript treasuryScript = GetScriptForDestination(DecodeDestination(Params().DeveloperFundAddress()));
-        const CScript burnScript = GetScriptForDestination(DecodeDestination(Params().GetConsensus().mBurnAddresses.begin()->first));
+        const CScript burnScript = BuildProtocolBurnScript();
         bool foundTreasury = false, foundBurn = false;
         for (const auto& out : v12Block.vtx[0].vout) {
-            if (out.scriptPubKey == treasuryScript && out.nValue == nTreasurySplit + nExpectedUnclaimedTreasury) foundTreasury = true;
+            if (out.scriptPubKey == treasuryScript && out.nValue == nEpochTreasury) foundTreasury = true;
             if (out.scriptPubKey == burnScript && out.nValue == nExpectedBurn) foundBurn = true;
         }
         BOOST_CHECK(foundTreasury);
         BOOST_CHECK(foundBurn);
 
-        // Reject 100% Producer-only coinbase that strips Model D MN/LLMQ/Validator splits
+        CModelDBlockAccounting acct250;
+        BOOST_REQUIRE(ComputeBlockRewardLedgerAccounting(v12Block, nTestHeight, pindexPrev, pcoinsTip, acct250, nullptr, false));
+        BOOST_CHECK(acct250.fRewardLedgerActive);
+        BOOST_CHECK_EQUAL(acct250.nUnclaimedTreasurySplit, nExpectedUnclaimedTreasury);
+        CAmount creditedTreas250 = 0;
+        for (const auto& cr : acct250.vCreditedPayments) {
+            if (cr.first == treasuryScript) creditedTreas250 += cr.second;
+        }
+        BOOST_CHECK_EQUAL(creditedTreas250, nExpectedUnclaimedTreasury);
+
+        // Reject 100% Producer-only coinbase that strips Epoch Treasury & Protocol Burn
         CBlock bad100PctProducer = v12Block;
         CMutableTransaction badProdTx;
         badProdTx.vin = v12Block.vtx[0].vin;
         badProdTx.vout.push_back(CTxOut(nBlockVal, GetScriptForDestination(coord.GetID())));
-        badProdTx.vout.push_back(CTxOut(nTreasurySplit, treasuryScript));
+        badProdTx.vout.push_back(CTxOut(nEpochTreasury, treasuryScript));
         bad100PctProducer.vtx[0] = badProdTx;
         BOOST_CHECK(!IsBlockPayeeValid(bad100PctProducer, nTestHeight, pcoinsTip));
 
-        // Reject diverting unclaimed validator shares to Producer instead of 50/50 Burn + Treasury
+        // Reject diverting OP_RETURN protocol burn shares to Producer
         CBlock badUnclaimedToProducer = v12Block;
         CMutableTransaction badUnclaimedTx(v12Block.vtx[0]);
         badUnclaimedTx.vout[0].nValue += nExpectedBurn;
@@ -1996,14 +2009,16 @@ BOOST_AUTO_TEST_CASE(modeld_adam_validator_split_and_tier_payout_test)
             appendBlock({});
         }
 
-        // Blocks 244..247: Register 7 Coin-Locks (250 KRISTA each -> 6 active + 1 standby)
+        // Blocks 244..250: Register 7 Coin-Locks (250 KRISTA each -> 6 active + 1 standby)
         std::set<CPubKey> clSet, zcSet;
+        std::map<CPubKey, CKey> mapMinerKeys;
         for (int i = 0; i < 7; ++i) {
             const int hCl = pPrev->nHeight + 1;
             CKey k;
             k.MakeNewKey(true);
             const CPubKey pk = k.GetPubKey();
             clSet.insert(pk);
+            mapMinerKeys[pk] = k;
             CMutableTransaction mtx;
             mtx.vin.push_back(CTxIn(COutPoint(uint256S("8100000000000000000000000000000000000000000000000000000000000000"), (uint32_t)i)));
             mtx.vout.push_back(CTxOut(MINER_REGISTRATION_LOCK_AMOUNT, makeCoinLockScript(k, hCl + 2900)));
@@ -2024,6 +2039,7 @@ BOOST_AUTO_TEST_CASE(modeld_adam_validator_split_and_tier_payout_test)
             k.MakeNewKey(true);
             const CPubKey pk = k.GetPubKey();
             zcSet.insert(pk);
+            mapMinerKeys[pk] = k;
             const CBLSPubKey blsPk(DeriveBLSFromCKey(k));
             uint32_t nonce = 0;
             for (;; ++nonce) {
@@ -2063,7 +2079,6 @@ BOOST_AUTO_TEST_CASE(modeld_adam_validator_split_and_tier_payout_test)
         }
         BOOST_REQUIRE(foundClCoordSeed);
 
-        // Deliberately pass vSolvedMiners in REVERSE collateral order (Zero-Coin/Boot FIRST -> 250 KRISTA LAST)
         std::vector<CPubKey> vFreeSolved, vClSolved;
         for (const CPubKey& pk : vElected) {
             if (clSet.count(pk)) vClSolved.push_back(pk);
@@ -2072,16 +2087,81 @@ BOOST_AUTO_TEST_CASE(modeld_adam_validator_split_and_tier_payout_test)
         BOOST_REQUIRE_EQUAL(vClSolved.size(), 6U);
         BOOST_REQUIRE_EQUAL(vFreeSolved.size(), 4U);
 
-        std::vector<CPubKey> vReversedSolved;
-        vReversedSolved.insert(vReversedSolved.end(), vFreeSolved.begin(), vFreeSolved.end());
-        vReversedSolved.insert(vReversedSolved.end(), vClSolved.begin(), vClSolved.end());
+        // Now elect using actualSeed = GetAdamSeed(pPrev) at nEvalHeight = 255 and verify Equal Work -> Equal Pay
+        // via ComputeBlockRewardLedgerAccounting across all 6 Coin-Lock + 4 Free Entry seats!
+        const uint256 actualSeed = GetAdamSeed(pPrev);
+        std::vector<CPubKey> vElectedActual;
+        CPubKey coordActual;
+        BOOST_REQUIRE(SelectAdamNodes(actualSeed, Params().GetConsensus(), vElectedActual, coordActual, nEvalHeight, pcoinsTip));
+        BOOST_REQUIRE_EQUAL(vElectedActual.size(), 10U);
+        size_t nActualCl = 0, nActualFree = 0;
+        for (const CPubKey& pk : vElectedActual) {
+            if (clSet.count(pk)) ++nActualCl;
+            else ++nActualFree;
+        }
+        BOOST_CHECK_EQUAL(nActualCl, 6U);
+        BOOST_CHECK_EQUAL(nActualFree, 4U);
 
-        CMutableTransaction cbTx;
-        cbTx.vin.resize(1);
-        cbTx.vin[0].prevout.SetNull();
-        cbTx.vout.resize(1);
-        cbTx.vout[0].scriptPubKey = GetScriptForDestination(coord.GetID());
-        FillBlockPayee(cbTx, pPrev, false, &vReversedSolved);
+        CBlock blkNone;
+        blkNone.nVersion = 12;
+        blkNone.hashPrevBlock = pPrev->GetBlockHash();
+        blkNone.nTime = pPrev->nTime + 30;
+        blkNone.nBits = 0x207fffff;
+        blkNone.vAdamMiners = vElectedActual;
+        blkNone.vAdamSolutions.resize(10);
+        {
+            std::vector<CPubKey> vNoSols;
+            CMutableTransaction cbNone;
+            cbNone.vin.push_back(CTxIn(COutPoint(), CScript() << nEvalHeight << OP_0));
+            cbNone.vout.push_back(CTxOut(0, GetScriptForDestination(coordActual.GetID())));
+            FillBlockPayee(cbNone, pPrev, false, &vNoSols, &coordActual);
+            blkNone.vtx.push_back(cbNone);
+            blkNone.hashMerkleRoot = BlockMerkleRoot(blkNone);
+            BOOST_CHECK(IsBlockPayeeValid(blkNone, nEvalHeight, pcoinsTip));
+        }
+
+        CBlock blkFull = blkNone;
+        blkFull.vtx.clear();
+        auto findSeatKey = [&](const CPubKey& pk) -> CKey {
+            auto it = mapMinerKeys.find(pk);
+            if (it != mapMinerKeys.end()) return it->second;
+            for (int i = 0; i < 24; ++i) {
+                CKey k = GetAdamDeterministicKey(i);
+                if (k.GetPubKey() == pk) return k;
+            }
+            return CKey();
+        };
+        for (size_t seat = 0; seat < vElectedActual.size(); ++seat) {
+            const CPubKey& seatPk = vElectedActual[seat];
+            const CKey seatKey = findSeatKey(seatPk);
+            BOOST_REQUIRE(seatKey.IsValid());
+            const CBLSSecretKey blsSk = DeriveBLSFromCKey(seatKey);
+            const uint32_t nNonce = 900U + static_cast<uint32_t>(seat);
+            CDataStream ssIn(SER_GETHASH, 0);
+            ssIn << actualSeed << seatPk << nNonce;
+            int a1 = -1, a2 = -1, a3 = -1;
+            GetAdam3PermutationAlgos(pPrev->GetBlockHash(), seatPk, a1, a2, a3);
+            const int i_factor = static_cast<int>(seat) + 1;
+            const uint256 h3 = CalculateAdamPuzzleHash(a3, reinterpret_cast<const unsigned char*>(&ssIn[0]), reinterpret_cast<const unsigned char*>(&ssIn[0]) + ssIn.size());
+            const uint256 m1 = ArithToUint256(UintToArith256(h3) * i_factor);
+            const uint256 h2 = CalculateAdamPuzzleHash(a2, m1.begin(), m1.begin() + 32);
+            const uint256 m2 = ArithToUint256(UintToArith256(h2) * i_factor);
+            const uint256 pHash = CalculateAdamPuzzleHash(a1, m2.begin(), m2.begin() + 32);
+            std::vector<unsigned char> vchSig;
+            BOOST_REQUIRE(SignBLSWithECDSAFallback(pHash, seatKey, blsSk, vchSig, GetBLSDomainTag(BLSDomain::ADAM_SOL)));
+            CDataStream ssSol(SER_NETWORK, PROTOCOL_VERSION);
+            ssSol << nNonce << vchSig;
+            blkFull.vAdamSolutions[seat] = std::vector<unsigned char>(ssSol.begin(), ssSol.end());
+        }
+        {
+            CMutableTransaction cbFull;
+            cbFull.vin.push_back(CTxIn(COutPoint(), CScript() << nEvalHeight << OP_0));
+            cbFull.vout.push_back(CTxOut(0, GetScriptForDestination(coordActual.GetID())));
+            FillBlockPayee(cbFull, pPrev, false, &vElectedActual, &coordActual);
+            blkFull.vtx.push_back(cbFull);
+            blkFull.hashMerkleRoot = BlockMerkleRoot(blkFull);
+            BOOST_CHECK(IsBlockPayeeValid(blkFull, nEvalHeight, pcoinsTip));
+        }
 
         const CAmount nBlockValActual = CMasternode::GetBlockValue(nEvalHeight);
         const CAmount nBlockVal = nBlockValActual - (nBlockValActual * 7 / 100);
@@ -2089,36 +2169,20 @@ BOOST_AUTO_TEST_CASE(modeld_adam_validator_split_and_tier_payout_test)
         const CAmount nSeatBase = nPartSplitTotal / 10;
         const CAmount nSeatRem = nPartSplitTotal % 10;
 
-        auto hasPayeeAmount = [](const CMutableTransaction& tx, const CPubKey& pk, CAmount expected) -> bool {
-            const CScript scr = GetScriptForDestination(pk.GetID());
-            for (size_t idx = 1; idx < tx.vout.size(); ++idx) {
-                if (tx.vout[idx].scriptPubKey == scr && tx.vout[idx].nValue == expected) return true;
+        CModelDBlockAccounting acctNone, acctFull;
+        BOOST_REQUIRE(ComputeBlockRewardLedgerAccounting(blkNone, nEvalHeight, pPrev, pcoinsTip, acctNone, nullptr, false));
+        BOOST_REQUIRE(ComputeBlockRewardLedgerAccounting(blkFull, nEvalHeight, pPrev, pcoinsTip, acctFull, nullptr, false));
+        auto creditFor = [](const CModelDBlockAccounting& acct, const CScript& scr) -> CAmount {
+            CAmount sum = 0;
+            for (const auto& cr : acct.vCreditedPayments) {
+                if (cr.first == scr) sum += cr.second;
             }
-            return false;
+            return sum;
         };
-
-        // Under Equal Work -> Equal Pay, all 10 solved seats receive equal nSeatBase (with nSeatRem on last solved seat)!
-        for (size_t i = 0; i + 1 < vClSolved.size(); ++i) {
-            BOOST_CHECK(hasPayeeAmount(cbTx, vClSolved[i], nSeatBase));
-        }
-        BOOST_CHECK(hasPayeeAmount(cbTx, vClSolved.back(), nSeatBase + nSeatRem));
-        for (const CPubKey& pk : vFreeSolved) {
-            BOOST_CHECK(hasPayeeAmount(cbTx, pk, nSeatBase));
-        }
-
-        // Also verify standby / liveness-fallback seats earn the exact same equal per-seat share nSeatBase:
-        std::vector<CPubKey> vFallbackSolved = vElected;
-        BOOST_REQUIRE_EQUAL(vFallbackSolved.size(), 10U);
-        CMutableTransaction cbTxFallback;
-        cbTxFallback.vin.resize(1);
-        cbTxFallback.vin[0].prevout.SetNull();
-        cbTxFallback.vout.resize(1);
-        cbTxFallback.vout[0].scriptPubKey = GetScriptForDestination(coord.GetID());
-        FillBlockPayee(cbTxFallback, pPrev, false, &vFallbackSolved);
-
-        for (size_t idx = 0; idx < vFallbackSolved.size(); ++idx) {
-            const CAmount expected = nSeatBase + ((idx + 1 == vFallbackSolved.size()) ? nSeatRem : 0);
-            BOOST_CHECK(hasPayeeAmount(cbTxFallback, vFallbackSolved[idx], expected));
+        for (size_t idx = 0; idx < vElectedActual.size(); ++idx) {
+            const CScript seatScr = GetScriptForDestination(vElectedActual[idx].GetID());
+            const CAmount expectedSeat = nSeatBase + ((idx == 9) ? nSeatRem : 0);
+            BOOST_CHECK_EQUAL(creditFor(acctFull, seatScr) - creditFor(acctNone, seatScr), expectedSeat);
         }
 
         // Verify LLMQ < 5 Active Masternodes fallback guarantees existing real Active Masternodes
@@ -2604,7 +2668,7 @@ BOOST_AUTO_TEST_CASE(llmq_signer_only_payout_and_pose_test)
         }
     }
 
-    // At height 510 (UPGRADE_LLMQ_RECEIPT active): blk510 embeds a 99B KTLQ receipt for blk509's 4/5 signers,
+    // At height 510 (lag-1 KTLQ receipt active): blk510 embeds a 99B KTLQ receipt for blk509's 4/5 signers,
     // pays ONLY members 0..3, pays 0 to non-signer 4, and routes member 4's unclaimed share 50/50 Burn/Treasury.
     uint256 seed510 = GetAdamSeed(pIdx509);
     std::vector<CPubKey> vElected510;
@@ -2687,8 +2751,8 @@ BOOST_AUTO_TEST_CASE(llmq_signer_only_payout_and_pose_test)
         }
         return sum;
     };
-    // UPGRADE_REWARD_LEDGER (Testnet 1) is active at 510: vout pays producer (20%), immediate OP_RETURN <"KTBRN"> burn,
-    // and KTLQ receipt, while Passive MN (10%), LLMQ signers 0..3 (4/5), and unclaimed treasury route into rewarddb.
+    // Reward Ledger (active from Block 1) routes Passive MN (10%), LLMQ signers 0..3 (4/5), and unclaimed treasury into rewarddb,
+    // while vout pays producer (20%), immediate OP_RETURN <"KTBRN"> burn, and KTLQ receipt.
     CModelDBlockAccounting acct510;
     BOOST_REQUIRE(ComputeBlockRewardLedgerAccounting(blk510, 510, pIdx509, pcoinsTip, acct510, rewardLedgerManager.get(), true));
     BOOST_CHECK_EQUAL(sumScriptOutputs(blk510.vtx[0], coordScr510), nBaseProd20);
@@ -3089,19 +3153,30 @@ BOOST_AUTO_TEST_CASE(pos_coordinator_share_and_fees_test)
             mapQuorumSigFirstSeen.erase(pIdx504->GetBlockHash());
         }
 
-        // Stripping coordinator output MUST fail validation
+        // Verify 3% PoS coordinator share is credited in Reward Ledger accounting
         const CScript coordScript = GetScriptForDestination(coord.GetID());
+        CModelDBlockAccounting acctPos;
+        BOOST_REQUIRE(ComputeBlockRewardLedgerAccounting(blkModelD, h, pIdx504, pcoinsTip, acctPos, nullptr, false));
+        BOOST_CHECK(acctPos.fRewardLedgerActive);
+        CAmount creditedCoord = 0;
+        for (const auto& cr : acctPos.vCreditedPayments) {
+            if (cr.first == coordScript) creditedCoord += cr.second;
+        }
+        BOOST_CHECK_GE(creditedCoord, nExpectedCoordShare);
+
+        // Stripping OP_RETURN <"KTBRN"> burn or KTLQ receipt MUST fail PoS validation
+        const CScript burnScript = BuildProtocolBurnScript();
         CMutableTransaction badCs = mtxCs;
-        bool strippedCoord = false;
+        bool strippedBurnOrReceipt = false;
         for (auto it = badCs.vout.begin() + 2; it != badCs.vout.end(); ++it) {
-            if (it->scriptPubKey == coordScript && it->nValue == nExpectedCoordShare) {
-                badCs.vout[1].nValue += nExpectedCoordShare;
+            if (it->scriptPubKey == burnScript && it->nValue > 0) {
+                badCs.vout[1].nValue += it->nValue;
                 badCs.vout.erase(it);
-                strippedCoord = true;
+                strippedBurnOrReceipt = true;
                 break;
             }
         }
-        BOOST_REQUIRE(strippedCoord);
+        BOOST_REQUIRE(strippedBurnOrReceipt);
         blkModelD.vtx[1] = badCs;
         BOOST_CHECK(!IsBlockPayeeValid(blkModelD, h, pcoinsTip));
     }
@@ -3275,7 +3350,7 @@ BOOST_AUTO_TEST_CASE(hardening_v4_quorum_threshold_equivocation_and_standby_pose
             mapColToOpSk[colOut] = opSk;
         }
 
-        // Advance past Regtest UPGRADE_ADAM (200) and UPGRADE_LLMQ_RECEIPT (201)
+        // Advance past UPGRADE_MODELD (200) and lag-1 KTLQ receipt activation (201)
         while (chainActive.Height() < 205) {
             appendBlock({});
         }
@@ -3566,18 +3641,21 @@ BOOST_AUTO_TEST_CASE(utxo_hygiene_burn_coalesce_epoch_treasury_test)
         BOOST_CHECK_NE(GetBlockBaseTreasurySplit(259201), GetBlockBaseTreasurySplit(259202));
     }
 
-    // 2. Consensus OP_RETURN <"KTBRN"> burn, intra-block coalescing & epoch treasury on Regtest (777, interval=10)
+    // 2. Consensus OP_RETURN <"KTBRN"> burn, Reward Ledger accounting & epoch treasury on Regtest (Block 1 activation, interval=10)
     ScopedMpaChainParams regParams(CBaseChainParams::REGTEST);
-    BOOST_CHECK(!IsUtxoHygieneActive(776));
-    BOOST_CHECK(IsUtxoHygieneActive(777));
-    BOOST_CHECK_EQUAL(GetEpochBaseTreasuryPayout(776), GetBlockBaseTreasurySplit(776));
+    BOOST_CHECK(!IsUtxoHygieneActive(0));
+    BOOST_CHECK(IsUtxoHygieneActive(1));
+    BOOST_CHECK_EQUAL(GetEpochBaseTreasuryPayout(1), 0);
+    BOOST_CHECK_EQUAL(GetEpochBaseTreasuryPayout(9), 0);
+    BOOST_CHECK_EQUAL(GetEpochBaseTreasuryPayout(10), 9LL * GetBlockBaseTreasurySplit(10));
+    BOOST_CHECK_EQUAL(GetEpochBaseTreasuryPayout(20), 10LL * GetBlockBaseTreasurySplit(20));
     BOOST_CHECK_EQUAL(GetEpochBaseTreasuryPayout(777), 0);
-    BOOST_CHECK_EQUAL(GetEpochBaseTreasuryPayout(779), 0);
-    BOOST_CHECK_EQUAL(GetEpochBaseTreasuryPayout(780), 4LL * GetBlockBaseTreasurySplit(780));
-    BOOST_CHECK_EQUAL(GetEpochBaseTreasuryPayout(790), 10LL * GetBlockBaseTreasurySplit(790));
+    BOOST_CHECK_EQUAL(GetEpochBaseTreasuryPayout(780), 10LL * GetBlockBaseTreasurySplit(780));
 
     std::unique_ptr<dip3::CDeterministicMNManager> origMgr = std::move(deterministicMNManager);
     deterministicMNManager.reset(new dip3::CDeterministicMNManager(1 << 20, true, true));
+    std::unique_ptr<rewardledger::CRewardLedgerManager> origRewardMgr = std::move(rewardLedgerManager);
+    rewardLedgerManager.reset(new rewardledger::CRewardLedgerManager(1 << 20, true, true));
     const bool origPingInit = g_fAdamStateInitialized;
     g_fAdamStateInitialized = true;
     const CAmount origMoneySupply = nMoneySupply;
@@ -3593,6 +3671,8 @@ BOOST_AUTO_TEST_CASE(utxo_hygiene_burn_coalesce_epoch_treasury_test)
         CBlockIndex* origTip;
         uint256 origCoins;
         std::unique_ptr<dip3::CDeterministicMNManager>& origM;
+        std::unique_ptr<rewardledger::CRewardLedgerManager>& curReward;
+        std::unique_ptr<rewardledger::CRewardLedgerManager> savedReward;
         bool origPing;
         CAmount origSupply;
         std::vector<uint256>& hashes;
@@ -3612,12 +3692,30 @@ BOOST_AUTO_TEST_CASE(utxo_hygiene_burn_coalesce_epoch_treasury_test)
             llmq::ClearQuorumCache();
             nMoneySupply = origSupply;
             g_fAdamStateInitialized = origPing;
+            curReward = std::move(savedReward);
             deterministicMNManager = std::move(origM);
             InitializeAdamMinerRegCache(true);
         }
-    } cleanup{pOrigTip, origBestBlock, deterministicMNManager, origPingInit, origMoneySupply, vHashes, vIndices, vAddedCoins};
+    } cleanup{pOrigTip, origBestBlock, deterministicMNManager, rewardLedgerManager, std::move(origRewardMgr),
+              origPingInit, origMoneySupply, vHashes, vIndices, vAddedCoins};
 
     CBlockIndex* pPrev = pOrigTip;
+    auto commitEmptyLedgerBlock = [&](CBlockIndex* pIdx) {
+        if (!pIdx || !rewardledger::IsRewardLedgerActive(pIdx->nHeight) || !rewardLedgerManager) {
+            return;
+        }
+        const uint256 prevH = (pIdx->pprev && pIdx->pprev->phashBlock && rewardledger::IsRewardLedgerActive(pIdx->nHeight - 1))
+            ? pIdx->pprev->GetBlockHash()
+            : uint256();
+        rewardledger::CRewardLedgerDiff diff;
+        rewardledger::CRewardFlushSelection emptyFlushes;
+        std::vector<std::pair<CScript, CAmount>> emptyCredits;
+        std::string strErr;
+        BOOST_REQUIRE_MESSAGE(
+            rewardLedgerManager->PrepareBlock(pIdx->GetBlockHash(), prevH, pIdx->nHeight, emptyCredits, emptyFlushes, diff, &strErr),
+            strErr);
+        BOOST_REQUIRE(rewardLedgerManager->CommitBlock(diff, false, false));
+    };
     auto pushSimpleBlock = [&](int h, const std::vector<CTransaction>& txs) -> CBlockIndex* {
         CBlock blk;
         blk.nVersion = 12;
@@ -3642,6 +3740,7 @@ BOOST_AUTO_TEST_CASE(utxo_hygiene_burn_coalesce_epoch_treasury_test)
         chainActive.SetTip(pIdx);
         CValidationState st;
         BOOST_REQUIRE(deterministicMNManager->ProcessBlock(blk, pIdx, st, *pcoinsTip, false));
+        commitEmptyLedgerBlock(pIdx);
         pPrev = pIdx;
         return pIdx;
     };
@@ -3757,65 +3856,12 @@ BOOST_AUTO_TEST_CASE(utxo_hygiene_burn_coalesce_epoch_treasury_test)
     const CScript legacyBurnScript = GetScriptForDestination(DecodeDestination(Params().GetConsensus().mBurnAddresses.begin()->first));
     const CScript opReturnBurnScript = BuildProtocolBurnScript();
 
-    // Height 776 (pre-UPGRADE_UTXO_HYGIENE): legacy P2PKH burn + per-block treasury + uncoalesced Model D outputs
-    CBlockIndex* pIdx776 = nullptr;
-    {
-        const int h = 776;
-        const llmq::CQuorum q775 = llmq::GetActiveQuorum(775, pPrev->pprev, nullptr);
-        const llmq::CQuorumSignature qsig775 = makeQsig(pPrev->GetBlockHash(), q775, {0, 1, 2, 3});
-        const uint256 seed776 = GetAdamSeed(pPrev);
-        std::vector<CPubKey> vMiners776;
-        CPubKey coord776;
-        BOOST_REQUIRE(SelectAdamNodes(seed776, Params().GetConsensus(), vMiners776, coord776, h, pcoinsTip));
-        std::vector<std::vector<unsigned char>> vSols776;
-        std::vector<CPubKey> vSolved776;
-        buildSolvedCommittee(pPrev, h, seed776, vMiners776, 8, vSols776, vSolved776);
+    // Advance height 776 so parent state and rewarddb align for non-epoch block 777
+    pushSimpleBlock(776, {});
+    pcoinsTip->SetBestBlock(pPrev->GetBlockHash());
+    InitializeAdamMinerRegCache(true);
 
-        CBlock blk776;
-        blk776.nVersion = 12;
-        blk776.hashPrevBlock = pPrev->GetBlockHash();
-        blk776.nTime = pPrev->nTime + 30;
-        blk776.nBits = 0x207fffff;
-        blk776.vAdamMiners = vMiners776;
-        blk776.vAdamSolutions = vSols776;
-        const CPubKey producerPk776 = q775.members[0].pubKeyMasternode;
-        const CScript coordScr = GetScriptForDestination(producerPk776.GetID());
-        CMutableTransaction cb776;
-        cb776.vin.push_back(CTxIn(COutPoint(), CScript() << h << OP_0));
-        cb776.vout.push_back(CTxOut(0, coordScr));
-        FillBlockPayee(cb776, pPrev, false, &vSolved776, &coord776, &qsig775);
-        blk776.vtx.push_back(cb776);
-        blk776.hashMerkleRoot = BlockMerkleRoot(blk776);
-        BOOST_CHECK(IsBlockPayeeValid(blk776, h, pcoinsTip));
-
-        // Legacy P2PKH burn present; OP_RETURN burn absent; producer script has separate Model D outputs (uncoalesced)
-        bool foundLegacyBurn = false, foundOpRetBurn = false;
-        int nCoordOutputs = 0;
-        for (const CTxOut& o : blk776.vtx[0].vout) {
-            if (o.scriptPubKey == legacyBurnScript && o.nValue > 0) foundLegacyBurn = true;
-            if (o.scriptPubKey == opReturnBurnScript) foundOpRetBurn = true;
-            if (o.scriptPubKey == coordScr) ++nCoordOutputs;
-        }
-        BOOST_CHECK(foundLegacyBurn);
-        BOOST_CHECK(!foundOpRetBurn);
-        BOOST_CHECK_GE(nCoordOutputs, 2);
-
-        vHashes.push_back(blk776.GetHash());
-        pIdx776 = new CBlockIndex(blk776);
-        pIdx776->nHeight = h;
-        pIdx776->pprev = pPrev;
-        auto ins = mapBlockIndex.insert(std::make_pair(vHashes.back(), pIdx776));
-        pIdx776->phashBlock = &(ins.first->first);
-        pIdx776->BuildSkip();
-        vIndices.push_back(pIdx776);
-        chainActive.SetTip(pIdx776);
-        CValidationState st;
-        BOOST_REQUIRE(deterministicMNManager->ProcessBlock(blk776, pIdx776, st, *pcoinsTip, false));
-        pPrev = pIdx776;
-        pcoinsTip->SetBestBlock(pPrev->GetBlockHash());
-    }
-
-    // Height 777 (first UPGRADE_UTXO_HYGIENE block, non-epoch): OP_RETURN <"KTBRN">, 0-UTXO burn, ConnectBlock/DisconnectBlock accounting, coalescing & negative checks
+    // Height 777 (non-epoch): OP_RETURN <"KTBRN"> burn, 0-UTXO burn, Reward Ledger deferral & ConnectBlock mint limit checks
     {
         const int h = 777;
         const llmq::CQuorum q776 = llmq::GetActiveQuorum(776, pPrev->pprev, nullptr);
@@ -3824,7 +3870,6 @@ BOOST_AUTO_TEST_CASE(utxo_hygiene_burn_coalesce_epoch_treasury_test)
         std::vector<CPubKey> vMiners777;
         CPubKey coord777;
         BOOST_REQUIRE(SelectAdamNodes(seed777, Params().GetConsensus(), vMiners777, coord777, h, pcoinsTip));
-        // Sign with a MN that is also elected as primary validator / LLMQ signer (pick q776.members[0] as PoW producer script to exercise vout[0] coalescing!)
         const CPubKey producerPk = q776.members[0].pubKeyMasternode;
         const CScript producerScript = GetScriptForDestination(producerPk.GetID());
         std::vector<std::vector<unsigned char>> vSols777;
@@ -3854,9 +3899,8 @@ BOOST_AUTO_TEST_CASE(utxo_hygiene_burn_coalesce_epoch_treasury_test)
         const CAmount nUnclaimed777 = (nNet777 * 30 / 100 - 8 * nSeatBase) + (nNet777 * 40 / 100 - 4 * nLlmqPerMember);
         const CAmount nExpBurn777 = nUnclaimed777 / 2;
         const CAmount nExpUnclaimedTreas777 = nUnclaimed777 - nExpBurn777;
+        const CAmount nBaseProd20 = nNet777 - (nNet777 * 10 / 100) - (nNet777 * 40 / 100) - (nNet777 * 30 / 100);
 
-        // Every spendable output script is unique (producer merged into vout[0]), OP_RETURN burn present, P2PKH burn absent
-        std::set<CScript> seenScripts;
         size_t burnIdx = std::numeric_limits<size_t>::max();
         CAmount burnAmt = 0, treasAmt = 0;
         for (size_t oi = 0; oi < blk777.vtx[0].vout.size(); ++oi) {
@@ -3864,40 +3908,23 @@ BOOST_AUTO_TEST_CASE(utxo_hygiene_burn_coalesce_epoch_treasury_test)
             if (o.scriptPubKey == opReturnBurnScript) {
                 burnIdx = oi;
                 burnAmt = o.nValue;
-            } else if (!o.scriptPubKey.IsUnspendable()) {
-                BOOST_CHECK_MESSAGE(seenScripts.insert(o.scriptPubKey).second, "Duplicate spendable output script after UTXO_Hygiene coalescing");
-                if (o.scriptPubKey == treasuryScript) {
-                    treasAmt = o.nValue;
-                }
+            } else if (!o.scriptPubKey.IsUnspendable() && o.scriptPubKey == treasuryScript) {
+                treasAmt = o.nValue;
             }
             BOOST_CHECK(o.scriptPubKey != legacyBurnScript);
         }
         BOOST_REQUIRE_NE(burnIdx, std::numeric_limits<size_t>::max());
         BOOST_CHECK_EQUAL(burnAmt, nExpBurn777);
-        BOOST_CHECK_EQUAL(treasAmt, nExpUnclaimedTreas777); // Base 1.19 KRISTA withheld for epoch 780!
-        const CAmount nBaseProd20 = nNet777 - (nNet777 * 10 / 100) - (nNet777 * 40 / 100) - (nNet777 * 30 / 100);
-        const bool fProdSolved = std::find(vSolved777.begin(), vSolved777.end(), producerPk) != vSolved777.end();
-        CScript passiveScr777;
-        {
-            const dip3::CDeterministicMNList mnList777 = deterministicMNManager->GetListForBlock(pPrev);
-            std::vector<std::pair<COutPoint, CScript>> vActiveMns777;
-            for (const auto& dmn : mnList777.GetValidMNs()) {
-                if (dmn.state.pubKeyOwner.IsValid()) {
-                    vActiveMns777.emplace_back(dmn.collateralOutpoint, dmn.state.scriptPayout);
-                }
-            }
-            BOOST_REQUIRE(!vActiveMns777.empty());
-            std::sort(vActiveMns777.begin(), vActiveMns777.end(), [](const std::pair<COutPoint, CScript>& a, const std::pair<COutPoint, CScript>& b) {
-                return a.first < b.first;
-            });
-            const uint64_t winIdx777 = seed777.GetUint64(0) % vActiveMns777.size();
-            passiveScr777 = vActiveMns777[winIdx777].second;
-        }
-        const bool fProdPassive = (passiveScr777 == producerScript);
-        const CAmount nExpectedVout0 = nBaseProd20 + nLlmqPerMember + (fProdSolved ? nSeatBase : 0) + (fProdPassive ? (nNet777 * 10 / 100) : 0);
-        BOOST_CHECK_EQUAL(blk777.vtx[0].vout[0].nValue, nExpectedVout0);
+        BOOST_CHECK_EQUAL(treasAmt, 0); // Non-epoch base withheld for 780; unclaimed treasury accrued in rewarddb!
+        BOOST_CHECK_EQUAL(blk777.vtx[0].vout[0].nValue, nBaseProd20);
 
-        // Negative: legacy P2PKH burn rejected under UPGRADE_UTXO_HYGIENE
+        CModelDBlockAccounting acct777;
+        BOOST_REQUIRE(ComputeBlockRewardLedgerAccounting(blk777, h, pPrev, pcoinsTip, acct777, rewardLedgerManager.get(), true));
+        BOOST_CHECK_EQUAL(acct777.nUnclaimedBurnSplit, nExpBurn777);
+        BOOST_CHECK_EQUAL(acct777.nUnclaimedTreasurySplit, nExpUnclaimedTreas777);
+        BOOST_CHECK_EQUAL(blk777.vtx[0].GetValueOut(), GetExpectedBlockMintLimit(h, &acct777));
+
+        // Negative: legacy P2PKH burn rejected under permanent UTXO Hygiene
         {
             CBlock badP2pkhBurn = blk777;
             CMutableTransaction badCb(badP2pkhBurn.vtx[0]);
@@ -3906,33 +3933,17 @@ BOOST_AUTO_TEST_CASE(utxo_hygiene_burn_coalesce_epoch_treasury_test)
             BOOST_CHECK(!IsBlockPayeeValid(badP2pkhBurn, h, pcoinsTip));
         }
 
-        // Negative: splitting vout[0]'s coalesced LLMQ share into a duplicate output rejected
+        // Negative: diverting 1 satoshi from OP_RETURN <"KTBRN"> burn to producer rejected
         {
-            CBlock badSplit = blk777;
-            CMutableTransaction badCb(badSplit.vtx[0]);
-            badCb.vout[0].nValue -= nLlmqPerMember;
-            badCb.vout.emplace_back(nLlmqPerMember, producerScript);
-            badSplit.vtx[0] = badCb;
-            BOOST_CHECK(!IsBlockPayeeValid(badSplit, h, pcoinsTip));
+            CBlock badBurnDivert = blk777;
+            CMutableTransaction badCb(badBurnDivert.vtx[0]);
+            badCb.vout[burnIdx].nValue -= 1;
+            badCb.vout[0].nValue += 1;
+            badBurnDivert.vtx[0] = badCb;
+            BOOST_CHECK(!IsBlockPayeeValid(badBurnDivert, h, pcoinsTip));
         }
 
-        // Negative: adding another MN's share uncoalesced into two outputs rejected
-        {
-            const CScript mn1Scr = GetScriptForDestination(q776.members[1].pubKeyMasternode.GetID());
-            for (size_t oi = 1; oi < blk777.vtx[0].vout.size(); ++oi) {
-                if (blk777.vtx[0].vout[oi].scriptPubKey == mn1Scr && blk777.vtx[0].vout[oi].nValue > nLlmqPerMember) {
-                    CBlock badSplitOther = blk777;
-                    CMutableTransaction badCb(badSplitOther.vtx[0]);
-                    badCb.vout[oi].nValue -= nLlmqPerMember;
-                    badCb.vout.emplace_back(nLlmqPerMember, mn1Scr);
-                    badSplitOther.vtx[0] = badCb;
-                    BOOST_CHECK(!IsBlockPayeeValid(badSplitOther, h, pcoinsTip));
-                    break;
-                }
-            }
-        }
-
-        // ConnectBlock & DisconnectBlock: OP_RETURN burn adds 0 UTXOs to view, excludes burnAmt from nMoneySupply once, and reverses cleanly
+        // ConnectBlock(fJustCheck=true): OP_RETURN burn adds 0 UTXOs to view, excludes burnAmt from nMoneySupply, and checks mint limit
         {
             CBlockIndex idxDummy(blk777);
             idxDummy.nHeight = h;
@@ -3943,10 +3954,9 @@ BOOST_AUTO_TEST_CASE(utxo_hygiene_burn_coalesce_epoch_treasury_test)
             CCoinsViewCache viewTest(pcoinsTip);
             CValidationState stCon;
             const CAmount nSupplyBefore = nMoneySupply;
-            // ConnectBlock(fJustCheck=true) validates GetExpectedBlockMintLimit without mutating nMoneySupply; verify overmint first!
-            BOOST_CHECK(ConnectBlock(blk777, stCon, &idxDummy, viewTest, /*fJustCheck=*/true, /*fAlreadyChecked=*/true));
+            BOOST_CHECK_MESSAGE(ConnectBlock(blk777, stCon, &idxDummy, viewTest, /*fJustCheck=*/true, /*fAlreadyChecked=*/true), stCon.GetRejectReason());
 
-            // Overmint check: claiming withheld 1.19 KRISTA or +1 satoshi MUST fail ConnectBlock
+            // Overmint check: +1 satoshi above GetExpectedBlockMintLimit MUST fail ConnectBlock
             CBlock badOvermint = blk777;
             CMutableTransaction badMintCb(badOvermint.vtx[0]);
             badMintCb.vout[0].nValue += 1;
@@ -3976,7 +3986,7 @@ BOOST_AUTO_TEST_CASE(utxo_hygiene_burn_coalesce_epoch_treasury_test)
             nMoneySupply = origMoneySupply;
         }
 
-        // Healthy 15/15 + 5/5 block at height 777: ZERO Treasury outputs AND ZERO Burn outputs
+        // Healthy 10/10 + 5/5 block at height 777: ZERO Treasury outputs AND ZERO Burn outputs
         {
             const llmq::CQuorumSignature qsig776All = makeQsig(pPrev->GetBlockHash(), q776, {0, 1, 2, 3, 4});
             std::vector<std::vector<unsigned char>> vSolsAll;
@@ -4005,14 +4015,14 @@ BOOST_AUTO_TEST_CASE(utxo_hygiene_burn_coalesce_epoch_treasury_test)
         }
     }
 
-    // Advance 777..779 and test height 780 (first partial Regtest epoch: [777..780] = 4 * baseTreasurySplit)
+    // Advance 777..779 and test height 780 (full Regtest 10-block epoch: 10 * baseTreasurySplit)
     while (pPrev->nHeight < 779) {
         pushSimpleBlock(pPrev->nHeight + 1, {});
     }
     pcoinsTip->SetBestBlock(pPrev->GetBlockHash());
     InitializeAdamMinerRegCache(true);
 
-    // Quick PoS coinstake coalescing check at height 780 (epoch block) + PoW epoch mint limit check at 780
+    // PoS coinstake + PoW epoch mint limit check at height 780 (epoch block)
     {
         const int h = 780;
         const llmq::CQuorum q779 = llmq::GetActiveQuorum(779, pPrev->pprev, nullptr);
@@ -4025,7 +4035,7 @@ BOOST_AUTO_TEST_CASE(utxo_hygiene_burn_coalesce_epoch_treasury_test)
         std::vector<CPubKey> vSolvedAll;
         buildSolvedCommittee(pPrev, h, seed780, vMiners780, vMiners780.size(), vSolsAll, vSolvedAll);
 
-        // PoW Epoch block 780: exact 4 * baseTreasurySplit batch payout
+        // PoW Epoch block 780: exact 10 * baseTreasurySplit batch payout
         CBlock blk780;
         blk780.nVersion = 12;
         blk780.hashPrevBlock = pPrev->GetBlockHash();
@@ -4047,8 +4057,10 @@ BOOST_AUTO_TEST_CASE(utxo_hygiene_burn_coalesce_epoch_treasury_test)
                 foundEpochTreas = o.nValue;
             }
         }
-        BOOST_CHECK_EQUAL(foundEpochTreas, 4LL * GetBlockBaseTreasurySplit(h));
-        BOOST_CHECK_EQUAL(blk780.vtx[0].GetValueOut(), GetExpectedBlockMintLimit(h));
+        BOOST_CHECK_EQUAL(foundEpochTreas, 10LL * GetBlockBaseTreasurySplit(h));
+        CModelDBlockAccounting acct780;
+        BOOST_REQUIRE(ComputeBlockRewardLedgerAccounting(blk780, h, pPrev, pcoinsTip, acct780, rewardLedgerManager.get(), true));
+        BOOST_CHECK_EQUAL(blk780.vtx[0].GetValueOut(), GetExpectedBlockMintLimit(h, &acct780));
 
         CBlockIndex idx780(blk780);
         idx780.nHeight = h;
@@ -4057,7 +4069,7 @@ BOOST_AUTO_TEST_CASE(utxo_hygiene_burn_coalesce_epoch_treasury_test)
         idx780.phashBlock = &hash780;
         CCoinsViewCache view780(pcoinsTip);
         CValidationState st780;
-        BOOST_CHECK(ConnectBlock(blk780, st780, &idx780, view780, /*fJustCheck=*/true, /*fAlreadyChecked=*/true));
+        BOOST_CHECK_MESSAGE(ConnectBlock(blk780, st780, &idx780, view780, /*fJustCheck=*/true, /*fAlreadyChecked=*/true), st780.GetRejectReason());
 
         // +1 satoshi above GetExpectedBlockMintLimit(780) rejected
         CBlock badEpochOver = blk780;
@@ -4075,7 +4087,7 @@ BOOST_AUTO_TEST_CASE(utxo_hygiene_burn_coalesce_epoch_treasury_test)
         BOOST_CHECK(!ConnectBlock(badEpochOver, st780Bad, &idx780Bad, view780Bad, /*fJustCheck=*/true, /*fAlreadyChecked=*/true));
         BOOST_CHECK_EQUAL(st780Bad.GetRejectReason(), "bad-cb-amount");
 
-        // PoS coinstake coalescing check at height 780: vout[1] kept for staker, Model D roles coalesced after vout[1]
+        // PoS coinstake check at height 780: vout[1] kept for staker, epoch treasury emitted cleanly
         CKey stakerKey;
         stakerKey.MakeNewKey(true);
         const CScript stakerScript = GetScriptForDestination(stakerKey.GetPubKey().GetID());
@@ -4101,7 +4113,6 @@ BOOST_AUTO_TEST_CASE(utxo_hygiene_burn_coalesce_epoch_treasury_test)
         blkPos780.vtx.push_back(cs780);
         blkPos780.hashMerkleRoot = BlockMerkleRoot(blkPos780);
         BOOST_CHECK(IsBlockPayeeValid(blkPos780, h, pcoinsTip));
-        // Confirm unique spendable output scripts across PoS coinstake payouts as well
         std::set<CScript> posSeenScripts;
         for (size_t oi = 1; oi < blkPos780.vtx[1].vout.size(); ++oi) {
             const CTxOut& o = blkPos780.vtx[1].vout[oi];
@@ -4109,8 +4120,9 @@ BOOST_AUTO_TEST_CASE(utxo_hygiene_burn_coalesce_epoch_treasury_test)
                 BOOST_CHECK(posSeenScripts.insert(o.scriptPubKey).second);
             }
         }
-        // Check net coinstake mint delta (cs780.GetValueOut() - 1000 COIN) equals GetExpectedBlockMintLimit(780)
-        BOOST_CHECK_EQUAL(blkPos780.vtx[1].GetValueOut() - 1000 * COIN, GetExpectedBlockMintLimit(h));
+        CModelDBlockAccounting acctPos780;
+        BOOST_REQUIRE(ComputeBlockRewardLedgerAccounting(blkPos780, h, pPrev, pcoinsTip, acctPos780, rewardLedgerManager.get(), true));
+        BOOST_CHECK_EQUAL(blkPos780.vtx[1].GetValueOut() - 1000 * COIN, GetExpectedBlockMintLimit(h, &acctPos780));
         BOOST_CHECK_GT(nVal780, nBaseTreas780);
     }
 }

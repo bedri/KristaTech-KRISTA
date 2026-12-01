@@ -56,9 +56,16 @@ BOOST_AUTO_TEST_CASE(segwit_upgrade_and_protocol_constants)
     for (const CBaseChainParams::Network net : {CBaseChainParams::MAIN, CBaseChainParams::TESTNET, CBaseChainParams::REGTEST}) {
         SelectParams(net);
         const Consensus::Params& consensus = Params().GetConsensus();
-        BOOST_CHECK(!consensus.NetworkUpgradeActive(0, Consensus::UPGRADE_SEGWIT));
-        BOOST_CHECK(consensus.NetworkUpgradeActive(1, Consensus::UPGRADE_SEGWIT));
-        BOOST_CHECK_EQUAL(NetworkUpgradeInfo[Consensus::UPGRADE_SEGWIT].strName, "SegWit");
+        BOOST_CHECK(consensus.NetworkUpgradeActive(0, Consensus::BASE_NETWORK));
+        BOOST_CHECK_EQUAL(consensus.vUpgrades[Consensus::UPGRADE_MODELD].nActivationHeight, 200);
+        CBlockIndex idx0;
+        idx0.nHeight = 0;
+        CBlockIndex idx1;
+        idx1.nHeight = 1;
+        idx1.pprev = &idx0;
+        BOOST_CHECK_EQUAL(GetBlockScriptFlags(&idx0, consensus) & (SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_NULLDUMMY), 0U);
+        BOOST_CHECK_EQUAL(GetBlockScriptFlags(&idx1, consensus) & (SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_NULLDUMMY),
+                          static_cast<unsigned int>(SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_NULLDUMMY));
     }
     SelectParams(CBaseChainParams::MAIN);
 }

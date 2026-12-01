@@ -860,7 +860,7 @@ CQuorum GetActiveQuorum(int nHeight, const CBlockIndex* pindexPrev, const CCoins
         if (Params().NetworkID() == CBaseChainParams::TESTNET || Params().NetworkID() == CBaseChainParams::REGTEST) {
             nTargetHeight = (nHeight / 10) * 10;
         }
-        int nPoMBLHeight = Params().GetConsensus().vUpgrades[Consensus::UPGRADE_POMBL].nActivationHeight;
+        int nPoMBLHeight = Params().GetConsensus().vUpgrades[Consensus::UPGRADE_MODELD].nActivationHeight;
         if (nTargetHeight < nPoMBLHeight) {
             nTargetHeight = nPoMBLHeight;
         }

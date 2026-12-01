@@ -40,7 +40,7 @@ bool IsProtocolBurnScript(const CScript& script)
 
 bool IsUtxoHygieneActive(int nHeight)
 {
-    return Params().GetConsensus().NetworkUpgradeActive(nHeight, Consensus::UPGRADE_UTXO_HYGIENE);
+    return nHeight >= 1;
 }
 
 CAmount GetBlockBaseTreasurySplit(int nHeight)
@@ -51,15 +51,11 @@ CAmount GetBlockBaseTreasurySplit(int nHeight)
 CAmount GetEpochBaseTreasuryPayout(int nHeight)
 {
     const Consensus::Params& consensus = Params().GetConsensus();
-    if (!consensus.NetworkUpgradeActive(nHeight, Consensus::UPGRADE_UTXO_HYGIENE)) {
-        return GetBlockBaseTreasurySplit(nHeight);
-    }
     const int nInterval = consensus.nTreasuryPayoutInterval;
     if (nHeight <= 1 || nInterval <= 0 || (nHeight % nInterval) != 0) {
         return 0;
     }
-    const int nActHeight = consensus.vUpgrades[Consensus::UPGRADE_UTXO_HYGIENE].nActivationHeight;
-    const int64_t nStart64 = std::max<int64_t>(std::max<int64_t>(nActHeight, 2), (int64_t)nHeight - (int64_t)nInterval + 1);
+    const int64_t nStart64 = std::max<int64_t>(2, (int64_t)nHeight - (int64_t)nInterval + 1);
     if (nStart64 > nHeight) {
         return 0;
     }
@@ -286,9 +282,6 @@ static CScript ResolveCollateralOrPubKeyScript(
 bool IsLlmqReceiptRequired(int nBlockHeight, const CBlockIndex* pindexPrev, dip3::CDeterministicMNList* pPrevDip3Out)
 {
     const Consensus::Params& consensus = Params().GetConsensus();
-    if (!consensus.NetworkUpgradeActive(nBlockHeight, Consensus::UPGRADE_LLMQ_RECEIPT)) {
-        return false;
-    }
     if (!pindexPrev || !pindexPrev->pprev) {
         return false;
     }
@@ -358,7 +351,7 @@ static void ComputeModelDLlmqPayments(
         return;
     }
 
-    // Witness-isolated deterministic header-committed full-quorum distribution (pre-UPGRADE_LLMQ_RECEIPT or bootstrap < 5 MNs).
+    // Witness-isolated deterministic header-committed full-quorum distribution (first Model D block at 200 or bootstrap < 5 MNs).
     llmq::CQuorum quorum = llmq::GetActiveQuorum(nBlockHeight, pindexPrev, coinsView);
     std::vector<std::pair<CPubKey, CScript>> vLlmqBasePayees;
     for (const auto& member : quorum.members) {
@@ -878,88 +871,6 @@ bool IsBlockPayeeValid(const CBlock& block, int nBlockHeight, const CCoinsViewCa
                 if (!validateRewardLedgerFlushes(txNew)) {
                     return false;
                 }
-            } else if (fUtxoHygiene) {
-                auto matchCoalesced = [&](const std::vector<std::pair<CScript, CAmount>>& vRaw, std::vector<bool>& vUsed, bool fLogMissing) -> bool {
-                    std::vector<std::pair<CScript, CAmount>> vCoalesced;
-                    CoalescePayments(vRaw, vCoalesced);
-                    if (!fPoS && !txNew.vout.empty()) {
-                        const CAmount nBaseProducer = hasModelDPayment
-                            ? (nBlockVal - (nMNSplit + nLLMQSplitTotal + nPartSplitTotal))
-                            : 0;
-                        for (auto it = vCoalesced.begin(); it != vCoalesced.end(); ++it) {
-                            if (it->first == txNew.vout[0].scriptPubKey) {
-                                if (txNew.vout[0].nValue < nBaseProducer + it->second) {
-                                    if (fLogMissing) {
-                                        LogPrintf("%s : Underpaid coalesced PoW producer coinbase output (actual=%s vs min=%s)\n",
-                                                  __func__, FormatMoney(txNew.vout[0].nValue).c_str(), FormatMoney(nBaseProducer + it->second).c_str());
-                                    }
-                                    return false;
-                                }
-                                vCoalesced.erase(it);
-                                break;
-                            }
-                        }
-                    }
-                    return MatchExpectedPayees(txNew, vUsed, vCoalesced, "coalesced Model D", fLogMissing);
-                };
-
-                std::vector<std::pair<CScript, CAmount>> vBaseRaw;
-                if (hasModelDPayment) {
-                    vBaseRaw.insert(vBaseRaw.end(), eval.vPassiveMnPayments.begin(), eval.vPassiveMnPayments.end());
-                    vBaseRaw.insert(vBaseRaw.end(), eval.vLlmqPayments.begin(), eval.vLlmqPayments.end());
-                }
-                vBaseRaw.insert(vBaseRaw.end(), eval.vExpectedPartPayments.begin(), eval.vExpectedPartPayments.end());
-
-                if (!eval.fRequireCoordPosPayment) {
-                    if (!matchCoalesced(vBaseRaw, vOutUsed, true)) {
-                        return false;
-                    }
-                } else {
-                    bool foundCoord = false;
-                    for (const auto& coordOpt : eval.vEligibleCoordPayOptions) {
-                        std::vector<std::pair<CScript, CAmount>> vCombined = vBaseRaw;
-                        vCombined.insert(vCombined.end(), coordOpt.begin(), coordOpt.end());
-                        std::vector<bool> vTryUsed = vOutUsed;
-                        if (matchCoalesced(vCombined, vTryUsed, false)) {
-                            vOutUsed = std::move(vTryUsed);
-                            foundCoord = true;
-                            break;
-                        }
-                    }
-                    if (!foundCoord) {
-                        LogPrintf("%s : Missing coalesced PoS coordinator / Model D payment in block %s\n", __func__, block.GetHash().ToString().c_str());
-                        return false;
-                    }
-                }
-            } else {
-                if (hasModelDPayment) {
-                    if (!MatchExpectedPayees(txNew, vOutUsed, eval.vPassiveMnPayments, "passive masternode", true)) {
-                        return false;
-                    }
-                    if (!MatchExpectedPayees(txNew, vOutUsed, eval.vLlmqPayments, "LLMQ", true)) {
-                        return false;
-                    }
-                }
-
-                if (!MatchExpectedPayees(txNew, vOutUsed, eval.vExpectedPartPayments, "validator participant", true)) {
-                    return false;
-                }
-
-                if (eval.fRequireCoordPosPayment) {
-                    bool foundCoord = false;
-                    for (const auto& coordOpt : eval.vEligibleCoordPayOptions) {
-                        std::vector<bool> vTryUsed = vOutUsed;
-                        if (MatchExpectedPayees(txNew, vTryUsed, coordOpt, "PoS coordinator", false)) {
-                            vOutUsed = std::move(vTryUsed);
-                            foundCoord = true;
-                            break;
-                        }
-                    }
-                    if (!foundCoord) {
-                        LogPrintf("%s : Missing PoS coordinator payment in block %s\n", __func__, block.GetHash().ToString().c_str());
-                        return false;
-                    }
-                }
             }
         } else if (fRewardLedger && !ledgerFlushes.vFlushes.empty()) {
             if (!validateRewardLedgerFlushes(txNew)) {
@@ -1087,13 +998,6 @@ void FillBlockPayee(CMutableTransaction& txNew, const CBlockIndex* pindexPrev, b
             std::vector<std::pair<CScript, CAmount>> vPayOutputs;
             if (fRewardLedger) {
                 vPayOutputs = ledgerFlushes.vFlushes;
-            } else {
-                vPayOutputs = vAllModelDPayments;
-                if (fUtxoHygiene) {
-                    std::vector<std::pair<CScript, CAmount>> vCoalesced;
-                    CoalescePayments(vAllModelDPayments, vCoalesced);
-                    vPayOutputs = std::move(vCoalesced);
-                }
             }
 
             if (fProofOfStake) {
@@ -1172,13 +1076,9 @@ void FillBlockPayee(CMutableTransaction& txNew, const CBlockIndex* pindexPrev, b
 
     // Append Developer Treasury and Protocol Burn outputs
     if (nHeight > 1) {
-        const bool hasBurn = fRewardLedger || fUtxoHygiene || !Params().GetConsensus().mBurnAddresses.empty();
-        const CAmount nUnclaimedBurn = hasBurn ? (nUnclaimedPartSplit / 2) : 0;
+        const CAmount nUnclaimedBurn = nUnclaimedPartSplit / 2;
         const CAmount nProtocolBurnSplit = nUnclaimedBurn + ledgerFlushes.nTotalDustBurned;
-        const CAmount nUnclaimedTreasurySplit = nUnclaimedPartSplit - nUnclaimedBurn;
-        const CAmount nTreasuryOutVal = fRewardLedger
-            ? GetEpochBaseTreasuryPayout(nHeight)
-            : ((fUtxoHygiene ? GetEpochBaseTreasuryPayout(nHeight) : nTreasurySplit) + nUnclaimedTreasurySplit);
+        const CAmount nTreasuryOutVal = GetEpochBaseTreasuryPayout(nHeight);
 
         if (nTreasuryOutVal > 0) {
             CTxOut outTreasury;
@@ -1189,12 +1089,7 @@ void FillBlockPayee(CMutableTransaction& txNew, const CBlockIndex* pindexPrev, b
 
         if (nProtocolBurnSplit > 0) {
             CTxOut outBurn;
-            if (fUtxoHygiene || fRewardLedger) {
-                outBurn.scriptPubKey = BuildProtocolBurnScript();
-            } else {
-                const std::string& strBurnAddr = Params().GetConsensus().mBurnAddresses.begin()->first;
-                outBurn.scriptPubKey = GetScriptForDestination(DecodeDestination(strBurnAddr));
-            }
+            outBurn.scriptPubKey = BuildProtocolBurnScript();
             outBurn.nValue = nProtocolBurnSplit;
             txNew.vout.push_back(outBurn);
         }

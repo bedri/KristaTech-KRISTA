@@ -269,7 +269,7 @@ BOOST_AUTO_TEST_CASE(deterministic_deep_reorg_cache_consistency_test)
     ScopedChainParams regtestGuard(CBaseChainParams::REGTEST);
     const Consensus::Params& consensus = Params().GetConsensus();
 
-    const int nBaseHeight = consensus.vUpgrades[Consensus::UPGRADE_ADAM].nActivationHeight - 1;
+    const int nBaseHeight = consensus.vUpgrades[Consensus::UPGRADE_MODELD].nActivationHeight - 1;
     BOOST_REQUIRE(!IsAdamActive(nBaseHeight, consensus));
 
     uint256 anchorHash = MakeDeterministicHash(990001);

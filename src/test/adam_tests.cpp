@@ -659,10 +659,17 @@ BOOST_AUTO_TEST_CASE(adam_zerocoin_mempool_check_no_abort_k3_test)
     BOOST_CHECK(testPool.addUnchecked(tx.GetHash(), entry));
 
     uint256 tipHash = uint256S("5555555555555555555555555555555555555555555555555555555555555555");
+    CBlockIndex chalIndex;
+    chalIndex.nHeight = 99;
+    chalIndex.phashBlock = &challengeHash;
     CBlockIndex tipIndex;
     tipIndex.nHeight = 100;
+    tipIndex.pprev = &chalIndex;
+    tipIndex.phashBlock = &tipHash;
+    tipIndex.BuildSkip();
     {
         LOCK(cs_main);
+        mapBlockIndex[challengeHash] = &chalIndex;
         mapBlockIndex[tipHash] = &tipIndex;
     }
 
@@ -677,6 +684,7 @@ BOOST_AUTO_TEST_CASE(adam_zerocoin_mempool_check_no_abort_k3_test)
     {
         LOCK(cs_main);
         mapBlockIndex.erase(tipHash);
+        mapBlockIndex.erase(challengeHash);
     }
 }
 
@@ -1102,14 +1110,21 @@ BOOST_AUTO_TEST_CASE(rev45_hardening_v2_zerocoin_sybil_defense_test)
         CCoinsView dummyView;
         CCoinsViewCache coinsView(&dummyView);
         const uint256 tipHash = uint256S("6600000000000000000000000000000000000000000000000000000000000066");
+        const uint256 chHash = uint256S("0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20");
+        CBlockIndex chalIndex;
+        chalIndex.nHeight = 8;
+        chalIndex.phashBlock = &chHash;
         CBlockIndex tipIndex;
-        tipIndex.nHeight = 9; // nSpendHeight = 10 (>= UPGRADE_HARDENING_V2 = 1)
+        tipIndex.nHeight = 9; // nSpendHeight = 10 (>= 1 permanent Adaptive PoW)
+        tipIndex.pprev = &chalIndex;
+        tipIndex.phashBlock = &tipHash;
+        tipIndex.BuildSkip();
         {
             LOCK(cs_main);
+            mapBlockIndex[chHash] = &chalIndex;
             mapBlockIndex[tipHash] = &tipIndex;
         }
         coinsView.SetBestBlock(tipHash);
-        const uint256 chHash = uint256S("0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20");
         const uint256 targetV2 = GetZeroCoinPoWLimit(Params().NetworkIDString());
 
         // (a) Valid compressed key + HashX11KVS nonce (bound to V4 BLS) passes CheckInputs at nSpendHeight = 10
@@ -1170,6 +1185,7 @@ BOOST_AUTO_TEST_CASE(rev45_hardening_v2_zerocoin_sybil_defense_test)
             LOCK(cs_main);
             BOOST_CHECK(!CheckInputs(uncompTx, stUncomp, coinsView, false, 0, false, precomUncomp));
             mapBlockIndex.erase(tipHash);
+            mapBlockIndex.erase(chHash);
         }
     }
 
@@ -1880,11 +1896,53 @@ BOOST_AUTO_TEST_CASE(adam_create_new_block_pow_lock_cap_and_depth_test)
     ScopedChainParams regParams(CBaseChainParams::REGTEST);
     CBlockIndex* pOrigTip = nullptr;
     uint256 origBestBlock;
+    bool fStateSaved = false;
     std::unique_ptr<CBlockIndex> tempGenesis;
     uint256 tempGenesisHash;
     std::vector<uint256> vHashes;
     std::vector<CBlockIndex*> vIndices;
     std::vector<COutPoint> vAddedCoins;
+    std::unique_ptr<rewardledger::CRewardLedgerManager> origRewardMgr = std::move(rewardLedgerManager);
+
+    struct PowLockCleanup {
+        CBlockIndex*& origTip;
+        uint256& origBest;
+        bool& stateSaved;
+        std::unique_ptr<CBlockIndex>& tempGen;
+        uint256& tempGenHash;
+        std::vector<uint256>& hashes;
+        std::vector<CBlockIndex*>& idxs;
+        std::vector<COutPoint>& coins;
+        std::unique_ptr<rewardledger::CRewardLedgerManager>& origRM;
+        ~PowLockCleanup() {
+            LOCK2(cs_main, mempool.cs);
+            mempool.clear();
+            {
+                LOCK(cs_adam_solutions);
+                mapAdamSolutionsCache.clear();
+            }
+            for (const COutPoint& outp : coins) {
+                if (pcoinsTip->HaveCoin(outp)) {
+                    pcoinsTip->SpendCoin(outp);
+                }
+            }
+            if (stateSaved) {
+                pcoinsTip->SetBestBlock(origBest);
+                chainActive.SetTip(origTip);
+            }
+            for (size_t i = 0; i < hashes.size(); ++i) {
+                mapBlockIndex.erase(hashes[i]);
+                delete idxs[i];
+            }
+            if (tempGen) {
+                mapBlockIndex.erase(tempGenHash);
+            }
+            rewardLedgerManager = std::move(origRM);
+            InitializeAdamMinerRegCache(true);
+        }
+    } cleanup{pOrigTip, origBestBlock, fStateSaved, tempGenesis, tempGenesisHash, vHashes, vIndices, vAddedCoins, origRewardMgr};
+
+    rewardLedgerManager.reset(new rewardledger::CRewardLedgerManager(1 << 20, true, true));
 
     auto makePoWLockScript = [](const CKey& k, const uint256& chHash, uint32_t nNonce, int64_t lockHeight) -> CScript {
         return BuildTestPoWLockScript(k, chHash, nNonce, lockHeight);
@@ -1918,6 +1976,12 @@ BOOST_AUTO_TEST_CASE(adam_create_new_block_pow_lock_cap_and_depth_test)
         pIdx->BuildSkip();
         vIndices.push_back(pIdx);
         chainActive.SetTip(pIdx);
+        if (rewardLedgerManager && rewardledger::IsRewardLedgerActive(h)) {
+            rewardledger::CRewardLedgerDiff rDiff;
+            const uint256 prevLedgerHash = rewardledger::IsRewardLedgerActive(h - 1) ? pPrev->GetBlockHash() : uint256();
+            BOOST_REQUIRE(rewardLedgerManager->PrepareBlock(bh, prevLedgerHash, h, {}, rewardledger::CRewardFlushSelection(), rDiff));
+            BOOST_REQUIRE(rewardLedgerManager->CommitBlock(rDiff, false));
+        }
         pPrev = pIdx;
         return pIdx;
     };
@@ -1935,6 +1999,7 @@ BOOST_AUTO_TEST_CASE(adam_create_new_block_pow_lock_cap_and_depth_test)
         mempool.clear();
         pOrigTip = chainActive.Tip();
         origBestBlock = pcoinsTip->GetBestBlock();
+        fStateSaved = true;
         if (!pOrigTip) {
             tempGenesisHash = Params().GenesisBlock().GetHash();
             tempGenesis.reset(new CBlockIndex(Params().GenesisBlock()));
@@ -2123,29 +2188,6 @@ BOOST_AUTO_TEST_CASE(adam_create_new_block_pow_lock_cap_and_depth_test)
     }
     BOOST_CHECK_EQUAL(nZeroCoinInBlock3, 1);
     BOOST_CHECK_EQUAL(nCoinLockInBlock3, ADAM_MAX_COIN_LOCK_TX_PER_BLOCK);
-
-    // Cleanup temporary mempool, coins, solutions cache, and chain state
-    {
-        LOCK2(cs_main, mempool.cs);
-        mempool.clear();
-        {
-            LOCK(cs_adam_solutions);
-            mapAdamSolutionsCache.clear();
-        }
-        for (const COutPoint& outp : vAddedCoins) {
-            pcoinsTip->SpendCoin(outp);
-        }
-        pcoinsTip->SetBestBlock(origBestBlock);
-        chainActive.SetTip(pOrigTip);
-        for (size_t i = 0; i < vHashes.size(); ++i) {
-            mapBlockIndex.erase(vHashes[i]);
-            delete vIndices[i];
-        }
-        if (tempGenesis) {
-            mapBlockIndex.erase(tempGenesisHash);
-        }
-        InitializeAdamMinerRegCache(true);
-    }
 }
 
 BOOST_AUTO_TEST_CASE(adam_fairness_17algo_and_compressed_pubkey_test)
@@ -2709,6 +2751,9 @@ BOOST_AUTO_TEST_CASE(hardening_v4_bls_reg_fork_maturity_and_cltv_test)
 
     // 3. H-5: Historical CLTV time-travel in GetAdamMinerPool when testCoins tip is strictly ahead and spent the coin
     {
+        while (pPrev->nHeight < 200) {
+            appendTestBlock({});
+        }
         CKey clKey;
         clKey.MakeNewKey(true);
         CMutableTransaction mtxCl;
@@ -2940,6 +2985,7 @@ BOOST_AUTO_TEST_CASE(proposeblock_r35_1_omission_veto_5s_test)
     const std::string prevBlsArg = hadBlsArg ? mapArgs["-masternodeblsprivkey"] : "";
     const bool origPingInit = g_fAdamStateInitialized;
     std::unique_ptr<dip3::CDeterministicMNManager> origMgr = std::move(deterministicMNManager);
+    std::unique_ptr<rewardledger::CRewardLedgerManager> origRewardMgr = std::move(rewardLedgerManager);
 
     std::vector<uint256> vHashes;
     std::vector<CBlockIndex*> vIndices;
@@ -2954,6 +3000,7 @@ BOOST_AUTO_TEST_CASE(proposeblock_r35_1_omission_veto_5s_test)
         std::string prevArg;
         bool pingInit;
         std::unique_ptr<dip3::CDeterministicMNManager>& origM;
+        std::unique_ptr<rewardledger::CRewardLedgerManager>& origRM;
         std::vector<uint256>& hashes;
         std::vector<CBlockIndex*>& idxs;
         std::vector<COutPoint>& coins;
@@ -3004,14 +3051,16 @@ BOOST_AUTO_TEST_CASE(proposeblock_r35_1_omission_veto_5s_test)
             BumpAdamStateGen();
             g_fAdamStateInitialized = pingInit;
             deterministicMNManager = std::move(origM);
+            rewardLedgerManager = std::move(origRM);
             InitializeAdamMinerRegCache(true);
             SelectParams(net);
         }
-    } cleanup{prevNet, pOrigTip, origBestCoins, hadBlsArg, prevBlsArg, origPingInit, origMgr, vHashes, vIndices, vCoins, vPropBlocks, testPrevHash};
+    } cleanup{prevNet, pOrigTip, origBestCoins, hadBlsArg, prevBlsArg, origPingInit, origMgr, origRewardMgr, vHashes, vIndices, vCoins, vPropBlocks, testPrevHash};
 
     SelectParams(CBaseChainParams::REGTEST);
     g_fAdamStateInitialized = true;
     deterministicMNManager.reset(new dip3::CDeterministicMNManager(1 << 20, true, true));
+    rewardLedgerManager.reset(new rewardledger::CRewardLedgerManager(1 << 20, true, true));
 
     CBlockIndex* pPrev = pOrigTip;
     const int64_t baseTime = GetTime() - 2500;
@@ -3044,6 +3093,12 @@ BOOST_AUTO_TEST_CASE(proposeblock_r35_1_omission_veto_5s_test)
         chainActive.SetTip(pIdx);
         CValidationState st;
         BOOST_REQUIRE(deterministicMNManager->ProcessBlock(blk, pIdx, st, *pcoinsTip, false));
+        if (rewardLedgerManager && rewardledger::IsRewardLedgerActive(h)) {
+            rewardledger::CRewardLedgerDiff rDiff;
+            const uint256 prevLedgerHash = rewardledger::IsRewardLedgerActive(h - 1) ? pPrev->GetBlockHash() : uint256();
+            BOOST_REQUIRE(rewardLedgerManager->PrepareBlock(vHashes.back(), prevLedgerHash, h, {}, rewardledger::CRewardFlushSelection(), rDiff));
+            BOOST_REQUIRE(rewardLedgerManager->CommitBlock(rDiff, false));
+        }
         pPrev = pIdx;
         return pIdx;
     };
@@ -3474,27 +3529,29 @@ BOOST_AUTO_TEST_CASE(mainnet_unified_200_boundary_transition_test)
     ScopedChainParams mainParams(CBaseChainParams::MAIN);
     const Consensus::Params& consensus = Params().GetConsensus();
 
-    // 1. Verify unified Mainnet #200 upgrade schedule and KTIP-0016 simplified constants
-    BOOST_CHECK_EQUAL(consensus.vUpgrades[Consensus::UPGRADE_ADAM].nActivationHeight, 200);
-    BOOST_CHECK_EQUAL(consensus.vUpgrades[Consensus::UPGRADE_STAKE_MIN_DEPTH_V2].nActivationHeight, 200);
-    BOOST_CHECK_EQUAL(consensus.vUpgrades[Consensus::UPGRADE_POMBL].nActivationHeight, 200);
+    // 1. Verify consolidated 3-enum upgrade schedule, Mainnet #200 boundary, and KTIP-0016 simplified constants
+    BOOST_CHECK_EQUAL(static_cast<uint32_t>(Consensus::MAX_NETWORK_UPGRADES), 3U);
+    BOOST_CHECK_EQUAL(consensus.vUpgrades[Consensus::BASE_NETWORK].nActivationHeight,
+                      (int)Consensus::NetworkUpgrade::ALWAYS_ACTIVE);
     BOOST_CHECK_EQUAL(consensus.vUpgrades[Consensus::UPGRADE_MODELD].nActivationHeight, 200);
-    BOOST_CHECK_EQUAL(consensus.vUpgrades[Consensus::UPGRADE_LLMQ_RECEIPT].nActivationHeight, 201);
-    BOOST_CHECK_EQUAL(consensus.vUpgrades[Consensus::UPGRADE_UTXO_HYGIENE].nActivationHeight, 1);
-    BOOST_CHECK_EQUAL(consensus.vUpgrades[Consensus::UPGRADE_ADAPTIVE_POW].nActivationHeight, 1);
-    BOOST_CHECK_EQUAL(consensus.vUpgrades[Consensus::UPGRADE_REWARD_LEDGER].nActivationHeight, 1);
+    BOOST_CHECK(!IsUtxoHygieneActive(0));
+    BOOST_CHECK(IsUtxoHygieneActive(1));
+    BOOST_CHECK(!rewardledger::IsRewardLedgerActive(0));
+    BOOST_CHECK(rewardledger::IsRewardLedgerActive(1));
+    BOOST_CHECK_EQUAL(GetZeroCoinChallengeWindow(0), 10);
+    BOOST_CHECK_EQUAL(GetZeroCoinChallengeWindow(1), 20);
     BOOST_CHECK_EQUAL(consensus.nTreasuryPayoutInterval, 240);
     BOOST_CHECK_EQUAL(consensus.nTreasuryGovernanceStartHeight, 200);
     BOOST_CHECK_EQUAL(consensus.nAdamQuorumEnforcementHeight, 200);
     BOOST_CHECK_EQUAL(consensus.nAdamBootstrapLimit, 2500);
     BOOST_CHECK_EQUAL(consensus.nAdamThresholdModelD, 5);
-    BOOST_CHECK_EQUAL(CurrentEpoch(1, consensus), (int)Consensus::UPGRADE_REWARD_LEDGER);
-    BOOST_CHECK(NextEpoch(199, consensus) == Optional<int>(Consensus::UPGRADE_POS));
+    BOOST_CHECK_EQUAL(CurrentEpoch(1, consensus), (int)Consensus::BASE_NETWORK);
+    BOOST_CHECK(NextEpoch(199, consensus) == Optional<int>(Consensus::UPGRADE_MODELD));
     BOOST_CHECK(NextActivationHeight(199, consensus) == Optional<int>(200));
     BOOST_CHECK_EQUAL(CurrentEpoch(200, consensus), (int)Consensus::UPGRADE_MODELD);
-    BOOST_CHECK(NextEpoch(200, consensus) == Optional<int>(Consensus::UPGRADE_LLMQ_RECEIPT));
-    BOOST_CHECK(NextActivationHeight(200, consensus) == Optional<int>(201));
-    BOOST_CHECK_EQUAL(CurrentEpoch(201, consensus), (int)Consensus::UPGRADE_LLMQ_RECEIPT);
+    BOOST_CHECK(NextEpoch(200, consensus) == nullopt);
+    BOOST_CHECK(NextActivationHeight(200, consensus) == nullopt);
+    BOOST_CHECK_EQUAL(CurrentEpoch(201, consensus), (int)Consensus::UPGRADE_MODELD);
     BOOST_CHECK(NextEpoch(201, consensus) == nullopt);
     BOOST_CHECK(NextActivationHeight(201, consensus) == nullopt);
 
@@ -3633,7 +3690,7 @@ BOOST_AUTO_TEST_CASE(mainnet_unified_200_boundary_transition_test)
 
         if (h == 198 || h == 199) {
             BOOST_CHECK(!IsModelDActive(h));
-            BOOST_CHECK(!consensus.NetworkUpgradeActive(h, Consensus::UPGRADE_POMBL));
+            BOOST_CHECK(!consensus.NetworkUpgradeActive(h, Consensus::UPGRADE_MODELD));
             CValidationState stPre;
             BOOST_CHECK_MESSAGE(ContextualCheckBlockHeader(blk, stPre, pPrev, true), stPre.GetRejectReason());
             BOOST_CHECK(IsBlockPayeeValid(blk, h, pcoinsTip));
@@ -3724,8 +3781,7 @@ BOOST_AUTO_TEST_CASE(mainnet_unified_200_boundary_transition_test)
     for (int h = 200; h <= 202; ++h) {
         BOOST_CHECK(IsModelDActive(h));
         BOOST_CHECK(IsAdamActive(h, consensus));
-        BOOST_CHECK(consensus.NetworkUpgradeActive(h, Consensus::UPGRADE_ADAM));
-        BOOST_CHECK(consensus.NetworkUpgradeActive(h, Consensus::UPGRADE_POMBL));
+        BOOST_CHECK(consensus.NetworkUpgradeActive(h, Consensus::UPGRADE_MODELD));
         BOOST_CHECK_EQUAL(consensus.GetAdamThreshold(h, 0), 5);
 
         const uint256 adamSeed = GetAdamSeed(pPrev);
@@ -3840,7 +3896,7 @@ BOOST_AUTO_TEST_CASE(mainnet_unified_200_boundary_transition_test)
         BOOST_CHECK(IsBlockPayeeValid(blk, h, pcoinsTip));
 
         if (h == 200) {
-            // #199 had no LLMQ sigs -> unclaimed LLMQ split is split 50/50 between Burn (immediate OP_RETURN) and Treasury (rewarddb under UPGRADE_REWARD_LEDGER)
+            // #199 had no LLMQ sigs -> unclaimed LLMQ split is split 50/50 between Burn (immediate OP_RETURN) and Treasury (rewarddb)
             bool hasDirectTreasury = false, hasBurn = false;
             size_t burnIdx = 0;
             for (size_t idx = 0; idx < blk.vtx[0].vout.size(); ++idx) {
@@ -3966,10 +4022,10 @@ BOOST_AUTO_TEST_CASE(adaptive_pow_curve_and_consensus_test)
         BOOST_CHECK(ComputeZeroCoinRegistrationHash(solvedNonce, ch, solveKey.GetPubKey(), solveBls) == solvedHash);
     }
 
-    // 5. Consensus CheckInputs enforcement at UPGRADE_ADAPTIVE_POW (Regtest height 800+)
+    // 5. Consensus CheckInputs enforcement with Adaptive Registration PoW active from Block 1 (Regtest height 800+)
     SelectParams(CBaseChainParams::REGTEST);
-    BOOST_CHECK_EQUAL(GetZeroCoinChallengeWindow(799), 10);
-    BOOST_CHECK_EQUAL(GetZeroCoinChallengeWindow(800), 20);
+    BOOST_CHECK_EQUAL(GetZeroCoinChallengeWindow(0), 10);
+    BOOST_CHECK_EQUAL(GetZeroCoinChallengeWindow(1), 20);
 
     CBlockIndex* pOrigTip = chainActive.Tip();
     std::unique_ptr<CBlockIndex> tempGenesis;

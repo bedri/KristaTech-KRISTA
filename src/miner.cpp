@@ -564,12 +564,8 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
     // Make sure to create the correct block version
     const Consensus::Params& consensus = Params().GetConsensus();
 
-    if (consensus.NetworkUpgradeActive(nHeight, Consensus::UPGRADE_POMBL) || IsAdamActive(nHeight, consensus))
+    if (consensus.NetworkUpgradeActive(nHeight, Consensus::UPGRADE_MODELD))
         pblock->nVersion = 12;
-    else if (consensus.NetworkUpgradeActive(nHeight, Consensus::UPGRADE_TIME_PROTOCOL_V2))
-        pblock->nVersion = 7;
-    else if (consensus.NetworkUpgradeActive(nHeight, Consensus::UPGRADE_BIP65))
-        pblock->nVersion = 5;
     else
         pblock->nVersion = 3;
 
@@ -1180,7 +1176,7 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
                                 pindexChal = miChal->second;
                             }
                         }
-                        if (Params().GetConsensus().NetworkUpgradeActive(nHeight, Consensus::UPGRADE_ADAPTIVE_POW)) {
+                        if (nHeight >= 1) {
                             const int nMaxWindow = GetZeroCoinChallengeWindow(nHeight);
                             const bool fChalValid =
                                 pindexChal != nullptr && pindexPrev != nullptr &&
@@ -1263,9 +1259,9 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
             CValidationState state;
             PrecomputedTransactionData precomTxData(tx);
             unsigned int blockScriptFlags = SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_DERSIG | SCRIPT_VERIFY_CHECKSEQUENCEVERIFY | SCRIPT_VERIFY_TAPROOT | SCRIPT_VERIFY_TAPROOT_BIP341;
-            if (Params().GetConsensus().NetworkUpgradeActive(nHeight, Consensus::UPGRADE_BIP65))
+            if (Params().GetConsensus().NetworkUpgradeActive(nHeight, Consensus::UPGRADE_MODELD))
                 blockScriptFlags |= SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY;
-            if (Params().GetConsensus().NetworkUpgradeActive(nHeight, Consensus::UPGRADE_SEGWIT))
+            if (nHeight >= 1)
                 blockScriptFlags |= SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_NULLDUMMY;
 
             if (!fZeroCoinPoW) {
@@ -1487,7 +1483,9 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
         }
         CValidationState state;
         CCoinsViewCache viewNew(pcoinsTip);
+        const uint256 hashDummy = pblock->GetHash();
         CBlockIndex indexDummy(*pblock);
+        indexDummy.phashBlock = &hashDummy;
         indexDummy.pprev = pindexPrev;
         indexDummy.nHeight = nHeight;
         if (!CheckBlock(*pblock, state, false, true, false, pcoinsTip) ||
@@ -1827,7 +1825,7 @@ CBlockTemplate* CreateNewBlockWithKey(CReserveKey& reservekey, CWallet* pwallet)
 
     // If we're building a late PoW block, don't continue
     // PoS blocks are built directly with CreateNewBlock
-    if (Params().GetConsensus().NetworkUpgradeActive(nHeightNext, Consensus::UPGRADE_POS) &&
+    if (Params().GetConsensus().NetworkUpgradeActive(nHeightNext, Consensus::UPGRADE_MODELD) &&
         !IsAdamActive(nHeightNext, Params().GetConsensus())) {
         LogPrintf("%s: Aborting PoW block creation during PoS phase\n", __func__);
         // sleep 1/2 a block time so we don't go into a tight loop.
@@ -2415,7 +2413,7 @@ void BitcoinMiner(CWallet* pwallet, bool fProofOfStake)
             }
             if (!Params().IsRegTestNet() &&
                 consensus.IsTimeProtocolV2(pindexPrev->nHeight + 1) &&
-                consensus.NetworkUpgradeActive(pindexPrev->nHeight + 1, Consensus::UPGRADE_POS)) {
+                consensus.NetworkUpgradeActive(pindexPrev->nHeight + 1, Consensus::UPGRADE_MODELD)) {
                 const int64_t curSlot = GetCurrentTimeSlot();
                 const int64_t slotOpenedMs = GetObservedSlotOpeningMs(pindexPrev->GetBlockHash(), curSlot);
                 // Alternating PoW/PoS slot-opening priority: if previous block was PoW, give PoS stakers a 1500ms priority window
@@ -2493,7 +2491,7 @@ void BitcoinMiner(CWallet* pwallet, bool fProofOfStake)
         }
 
         if (fProofOfStake) {
-            if (!consensus.NetworkUpgradeActive(pindexPrev->nHeight + 1, Consensus::UPGRADE_POS)) {
+            if (!consensus.NetworkUpgradeActive(pindexPrev->nHeight + 1, Consensus::UPGRADE_MODELD)) {
                 // The last PoW block hasn't even been mined yet.
                 MilliSleep(nSpacingMillis); // sleep a block
                 continue;
@@ -2530,7 +2528,7 @@ void BitcoinMiner(CWallet* pwallet, bool fProofOfStake)
                 }
                 if (!Params().IsRegTestNet() &&
                     consensus.IsTimeProtocolV2(pindexPrev->nHeight + 1) &&
-                    consensus.NetworkUpgradeActive(pindexPrev->nHeight + 1, Consensus::UPGRADE_POS)) {
+                    consensus.NetworkUpgradeActive(pindexPrev->nHeight + 1, Consensus::UPGRADE_MODELD)) {
                     const int64_t curSlot = GetCurrentTimeSlot();
                     const int64_t slotOpenedMs = GetObservedSlotOpeningMs(pindexPrev->GetBlockHash(), curSlot);
                     // Alternating PoW/PoS slot-opening priority: if previous block was PoS, give PoW coordinators a 1500ms priority window
@@ -2615,7 +2613,7 @@ void BitcoinMiner(CWallet* pwallet, bool fProofOfStake)
             }
 
         } else if (pindexPrev->nHeight > 6 &&
-                   consensus.NetworkUpgradeActive(pindexPrev->nHeight - 6, Consensus::UPGRADE_POS) &&
+                   consensus.NetworkUpgradeActive(pindexPrev->nHeight - 6, Consensus::UPGRADE_MODELD) &&
                    !IsAdamActive(pindexPrev->nHeight + 1, consensus)) {
             // Late PoW: run for a little while longer, just in case there is a rewind on the chain.
             LogPrintf("%s: Exiting PoW Mining Thread at height: %d\n", __func__, pindexPrev->nHeight);
@@ -2864,7 +2862,7 @@ void TryAssembleCoordinatorBlockAsync(const uint256& tipHash)
             }
             if (!Params().IsRegTestNet() &&
                 consensus.IsTimeProtocolV2(nNextHeight) &&
-                consensus.NetworkUpgradeActive(nNextHeight, Consensus::UPGRADE_POS)) {
+                consensus.NetworkUpgradeActive(nNextHeight, Consensus::UPGRADE_MODELD)) {
                 const int64_t curSlot = GetCurrentTimeSlot();
                 const int64_t slotOpenedMs = GetObservedSlotOpeningMs(pindexPrev->GetBlockHash(), curSlot);
                 if (!pindexPrev->IsProofOfStake() && GetTimeMillis() - slotOpenedMs < ADAM_SLOT_PRIORITY_WINDOW_MS) {

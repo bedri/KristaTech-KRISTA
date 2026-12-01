@@ -40,7 +40,7 @@ bool CheckAdamBlockLlmqRules(
         return true;
     }
 
-    if (Params().GetConsensus().NetworkUpgradeActive(nHeight, Consensus::UPGRADE_POMBL)) {
+    if (Params().GetConsensus().NetworkUpgradeActive(nHeight, Consensus::UPGRADE_MODELD)) {
         const Consensus::Params& consensus = Params().GetConsensus();
         if (block.nVersion != 12) {
             return state.DoS(100, false, REJECT_INVALID, "bad-version", false, "block version must be 12 for MPA consensus");

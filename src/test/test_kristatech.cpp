@@ -76,8 +76,11 @@ TestingSetup::~TestingSetup()
         threadGroup.join_all();
         UnloadBlockIndex();
         delete pcoinsTip;
+        pcoinsTip = nullptr;
         delete pcoinsdbview;
+        pcoinsdbview = nullptr;
         delete pblocktree;
+        pblocktree = nullptr;
         rewardLedgerManager.reset();
         delete pScriptDB;
         pScriptDB = nullptr;

@@ -883,7 +883,7 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, const C
             }
         }
 
-        bool fCLTVIsActivated = consensus.NetworkUpgradeActive(chainHeight, Consensus::UPGRADE_BIP65);
+        bool fCLTVIsActivated = consensus.NetworkUpgradeActive(chainHeight, Consensus::UPGRADE_MODELD);
 
         if (!CheckSequenceLocks(tx, view, chainActive.Tip())) {
             return state.DoS(0, false, REJECT_NONSTANDARD, "non-BIP68-final");
@@ -1114,7 +1114,7 @@ bool AcceptableInputs(CTxMemPool& pool, CValidationState& state, const CTransact
                 hash.ToString(),
                 nFees, ::minRelayTxFee.GetFee(nSize) * 10000);
 
-        bool fCLTVIsActivated = consensus.NetworkUpgradeActive(chainActive.Tip()->nHeight, Consensus::UPGRADE_BIP65);
+        bool fCLTVIsActivated = consensus.NetworkUpgradeActive(chainActive.Tip()->nHeight, Consensus::UPGRADE_MODELD);
 
         // Check against previous transactions
         // This is done last to help prevent CPU exhaustion denial-of-service attacks.
@@ -1604,7 +1604,7 @@ bool CheckTxInputs(const CTransaction& tx, CValidationState& state, const CCoins
         }
         bool puzzleValid = false;
         const int evalSpendHeight = std::max(0, nSpendHeight);
-        const bool fAdaptivePowActive = ::Params().GetConsensus().NetworkUpgradeActive(evalSpendHeight, Consensus::UPGRADE_ADAPTIVE_POW);
+        const bool fAdaptivePowActive = (evalSpendHeight >= 1);
         uint256 zeroCoinTarget = GetZeroCoinPoWLimit(::Params().NetworkIDString());
         std::vector<unsigned char> nonce;
         uint256 challenge;
@@ -2143,7 +2143,7 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
         return true;
     }
 
-    const bool isPoSActive = consensus.NetworkUpgradeActive(pindex->nHeight, Consensus::UPGRADE_POS);
+    const bool isPoSActive = consensus.NetworkUpgradeActive(pindex->nHeight, Consensus::UPGRADE_MODELD);
     if (!isPoSActive && block.IsProofOfStake())
         return state.DoS(100, error("ConnectBlock() : PoS period not active"),
             REJECT_INVALID, "PoS-early");
@@ -2219,6 +2219,7 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
     bool fHasPreparedRewardDiff = false;
     bool fUseRewardAccountingForMint = false;
     if (pindex->nHeight > 0 && rewardledger::IsRewardLedgerActive(pindex->nHeight)) {
+        const uint256 blockHash = pindex->phashBlock ? pindex->GetBlockHash() : block.GetHash();
         const uint256 prevHash = (pindex->pprev && pindex->pprev->phashBlock) ? pindex->pprev->GetBlockHash() : uint256();
         const bool fLedgerAligned = !rewardLedgerManager || rewardLedgerManager->IsTipAlignedForParent(pindex->nHeight, prevHash);
         if (!fVerifyingBlocks || fLedgerAligned) {
@@ -2228,7 +2229,7 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
             }
             if (!fJustCheck || fAlreadyChecked) {
                 if (!IsBlockPayeeValid(block, pindex->nHeight, &view)) {
-                    return state.DoS(100, error("ConnectBlock() : invalid reward ledger payee in block %s", pindex->GetBlockHash().ToString()),
+                    return state.DoS(100, error("ConnectBlock() : invalid reward ledger payee in block %s", blockHash.ToString()),
                         REJECT_INVALID, "bad-cb-payee");
                 }
             }
@@ -2239,7 +2240,7 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
             }
             fUseRewardAccountingForMint = true;
             if (rewardLedgerManager) {
-                if (!rewardLedgerManager->PrepareBlock(pindex->GetBlockHash(), prevHash, pindex->nHeight,
+                if (!rewardLedgerManager->PrepareBlock(blockHash, prevHash, pindex->nHeight,
                         rewardAccounting.vCreditedPayments, rewardAccounting.flushes, preparedRewardDiff, &strLedgerErr)) {
                     return state.Error(strprintf("ConnectBlock() : reward ledger PrepareBlock failed: %s", strLedgerErr));
                 }
@@ -3917,11 +3918,8 @@ bool ContextualCheckBlockHeader(const CBlockHeader& block, CValidationState& sta
     if (pcheckpoint && nHeight < pcheckpoint->nHeight)
         return state.DoS(0, error("%s : forked chain older than last checkpoint (height %d)", __func__, nHeight));
 
-    if((block.nVersion < 3 && nHeight >= 1) ||
-        (block.nVersion < 5 && consensus.NetworkUpgradeActive(nHeight, Consensus::UPGRADE_BIP65)) ||
-        (block.nVersion < 7 && consensus.NetworkUpgradeActive(nHeight, Consensus::UPGRADE_TIME_PROTOCOL_V2)) ||
-        (block.nVersion < 12 && IsAdamActive(nHeight, consensus)) ||
-        (block.nVersion != 12 && consensus.NetworkUpgradeActive(nHeight, Consensus::UPGRADE_POMBL)))
+    if ((block.nVersion < 3 && nHeight >= 1) ||
+        (block.nVersion != 12 && consensus.NetworkUpgradeActive(nHeight, Consensus::UPGRADE_MODELD)))
     {
         std::string stringErr = strprintf("rejected block version %d at height %d", block.nVersion, nHeight);
         return state.Invalid(false, REJECT_OBSOLETE, "bad-version", stringErr);
@@ -4000,7 +3998,7 @@ std::vector<unsigned char> GenerateCoinbaseCommitment(CBlock& block, const CBloc
     }
 
     int nHeight = pindexPrev ? pindexPrev->nHeight + 1 : 0;
-    if (consensusParams.NetworkUpgradeActive(nHeight, Consensus::UPGRADE_SEGWIT)) {
+    if (nHeight >= 1) {
         if (commitpos == -1) {
             CMutableTransaction txCoinbase(block.vtx[0]);
             txCoinbase.vin[0].scriptWitness.stack.clear();
@@ -4030,10 +4028,10 @@ std::vector<unsigned char> GenerateCoinbaseCommitment(CBlock& block, const CBloc
 unsigned int GetBlockScriptFlags(const CBlockIndex* pindex, const Consensus::Params& consensus)
 {
     unsigned int flags = SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_DERSIG | SCRIPT_VERIFY_CHECKSEQUENCEVERIFY | SCRIPT_VERIFY_TAPROOT | SCRIPT_VERIFY_TAPROOT_BIP341;
-    if (pindex && pindex->pprev && consensus.NetworkUpgradeActive(pindex->pprev->nHeight, Consensus::UPGRADE_BIP65)) {
+    if (pindex && pindex->pprev && consensus.NetworkUpgradeActive(pindex->pprev->nHeight, Consensus::UPGRADE_MODELD)) {
         flags |= SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY;
     }
-    if (pindex && consensus.NetworkUpgradeActive(pindex->nHeight, Consensus::UPGRADE_SEGWIT)) {
+    if (pindex && pindex->nHeight >= 1) {
         flags |= SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_NULLDUMMY;
     }
     return flags;
@@ -4063,7 +4061,7 @@ bool ContextualCheckBlock(const CBlock& block, CValidationState& state, CBlockIn
 
     // Validate witness commitment (BIP 141)
     bool fHaveWitness = false;
-    if (consensus.NetworkUpgradeActive(nHeight, Consensus::UPGRADE_SEGWIT)) {
+    if (nHeight >= 1) {
         int commitpos = GetWitnessCommitmentIndex(block);
         if (commitpos != -1) {
             bool mutated = false;
@@ -4191,7 +4189,7 @@ bool AcceptBlock(const CBlock& block, CValidationState& state, CBlockIndex** ppi
     bool isPoS = block.IsProofOfStake();
     if (isPoS) {
         const int nHeightAccept = pindexPrev ? (pindexPrev->nHeight + 1) : 0;
-        const bool enableP2PKHAccept = consensus.NetworkUpgradeActive(nHeightAccept, Consensus::UPGRADE_P2PKH_BLOCK_SIGNATURES);
+        const bool enableP2PKHAccept = consensus.NetworkUpgradeActive(nHeightAccept, Consensus::UPGRADE_MODELD);
         if (!CheckBlockSignature(block, enableP2PKHAccept, nHeightAccept)) {
             return state.DoS(100, error("%s: bad proof-of-stake block signature at height %d", __func__, nHeightAccept), REJECT_INVALID, "bad-blk-sig");
         }
@@ -4544,7 +4542,7 @@ bool ProcessNewBlock(CValidationState& state, CNode* pfrom, const CBlock* pblock
     }
 
     // For now, we need the previous block height to know whether p2pkh block signatures are accepted or not.
-    const bool enableP2PKH = consensus.NetworkUpgradeActive(newHeight, Consensus::UPGRADE_P2PKH_BLOCK_SIGNATURES);
+    const bool enableP2PKH = consensus.NetworkUpgradeActive(newHeight, Consensus::UPGRADE_MODELD);
     if (pblock->IsProofOfStake()) {
         const bool fBlkSigOk = fMissingPrev
             ? (CheckBlockSignature(*pblock, true, newHeight) || CheckBlockSignature(*pblock, true, -1))

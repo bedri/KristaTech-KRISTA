@@ -1139,7 +1139,7 @@ void MinerHubWidget::refreshMinerHubStatus()
         }
     }
 
-    const int nAdamStartHeight = Params().GetConsensus().vUpgrades[Consensus::UPGRADE_ADAM].nActivationHeight;
+    const int nAdamStartHeight = Params().GetConsensus().vUpgrades[Consensus::UPGRADE_MODELD].nActivationHeight;
     const int nModelDStartHeight = Params().GetConsensus().vUpgrades[Consensus::UPGRADE_MODELD].nActivationHeight;
 
     // 2a. First pass: discover all explicit Coin-Lock / Zero-Coin registrations in wallet

@@ -304,7 +304,7 @@ void InitializeAdamState(bool fForceRescan) {
     }
 
     int nTipHeight = pindexTip->nHeight;
-    int nStartHeight = std::max(1, Params().GetConsensus().vUpgrades[Consensus::UPGRADE_ADAM].nActivationHeight);
+    int nStartHeight = std::max(1, Params().GetConsensus().vUpgrades[Consensus::UPGRADE_MODELD].nActivationHeight);
     bool fLoadedFromDB = false;
 
     CAdamBlsPinCache cachedState;

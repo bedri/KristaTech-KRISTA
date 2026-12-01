@@ -23,25 +23,17 @@ namespace Consensus {
 * Being array indices, these MUST be numbered consecutively and kept in sync
 * with NetworkUpgradeInfo in upgrades.cpp.
 *
-* Activation heights may differ in relative order across networks (for example
-* Mainnet vs Regtest); CurrentEpoch() and NextEpoch() compare the actual
-* nActivationHeight values directly rather than relying on enum ordering.
+* Consolidated 3-epoch layout:
+* - BASE_NETWORK: Base network + permanent Block-1 rules (SegWit/Taproot,
+*   UTXO Hygiene, Adaptive Registration PoW, and Reward Ledger active at >= 1).
+* - UPGRADE_MODELD: Unified Block-200 Hybrid Transition Epoch (PoS/PoL v12,
+*   BIP65 CLTV, Time Protocol v2, P2PKH block signatures, Stake Min Depth v2,
+*   ADAM/PoMBL, and KTIP-0016 Model D; lag-1 KTLQ receipts at activation + 1).
+* - UPGRADE_TESTDUMMY: Test/upgrade harness placeholder.
 */
 enum UpgradeIndex : uint32_t {
     BASE_NETWORK,
-    UPGRADE_POS,
-    UPGRADE_BIP65,
-    UPGRADE_TIME_PROTOCOL_V2,
-    UPGRADE_P2PKH_BLOCK_SIGNATURES,
-    UPGRADE_STAKE_MIN_DEPTH_V2,
-    UPGRADE_ADAM,
-    UPGRADE_POMBL,
     UPGRADE_MODELD,
-    UPGRADE_SEGWIT,
-    UPGRADE_LLMQ_RECEIPT,
-    UPGRADE_UTXO_HYGIENE,
-    UPGRADE_ADAPTIVE_POW,
-    UPGRADE_REWARD_LEDGER,
     // NOTE: Also add new upgrades to NetworkUpgradeInfo in upgrades.cpp
     UPGRADE_TESTDUMMY,
     MAX_NETWORK_UPGRADES,
@@ -164,14 +156,14 @@ struct Params {
     int64_t TargetTimespan() const { return nTargetTimespan; }
     uint256 ProofOfStakeLimit() const { return posLimit; }
     bool MoneyRange(const CAmount& nValue) const { return (nValue >= 0 && nValue <= nMaxMoneyOut); }
-    bool IsTimeProtocolV2(const int nHeight) const { return NetworkUpgradeActive(nHeight, UPGRADE_TIME_PROTOCOL_V2); }
+    bool IsTimeProtocolV2(const int nHeight) const { return NetworkUpgradeActive(nHeight, UPGRADE_MODELD); }
 
     int FutureBlockTimeDrift(const int nHeight) const
     {
         // PoS (TimeV2): 14 seconds
         if (IsTimeProtocolV2(nHeight)) return nTimeSlotLength - 1;
-        // PoS (TimeV1): 3 minutes - PoW: 2 hours
-        return (NetworkUpgradeActive(nHeight, UPGRADE_POS) ? nFutureTimeDriftPoS : nFutureTimeDriftPoW);
+        // Pre-ModelD PoW: 2 hours
+        return nFutureTimeDriftPoW;
     }
 
     bool IsValidBlockTimeStamp(const int64_t nTime, const int nHeight) const
@@ -185,7 +177,7 @@ struct Params {
     bool HasStakeMinAgeOrDepth(const int contextHeight, const uint32_t contextTime,
             const int utxoFromBlockHeight, const uint32_t utxoFromBlockTime) const
     {
-        if (NetworkUpgradeActive(contextHeight, UPGRADE_STAKE_MIN_DEPTH_V2)) {
+        if (NetworkUpgradeActive(contextHeight, UPGRADE_MODELD)) {
             return (contextHeight - utxoFromBlockHeight >= nStakeMinDepthV2);
         }
         return (utxoFromBlockTime + nStakeMinAge <= contextTime);

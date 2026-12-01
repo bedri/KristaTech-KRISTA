@@ -139,7 +139,7 @@ int64_t CBlockIndex::MinPastBlockTime() const
     // on the transition from Time Protocol v1 to v2
     // pindexPrev->nTime might be in the future (up to the allowed drift)
     // so we allow the nBlockTimeProtocolV2 (KRISTATECH v4.0) to be at most (180-14) seconds earlier than previous block
-    if (nHeight + 1 == consensus.vUpgrades[Consensus::UPGRADE_TIME_PROTOCOL_V2].nActivationHeight)
+    if (nHeight + 1 == consensus.vUpgrades[Consensus::UPGRADE_MODELD].nActivationHeight)
         return GetBlockTime() - consensus.FutureBlockTimeDrift(nHeight) + consensus.FutureBlockTimeDrift(nHeight + 1);
 
     // Time Protocol v2: pindexPrev->nTime

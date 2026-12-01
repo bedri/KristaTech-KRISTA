@@ -132,7 +132,7 @@ static const int ADAM_VRF_KEY_MATURITY = 100;
  * Check if ADAM consensus is active at the given height.
  */
 inline bool IsAdamActive(int nHeight, const Consensus::Params& params) {
-    return params.NetworkUpgradeActive(nHeight, Consensus::UPGRADE_ADAM);
+    return params.NetworkUpgradeActive(nHeight, Consensus::UPGRADE_MODELD);
 }
 
 /**

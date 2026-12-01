@@ -14,6 +14,7 @@
 #include "keystore.h"
 #include "main.h"
 #include "masternode.h"
+#include "masternode-payments.h"
 #include "netbase.h"
 #include "policy/fees.h"
 #include "primitives/block.h"
@@ -574,18 +575,18 @@ BOOST_AUTO_TEST_CASE(dip3_process_block_null_phashblock_just_check)
 
 BOOST_AUTO_TEST_CASE(dip3_activation_heights_parity)
 {
-    const Consensus::Params& mainConsensus = Params(CBaseChainParams::MAIN).GetConsensus();
-    BOOST_CHECK(mainConsensus.NetworkUpgradeActive(1, Consensus::BASE_NETWORK));
-    BOOST_CHECK_EQUAL(mainConsensus.vUpgrades[Consensus::UPGRADE_MODELD].nActivationHeight, 200);
-    BOOST_CHECK_EQUAL(mainConsensus.vUpgrades[Consensus::UPGRADE_LLMQ_RECEIPT].nActivationHeight, 201);
-
-    const Consensus::Params& testConsensus = Params(CBaseChainParams::TESTNET).GetConsensus();
-    BOOST_CHECK(testConsensus.NetworkUpgradeActive(1, Consensus::BASE_NETWORK));
-    BOOST_CHECK_EQUAL(testConsensus.vUpgrades[Consensus::UPGRADE_MODELD].nActivationHeight, 200);
-    BOOST_CHECK_EQUAL(testConsensus.vUpgrades[Consensus::UPGRADE_LLMQ_RECEIPT].nActivationHeight, 201);
-
-    const Consensus::Params& regConsensus = Params(CBaseChainParams::REGTEST).GetConsensus();
-    BOOST_CHECK(regConsensus.NetworkUpgradeActive(1, Consensus::BASE_NETWORK));
+    for (const CBaseChainParams::Network net : {CBaseChainParams::MAIN, CBaseChainParams::TESTNET, CBaseChainParams::REGTEST}) {
+        SelectParams(net);
+        const Consensus::Params& consensus = Params().GetConsensus();
+        BOOST_CHECK(consensus.NetworkUpgradeActive(1, Consensus::BASE_NETWORK));
+        BOOST_CHECK_EQUAL(consensus.vUpgrades[Consensus::UPGRADE_MODELD].nActivationHeight, 200);
+        BOOST_CHECK(!IsModelDActive(199));
+        BOOST_CHECK(IsModelDActive(200));
+        CBlockIndex idx199;
+        idx199.nHeight = 199;
+        BOOST_CHECK(!IsLlmqReceiptRequired(200, &idx199));
+    }
+    SelectParams(CBaseChainParams::MAIN);
 }
 
 BOOST_AUTO_TEST_CASE(dip3_faz3_canonical_payout_and_pose_lifecycle)
