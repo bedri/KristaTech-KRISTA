@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <iterator>
 #include <map>
+#include <set>
 #include <vector>
 
 bool CheckAdamBlockLlmqRules(
@@ -285,13 +286,18 @@ bool CheckAdamBlockConsensus(
             }
         } else if (fCheckSig && nAdamActualHeight > consensus.nAdamQuorumEnforcementHeight && !adamSeed.IsNull()) {
             // Self-contained cryptographic verification during offline sync / IBD
-            if (block.vAdamMiners.size() < (size_t)threshold || block.vAdamSolutions.size() < block.vAdamMiners.size()) {
-                return state.DoS(100, error("CheckBlock() : insufficient ADAM miners or solutions during sync"),
+            if (block.vAdamMiners.size() < (size_t)threshold || block.vAdamSolutions.size() != block.vAdamMiners.size()) {
+                return state.DoS(100, error("CheckBlock() : invalid ADAM miners or solutions size during sync"),
                     REJECT_INVALID, "bad-adam-solutions-size");
             }
             int validSolutionsCount = 0;
             size_t minersToVerify = block.vAdamMiners.size();
+            std::set<CPubKey> seenMiners;
             for (size_t i = 0; i < minersToVerify; ++i) {
+                if (!block.vAdamMiners[i].IsValid() || !seenMiners.insert(block.vAdamMiners[i]).second) {
+                    return state.DoS(100, error("CheckBlock() : duplicate or invalid ADAM miner at index %u during sync", (unsigned int)i),
+                        REJECT_INVALID, "bad-adam-duplicate-miner");
+                }
                 if (!block.vAdamSolutions[i].empty()) {
                     if (VerifyAdamSolution(block.hashPrevBlock, adamSeed, block.vAdamMiners[i], block.vAdamSolutions[i], block.nBits, block.nVersion, pindexPrev->nHeight + 1, (int)i, pView)) {
                         validSolutionsCount++;
@@ -393,10 +399,17 @@ bool ContextualCheckAdamBlockHeader(
         size_t expectedSols = block.vAdamMiners.size();
         size_t minMiners = (size_t)baseThreshold;
         if (block.vAdamMiners.size() < minMiners ||
-            block.vAdamSolutions.size() < expectedSols ||
+            block.vAdamSolutions.size() != expectedSols ||
             block.vAdamVRFProof.empty() ||
             block.vAdamCoordinatorSig.empty()) {
             return state.DoS(100, error("%s : missing ADAM header proofs at height %d", __func__, nHeight), REJECT_INVALID, "bad-adam-header");
+        }
+        std::set<CPubKey> seenMiners;
+        for (size_t i = 0; i < expectedSols; ++i) {
+            if (!block.vAdamMiners[i].IsValid() || !seenMiners.insert(block.vAdamMiners[i]).second) {
+                return state.DoS(100, error("%s : duplicate or invalid ADAM miner in header at height %d", __func__, nHeight),
+                    REJECT_INVALID, "bad-adam-header-duplicate-miner");
+            }
         }
         CBLSPubKey vrfBlsPk, coordBlsPk;
         const bool fVrfOk = !adamSeed.IsNull()
@@ -410,7 +423,7 @@ bool ContextualCheckAdamBlockHeader(
         if (!fOfflineHeaderSync && fHasDip3HeaderList && !adamSeed.IsNull() && nHeight > consensus.nAdamQuorumEnforcementHeight) {
             std::vector<CPubKey> vExpectedHdrMiners;
             CPubKey expectedHdrCoord;
-            if (SelectAdamNodes(adamSeed, consensus, vExpectedHdrMiners, expectedHdrCoord, nHeight)) {
+            if (SelectAdamNodes(adamSeed, consensus, vExpectedHdrMiners, expectedHdrCoord, nHeight, nullptr, nullptr, pindexPrev)) {
                 CPubKey verifiedHdrCoord;
                 bool fDetCoordValid = false;
                 if (VerifyAdamCoordinatorSig(block, expectedHdrCoord, &hash, nHeight, pindexPrev)) {

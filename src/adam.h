@@ -174,10 +174,12 @@ struct CAdamMinerPoolSnapshot {
 };
 using CAdamMinerPoolSnapshotCPtr = std::shared_ptr<const CAdamMinerPoolSnapshot>;
 
+class CBlockIndex;
+
 /**
  * Get a shared immutable snapshot of the ADAM validator pool at nHeight.
  */
-CAdamMinerPoolSnapshotCPtr GetAdamMinerPoolSnapshot(int nHeight = -1, const CCoinsViewCache* pView = nullptr);
+CAdamMinerPoolSnapshotCPtr GetAdamMinerPoolSnapshot(int nHeight = -1, const CCoinsViewCache* pView = nullptr, const CBlockIndex* pindexRef = nullptr);
 
 /**
  * Get the pool of potential miners/coordinators, optionally outputting the sets of
@@ -185,7 +187,7 @@ CAdamMinerPoolSnapshotCPtr GetAdamMinerPoolSnapshot(int nHeight = -1, const CCoi
  * Coin-Lock miner keys (250 KRISTA), the count of explicitly registered validators,
  * and the count of funded validators (Active MNs + Coin-Lock).
  */
-std::vector<CPubKey> GetAdamMinerPool(int nHeight = -1, const CCoinsViewCache* pView = nullptr, std::set<CPubKey>* pMasternodeKeysOut = nullptr, std::set<CPubKey>* pCoinLockKeysOut = nullptr, size_t* pExplicitCountOut = nullptr, size_t* pFundedCountOut = nullptr, std::set<CPubKey>* pBootstrapKeysOut = nullptr, std::set<CPubKey>* pMaturedKeysOut = nullptr, std::map<CPubKey, CBLSPubKey>* pPoolBlsKeysOut = nullptr, size_t* pZeroCoinCountOut = nullptr);
+std::vector<CPubKey> GetAdamMinerPool(int nHeight = -1, const CCoinsViewCache* pView = nullptr, std::set<CPubKey>* pMasternodeKeysOut = nullptr, std::set<CPubKey>* pCoinLockKeysOut = nullptr, size_t* pExplicitCountOut = nullptr, size_t* pFundedCountOut = nullptr, std::set<CPubKey>* pBootstrapKeysOut = nullptr, std::set<CPubKey>* pMaturedKeysOut = nullptr, std::map<CPubKey, CBLSPubKey>* pPoolBlsKeysOut = nullptr, size_t* pZeroCoinCountOut = nullptr, const CBlockIndex* pindexRef = nullptr);
 
 /**
  * Return detailed read-only validator pool entries (pubkey, track, unlock_height) for RPC / UI.
@@ -229,8 +231,6 @@ void ElectDualTrackValidators(
     int nCoinLockQuota = -1,
     int nFreeQuota = -1);
 
-class CBlockIndex;
-
 /**
  * Get the ADAM rolling seed for a block index.
  */
@@ -247,7 +247,8 @@ bool SelectAdamNodes(
     CPubKey& coordinatorOut,
     int nBlockHeight = -1,
     const CCoinsViewCache* pView = nullptr,
-    std::vector<CPubKey>* pvStandbyMinersOut = nullptr);
+    std::vector<CPubKey>* pvStandbyMinersOut = nullptr,
+    const CBlockIndex* pindexRef = nullptr);
 
 /**
  * Resolve the effective 10-miner committee and solution vector for a given elapsed block time,

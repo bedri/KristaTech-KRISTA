@@ -465,10 +465,7 @@ bool CDeterministicMNManager::HasListForBlock(const uint256& blockHash) const {
         return false;
     }
     LOCK(cs);
-    if (mapListCache.count(blockHash) > 0) {
-        return true;
-    }
-    return db && (db->Exists(std::make_pair('L', blockHash)) || db->Exists(std::make_pair('D', blockHash)));
+    return ReadListPtrFromDB(blockHash) != nullptr;
 }
 
 bool CDeterministicMNManager::HasSnapshotForBlock(const uint256& blockHash) const {
@@ -548,16 +545,23 @@ bool CDeterministicMNManager::WriteListToDB(const uint256& blockHash, const CDet
         batch.Erase(std::make_pair('D', blockHash));
     }
     batch.Write('T', blockHash);
-    if (!pruneBlockHash.IsNull() && pruneBlockHash != blockHash) {
-        EraseCacheLocked(pruneBlockHash);
-        batch.Erase(std::make_pair('L', pruneBlockHash));
+    // Guard against deleting an epoch 'L' snapshot via single-hash pruning (could strand dependent 'D' diffs).
+    const bool fCanPruneSingle = !pruneBlockHash.IsNull() && pruneBlockHash != blockHash &&
+                                 !db->Exists(std::make_pair('L', pruneBlockHash));
+    if (fCanPruneSingle) {
         batch.Erase(std::make_pair('D', pruneBlockHash));
     }
 
+    if (!db->WriteBatch(batch, fSync)) {
+        return false;
+    }
+    if (fCanPruneSingle) {
+        EraseCacheLocked(pruneBlockHash);
+    }
     CDeterministicMNListCPtr listPtr(storedList);
     TouchCacheLocked(blockHash, listPtr);
     tipBlockHash = blockHash;
-    return db->WriteBatch(batch, fSync);
+    return true;
 }
 
 CDeterministicMNListCPtr CDeterministicMNManager::GetListForBlockPtr(const CBlockIndex* pindex) const {
@@ -885,7 +889,12 @@ bool CDeterministicMNManager::CheckSpecialTx(const CTransaction& tx,
     if (pOverrideList) {
         prevList = *pOverrideList;
     } else if (pindexPrev && pindexPrev->phashBlock) {
-        ReadListFromDB(pindexPrev->GetBlockHash(), prevList);
+        if (!ReadListFromDB(pindexPrev->GetBlockHash(), prevList)) {
+            if (pindexPrev->nHeight > 0) {
+                return state.Error(strprintf("CheckSpecialTx(): missing evodb list for block %s (height %d)",
+                    pindexPrev->GetBlockHash().ToString(), pindexPrev->nHeight));
+            }
+        }
     }
 
     switch (type) {
@@ -1046,7 +1055,7 @@ bool CDeterministicMNManager::ProcessBlock(const CBlock& block,
         std::vector<CPubKey> vExpectedPrimary;
         CPubKey expectedPrimaryCoord;
         if (!adamSeed.IsNull() &&
-            SelectAdamNodes(adamSeed, Params().GetConsensus(), vExpectedPrimary, expectedPrimaryCoord, pindex->nHeight, &view) &&
+            SelectAdamNodes(adamSeed, Params().GetConsensus(), vExpectedPrimary, expectedPrimaryCoord, pindex->nHeight, &view, nullptr, pindex->pprev) &&
             !block.vAdamCoordinatorSig.empty()) {
             const uint256 blockHash = pindex->phashBlock ? pindex->GetBlockHash() : block.GetHash();
             if (expectedPrimaryCoord.IsValid() &&

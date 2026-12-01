@@ -2092,4 +2092,67 @@ BOOST_AUTO_TEST_CASE(dip3_diff_replay_same_block_operator_transfer)
     BOOST_CHECK(l133->GetMN(largerHash)->state.IsRevoked());
 }
 
+BOOST_AUTO_TEST_CASE(dip3_checkspecialtx_missing_evodb_fail_closed)
+{
+    dip3::CDeterministicMNManager mgr(1 << 20, /*fMemory=*/true, /*fWipe=*/true);
+    CCoinsView coinsDummy;
+    CCoinsViewCache view(&coinsDummy);
+
+    CKey owner;
+    owner.MakeNewKey(true);
+    CBLSSecretKey opSk;
+    opSk.MakeNewKey();
+
+    const CAmount colAmt = CMasternode::GetMasternodeNodeCollateral(65);
+    const COutPoint col(GetRandHash(), 0);
+    const COutPoint fee(GetRandHash(), 1);
+    const CScript spk = GetScriptForDestination(owner.GetPubKey().GetID());
+    view.AddCoin(col, Coin(CTxOut(colAmt, spk), 1, false, false), false);
+    view.AddCoin(fee, Coin(CTxOut(1 * COIN, spk), 1, false, false), false);
+
+    // 1. CheckSpecialTx on a ProTx with an unknown nHeight > 0 pindexPrev MUST fail closed (state.IsError())
+    const CTransaction txReg = BuildProRegTransaction(col, LookupNumeric("198.51.100.70", 27999), owner, opSk, spk, fee);
+    uint256 missingHash = GetRandHash();
+    CBlockIndex idxMissing;
+    idxMissing.nHeight = 50;
+    idxMissing.phashBlock = &missingHash;
+
+    CValidationState stMissing;
+    BOOST_CHECK(!mgr.CheckSpecialTx(txReg, &idxMissing, stMissing, view));
+    BOOST_CHECK(stMissing.IsError());
+
+    // Normal non-ProTx transaction still returns true
+    CMutableTransaction mtxPlain;
+    mtxPlain.vin.push_back(CTxIn(fee));
+    mtxPlain.vout.push_back(CTxOut(COIN / 2, spk));
+    CValidationState stPlain;
+    BOOST_CHECK(mgr.CheckSpecialTx(CTransaction(mtxPlain), &idxMissing, stPlain, view));
+
+    // 2. CommitBlockList with a non-epoch pruneHash equal to an 'L' snapshot must NOT delete the 'L' snapshot
+    uint256 h64 = GetRandHash();
+    uint256 h65 = GetRandHash();
+    CBlockIndex idx64, idx65;
+    idx64.nHeight = 64;
+    idx64.phashBlock = &h64;
+    idx65.nHeight = 65;
+    idx65.pprev = &idx64;
+    idx65.phashBlock = &h65;
+
+    dip3::CDeterministicMNList snap64;
+    snap64.blockHash = h64;
+    snap64.nHeight = 64;
+    BOOST_REQUIRE(mgr.CommitBlockList(h64, snap64, uint256()));
+    BOOST_REQUIRE(mgr.HasSnapshotForBlock(h64));
+
+    dip3::CDeterministicMNList list65 = snap64;
+    list65.prevBlockHash = h64;
+    list65.blockHash = h65;
+    list65.nHeight = 65;
+    BOOST_REQUIRE(mgr.CommitBlockList(h65, list65, h64));
+
+    BOOST_CHECK(mgr.HasSnapshotForBlock(h64));
+    BOOST_CHECK(mgr.HasListForBlock(h64));
+    BOOST_CHECK(mgr.HasListForBlock(h65));
+}
+
 BOOST_AUTO_TEST_SUITE_END()

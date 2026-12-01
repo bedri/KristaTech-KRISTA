@@ -33,6 +33,7 @@
 #include "test/test_kristatech.h"
 #include "txmempool.h"
 #include "uint256.h"
+#include "validation_adam.h"
 
 #include <boost/test/unit_test.hpp>
 #include <atomic>
@@ -4560,6 +4561,68 @@ BOOST_AUTO_TEST_CASE(adam_pool_snapshot_and_select_lru_test)
     BOOST_CHECK(vMiners3 == vMiners1);
     BOOST_CHECK(coord3 == coord1);
     BOOST_CHECK(vStandby3 == vStandby1);
+}
+
+BOOST_AUTO_TEST_CASE(adam_header_rejects_duplicate_miners_and_extra_solutions)
+{
+    uint256 parentHash = uint256S("8888888888888888888888888888888888888888888888888888888888888888");
+    CBlockIndex* pindexParent = new CBlockIndex();
+    pindexParent->phashBlock = nullptr;
+    pindexParent->nHeight = 200;
+    pindexParent->nTime = 1780000000;
+    pindexParent->nBits = 0x207fffff;
+
+    {
+        LOCK(cs_main);
+        auto res = mapBlockIndex.insert(std::make_pair(parentHash, pindexParent));
+        pindexParent->phashBlock = &(res.first->first);
+    }
+    struct CleanupParentIndex {
+        uint256 h;
+        CBlockIndex* p;
+        ~CleanupParentIndex() {
+            LOCK(cs_main);
+            mapBlockIndex.erase(h);
+            delete p;
+        }
+    } cleanup{parentHash, pindexParent};
+
+    const int nHeight = pindexParent->nHeight + 1;
+    BOOST_REQUIRE(!Params().IsRegTestNet());
+    BOOST_REQUIRE(IsAdamActive(nHeight, Params().GetConsensus()));
+
+    CBlockHeader baseHdr;
+    baseHdr.nVersion = 12;
+    baseHdr.hashPrevBlock = parentHash;
+    baseHdr.nTime = pindexParent->nTime + 30;
+    baseHdr.nBits = 0x207fffff;
+    baseHdr.nNonce = 0;
+
+    const int nMiners = std::max(10, Params().GetConsensus().GetAdamThreshold(nHeight));
+    for (int i = 0; i < nMiners; ++i) {
+        baseHdr.vAdamMiners.push_back(GetAdamDeterministicKey(i).GetPubKey());
+        baseHdr.vAdamSolutions.emplace_back();
+    }
+    baseHdr.vAdamVRFProof = {0x01};
+    baseHdr.vAdamCoordinatorSig = {0x01};
+
+    // 1. Duplicate pubkey in vAdamMiners must fail with bad-adam-header-duplicate-miner
+    {
+        CBlockHeader dupHdr = baseHdr;
+        dupHdr.vAdamMiners[1] = dupHdr.vAdamMiners[0];
+        CValidationState stDup;
+        BOOST_CHECK(!ContextualCheckAdamBlockHeader(dupHdr, stDup, pindexParent, false));
+        BOOST_CHECK_EQUAL(stDup.GetRejectReason(), "bad-adam-header-duplicate-miner");
+    }
+
+    // 2. Extra trailing entries in vAdamSolutions (size != vAdamMiners.size()) must fail with bad-adam-header
+    {
+        CBlockHeader extraHdr = baseHdr;
+        extraHdr.vAdamSolutions.emplace_back(std::vector<unsigned char>{0xaa});
+        CValidationState stExtra;
+        BOOST_CHECK(!ContextualCheckAdamBlockHeader(extraHdr, stExtra, pindexParent, false));
+        BOOST_CHECK_EQUAL(stExtra.GetRejectReason(), "bad-adam-header");
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

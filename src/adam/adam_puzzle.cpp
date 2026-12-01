@@ -148,7 +148,7 @@ bool VerifyAdamOrDip3Signature(const uint256& hash, const CPubKey& ownerPubKey, 
     }
     const int nPoolH = pindexRef ? pindexRef->nHeight : (effHeight > 0 ? (effHeight - 1) : -1);
     if (nPoolH >= 0) {
-        const CAdamMinerPoolSnapshotCPtr poolSnap = GetAdamMinerPoolSnapshot(nPoolH);
+        const CAdamMinerPoolSnapshotCPtr poolSnap = GetAdamMinerPoolSnapshot(nPoolH, nullptr, pindexRef);
         auto itPin = poolSnap->mapPoolBlsKeys.find(ownerPubKey);
         if (itPin != poolSnap->mapPoolBlsKeys.end() && itPin->second.IsValid() && extractedBlsPk != itPin->second) {
             return false;

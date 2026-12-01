@@ -636,7 +636,7 @@ void InitializeAdamMinerRegCache(bool fForceRescan) {
     }
 }
 
-CAdamMinerPoolSnapshotCPtr GetAdamMinerPoolSnapshot(int nHeight, const CCoinsViewCache* pView) {
+CAdamMinerPoolSnapshotCPtr GetAdamMinerPoolSnapshot(int nHeight, const CCoinsViewCache* pView, const CBlockIndex* pindexRef) {
     LOCK(cs_main);
     LOCK(cs_miner_pool_cache);
     const CCoinsViewCache* coinsView = pView ? pView : pcoinsTip;
@@ -646,7 +646,14 @@ CAdamMinerPoolSnapshotCPtr GetAdamMinerPoolSnapshot(int nHeight, const CCoinsVie
         cachedPoolStateGen = curStateGen;
     }
     CBlockIndex* pindexTip = nullptr;
-    if (pView && !pView->GetBestBlock().IsNull()) {
+    if (pindexRef) {
+        if (nHeight == -1 || nHeight == pindexRef->nHeight) {
+            pindexTip = const_cast<CBlockIndex*>(pindexRef);
+        } else if (nHeight >= 0 && nHeight < pindexRef->nHeight) {
+            pindexTip = const_cast<CBlockIndex*>(pindexRef->GetAncestor(nHeight));
+        }
+    }
+    if (!pindexTip && pView && !pView->GetBestBlock().IsNull()) {
         auto itView = mapBlockIndex.find(pView->GetBestBlock());
         if (itView != mapBlockIndex.end() && itView->second) {
             if (nHeight == -1 || nHeight == itView->second->nHeight) {
@@ -756,9 +763,11 @@ CAdamMinerPoolSnapshotCPtr GetAdamMinerPoolSnapshot(int nHeight, const CCoinsVie
                 return true;
             }
             // Sound CLTV time-travel check when coinsView is strictly ahead of pindexTip:
-            // under active BIP65 with lockTime > pindexTip->nHeight, the output could not have been spent at pindexTip.
+            // GetBlockScriptFlags activates BIP65 CHECKLOCKTIMEVERIFY at pindex->pprev UPGRADE_MODELD (height 201),
+            // so confirmed height nConfirmedHeight only enforces CLTV when nConfirmedHeight - 1 has UPGRADE_MODELD active.
             if (fViewAheadOfTip && entry.lockTime > pindexTip->nHeight && entry.lockTime < LOCKTIME_THRESHOLD &&
-                Params().GetConsensus().NetworkUpgradeActive(nConfirmedHeight, Consensus::UPGRADE_MODELD)) {
+                nConfirmedHeight > 0 &&
+                Params().GetConsensus().NetworkUpgradeActive(nConfirmedHeight - 1, Consensus::UPGRADE_MODELD)) {
                 return true;
             }
             return false;
@@ -982,8 +991,8 @@ CAdamMinerPoolSnapshotCPtr GetAdamMinerPoolSnapshot(int nHeight, const CCoinsVie
     return resultSnap;
 }
 
-std::vector<CPubKey> GetAdamMinerPool(int nHeight, const CCoinsViewCache* pView, std::set<CPubKey>* pMasternodeKeysOut, std::set<CPubKey>* pCoinLockKeysOut, size_t* pExplicitCountOut, size_t* pFundedCountOut, std::set<CPubKey>* pBootstrapKeysOut, std::set<CPubKey>* pMaturedKeysOut, std::map<CPubKey, CBLSPubKey>* pPoolBlsKeysOut, size_t* pZeroCoinCountOut) {
-    CAdamMinerPoolSnapshotCPtr snap = GetAdamMinerPoolSnapshot(nHeight, pView);
+std::vector<CPubKey> GetAdamMinerPool(int nHeight, const CCoinsViewCache* pView, std::set<CPubKey>* pMasternodeKeysOut, std::set<CPubKey>* pCoinLockKeysOut, size_t* pExplicitCountOut, size_t* pFundedCountOut, std::set<CPubKey>* pBootstrapKeysOut, std::set<CPubKey>* pMaturedKeysOut, std::map<CPubKey, CBLSPubKey>* pPoolBlsKeysOut, size_t* pZeroCoinCountOut, const CBlockIndex* pindexRef) {
+    CAdamMinerPoolSnapshotCPtr snap = GetAdamMinerPoolSnapshot(nHeight, pView, pindexRef);
     if (pMasternodeKeysOut) {
         *pMasternodeKeysOut = snap->setMasternodeKeys;
     }

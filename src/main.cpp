@@ -2489,16 +2489,24 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
     LogPrint(BCLog::BENCH, "      - Connect %u transactions: %.2fms (%.3fms/tx, %.3fms/txin) [%.2fs]\n", (unsigned)block.vtx.size(), 0.001 * (nTime1 - nTimeStart), 0.001 * (nTime1 - nTimeStart) / block.vtx.size(), nInputs <= 1 ? 0 : 0.001 * (nTime1 - nTimeStart) / (nInputs - 1), nTimeConnect * 0.000001);
 
     // Fee redistribution applies symmetrically to PoW and PoS producers.
-    CAmount nExpectedMint = GetExpectedBlockMintLimit(pindex->pprev->nHeight + 1,
-        fUseRewardAccountingForMint ? &rewardAccounting : nullptr);
-    nExpectedMint += nFees;
+    // During VerifyDB past pruned rewarddb undo history, skip the flush-dependent mint check
+    // since fUseRewardAccountingForMint falls back to false when ledger undos are unavailable.
+    const bool fSkipVerifyMintWithoutLedger =
+        fVerifyingBlocks && rewardledger::IsRewardLedgerActive(pindex->nHeight) && !fUseRewardAccountingForMint;
+    if (!fSkipVerifyMintWithoutLedger) {
+        CAmount nExpectedMint = GetExpectedBlockMintLimit(pindex->pprev->nHeight + 1,
+            fUseRewardAccountingForMint ? &rewardAccounting : nullptr);
+        nExpectedMint += nFees;
 
-    //Check that the block does not overmint
-    const bool fMintFitsCAmount = (nMint128 >= std::numeric_limits<CAmount>::min() && nMint128 <= std::numeric_limits<CAmount>::max());
-    if (nMint128 > (__int128)nExpectedMint || (fMintFitsCAmount && !IsBlockValueValid(pindex->nHeight, nExpectedMint, (CAmount)nMint128))) {
-        return state.DoS(100, error("ConnectBlock() : reward pays too much (actual=%s vs limit=%s)",
-                                    FormatMoney(fMintFitsCAmount ? (CAmount)nMint128 : std::numeric_limits<CAmount>::max()), FormatMoney(nExpectedMint)),
-                         REJECT_INVALID, "bad-cb-amount");
+        //Check that the block does not overmint
+        const bool fMintFitsCAmount = (nMint128 >= std::numeric_limits<CAmount>::min() && nMint128 <= std::numeric_limits<CAmount>::max());
+        if (nMint128 > (__int128)nExpectedMint || (fMintFitsCAmount && !IsBlockValueValid(pindex->nHeight, nExpectedMint, (CAmount)nMint128))) {
+            return state.DoS(100, error("ConnectBlock() : reward pays too much (actual=%s vs limit=%s)",
+                                        FormatMoney(fMintFitsCAmount ? (CAmount)nMint128 : std::numeric_limits<CAmount>::max()), FormatMoney(nExpectedMint)),
+                             REJECT_INVALID, "bad-cb-amount");
+        }
+    } else {
+        LogPrint(BCLog::BENCH, "    - VerifyDB skipping rewarddb-dependent mint check at height %d (outside undo horizon)\n", pindex->nHeight);
     }
 
     if (!control.Wait())
@@ -2783,6 +2791,9 @@ bool static DisconnectTip(CValidationState& state)
         assert(view.Flush());
     }
     LogPrint(BCLog::BENCH, "- Disconnect block: %.2fms\n", (GetTimeMicros() - nStart) * 0.001);
+    // Advance chainActive.Tip() to pindexDelete->pprev before flushing ADAM/chain state or
+    // resurrecting transactions into mempool so evodb/CheckSpecialTx and disk caches use the post-disconnect tip.
+    chainActive.SetTip(pindexDelete->pprev);
     // Write the chain state to disk, if necessary.
     if (!FlushStateToDisk(state, FLUSH_STATE_ALWAYS))
         return false;

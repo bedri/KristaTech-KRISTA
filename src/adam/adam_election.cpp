@@ -128,9 +128,10 @@ bool SelectAdamNodes(
     CPubKey& coordinatorOut,
     int nBlockHeight,
     const CCoinsViewCache* pView,
-    std::vector<CPubKey>* pvStandbyMinersOut)
+    std::vector<CPubKey>* pvStandbyMinersOut,
+    const CBlockIndex* pindexRef)
 {
-    int nHeight = (nBlockHeight > 0) ? (nBlockHeight - 1) : -1;
+    int nHeight = (nBlockHeight > 0) ? (nBlockHeight - 1) : (pindexRef ? pindexRef->nHeight : -1);
     if (nHeight < 0) {
         uint256 blockHash;
         bool fHaveHash = false;
@@ -149,7 +150,7 @@ bool SelectAdamNodes(
             }
         }
     }
-    const CAdamMinerPoolSnapshotCPtr snap = GetAdamMinerPoolSnapshot(nHeight, pView);
+    const CAdamMinerPoolSnapshotCPtr snap = GetAdamMinerPoolSnapshot(nHeight, pView, pindexRef);
     const std::vector<CPubKey>& pool = snap->vPool;
     const std::set<CPubKey>& masternodeKeys = snap->setMasternodeKeys;
     const std::set<CPubKey>& coinLockKeys = snap->setCoinLockKeys;
@@ -321,27 +322,31 @@ bool SelectAdamNodes(
 
     if (!hashAdamSeed.IsNull()) {
         LOCK(cs_select_cache);
-        if (cachedSelectStateGen != curGlobalStateGen) {
+        const uint64_t nowGen = g_nAdamStateGen.load();
+        if (cachedSelectStateGen != nowGen) {
             mapSelectCache.clear();
             listSelectCacheOrder.clear();
-            cachedSelectStateGen = curGlobalStateGen;
+            cachedSelectStateGen = nowGen;
         }
-        SelectAdamCacheValue val;
-        val.snapKeepAlive = snap;
-        val.selectedMiners = vSelectedMinersOut;
-        val.standbyMiners = std::move(vStandbyMiners);
-        val.coordinator = coordinatorOut;
-        auto it = mapSelectCache.find(cacheKey);
-        if (it != mapSelectCache.end()) {
-            it->second.first = std::move(val);
-            listSelectCacheOrder.splice(listSelectCacheOrder.begin(), listSelectCacheOrder, it->second.second);
-        } else {
-            listSelectCacheOrder.push_front(cacheKey);
-            mapSelectCache.emplace(cacheKey, std::make_pair(std::move(val), listSelectCacheOrder.begin()));
-            while (mapSelectCache.size() > MAX_SELECT_CACHE_ENTRIES && !listSelectCacheOrder.empty()) {
-                const SelectAdamCacheKey oldest = listSelectCacheOrder.back();
-                listSelectCacheOrder.pop_back();
-                mapSelectCache.erase(oldest);
+        // Only cache results computed against the current global state generation (skip stale reorg results).
+        if (nowGen == curGlobalStateGen && nowGen == snap->nStateGen) {
+            SelectAdamCacheValue val;
+            val.snapKeepAlive = snap;
+            val.selectedMiners = vSelectedMinersOut;
+            val.standbyMiners = std::move(vStandbyMiners);
+            val.coordinator = coordinatorOut;
+            auto it = mapSelectCache.find(cacheKey);
+            if (it != mapSelectCache.end()) {
+                it->second.first = std::move(val);
+                listSelectCacheOrder.splice(listSelectCacheOrder.begin(), listSelectCacheOrder, it->second.second);
+            } else {
+                listSelectCacheOrder.push_front(cacheKey);
+                mapSelectCache.emplace(cacheKey, std::make_pair(std::move(val), listSelectCacheOrder.begin()));
+                while (mapSelectCache.size() > MAX_SELECT_CACHE_ENTRIES && !listSelectCacheOrder.empty()) {
+                    const SelectAdamCacheKey oldest = listSelectCacheOrder.back();
+                    listSelectCacheOrder.pop_back();
+                    mapSelectCache.erase(oldest);
+                }
             }
         }
     }
@@ -522,7 +527,7 @@ std::vector<CPubKey> GetAdamFallbackCoordinatorCandidates(
     const int nPoolH = pindexPrev ? pindexPrev->nHeight : ((nBlockHeight > 0) ? (nBlockHeight - 1) : -1);
     std::set<CPubKey> mnKeys;
     if (nPoolH >= 0) {
-        GetAdamMinerPool(nPoolH, pView, &mnKeys);
+        GetAdamMinerPool(nPoolH, pView, &mnKeys, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, pindexPrev);
     }
     std::vector<CPubKey> candidates;
     auto appendUnique = [&](const CPubKey& k) {
@@ -628,7 +633,7 @@ std::vector<CPubKey> RankValidatorsByPoBLSDistance(
     std::set<CPubKey> maturedKeys;
     const int nPoolH = pindexPrev ? pindexPrev->nHeight : (effHeight > 0 ? (effHeight - 1) : -1);
     if (nPoolH >= 0) {
-        GetAdamMinerPool(nPoolH, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &maturedKeys);
+        GetAdamMinerPool(nPoolH, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &maturedKeys, nullptr, nullptr, pindexPrev);
     }
     uint256 targetHash = ComputePoBLSTarget(hashAdamSeed, nBlockHeight);
     struct ValidatorDistance {

@@ -685,7 +685,16 @@ std::vector<CQuorumMember> ElectQuorumMembers(int nHeight, int nQuorumSize, cons
         seedHeight = (nHeight / quorumEpochInterval) * quorumEpochInterval - 1;
     }
 
+    struct QuorumCandidate {
+        COutPoint collateralOutpoint;
+        CPubKey pubKeyMasternode;
+        uint256 proTxHash;
+    };
+
     const CBlockIndex* pSnapshotIdx = nullptr;
+    std::vector<QuorumCandidate> enabledMns;
+    dip3::CDeterministicMNListCPtr mnList;
+    const bool fUseDip3 = (deterministicMNManager != nullptr);
     {
         LOCK(cs_main);
         const CBlockIndex* pSeedIndex = nullptr;
@@ -710,20 +719,8 @@ std::vector<CQuorumMember> ElectQuorumMembers(int nHeight, int nQuorumSize, cons
                 pSnapshotIdx = chainActive[snapHeight];
             }
         }
-    }
 
-    struct QuorumCandidate {
-        COutPoint collateralOutpoint;
-        CPubKey pubKeyMasternode;
-        uint256 proTxHash;
-    };
-
-    // Get active masternodes with strict on-chain 4,200 KRISTA collateral + authorization verification
-    std::vector<QuorumCandidate> enabledMns;
-    dip3::CDeterministicMNListCPtr mnList;
-    const bool fUseDip3 = (deterministicMNManager != nullptr);
-    {
-        LOCK(cs_main);
+        // Get active masternodes with strict on-chain 4,200 KRISTA collateral + authorization verification
         int refHeight = (nHeight > 0) ? (nHeight - 1) : (chainActive.Tip() ? chainActive.Tip()->nHeight : 0);
         std::set<COutPoint> seenOutpoints;
         if (fUseDip3) {
@@ -823,7 +820,7 @@ std::vector<CQuorumMember> ElectQuorumMembers(int nHeight, int nQuorumSize, cons
     if (nVerifiedOnChainMNs < 5 && members.size() < (size_t)nEffectiveQuorumSize) {
         std::set<CPubKey> mnPoolKeys, coinLockKeys, bootstrapKeys;
         std::map<CPubKey, CBLSPubKey> poolBlsKeys;
-        std::vector<CPubKey> pool = GetAdamMinerPool(nHeight - 1, pView, &mnPoolKeys, &coinLockKeys, nullptr, nullptr, &bootstrapKeys, nullptr, &poolBlsKeys);
+        std::vector<CPubKey> pool = GetAdamMinerPool(nHeight - 1, pView, &mnPoolKeys, &coinLockKeys, nullptr, nullptr, &bootstrapKeys, nullptr, &poolBlsKeys, nullptr, pindexPrev);
 
         std::vector<std::pair<uint256, CQuorumMember>> vCoinLockRanked;
         std::vector<std::pair<uint256, CQuorumMember>> vBootstrapRanked;
@@ -949,26 +946,35 @@ CQuorum GetActiveQuorum(int nHeight, const CBlockIndex* pindexPrev, const CCoins
         if (fViewMatchesPrev) {
             bool fOnActiveChain = false;
             bool fCoinsTipAtPrev = false;
+            bool fIsPrevOfTipWithDip3Mns = false;
             {
                 LOCK(cs_main);
                 fOnActiveChain = chainActive.Contains(pindexPrev);
                 fCoinsTipAtPrev = (pcoinsTip && !pcoinsTip->GetBestBlock().IsNull() && pcoinsTip->GetBestBlock() == prevBlockHash);
+                if (!fCoinsTipAtPrev && fOnActiveChain && chainActive.Tip() && chainActive.Tip()->pprev == pindexPrev &&
+                    deterministicMNManager && pindexPrev->nHeight > 0 && deterministicMNManager->HasListForBlock(prevBlockHash)) {
+                    const dip3::CDeterministicMNListCPtr prevMnList = deterministicMNManager->GetListForBlockPtr(pindexPrev);
+                    if (prevMnList && prevMnList->GetValidMNsCount() >= 5) {
+                        fIsPrevOfTipWithDip3Mns = true;
+                    }
+                }
             }
             const bool fDip3Required = deterministicMNManager && pindexPrev->nHeight > 0;
             const bool fDip3Ready = !fDip3Required || deterministicMNManager->HasListForBlock(prevBlockHash);
             fCanLookupCache = fOnActiveChain && fDip3Ready && !prevBlockHash.IsNull();
-            fCanPopulateCache = fCanLookupCache && fCoinsTipAtPrev;
+            fCanPopulateCache = fCanLookupCache && (fCoinsTipAtPrev || fIsPrevOfTipWithDip3Mns);
         }
     }
 
     if (fCanLookupCache) {
         const auto cacheKey = std::make_pair(nTargetHeight, prevBlockHash);
+        uint64_t stateGenBefore = 0;
         {
             LOCK(cs_quorum_cache);
-            const uint64_t stateGen = g_nAdamStateGen.load();
-            if (cachedQuorumPingGen != stateGen) {
+            stateGenBefore = g_nAdamStateGen.load();
+            if (cachedQuorumPingGen != stateGenBefore) {
                 mapQuorumCache.clear();
-                cachedQuorumPingGen = stateGen;
+                cachedQuorumPingGen = stateGenBefore;
             }
             auto it = mapQuorumCache.find(cacheKey);
             if (it != mapQuorumCache.end()) {
@@ -978,15 +984,18 @@ CQuorum GetActiveQuorum(int nHeight, const CBlockIndex* pindexPrev, const CCoins
         CQuorum q = BuildDeterministicQuorum(nTargetHeight, pindexPrev, pView);
         if (fCanPopulateCache && !q.members.empty()) {
             LOCK(cs_quorum_cache);
-            const uint64_t stateGen = g_nAdamStateGen.load();
-            if (cachedQuorumPingGen != stateGen) {
+            const uint64_t stateGenAfter = g_nAdamStateGen.load();
+            if (cachedQuorumPingGen != stateGenAfter) {
                 mapQuorumCache.clear();
-                cachedQuorumPingGen = stateGen;
+                cachedQuorumPingGen = stateGenAfter;
             }
-            if (mapQuorumCache.size() >= 64) {
-                mapQuorumCache.erase(mapQuorumCache.begin());
+            // Skip cache insertion if a reorg bumped g_nAdamStateGen mid-computation.
+            if (stateGenAfter == stateGenBefore) {
+                if (mapQuorumCache.size() >= 64) {
+                    mapQuorumCache.erase(mapQuorumCache.begin());
+                }
+                mapQuorumCache[cacheKey] = q;
             }
-            mapQuorumCache[cacheKey] = q;
         }
         return q;
     }

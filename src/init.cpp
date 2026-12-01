@@ -1690,6 +1690,31 @@ bool AppInit2()
                             }
                         }
                         if (tip && tip->nHeight > 0 && rewardledger::IsRewardLedgerActive(tip->nHeight) && rewardLedgerManager) {
+                            const uint256 rewardTipHash = rewardLedgerManager->GetTipBlockHash();
+                            if (rewardTipHash != tip->GetBlockHash()) {
+                                auto itRewardTip = mapBlockIndex.find(rewardTipHash);
+                                CBlockIndex* pRewardTip = (itRewardTip != mapBlockIndex.end()) ? itRewardTip->second : nullptr;
+                                if (pRewardTip && pRewardTip->nHeight > tip->nHeight &&
+                                    (pRewardTip->nHeight - tip->nHeight) <= 2000 &&
+                                    pRewardTip->GetAncestor(tip->nHeight) == tip) {
+                                    int nRewound = 0;
+                                    CBlockIndex* pCur = pRewardTip;
+                                    while (pCur && pCur->nHeight > tip->nHeight) {
+                                        const uint256 expectedPrev = (pCur->pprev && pCur->pprev->phashBlock) ? pCur->pprev->GetBlockHash() : uint256();
+                                        if (!rewardLedgerManager->UndoBlock(pCur->GetBlockHash(), expectedPrev, /*fMemoryOnly=*/false)) {
+                                            LogPrintf("AppInit2: Failed to unwind rewarddb at height %d (%s)\n",
+                                                pCur->nHeight, pCur->GetBlockHash().ToString());
+                                            break;
+                                        }
+                                        ++nRewound;
+                                        pCur = pCur->pprev;
+                                    }
+                                    if (nRewound > 0) {
+                                        LogPrintf("AppInit2: Rewound rewarddb %d block(s) to match chainstate tip height %d (%s)\n",
+                                            nRewound, tip->nHeight, tip->GetBlockHash().ToString());
+                                    }
+                                }
+                            }
                             if (rewardLedgerManager->GetTipBlockHash() != tip->GetBlockHash()) {
                                 strLoadError = _("Reward ledger database (rewarddb) is out of sync with chainstate. Please rebuild with -reindex.");
                                 fVerifyingBlocks = false;
