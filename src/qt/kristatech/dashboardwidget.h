@@ -114,7 +114,7 @@ private:
     QFrame* warningBanner = nullptr;
     QLabel* lblWarning = nullptr;
 
-    // 4-Card KPI Strip
+    // 5-Card KPI Strip
     QFrame* cardKpiTotal = nullptr;
     QLabel* lblKpiTotalTitle = nullptr;
     QLabel* lblKpiTotalVal = nullptr;
@@ -134,6 +134,11 @@ private:
     QLabel* lblKpiImmatureTitle = nullptr;
     QLabel* lblKpiImmatureVal = nullptr;
     QLabel* lblKpiImmatureSub = nullptr;
+
+    QFrame* cardKpiAccruing = nullptr;
+    QLabel* lblKpiAccruingTitle = nullptr;
+    QLabel* lblKpiAccruingVal = nullptr;
+    QLabel* lblKpiAccruingSub = nullptr;
 
     // Left Card: Categorized Recent Transactions
     QFrame* txCard = nullptr;

@@ -14,6 +14,7 @@
 
 #include "addresstablemodel.h"
 #include "bitcoinunits.h"
+#include "chainparams.h"
 #include "clientmodel.h"
 #include "guiinterface.h"
 #include "optionsmodel.h"
@@ -1111,29 +1112,41 @@ void TopBar::updateBalances(const interfaces::WalletBalances& newBalance)
     const QString strPending = GUIUtil::formatBalance(newBalance.unconfirmed_balance, nDisplayUnit);
     const QString strAccrued = GUIUtil::formatBalance(newBalance.accrued_balance, nDisplayUnit);
     const QString strTotal = GUIUtil::formatBalance(nTotalBalance, nDisplayUnit);
+    int nTipH = 0;
     int nNextH = 2;
     {
         TRY_LOCK(cs_main, lockMain);
         if (lockMain && chainActive.Tip()) {
-            nNextH = std::max(2, chainActive.Height() + 1);
+            nTipH = chainActive.Height();
+            nNextH = std::max(2, nTipH + 1);
         }
     }
+    const int nModelDStartHeight = Params().GetConsensus().vUpgrades[Consensus::UPGRADE_MODELD].nActivationHeight;
     const QString strThresh = GUIUtil::formatBalance(rewardledger::GetRewardFlushThreshold(nNextH), nDisplayUnit);
 
     ui->labelAmountTopPiv->setText(strAvail);
     if (labelLockedTopPiv) {
+        const CAmount nImmUnconf = newBalance.immature_balance + newBalance.unconfirmed_balance;
+        const bool fHasAccrued = (newBalance.accrued_balance > 0);
         if (nLockedBalance > 0) {
-            labelLockedTopPiv->setText(tr("Locked: %1").arg(strLocked));
-        } else if (newBalance.immature_balance + newBalance.unconfirmed_balance > 0) {
-            labelLockedTopPiv->setText(tr("Pending: %1").arg(
-                GUIUtil::formatBalance(newBalance.immature_balance + newBalance.unconfirmed_balance, nDisplayUnit)));
-        } else if (newBalance.accrued_balance > 0) {
+            labelLockedTopPiv->setText(fHasAccrued
+                ? tr("Locked: %1 • Accruing: %2").arg(strLocked, strAccrued)
+                : tr("Locked: %1").arg(strLocked));
+        } else if (nImmUnconf > 0) {
+            const QString strImmUnconf = GUIUtil::formatBalance(nImmUnconf, nDisplayUnit);
+            labelLockedTopPiv->setText(fHasAccrued
+                ? tr("Pending: %1 • Accruing: %2").arg(strImmUnconf, strAccrued)
+                : tr("Pending: %1").arg(strImmUnconf));
+        } else if (fHasAccrued) {
             labelLockedTopPiv->setText(tr("Accruing: %1").arg(strAccrued));
         } else {
             labelLockedTopPiv->setText(tr("Total: %1").arg(strTotal));
         }
     }
 
+    const QString accruedStatusNote = (nTipH < nModelDStartHeight && newBalance.accrued_balance == 0)
+        ? tr("Starts @ #%1, auto @ %2").arg(nModelDStartHeight).arg(strThresh)
+        : tr("Live, auto @ %1").arg(strThresh);
     const QString balTooltip = tr(
         "<qt><b>Wallet Balance Breakdown</b><br/>"
         "• <b>Total:</b> %1<br/>"
@@ -1141,8 +1154,8 @@ void TopBar::updateBalances(const interfaces::WalletBalances& newBalance)
         "• <b>Locked Collateral (MN / Coin-Lock / PoW-Lock):</b> %3<br/>"
         "• <b>Immature (100-block maturity):</b> %4<br/>"
         "• <b>Pending (Unconfirmed):</b> %5<br/>"
-        "• <b>Accruing Rewards (Live, auto @ %6):</b> %7</qt>")
-        .arg(strTotal, strAvail, strLocked, strImmature, strPending, strThresh, strAccrued);
+        "• <b>Accruing Rewards (%6):</b> %7</qt>")
+        .arg(strTotal, strAvail, strLocked, strImmature, strPending, accruedStatusNote, strAccrued);
     ui->labelAmountTopPiv->setToolTip(balTooltip);
     if (labelLockedTopPiv) {
         labelLockedTopPiv->setToolTip(balTooltip);

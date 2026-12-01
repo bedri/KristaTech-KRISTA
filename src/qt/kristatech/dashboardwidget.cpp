@@ -11,6 +11,7 @@
 #include "chainparams.h"
 #include "clientmodel.h"
 #include "evo/deterministicmns.h"
+#include "evo/rewardledger.h"
 #include "guiutil.h"
 #include "main.h"
 #include "masternode-sync.h"
@@ -315,7 +316,7 @@ DashboardWidget::DashboardWidget(KRISTATECHGUI* parent) :
     rootLayout->addWidget(warningBanner);
 
     // =========================================================================
-    // ROW 3: 4-Card KPI Strip
+    // ROW 3: 5-Card KPI Strip
     // =========================================================================
     QHBoxLayout* kpiRow = new QHBoxLayout();
     kpiRow->setContentsMargins(0, 0, 0, 0);
@@ -344,11 +345,13 @@ DashboardWidget::DashboardWidget(KRISTATECHGUI* parent) :
     makeKpiCard("homeKpiSpend", tr("Spendable"), cardKpiSpendable, lblKpiSpendableTitle, lblKpiSpendableVal, lblKpiSpendableSub);
     makeKpiCard("homeKpiLock", tr("Locked Collateral"), cardKpiLocked, lblKpiLockedTitle, lblKpiLockedVal, lblKpiLockedSub);
     makeKpiCard("homeKpiImm", tr("Immature Rewards"), cardKpiImmature, lblKpiImmatureTitle, lblKpiImmatureVal, lblKpiImmatureSub);
+    makeKpiCard("homeKpiAccruing", tr("Accruing Rewards"), cardKpiAccruing, lblKpiAccruingTitle, lblKpiAccruingVal, lblKpiAccruingSub);
 
     kpiRow->addWidget(cardKpiTotal, 1);
     kpiRow->addWidget(cardKpiSpendable, 1);
     kpiRow->addWidget(cardKpiLocked, 1);
     kpiRow->addWidget(cardKpiImmature, 1);
+    kpiRow->addWidget(cardKpiAccruing, 1);
     rootLayout->addLayout(kpiRow);
 
     // =========================================================================
@@ -797,6 +800,7 @@ void DashboardWidget::applyTheme(bool isLight)
     styleKpi(cardKpiSpendable, "homeKpiSpend", lblKpiSpendableTitle, lblKpiSpendableVal, lblKpiSpendableSub, titleCol);
     styleKpi(cardKpiLocked,    "homeKpiLock",  lblKpiLockedTitle,    lblKpiLockedVal,    lblKpiLockedSub,    titleCol);
     styleKpi(cardKpiImmature,  "homeKpiImm",   lblKpiImmatureTitle,  lblKpiImmatureVal,  lblKpiImmatureSub,  titleCol);
+    styleKpi(cardKpiAccruing,  "homeKpiAccruing", lblKpiAccruingTitle, lblKpiAccruingVal, lblKpiAccruingSub, titleCol);
 
     const QString cardStyle = QString("QFrame#%1 { background-color: %2; border: 1px solid %3; border-radius: 10px; }");
     if (txCard)          txCard->setStyleSheet(cardStyle.arg("homeTxCard", cardBg, cardBrd));
@@ -996,6 +1000,7 @@ void DashboardWidget::refreshOverviewStats()
     CAmount unconfirmed = 0;
     CAmount immature = 0;
     CAmount locked = 0;
+    CAmount accrued = 0;
     bool stakingActive = false;
 
     if (walletModel) {
@@ -1004,6 +1009,7 @@ void DashboardWidget::refreshOverviewStats()
         avail = std::max<CAmount>(0, bal.balance - locked);
         unconfirmed = bal.unconfirmed_balance;
         immature = bal.immature_balance;
+        accrued = bal.accrued_balance;
         stakingActive = !walletModel->isWalletLocked() && walletModel->isStakingStatusActive();
     }
     const CAmount totalWallet = avail + locked + immature;
@@ -1019,6 +1025,12 @@ void DashboardWidget::refreshOverviewStats()
     };
 
     setKpiBalance(cardKpiTotal, lblKpiTotalVal, totalWallet);
+    if (accrued > 0) {
+        const QString totalTip = tr("%1\nAccruing (Reward Ledger, pre-flush): %2")
+            .arg(formatAmountPlain(totalWallet, true), formatAmountPlain(accrued, false));
+        if (cardKpiTotal) cardKpiTotal->setToolTip(totalTip);
+        if (lblKpiTotalVal) lblKpiTotalVal->setToolTip(totalTip);
+    }
     if (lblKpiTotalSub) {
         lblKpiTotalSub->setText(tr("Spendable + Locked + Immature"));
     }
@@ -1039,6 +1051,53 @@ void DashboardWidget::refreshOverviewStats()
             ? QString::fromUtf8("\xE2\x97\x8F ") + tr("PoS Staking Active")
             : QString::fromUtf8("\xE2\x97\x8B ") + tr("PoS Staking Inactive"));
     }
+
+    int nTipH = clientModel ? clientModel->getNumBlocks() : 0;
+    {
+        TRY_LOCK(cs_main, lockMain);
+        if (lockMain && chainActive.Tip()) {
+            nTipH = std::max(nTipH, chainActive.Height());
+        }
+    }
+    const int nNextH = std::max(2, nTipH + 1);
+    const int nModelDStartHeight = Params().GetConsensus().vUpgrades[Consensus::UPGRADE_MODELD].nActivationHeight;
+    const CAmount nFlushThresh = rewardledger::GetRewardFlushThreshold(nNextH);
+    const double dAccruedPct = (nFlushThresh > 0)
+        ? std::min(999.9, 100.0 * static_cast<double>(accrued) / static_cast<double>(nFlushThresh))
+        : 0.0;
+    const QString threshShort = BitcoinUnits::floorWithUnit(unit, nFlushThresh, false, BitcoinUnits::separatorAlways, true);
+    const QString accruedFull = formatAmountPlain(accrued, false);
+    const int nInactivityBlocks = Params().GetConsensus().nRewardInactivityFlushBlocks;
+
+    setKpiBalance(cardKpiAccruing, lblKpiAccruingVal, accrued);
+    QString accruedTip;
+    if (nTipH < nModelDStartHeight && accrued == 0) {
+        if (lblKpiAccruingSub) {
+            lblKpiAccruingSub->setText(tr("Starts @ #%1 (Auto @ %2)").arg(nModelDStartHeight).arg(threshShort));
+        }
+        accruedTip = tr("<qt><b>Accruing Rewards (Reward Ledger):</b> %1<br/>"
+                        "• <b>Bootstrap PoW Era (Blocks #2–#%2):</b> 100% of net block rewards go directly via coinbase.<br/>"
+                        "• <b>Model D Activation (Block #%3+):</b> Live rewards accrue here and auto-flush with 0 fee once <b>%4</b> is reached or after %5 blocks without new credits.</qt>")
+            .arg(accruedFull)
+            .arg(nModelDStartHeight - 1)
+            .arg(nModelDStartHeight)
+            .arg(threshShort)
+            .arg(nInactivityBlocks);
+    } else {
+        if (lblKpiAccruingSub) {
+            lblKpiAccruingSub->setText(tr("Auto @ %1 (%2%)").arg(threshShort).arg(dAccruedPct, 0, 'f', 1));
+        }
+        accruedTip = tr("<qt><b>Live KTIP-0015 Reward Ledger Balance:</b> %1<br/>"
+                        "• Auto-Flush Threshold (Block #%2): %3 (%4%)<br/>"
+                        "• Automatic 0-fee UTXO payout once threshold is reached or after %5 blocks without new credits.</qt>")
+            .arg(accruedFull)
+            .arg(nNextH)
+            .arg(threshShort)
+            .arg(dAccruedPct, 0, 'f', 1)
+            .arg(nInactivityBlocks);
+    }
+    if (cardKpiAccruing) cardKpiAccruing->setToolTip(accruedTip);
+    if (lblKpiAccruingVal) lblKpiAccruingVal->setToolTip(accruedTip);
 
     // 2. Earnings Snapshot (full wallet history via cached aggregator: 24h, 7d, 4-series split)
     WalletModel::WalletActivitySummary activity;

@@ -1066,6 +1066,7 @@ void MinerHubWidget::refreshMinerHubStatus()
         int nPuzzlesSolved = 0;
         int nCoordSigned = 0;
         CAmount nEarned = 0;
+        CAmount nAccrued = 0;
         int nLastHitHeight = -1;
         int nLastPuzzleHeight = -1;
         int nLastCoordHeight = -1;
@@ -1400,6 +1401,33 @@ void MinerHubWidget::refreshMinerHubStatus()
         }
     }
 
+    // 2d. Aggregate KTIP-0015 live accruing reward ledger balances (both wallet-wide and per-miner)
+    CAmount nAccruedBalance = 0;
+    std::map<CKeyID, CAmount> mapAccruedByKey;
+    if (rewardLedgerManager) {
+        rewardLedgerManager->ForEachEntry([&](const CScript& script, const rewardledger::CAccruedRewardEntry& entry) {
+            if (entry.nBalance <= 0) return;
+            if (IsMine(*pwalletMain, script) & ISMINE_SPENDABLE) {
+                nAccruedBalance += entry.nBalance;
+            }
+            CTxDestination dest;
+            if (ExtractDestination(script, dest)) {
+                if (const CKeyID* pKeyID = boost::get<CKeyID>(&dest)) {
+                    CKeyID targetKid = *pKeyID;
+                    auto itMap = mapPayoutToMinerKey.find(*pKeyID);
+                    if (itMap != mapPayoutToMinerKey.end()) {
+                        targetKid = itMap->second;
+                    }
+                    mapAccruedByKey[targetKid] += entry.nBalance;
+                    auto itMiner = mapMyMiners.find(targetKid);
+                    if (itMiner != mapMyMiners.end()) {
+                        itMiner->second.nAccrued += entry.nBalance;
+                    }
+                }
+            }
+        });
+    }
+
     // 3. Filter to miners that are either in the active pool OR explicitly registered via PoW-Lock / Coin-Lock / Zero-Coin
     std::vector<MyMinerEntry> vDisplayMiners;
     std::set<CKeyID> seenDisplayKeys;
@@ -1421,6 +1449,10 @@ void MinerHubWidget::refreshMinerHubStatus()
         extEntry.keyId = extInfo.keyId;
         extEntry.isUnregisteredExt = true;
         extEntry.extKind = extInfo.kind;
+        auto itExtAcc = mapAccruedByKey.find(extInfo.keyId);
+        if (itExtAcc != mapAccruedByKey.end()) {
+            extEntry.nAccrued = itExtAcc->second;
+        }
         for (const auto& pair : pwalletMain->mapWallet) {
             const CWalletTx& wtx = pair.second;
             if (!wtx.IsCoinBase() || wtx.GetDepthInMainChain() <= 0) continue;
@@ -1594,14 +1626,6 @@ void MinerHubWidget::refreshMinerHubStatus()
     lblStatImmatureVal->setToolTip(immatureTip);
     if (lblStatImmatureTitle) lblStatImmatureTitle->setToolTip(immatureTip);
 
-    CAmount nAccruedBalance = 0;
-    if (rewardLedgerManager) {
-        rewardLedgerManager->ForEachEntry([&](const CScript& script, const rewardledger::CAccruedRewardEntry& entry) {
-            if (IsMine(*pwalletMain, script) & ISMINE_SPENDABLE) {
-                nAccruedBalance += entry.nBalance;
-            }
-        });
-    }
     const CAmount nFlushThreshold = rewardledger::GetRewardFlushThreshold(nNextHeight);
     const double dAccruedPct = (nFlushThreshold > 0)
         ? std::min(999.9, 100.0 * static_cast<double>(nAccruedBalance) / static_cast<double>(nFlushThreshold))
@@ -1612,15 +1636,29 @@ void MinerHubWidget::refreshMinerHubStatus()
         lblStatAccruedTitle->setText(tr("Accruing (Auto @ %1)").arg(threshStr));
     }
     if (lblStatAccruedVal) {
-        const QString accruedTip = tr("<qt><b>Live KTIP-0015 Reward Ledger Balance:</b> %1<br/>"
-                                      "• Auto-Flush Threshold (Block #%2): %3 (%4%)<br/>"
-                                      "• Automatic 0-fee UTXO payout once threshold is reached or after %5 blocks without new credits.</qt>")
-            .arg(accruedStr)
-            .arg(nNextHeight)
-            .arg(threshStr)
-            .arg(dAccruedPct, 0, 'f', 1)
-            .arg(Params().GetConsensus().nRewardInactivityFlushBlocks);
-        lblStatAccruedVal->setText(tr("%1 (%2%)").arg(accruedStr).arg(dAccruedPct, 0, 'f', 1));
+        const int nInactivityBlocks = Params().GetConsensus().nRewardInactivityFlushBlocks;
+        QString accruedTip;
+        if (nTipHeight < nModelDStartHeight && nAccruedBalance == 0) {
+            accruedTip = tr("<qt><b>Live KTIP-0015 Reward Ledger Balance:</b> %1<br/>"
+                            "• <b>Bootstrap PoW Era (Blocks #2–#%2):</b> 100% of block rewards are paid directly via coinbase.<br/>"
+                            "• <b>Model D Activation (Block #%3+):</b> Miner, MN, LLMQ, and PoS rewards accrue live here and auto-flush with 0 fee at <b>%4</b> (or after %5 blocks of inactivity).</qt>")
+                .arg(accruedStr)
+                .arg(nModelDStartHeight - 1)
+                .arg(nModelDStartHeight)
+                .arg(threshStr)
+                .arg(nInactivityBlocks);
+            lblStatAccruedVal->setText(tr("%1 • Starts @ #%2").arg(accruedStr).arg(nModelDStartHeight));
+        } else {
+            accruedTip = tr("<qt><b>Live KTIP-0015 Reward Ledger Balance:</b> %1<br/>"
+                            "• Auto-Flush Threshold (Block #%2): %3 (%4%)<br/>"
+                            "• Automatic 0-fee UTXO payout once threshold is reached or after %5 blocks without new credits.</qt>")
+                .arg(accruedStr)
+                .arg(nNextHeight)
+                .arg(threshStr)
+                .arg(dAccruedPct, 0, 'f', 1)
+                .arg(nInactivityBlocks);
+            lblStatAccruedVal->setText(tr("%1 (%2%)").arg(accruedStr).arg(dAccruedPct, 0, 'f', 1));
+        }
         lblStatAccruedVal->setToolTip(accruedTip);
         if (lblStatAccruedTitle) lblStatAccruedTitle->setToolTip(accruedTip);
     }
@@ -2266,19 +2304,32 @@ void MinerHubWidget::refreshMinerHubStatus()
                 : tr("%1 • %2 (%3)")
                       .arg(rowHitsLabel, rowEarnedShort, rowPuzzlesLabel);
         }
+        if (e.nAccrued > 0) {
+            const QString rowAccruedShort = BitcoinUnits::floorWithUnit(displayUnit, e.nAccrued, false, BitcoinUnits::separatorAlways, true);
+            hitsStr += tr(" • +%1 accruing").arg(rowAccruedShort);
+        }
         QTableWidgetItem* itemHits = new MinerTableItem(hitsStr);
-        itemHits->setData(Qt::UserRole + 10, static_cast<qlonglong>(e.nEarned));
+        itemHits->setData(Qt::UserRole + 10, static_cast<qlonglong>(e.nEarned + e.nAccrued));
         QString hitsTooltip;
         if (e.isUnregisteredExt) {
-            hitsTooltip = tr("<qt>Register this address as <b>Zero-PoW</b> or <b>PoW-Lock</b> to join the ADAM committee and earn puzzle rewards.</qt>");
+            hitsTooltip = QStringLiteral("<qt>");
+            if (e.nAccrued > 0) {
+                hitsTooltip += tr("<b>Accruing (Reward Ledger):</b> %1<br/>")
+                    .arg(BitcoinUnits::formatWithUnit(displayUnit, e.nAccrued, false, BitcoinUnits::separatorAlways));
+            }
+            hitsTooltip += tr("Register this address as <b>Zero-PoW</b> or <b>PoW-Lock</b> to join the ADAM committee and earn puzzle rewards.</qt>");
         } else {
             hitsTooltip = tr("<qt><b>Paid Rewards Won:</b> %1<br/>"
-                                 "<b>Total Earned by Miner:</b> %2<br/>"
-                                 "<b>Committee Puzzles Solved:</b> %3<br/>"
-                                 "<b>Coordinator Blocks Co-Signed (Pre-Model-D V11/V12):</b> %4<br/>"
-                                 "<b>Last Paid:</b> %5 • <b>Last Puzzle:</b> %6 • <b>Last Coord:</b> %7")
+                             "<b>Total Earned by Miner:</b> %2<br/>")
                 .arg(loc.toString(e.nPaidHits))
-                .arg(BitcoinUnits::formatWithUnit(displayUnit, e.nEarned, false, BitcoinUnits::separatorAlways))
+                .arg(BitcoinUnits::formatWithUnit(displayUnit, e.nEarned, false, BitcoinUnits::separatorAlways));
+            if (e.nAccrued > 0 || nTipHeight >= nModelDStartHeight) {
+                hitsTooltip += tr("<b>Accruing (Reward Ledger):</b> %1<br/>")
+                    .arg(BitcoinUnits::formatWithUnit(displayUnit, e.nAccrued, false, BitcoinUnits::separatorAlways));
+            }
+            hitsTooltip += tr("<b>Committee Puzzles Solved:</b> %1<br/>"
+                              "<b>Coordinator Blocks Co-Signed (Pre-Model-D V11/V12):</b> %2<br/>"
+                              "<b>Last Paid:</b> %3 • <b>Last Puzzle:</b> %4 • <b>Last Coord:</b> %5")
                 .arg(loc.toString(e.nPuzzlesSolved))
                 .arg(loc.toString(e.nCoordSigned))
                 .arg(e.nLastHitHeight >= 0 ? QString("#%1").arg(loc.toString(e.nLastHitHeight)) : tr("None yet"))
