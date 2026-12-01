@@ -193,9 +193,9 @@ void RoleMetadata(const QString& role, QString& titleOut, QString& categoryOut, 
         categoryOut = QStringLiteral("mining");
         descOut = QObject::tr("Register an Independent Miner Track identity via UTXO timelock.");
     } else if (role == "pow-miner") {
-        titleOut = QObject::tr("ADAM PoW-Lock Miner");
+        titleOut = QObject::tr("ADAM Zero-Coin Miner");
         categoryOut = QStringLiteral("mining");
-        descOut = QObject::tr("Register a PoW-validated Independent Miner identity with nonce.");
+        descOut = QObject::tr("Register a Free Entry (0 KRISTA) Zero-Coin Miner identity with PoW nonce.");
     } else if (role == "number") {
         titleOut = QObject::tr("Push Integer Constant");
         categoryOut = QStringLiteral("mining");

@@ -479,7 +479,7 @@ static QString ClassifyContractTag(const ParsedContractMeta& meta, CAmount amoun
 {
     if (meta.isMinerReg) {
         if (amount == 0) return QStringLiteral("[Zero-Coin PoW]");
-        if (meta.isPowMiner) return QStringLiteral("[PoW-Lock]");
+        if (meta.isPowMiner) return QStringLiteral("[Miner-PoW]");
         return QStringLiteral("[Coin-Lock]");
     }
     if (meta.isIfCond) return QStringLiteral("[IF-Cond]");
@@ -707,7 +707,7 @@ SmartContractWidget::SmartContractWidget(KRISTATECHGUI* parent) :
     ui->comboTemplates->addItem(tr("Multi-Path Security Recovery"));
     ui->comboTemplates->addItem(tr("Tokenized Asset (Escrow & Compliance)"));
     ui->comboTemplates->addItem(tr("Miner Registration (Coin-Lock)"));
-    ui->comboTemplates->addItem(tr("Miner Registration (PoW-Lock)"));
+    ui->comboTemplates->addItem(tr("Miner Registration (Zero-Coin PoW)"));
     ui->comboTemplates->addItem(tr("Time-Delayed Vault (Anti-Theft)"));
     ui->comboTemplates->addItem(tr("Social Recovery Wallet"));
     ui->comboTemplates->addItem(tr("Milestone Vesting Escrow"));
@@ -3104,7 +3104,7 @@ void SmartContractWidget::onTemplateSelected(int index)
             act.pushKV("inputs", inputs);
             customActions.push_back(act);
         }
-        else if (index == 11) { // Miner Registration (PoW-Lock)
+        else if (index == 11) { // Miner Registration (Zero-Coin PoW)
             UniValue act(UniValue::VOBJ);
             act.pushKV("role", "pow-miner");
             UniValue inputs(UniValue::VARR);
@@ -3910,7 +3910,7 @@ void SmartContractWidget::onTemplateSelected(int index)
         } else if (index == 11) {
             m_buildStatusTone = StatusTone::Warning;
             applyStatusLabelTone(ui->labelStatus, m_buildStatusTone, isLightTheme());
-            ui->labelStatus->setText(tr("ℹ PoW-Lock requires a solved 4-byte PoW nonce. Use Dashboard → Miner Hub → Register PoW Seat for 1-click PoW solving."));
+            ui->labelStatus->setText(tr("ℹ Free Entry (0 KRISTA) Zero-Coin requires a solved 4-byte PoW nonce. Use Dashboard → Miner Hub for 1-click PoW solving."));
         }
     }
 }
@@ -4831,7 +4831,7 @@ void SmartContractWidget::onAddActionClicked()
           << tr("Hash-Locked (hash160)")
           << tr("IF-Condition (if-condition)")
           << tr("Miner Registration: Coin-Lock (coin-lock-miner)")
-          << tr("Miner Registration: PoW-Lock (pow-miner)")
+          << tr("Miner Registration: Zero-Coin PoW (pow-miner)")
           << tr("Push Number / True (number)");
 
     bool ok;
@@ -5188,15 +5188,15 @@ void SmartContractWidget::onAddActionClicked()
             if (chainActive.Tip()) defaultChallenge = QString::fromStdString(chainActive.Tip()->GetBlockHash().GetHex());
             minerDefaultLock = std::max(0, chainActive.Height()) + 2900;
         }
-        QString nonceHex = QInputDialog::getText(this, tr("PoW-Lock Miner"), tr("Solved Nonce (4-byte Hex — or use Dashboard Miner Hub):"), QLineEdit::Normal, "00000000", &ok1);
+        QString nonceHex = QInputDialog::getText(this, tr("Zero-Coin PoW Miner"), tr("Solved Nonce (4-byte Hex — or use Dashboard Miner Hub):"), QLineEdit::Normal, "00000000", &ok1);
         if (!ok1 || nonceHex.isEmpty()) return;
-        QString challengeHex = QInputDialog::getText(this, tr("PoW-Lock Miner"), tr("Challenge Block Hash (64-char Hex):"), QLineEdit::Normal, defaultChallenge, &ok2);
+        QString challengeHex = QInputDialog::getText(this, tr("Zero-Coin PoW Miner"), tr("Challenge Block Hash (64-char Hex):"), QLineEdit::Normal, defaultChallenge, &ok2);
         if (!ok2 || challengeHex.isEmpty()) return;
-        QString ownerPubkey = QInputDialog::getText(this, tr("PoW-Lock Miner"), tr("Miner Public Key (Hex):"), QLineEdit::Normal, defaultPubkey, &ok3);
+        QString ownerPubkey = QInputDialog::getText(this, tr("Zero-Coin PoW Miner"), tr("Miner Public Key (Hex):"), QLineEdit::Normal, defaultPubkey, &ok3);
         if (!ok3 || ownerPubkey.isEmpty()) return;
-        int64_t lockHeight = QInputDialog::getInt(this, tr("PoW-Lock Miner"), tr("Lock Until Block Height (+2880..+5760):"), minerDefaultLock, 1, 499999999, 1, &ok4);
+        int64_t lockHeight = QInputDialog::getInt(this, tr("Zero-Coin PoW Miner"), tr("Lock Until Block Height (+240..+5760):"), minerDefaultLock, 1, 499999999, 1, &ok4);
         if (!ok4) return;
-        QString pubkeyHash = QInputDialog::getText(this, tr("PoW-Lock Miner"), tr("Owner PubKeyHash (40-char Hex):"), QLineEdit::Normal, defaultPubkeyHash, &ok5);
+        QString pubkeyHash = QInputDialog::getText(this, tr("Zero-Coin PoW Miner"), tr("Owner PubKeyHash (40-char Hex):"), QLineEdit::Normal, defaultPubkeyHash, &ok5);
         if (!ok5 || pubkeyHash.isEmpty()) return;
 
         node.pushKV("role", "pow-miner");

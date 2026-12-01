@@ -348,7 +348,7 @@ SettingsConsoleWidget::SettingsConsoleWidget(KRISTATECHGUI* _window, QWidget *pa
         const QList<QPair<QString, QString>> quickCmds = {
             {QStringLiteral("getblockchaininfo"), tr("Chain height, difficulty & upgrade status")},
             {QStringLiteral("getmininginfo"), tr("Mining status, network hashrate, difficulty & thread count")},
-            {QStringLiteral("getadamminers"), tr("Registered Masternode, Coin-Lock, PoW-Lock & Zero-Coin validators")},
+            {QStringLiteral("getadamminers"), tr("Registered Masternode, Coin-Lock & Zero-Coin miners")},
             {QStringLiteral("listmasternodes"), tr("Active Masternodes, collateral addresses, status & lastseen health")},
             {QStringLiteral("getactivequorum"), tr("Active 5-member BLS LLMQ quorum")},
             {QStringLiteral("getstakingstatus"), tr("Wallet PoS staking eligibility breakdown")},
@@ -1086,9 +1086,9 @@ void SettingsConsoleWidget::onBtnCommandsMenuClicked()
     });
 
     addCategoryMenu(tr("ADAM && PoBLS Consensus"), {
-        {tr("getadamminers  —  All registered MN / Coin-Lock / PoW-Lock miners"), QStringLiteral("getadamminers")},
+        {tr("getadamminers  —  All registered MN / Coin-Lock / Zero-Coin entries"), QStringLiteral("getadamminers")},
         {tr("getactivequorum  —  Current 5-member BLS LLMQ signers"), QStringLiteral("getactivequorum")},
-        {tr("registerminer pow  —  Register 10-KRISTA PoW-Lock / 0-Coin PoW"), QStringLiteral("registerminer pow")},
+        {tr("registerminer pow  —  Register 0-KRISTA Free Entry Zero-Coin miner"), QStringLiteral("registerminer pow")},
         {tr("registerminer lock <unlock_height>  —  Register 250-KRISTA Coin-Lock"), QStringLiteral("registerminer lock <unlock_height>")}
     });
 

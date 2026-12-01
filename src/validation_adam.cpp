@@ -164,8 +164,7 @@ bool CheckAdamBlockConsensus(
         
         uint256 adamSeed = GetAdamSeed(pindexPrev);
         int64_t nBlockTimeDiff = std::max<int64_t>(0, block.GetBlockTime() - pindexPrev->GetBlockTime());
-        int nActiveMns = GetActiveMasternodePoolCount(nAdamActualHeight - 1, pView);
-        int threshold = consensus.GetAdamEffectiveThreshold(nAdamActualHeight, nBlockTimeDiff, nActiveMns);
+        int threshold = consensus.GetAdamEffectiveThreshold(nAdamActualHeight, nBlockTimeDiff);
         bool fAllowCoordinatorRotation = (nBlockTimeDiff >= ADAM_FALLBACK_COORDINATOR_TIMEOUT_SECS);
 
         if (!fBlockOfflineSync || Params().IsRegTestNet()) {
@@ -187,7 +186,7 @@ bool CheckAdamBlockConsensus(
             if (!ValidateAdamCommitteeForTime(
                     block.hashPrevBlock, adamSeed, nAdamActualHeight, nBlockTimeDiff,
                     block.nBits, block.nVersion, block.vAdamMiners, block.vAdamSolutions,
-                    vExpectedMiners, vStandbyMiners, nullptr, nullptr, pView)) {
+                    vExpectedMiners, vStandbyMiners, nullptr, pView)) {
                 LogPrintf("CheckBlock: miners mismatch! height: %d, version: %d, block.vAdamMiners.size(): %d, vExpectedMiners.size(): %d\n",
                     nAdamActualHeight, block.nVersion, block.vAdamMiners.size(), vExpectedMiners.size());
                 for (size_t i = 0; i < block.vAdamMiners.size(); ++i) {
@@ -240,29 +239,21 @@ bool CheckAdamBlockConsensus(
                 // If primary coordinator did not sign, check if the PoBLS XOR-ranked fallback coordinator signed
                 if (VerifyAdamCoordinatorSig(block, signingCoordinator, &hashBlock, nAdamActualHeight, pindexPrev)) {
                     fCoordSigValid = true;
-                } else if (fAllowCoordinatorRotation && !block.vAdamMiners.empty()) {
-                    if (nBlockTimeDiff >= ADAM_FALLBACK_COORDINATOR_TIMEOUT_SECS) {
-                        const std::map<CPubKey, std::vector<unsigned char>> emptySolutions;
-                        const std::vector<CPubKey>& vFbMiners = !vExpectedMiners.empty()
-                            ? vExpectedMiners : block.vAdamMiners;
-                        CPubKey activeFallback, prevFallback;
-                        int rotationIndex = 0;
-                        if (GetAdamFallbackCoordinatorForSlot(adamSeed, nAdamActualHeight, nBlockTimeDiff, vFbMiners, emptySolutions, activeFallback, prevFallback, rotationIndex, pindexPrev)) {
-                            if (VerifyAdamCoordinatorSig(block, activeFallback, &hashBlock, nAdamActualHeight, pindexPrev)) {
-                                signingCoordinator = activeFallback;
-                                fCoordSigValid = true;
-                            } else if (VerifyAdamCoordinatorSig(block, prevFallback, &hashBlock, nAdamActualHeight, pindexPrev)) {
-                                signingCoordinator = prevFallback;
-                                fCoordSigValid = true;
-                            }
-                        }
-                    } else {
-                        for (auto it = block.vAdamMiners.rbegin(); it != block.vAdamMiners.rend(); ++it) {
-                            if (VerifyAdamCoordinatorSig(block, *it, &hashBlock, nAdamActualHeight, pindexPrev)) {
-                                signingCoordinator = *it;
-                                fCoordSigValid = true;
-                                break;
-                            }
+                } else if (fAllowCoordinatorRotation) {
+                    const std::map<CPubKey, std::vector<unsigned char>> emptySolutions;
+                    const std::vector<CPubKey>& vFbMiners = !vExpectedMiners.empty()
+                        ? vExpectedMiners : block.vAdamMiners;
+                    const std::vector<CPubKey> vFbCands = GetAdamFallbackCoordinatorCandidates(
+                        nAdamActualHeight, expectedCoordinator, vFbMiners, pindexPrev, pView);
+                    CPubKey activeFallback, prevFallback;
+                    int rotationIndex = 0;
+                    if (GetAdamFallbackCoordinatorForSlot(adamSeed, nAdamActualHeight, nBlockTimeDiff, vFbCands, emptySolutions, activeFallback, prevFallback, rotationIndex, pindexPrev)) {
+                        if (VerifyAdamCoordinatorSig(block, activeFallback, &hashBlock, nAdamActualHeight, pindexPrev)) {
+                            signingCoordinator = activeFallback;
+                            fCoordSigValid = true;
+                        } else if (VerifyAdamCoordinatorSig(block, prevFallback, &hashBlock, nAdamActualHeight, pindexPrev)) {
+                            signingCoordinator = prevFallback;
+                            fCoordSigValid = true;
                         }
                     }
                 }
@@ -396,14 +387,9 @@ bool ContextualCheckAdamBlockHeader(
         const bool fDip3Header = (deterministicMNManager != nullptr);
         const bool fHasDip3HeaderList = fDip3Header &&
                                         (pindexPrev->nHeight == 0 || deterministicMNManager->HasListForBlock(pindexPrev->GetBlockHash()));
-        int nHeaderActiveMns = 0;
-        if (fHasDip3HeaderList && pindexPrev->nHeight > 0) {
-            nHeaderActiveMns = (int)deterministicMNManager->GetListForBlock(pindexPrev).GetValidMNsCount();
-        }
-
-        int baseThreshold = consensus.GetAdamThreshold(nHeight, nHeaderActiveMns);
+        int baseThreshold = consensus.GetAdamThreshold(nHeight);
         int64_t nHeaderTimeDiff = std::max<int64_t>(0, block.GetBlockTime() - pindexPrev->GetBlockTime());
-        int threshold = consensus.GetAdamEffectiveThreshold(nHeight, nHeaderTimeDiff, nHeaderActiveMns);
+        int threshold = consensus.GetAdamEffectiveThreshold(nHeight, nHeaderTimeDiff);
         size_t expectedSols = block.vAdamMiners.size();
         size_t minMiners = (size_t)baseThreshold;
         if (block.vAdamMiners.size() < minMiners ||
@@ -433,10 +419,12 @@ bool ContextualCheckAdamBlockHeader(
                 } else if (block.nVersion >= 12 && nHeaderTimeDiff >= ADAM_FALLBACK_COORDINATOR_TIMEOUT_SECS) {
                     const std::vector<CPubKey>& vFbMiners = !vExpectedHdrMiners.empty()
                         ? vExpectedHdrMiners : block.vAdamMiners;
+                    const std::vector<CPubKey> vFbCands = GetAdamFallbackCoordinatorCandidates(
+                        nHeight, expectedHdrCoord, vFbMiners, pindexPrev);
                     std::map<CPubKey, std::vector<unsigned char>> emptySols;
                     CPubKey activeFb, prevFb;
                     int rotIdx = 0;
-                    if (GetAdamFallbackCoordinatorForSlot(adamSeed, nHeight, nHeaderTimeDiff, vFbMiners, emptySols, activeFb, prevFb, rotIdx, pindexPrev)) {
+                    if (GetAdamFallbackCoordinatorForSlot(adamSeed, nHeight, nHeaderTimeDiff, vFbCands, emptySols, activeFb, prevFb, rotIdx, pindexPrev)) {
                         if (VerifyAdamCoordinatorSig(block, activeFb, &hash, nHeight, pindexPrev)) {
                             verifiedHdrCoord = activeFb;
                             fDetCoordValid = true;

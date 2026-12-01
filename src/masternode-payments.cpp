@@ -229,49 +229,33 @@ static bool GetModelDPassiveMasternodePayee(int nBlockHeight, const CBlockIndex*
 }
 
 static void ComputeModelDValidatorSeatPayments(
-    int nBlockHeight,
-    CAmount nBlockVal,
+    int /*nBlockHeight*/,
+    CAmount /*nBlockVal*/,
     CAmount nPartSplitTotal,
     const std::vector<CPubKey>& vCommitteeMiners,
     const std::vector<CPubKey>& vSolvedMiners,
-    const CCoinsViewCache* coinsView,
-    const CBlockIndex* pindexPrev,
+    const CCoinsViewCache* /*coinsView*/,
+    const CBlockIndex* /*pindexPrev*/,
     std::vector<std::pair<CScript, CAmount>>& vPaymentsOut,
     CAmount& nPaidPartTotalOut)
 {
     vPaymentsOut.clear();
     nPaidPartTotalOut = 0;
 
-    dip3::CDeterministicMNList dip3List;
-    const dip3::CDeterministicMNList* pDip3List = nullptr;
-    if (deterministicMNManager && pindexPrev) {
-        dip3List = deterministicMNManager->GetListForBlock(pindexPrev);
-        pDip3List = &dip3List;
-    }
-
-    auto resolveValidatorPayeeScript = [&](const CPubKey& minerKey) -> CScript {
-        if (pDip3List && minerKey.IsValid()) {
-            const dip3::CDeterministicMN* dmn = pDip3List->GetMNByOwner(minerKey);
-            if (dmn && !dmn->state.scriptPayout.empty()) {
-                return dmn->state.scriptPayout;
-            }
-        }
-        if (minerKey.IsValid()) {
-            return GetScriptForDestination(minerKey.GetID());
-        }
-        return CScript();
-    };
-
+    // KTIP-0016: ADAM committee seats are strictly non-MN miners (6 Coin-Lock + 4 Free), paid directly by pubkey ID.
     const size_t nCommitteeSlots = std::max<size_t>(1, vCommitteeMiners.size());
     const CAmount nSeatBase = nPartSplitTotal / (CAmount)nCommitteeSlots;
     const CAmount nSeatRem = nPartSplitTotal % (CAmount)nCommitteeSlots;
     for (size_t idx = 0; idx < vSolvedMiners.size(); ++idx) {
         const CPubKey& minerKey = vSolvedMiners[idx];
-        CScript minerScript = resolveValidatorPayeeScript(minerKey);
-        if (!minerScript.empty() || (pDip3List && minerKey.IsValid() && pDip3List->GetMNByOwner(minerKey) != nullptr)) {
+        if (!minerKey.IsValid()) {
+            continue;
+        }
+        const CScript minerScript = GetScriptForDestination(minerKey.GetID());
+        if (!minerScript.empty()) {
             const bool fGiveRem = (vSolvedMiners.size() >= nCommitteeSlots) && (idx + 1 == vSolvedMiners.size());
             const CAmount amt = nSeatBase + (fGiveRem ? nSeatRem : 0);
-            AppendDip3OrDirectPayment(pDip3List, minerKey, minerScript, amt, vPaymentsOut);
+            vPaymentsOut.push_back(std::make_pair(minerScript, amt));
             nPaidPartTotalOut += amt;
         }
     }
@@ -493,8 +477,8 @@ bool EvaluateBlockModelDSplits(
     out.nTreasurySplit = (nBlockHeight > 1) ? (out.nBlockValActual * 7 / 100) : 0;
     out.nBlockVal = out.nBlockValActual - out.nTreasurySplit;
     out.nMNSplit = out.nBlockVal * 10 / 100;
-    out.nLLMQSplitTotal = out.nBlockVal * 10 / 100;
-    out.nPartSplitTotal = out.nBlockVal * 60 / 100;
+    out.nLLMQSplitTotal = out.nBlockVal * 40 / 100;
+    out.nPartSplitTotal = out.nBlockVal * 30 / 100;
 
     CScript expectedMnPayee;
     CPubKey passiveWinnerOwner;
@@ -565,7 +549,7 @@ bool EvaluateBlockModelDSplits(
             if (!ValidateAdamCommitteeForTime(
                     block.hashPrevBlock, hashAdamSeed, nBlockHeight, nBlockTimeDiff,
                     block.nBits, block.nVersion, vBlockCommittee, vBlockCommitteeSols,
-                    vMiners, vStandbyMiners, nullptr, nullptr, coinsView)) {
+                    vMiners, vStandbyMiners, nullptr, coinsView)) {
                 if (fLogErrors) {
                     LogPrintf("%s : Invalid standby validator substitution in block %s\n", __func__, block.GetHash().ToString().c_str());
                 }
@@ -615,12 +599,14 @@ bool EvaluateBlockModelDSplits(
                 if (!block.vAdamCoordinatorSig.empty()) {
                     if (coordinator.IsValid() && VerifyAdamCoordinatorSig(block, coordinator, &hashBlock, nBlockHeight, out.pindexPrev)) {
                         addCoordCandidate(coordinator);
-                    } else if (fAllowRot && !block.vAdamMiners.empty()) {
+                    } else if (fAllowRot) {
                         const std::map<CPubKey, std::vector<unsigned char>> emptySolutions;
                         const std::vector<CPubKey>& vFbMiners = !vMiners.empty() ? vMiners : block.vAdamMiners;
+                        const std::vector<CPubKey> vFbCoords = GetAdamFallbackCoordinatorCandidates(
+                            nBlockHeight, coordinator, vFbMiners, out.pindexPrev, coinsView);
                         CPubKey activeFb, prevFb;
                         int rotIdx = 0;
-                        if (GetAdamFallbackCoordinatorForSlot(hashAdamSeed, nBlockHeight, nBlockTimeDiff, vFbMiners, emptySolutions, activeFb, prevFb, rotIdx, out.pindexPrev)) {
+                        if (GetAdamFallbackCoordinatorForSlot(hashAdamSeed, nBlockHeight, nBlockTimeDiff, vFbCoords, emptySolutions, activeFb, prevFb, rotIdx, out.pindexPrev)) {
                             if (activeFb.IsValid() && VerifyAdamCoordinatorSig(block, activeFb, &hashBlock, nBlockHeight, out.pindexPrev)) {
                                 addCoordCandidate(activeFb);
                             } else if (prevFb.IsValid() && VerifyAdamCoordinatorSig(block, prevFb, &hashBlock, nBlockHeight, out.pindexPrev)) {
@@ -630,12 +616,14 @@ bool EvaluateBlockModelDSplits(
                     }
                 } else {
                     addCoordCandidate(coordinator);
-                    if (fAllowRot && !block.vAdamMiners.empty()) {
+                    if (fAllowRot) {
                         const std::map<CPubKey, std::vector<unsigned char>> emptySolutions;
                         const std::vector<CPubKey>& vFbMiners = !vMiners.empty() ? vMiners : block.vAdamMiners;
+                        const std::vector<CPubKey> vFbCoords = GetAdamFallbackCoordinatorCandidates(
+                            nBlockHeight, coordinator, vFbMiners, out.pindexPrev, coinsView);
                         CPubKey activeFb, prevFb;
                         int rotIdx = 0;
-                        if (GetAdamFallbackCoordinatorForSlot(hashAdamSeed, nBlockHeight, nBlockTimeDiff, vFbMiners, emptySolutions, activeFb, prevFb, rotIdx, out.pindexPrev)) {
+                        if (GetAdamFallbackCoordinatorForSlot(hashAdamSeed, nBlockHeight, nBlockTimeDiff, vFbCoords, emptySolutions, activeFb, prevFb, rotIdx, out.pindexPrev)) {
                             addCoordCandidate(activeFb);
                             addCoordCandidate(prevFb);
                         }
@@ -1021,8 +1009,8 @@ void FillBlockPayee(CMutableTransaction& txNew, const CBlockIndex* pindexPrev, b
         if (IsModelDActive(nHeight)) {
             CAmount nBlockVal = nBlockValActual - nTreasurySplit;
             CAmount nMNSplit = nBlockVal * 10 / 100; // Masternode passive winner gets 10%
-            CAmount nLLMQSplitTotal = nBlockVal * 10 / 100; // LLMQ members share 10%
-            CAmount nPartSplitTotal = nBlockVal * 60 / 100; // Validator participants share 60% (4.00% equal share across 15 seats: 8 MN + 2 Coin-Lock + 5 Open PoW)
+            CAmount nLLMQSplitTotal = nBlockVal * 40 / 100; // LLMQ members share 40%
+            CAmount nPartSplitTotal = nBlockVal * 30 / 100; // ADAM miner participants share 30% (3.00% equal share across 10 seats: 6 Coin-Lock + 4 Free)
             CAmount totalMasternodePayments = nMNSplit;
 
             dip3::CDeterministicMNList dip3List;
@@ -1037,7 +1025,7 @@ void FillBlockPayee(CMutableTransaction& txNew, const CBlockIndex* pindexPrev, b
             // 0. Passive Masternode Split (10%, split if operator reward configured)
             AppendDip3OrDirectPayment(pDip3List, passiveWinnerOwner, payee, nMNSplit, vAllModelDPayments);
 
-            // 1. LLMQ Quorum Split (10% total; signer-only from prev block when KTLQ receipt is active)
+            // 1. LLMQ Quorum Split (40% total; signer-only from prev block when KTLQ receipt is active)
             std::vector<std::pair<CScript, CAmount>> vLlmqPayments;
             CAmount nPaidLlmqTotal = 0;
             dip3::CDeterministicMNList prevDip3List;
@@ -1067,7 +1055,7 @@ void FillBlockPayee(CMutableTransaction& txNew, const CBlockIndex* pindexPrev, b
             vAllModelDPayments.insert(vAllModelDPayments.end(), vLlmqPayments.begin(), vLlmqPayments.end());
             totalMasternodePayments += nPaidLlmqTotal;
 
-            // 2. Participant Validators Split (60% total)
+            // 2. Participant Validators Split (30% total; 10 ADAM miner seats x 3%)
             uint256 hashAdamSeed = GetAdamSeed(pindexPrev);
             std::vector<CPubKey> vMiners;
             CPubKey coordinator;

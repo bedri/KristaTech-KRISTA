@@ -135,15 +135,12 @@ public:
         consensus.nTimeSlotLength = 15;
 
         // ADAM consensus parameters
-        consensus.nAdamThresholdModelD = 8;
-        assert(consensus.nAdamThresholdModelD <= Consensus::Params::ADAM_MODELD_MAX_CONSENSUS_THRESHOLD);
-        assert(Consensus::Params::ADAM_MODELD_MASTERNODE_TRACK_QUOTA >= consensus.nAdamThresholdModelD);
-        assert(Consensus::Params::ADAM_MODELD_MIN_RELAXED_THRESHOLD > Consensus::Params::ADAM_MODELD_COIN_LOCK_TRACK_QUOTA + Consensus::Params::ADAM_MODELD_OPEN_POW_TRACK_QUOTA);
+        consensus.nAdamThresholdModelD = 5;
+        assert(Consensus::Params::ADAM_MODELD_COIN_LOCK_TRACK_QUOTA + Consensus::Params::ADAM_MODELD_FREE_TRACK_QUOTA == Consensus::Params::ADAM_MODELD_MINERS_COUNT);
+        assert(consensus.nAdamThresholdModelD <= Consensus::Params::ADAM_MODELD_MINERS_COUNT);
         consensus.nAdamDifficultyShiftV2 = 6;
         consensus.nAdamBootstrapLimit = 2500;
-        consensus.nAdamThresholdBootstrapLimit = 50000;
         consensus.nAdamQuorumEnforcementHeight = 200;
-        consensus.nAdamDualTrackHeight = 200;
 
         // KTDIP3 parameters
         consensus.nPoseReviveCooldownBlocks = 120;
@@ -167,15 +164,10 @@ public:
         consensus.nRewardMinInactivityFlush = 10000;
         consensus.nRewardDustPruneBlocks = 259200;
         consensus.nRewardMaxFlushesPerBlock = 16;
-        consensus.nAdamCoordWeightV2Height = 1;
-        consensus.nAdamOpenEntryHeight = 1;
-        consensus.nLlmqWitnessIsolationHeight = 1;
         strDeveloperFundAddress = "KTeRC2Kj8hXcuzRohxPp2LtYFRJm2BceRoP";
 
         // Network upgrades
         consensus.vUpgrades[Consensus::BASE_NETWORK].nActivationHeight                   = Consensus::NetworkUpgrade::ALWAYS_ACTIVE;
-        consensus.vUpgrades[Consensus::UPGRADE_HARDENING_V1].nActivationHeight           = 1;
-        consensus.vUpgrades[Consensus::UPGRADE_HARDENING_V2].nActivationHeight           = 1;
         consensus.vUpgrades[Consensus::UPGRADE_TESTDUMMY].nActivationHeight              = Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
         consensus.vUpgrades[Consensus::UPGRADE_POS].nActivationHeight                    = 200;
         consensus.vUpgrades[Consensus::UPGRADE_BIP65].nActivationHeight                  = 200;
@@ -183,13 +175,8 @@ public:
         consensus.vUpgrades[Consensus::UPGRADE_P2PKH_BLOCK_SIGNATURES].nActivationHeight = 200;
         consensus.vUpgrades[Consensus::UPGRADE_STAKE_MIN_DEPTH_V2].nActivationHeight     = 200;
         consensus.vUpgrades[Consensus::UPGRADE_ADAM].nActivationHeight                   = 200;
-        consensus.vUpgrades[Consensus::UPGRADE_ADAM_V2].nActivationHeight                = 200;
         consensus.vUpgrades[Consensus::UPGRADE_POMBL].nActivationHeight                  = 200;
         consensus.vUpgrades[Consensus::UPGRADE_MODELD].nActivationHeight                 = 200;
-        consensus.vUpgrades[Consensus::UPGRADE_DIP3].nActivationHeight                   = 1;
-        consensus.vUpgrades[Consensus::UPGRADE_FAIRNESS].nActivationHeight               = 1;
-        consensus.vUpgrades[Consensus::UPGRADE_HARDENING_V3].nActivationHeight           = 1;
-        consensus.vUpgrades[Consensus::UPGRADE_HARDENING_V4].nActivationHeight           = 1;
         consensus.vUpgrades[Consensus::UPGRADE_SEGWIT].nActivationHeight                 = 1;
         consensus.vUpgrades[Consensus::UPGRADE_LLMQ_RECEIPT].nActivationHeight           = 201;
         consensus.vUpgrades[Consensus::UPGRADE_UTXO_HYGIENE].nActivationHeight           = 1;
@@ -265,14 +252,11 @@ public:
 
         // ADAM consensus parameters
         consensus.nAdamThresholdModelD = 3;
-        assert(consensus.nAdamThresholdModelD <= Consensus::Params::ADAM_MODELD_MAX_CONSENSUS_THRESHOLD);
-        assert(Consensus::Params::ADAM_MODELD_MASTERNODE_TRACK_QUOTA >= consensus.nAdamThresholdModelD);
-        assert(Consensus::Params::ADAM_MODELD_MIN_RELAXED_THRESHOLD > Consensus::Params::ADAM_MODELD_COIN_LOCK_TRACK_QUOTA + Consensus::Params::ADAM_MODELD_OPEN_POW_TRACK_QUOTA);
+        assert(Consensus::Params::ADAM_MODELD_COIN_LOCK_TRACK_QUOTA + Consensus::Params::ADAM_MODELD_FREE_TRACK_QUOTA == Consensus::Params::ADAM_MODELD_MINERS_COUNT);
+        assert(consensus.nAdamThresholdModelD <= Consensus::Params::ADAM_MODELD_MINERS_COUNT);
         consensus.nAdamDifficultyShiftV2 = 6;
         consensus.nAdamBootstrapLimit = 100000;
-        consensus.nAdamThresholdBootstrapLimit = 100000;
         consensus.nAdamQuorumEnforcementHeight = 0;
-        consensus.nAdamDualTrackHeight = 200;
 
         // KTDIP3 parameters
         consensus.nPoseReviveCooldownBlocks = 12;
@@ -296,15 +280,10 @@ public:
         consensus.nRewardMinInactivityFlush = 10000;
         consensus.nRewardDustPruneBlocks = 1000;
         consensus.nRewardMaxFlushesPerBlock = 16;
-        consensus.nAdamCoordWeightV2Height = 1;
-        consensus.nAdamOpenEntryHeight = 1;
-        consensus.nLlmqWitnessIsolationHeight = 1;
         strDeveloperFundAddress = "ktEooARF3HdV8w59LUc5jaHrS7GBL7974Uy";
 
         // Network upgrades
         consensus.vUpgrades[Consensus::BASE_NETWORK].nActivationHeight                      = Consensus::NetworkUpgrade::ALWAYS_ACTIVE;
-        consensus.vUpgrades[Consensus::UPGRADE_HARDENING_V1].nActivationHeight              = 1;
-        consensus.vUpgrades[Consensus::UPGRADE_HARDENING_V2].nActivationHeight              = 1;
         consensus.vUpgrades[Consensus::UPGRADE_TESTDUMMY].nActivationHeight                 = Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
         consensus.vUpgrades[Consensus::UPGRADE_POS].nActivationHeight                       = 200;
         consensus.vUpgrades[Consensus::UPGRADE_BIP65].nActivationHeight                     = 200;
@@ -312,13 +291,8 @@ public:
         consensus.vUpgrades[Consensus::UPGRADE_P2PKH_BLOCK_SIGNATURES].nActivationHeight    = 200;
         consensus.vUpgrades[Consensus::UPGRADE_STAKE_MIN_DEPTH_V2].nActivationHeight        = 200;
         consensus.vUpgrades[Consensus::UPGRADE_ADAM].nActivationHeight                      = 200;
-        consensus.vUpgrades[Consensus::UPGRADE_ADAM_V2].nActivationHeight                   = 200;
         consensus.vUpgrades[Consensus::UPGRADE_POMBL].nActivationHeight                     = 200;
         consensus.vUpgrades[Consensus::UPGRADE_MODELD].nActivationHeight                    = 200;
-        consensus.vUpgrades[Consensus::UPGRADE_DIP3].nActivationHeight                      = 1;
-        consensus.vUpgrades[Consensus::UPGRADE_FAIRNESS].nActivationHeight                  = 1;
-        consensus.vUpgrades[Consensus::UPGRADE_HARDENING_V3].nActivationHeight              = 1;
-        consensus.vUpgrades[Consensus::UPGRADE_HARDENING_V4].nActivationHeight              = 1;
         consensus.vUpgrades[Consensus::UPGRADE_SEGWIT].nActivationHeight                    = 1;
         consensus.vUpgrades[Consensus::UPGRADE_LLMQ_RECEIPT].nActivationHeight              = 201;
         consensus.vUpgrades[Consensus::UPGRADE_UTXO_HYGIENE].nActivationHeight              = 1;
@@ -397,15 +371,12 @@ public:
         consensus.nTimeSlotLength = 15;
 
         // ADAM consensus parameters
-        consensus.nAdamThresholdModelD = 8;
-        assert(consensus.nAdamThresholdModelD <= Consensus::Params::ADAM_MODELD_MAX_CONSENSUS_THRESHOLD);
-        assert(Consensus::Params::ADAM_MODELD_MASTERNODE_TRACK_QUOTA >= consensus.nAdamThresholdModelD);
-        assert(Consensus::Params::ADAM_MODELD_MIN_RELAXED_THRESHOLD > Consensus::Params::ADAM_MODELD_COIN_LOCK_TRACK_QUOTA + Consensus::Params::ADAM_MODELD_OPEN_POW_TRACK_QUOTA);
+        consensus.nAdamThresholdModelD = 5;
+        assert(Consensus::Params::ADAM_MODELD_COIN_LOCK_TRACK_QUOTA + Consensus::Params::ADAM_MODELD_FREE_TRACK_QUOTA == Consensus::Params::ADAM_MODELD_MINERS_COUNT);
+        assert(consensus.nAdamThresholdModelD <= Consensus::Params::ADAM_MODELD_MINERS_COUNT);
         consensus.nAdamDifficultyShiftV2 = 6;
         consensus.nAdamBootstrapLimit = 1000;
-        consensus.nAdamThresholdBootstrapLimit = 1000;
         consensus.nAdamQuorumEnforcementHeight = 0;
-        consensus.nAdamDualTrackHeight = 1;
 
         // KTDIP3 parameters
         consensus.nPoseReviveCooldownBlocks = 12;
@@ -433,16 +404,11 @@ public:
         consensus.nRewardMinInactivityFlush = 10000;
         consensus.nRewardDustPruneBlocks = 200;
         consensus.nRewardMaxFlushesPerBlock = 16;
-        consensus.nAdamCoordWeightV2Height = 1;
-        consensus.nAdamOpenEntryHeight = 1;
-        consensus.nLlmqWitnessIsolationHeight = 1;
         strDeveloperFundAddress = "kt5KNitasi4bEHbQQCrpy6445nJD7uSVNux";
 
         // Network upgrades
         consensus.vUpgrades[Consensus::BASE_NETWORK].nActivationHeight =
                 Consensus::NetworkUpgrade::ALWAYS_ACTIVE;
-        consensus.vUpgrades[Consensus::UPGRADE_HARDENING_V1].nActivationHeight = 1;
-        consensus.vUpgrades[Consensus::UPGRADE_HARDENING_V2].nActivationHeight = 1;
         consensus.vUpgrades[Consensus::UPGRADE_TESTDUMMY].nActivationHeight =
                 Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
         consensus.vUpgrades[Consensus::UPGRADE_POS].nActivationHeight           = 251;
@@ -454,13 +420,8 @@ public:
         consensus.vUpgrades[Consensus::UPGRADE_STAKE_MIN_DEPTH_V2].nActivationHeight        =
                 Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
         consensus.vUpgrades[Consensus::UPGRADE_ADAM].nActivationHeight                      = 200;
-        consensus.vUpgrades[Consensus::UPGRADE_ADAM_V2].nActivationHeight                   = 200;
         consensus.vUpgrades[Consensus::UPGRADE_POMBL].nActivationHeight                     = 200;
         consensus.vUpgrades[Consensus::UPGRADE_MODELD].nActivationHeight                    = 200;
-        consensus.vUpgrades[Consensus::UPGRADE_DIP3].nActivationHeight                      = 1;
-        consensus.vUpgrades[Consensus::UPGRADE_FAIRNESS].nActivationHeight                  = 1;
-        consensus.vUpgrades[Consensus::UPGRADE_HARDENING_V3].nActivationHeight              = 1;
-        consensus.vUpgrades[Consensus::UPGRADE_HARDENING_V4].nActivationHeight              = 1;
         consensus.vUpgrades[Consensus::UPGRADE_SEGWIT].nActivationHeight                    = 1;
         consensus.vUpgrades[Consensus::UPGRADE_LLMQ_RECEIPT].nActivationHeight              = 201;
         consensus.vUpgrades[Consensus::UPGRADE_UTXO_HYGIENE].nActivationHeight              = 777;

@@ -597,8 +597,7 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
             ? GetCurrentTimeSlot()
             : std::max(pindexPrev->GetMedianTimePast() + 1, GetAdjustedTime());
         int64_t nTemplateTimeDiff = std::max<int64_t>(0, nCandidateTime - pindexPrev->GetBlockTime());
-        int nActiveMns = GetActiveMasternodePoolCount(nHeight - 1, nullptr);
-        threshold = consensus.GetAdamEffectiveThreshold(nHeight, nTemplateTimeDiff, nActiveMns);
+        threshold = consensus.GetAdamEffectiveThreshold(nHeight, nTemplateTimeDiff);
 
         std::map<CPubKey, std::vector<unsigned char>> solutionsForBlock;
         bool hasSolutions = false;
@@ -630,7 +629,7 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
                 pblock->hashPrevBlock, adamSeed, nHeight, nTemplateTimeDiff,
                 pblock->nBits, pblock->nVersion, vExpectedMiners, vStandbyMiners,
                 solutionsForBlock, vResolvedMiners, pblock->vAdamSolutions, availableSolutions,
-                nullptr, nullptr, nullptr);
+                nullptr, nullptr);
             vExpectedMiners = std::move(vResolvedMiners);
             for (size_t i = 0; i < vExpectedMiners.size() && i < pblock->vAdamSolutions.size(); ++i) {
                 if (!pblock->vAdamSolutions[i].empty()) {
@@ -815,7 +814,7 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
                             pblock->hashPrevBlock, adamSeed, nHeight, nTemplateTimeDiff,
                             pblock->nBits, pblock->nVersion, vPrimaryExpectedMiners, vStandbyMiners,
                             latestSols, vResolvedMiners, vResolvedSols, newAvail,
-                            nullptr, nullptr, nullptr);
+                            nullptr, nullptr);
                         if (newAvail > availableSolutions) {
                             vExpectedMiners = std::move(vResolvedMiners);
                             pblock->vAdamSolutions = std::move(vResolvedSols);
@@ -848,13 +847,14 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
         if (fAllowCoordinatorRotation && (fFallbackWindow || !ownsCoordinator) && !vExpectedMiners.empty()) {
             const std::vector<CPubKey>& vFbPool = !vPrimaryExpectedMiners.empty()
                 ? vPrimaryExpectedMiners : vExpectedMiners;
+            const std::vector<CPubKey> vFbCands = GetAdamFallbackCoordinatorCandidates(nHeight, expectedCoordinator, vFbPool, pindexPrev);
             CPubKey activeFallback;
             bool ownsFallback = false;
             int rotationIndex = 0;
-            if (TrySelectFallbackSlotCoordinator(adamSeed, nHeight, nTemplateTimeDiff, vFbPool, verifiedSolutionsForBlock, pindexPrev, pwallet, activeFallback, ownsFallback, rotationIndex)) {
+            if (TrySelectFallbackSlotCoordinator(adamSeed, nHeight, nTemplateTimeDiff, vFbCands, verifiedSolutionsForBlock, pindexPrev, pwallet, activeFallback, ownsFallback, rotationIndex)) {
                 expectedCoordinator = activeFallback;
                 if (!ownsFallback && Params().IsRegTestNet()) {
-                    std::vector<CPubKey> vRankedValidators = RankValidatorsByPoBLSDistance(adamSeed, nHeight, vFbPool, verifiedSolutionsForBlock, pindexPrev);
+                    std::vector<CPubKey> vRankedValidators = RankValidatorsByPoBLSDistance(adamSeed, nHeight, vFbCands, verifiedSolutionsForBlock, pindexPrev);
                     for (const auto& mKey : vRankedValidators) {
                         if (ResolveLocalSigningKey(mKey, pwallet, nHeight, kTest, blsTest, fOpTest, pindexPrev)) {
                             expectedCoordinator = mKey;
@@ -1074,14 +1074,10 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
             nBlockSigOpsCost += static_cast<int64_t>(GetLegacySigOpCount(existingTx)) * WITNESS_SCALE_FACTOR;
         }
         int nZeroCoinTxInBlock = 0;
-        const bool fDualTrackBlock = IsAdamDualTrackActive(nHeight);
         std::map<CBLSPubKey, CPubKey> seenBlockRegBls;
         int nCoinLockTxInBlock = 0;
-        int nPoWLockTxInBlock = 0;
         for (const CTransaction& existingTx : pblock->vtx) {
-                const bool fExistingZeroCoin = IsZeroCoinPoWTransaction(existingTx);
                 bool fCountedCoinLock = false;
-                bool fCountedPoWLock = false;
                 for (const CTxOut& txout : existingTx.vout) {
                     std::vector<unsigned char> vchNonce;
                     uint256 hashChallenge;
@@ -1092,16 +1088,12 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
                     CBLSSignature regBlsPoP;
                     if (MatchCoinLockRegistration(txout.scriptPubKey, regPubKey, nRegLockTime, regKeyId, &regBlsPk, &regBlsPoP)) {
                         if (regBlsPk.IsValid()) seenBlockRegBls.emplace(regBlsPk, regPubKey);
-                        if (fDualTrackBlock && !fCountedCoinLock) {
+                        if (!fCountedCoinLock) {
                             nCoinLockTxInBlock++;
                             fCountedCoinLock = true;
                         }
                     } else if (MatchPoWLockRegistration(txout.scriptPubKey, vchNonce, hashChallenge, regPubKey, nRegLockTime, regKeyId, &regBlsPk, &regBlsPoP)) {
                         if (regBlsPk.IsValid()) seenBlockRegBls.emplace(regBlsPk, regPubKey);
-                        if (fDualTrackBlock && !fExistingZeroCoin && !fCountedPoWLock) {
-                            nPoWLockTxInBlock++;
-                            fCountedPoWLock = true;
-                        }
                     }
                 }
         }
@@ -1134,11 +1126,9 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
                 continue;
 
             bool fHasCoinLockOutput = false;
-            bool fHasPoWLockOutput = false;
             std::vector<std::pair<CBLSPubKey, CPubKey>> vTxRegBlsKeys;
             {
                 int nCoinLockOutputsInTx = 0;
-                int nPoWLockOutputsInTx = 0;
                 bool fInvalidRegLockTx = false;
                 for (const CTxOut& txout : tx.vout) {
                     std::vector<unsigned char> vchNonce;
@@ -1149,7 +1139,7 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
                     CBLSPubKey regBlsPk;
                     CBLSSignature regBlsPoP;
                     if (MatchCoinLockRegistration(txout.scriptPubKey, regPubKey, nRegLockTime, regKeyId, &regBlsPk, &regBlsPoP)) {
-                        if (fDualTrackBlock && txout.nValue < MINER_REGISTRATION_LOCK_AMOUNT) {
+                        if (txout.nValue < MINER_REGISTRATION_LOCK_AMOUNT) {
                             fInvalidRegLockTx = true;
                             break;
                         }
@@ -1168,7 +1158,7 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
                         }
                         nCoinLockOutputsInTx++;
                     } else if (MatchPoWLockRegistration(txout.scriptPubKey, vchNonce, hashChallenge, regPubKey, nRegLockTime, regKeyId, &regBlsPk, &regBlsPoP)) {
-                        if (fDualTrackBlock && !fZeroCoinPoW && txout.nValue < POW_LOCK_REGISTRATION_AMOUNT) {
+                        if (!fZeroCoinPoW || txout.nValue > 0) {
                             fInvalidRegLockTx = true;
                             break;
                         }
@@ -1190,8 +1180,8 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
                                 pindexChal = miChal->second;
                             }
                         }
-                        if (!fZeroCoinPoW || Params().GetConsensus().NetworkUpgradeActive(nHeight, Consensus::UPGRADE_ADAPTIVE_POW)) {
-                            const int nMaxWindow = fZeroCoinPoW ? GetZeroCoinChallengeWindow(nHeight) : 100;
+                        if (Params().GetConsensus().NetworkUpgradeActive(nHeight, Consensus::UPGRADE_ADAPTIVE_POW)) {
+                            const int nMaxWindow = GetZeroCoinChallengeWindow(nHeight);
                             const bool fChalValid =
                                 pindexChal != nullptr && pindexPrev != nullptr &&
                                 pindexChal->nHeight >= 0 && pindexChal->nHeight <= pindexPrev->nHeight &&
@@ -1202,18 +1192,10 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
                                 break;
                             }
                         }
-                        if (fZeroCoinPoW) {
-                            const uint256 zeroCoinPowTarget = GetAdaptiveZeroCoinPoWLimit(nHeight, pindexChal);
-                            if (ComputeZeroCoinRegistrationHash(nRegNonce, hashChallenge, regPubKey, regBlsPk) > zeroCoinPowTarget) {
-                                fInvalidRegLockTx = true;
-                                break;
-                            }
-                        } else {
-                            const uint256 minerPowTarget = GetAdaptiveMinerPoWLimit(nHeight, pindexChal);
-                            if (ComputeMinerPoWRegistrationHash(nRegNonce, hashChallenge, regPubKey, regBlsPk) > minerPowTarget) {
-                                fInvalidRegLockTx = true;
-                                break;
-                            }
+                        const uint256 zeroCoinPowTarget = GetAdaptiveZeroCoinPoWLimit(nHeight, pindexChal);
+                        if (ComputeZeroCoinRegistrationHash(nRegNonce, hashChallenge, regPubKey, regBlsPk) > zeroCoinPowTarget) {
+                            fInvalidRegLockTx = true;
+                            break;
                         }
                         if (regBlsPk.IsValid()) {
                             auto itSeen = seenBlockRegBls.find(regBlsPk);
@@ -1223,24 +1205,16 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
                             }
                             vTxRegBlsKeys.emplace_back(regBlsPk, regPubKey);
                         }
-                        nPoWLockOutputsInTx++;
                     }
                 }
                 if (fInvalidRegLockTx)
                     continue;
-                if (fDualTrackBlock) {
-                    if (nCoinLockOutputsInTx > 1 || nPoWLockOutputsInTx > 1)
+                if (nCoinLockOutputsInTx > 1)
+                    continue;
+                if (nCoinLockOutputsInTx > 0) {
+                    if (nCoinLockTxInBlock >= ADAM_MAX_COIN_LOCK_TX_PER_BLOCK)
                         continue;
-                    if (nCoinLockOutputsInTx > 0) {
-                        if (nCoinLockTxInBlock >= ADAM_MAX_COIN_LOCK_TX_PER_BLOCK)
-                            continue;
-                        fHasCoinLockOutput = true;
-                    }
-                    if (!fZeroCoinPoW && nPoWLockOutputsInTx > 0) {
-                        if (nPoWLockTxInBlock >= ADAM_MAX_POW_LOCK_TX_PER_BLOCK)
-                            continue;
-                        fHasPoWLockOutput = true;
-                    }
+                    fHasCoinLockOutput = true;
                 }
             }
 
@@ -1267,14 +1241,11 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
             if (!CheckSequenceLocks(tx, view, pindexPrev))
                 continue;
 
-            if ((fHasCoinLockOutput || fHasPoWLockOutput) && !fZeroCoinPoW) {
-                const int nRequiredInputDepth = fHasCoinLockOutput
-                    ? std::max(ADAM_COIN_LOCK_MIN_INPUT_DEPTH, fHasPoWLockOutput ? ADAM_POW_LOCK_MIN_INPUT_DEPTH : 0)
-                    : ADAM_POW_LOCK_MIN_INPUT_DEPTH;
+            if (fHasCoinLockOutput && !fZeroCoinPoW) {
                 bool fImmatureRegInput = false;
                 for (const CTxIn& txin : tx.vin) {
                     const Coin& coin = view.AccessCoin(txin.prevout);
-                    if (coin.IsSpent() || nHeight - static_cast<int>(coin.nHeight) < nRequiredInputDepth) {
+                    if (coin.IsSpent() || nHeight - static_cast<int>(coin.nHeight) < ADAM_COIN_LOCK_MIN_INPUT_DEPTH) {
                         fImmatureRegInput = true;
                         break;
                     }
@@ -1373,8 +1344,6 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
                 nZeroCoinTxInBlock++;
             if (fHasCoinLockOutput)
                 nCoinLockTxInBlock++;
-            if (fHasPoWLockOutput)
-                nPoWLockTxInBlock++;
             for (const auto& blsPair : vTxRegBlsKeys) {
                 seenBlockRegBls.emplace(blsPair.first, blsPair.second);
             }
@@ -2081,9 +2050,10 @@ void BitcoinMiner(CWallet* pwallet, bool fProofOfStake)
                 const bool fHasActiveMasternodes = !amnodeman.GetActiveMasternodesCopy().empty();
                 if (!gotKey && !fHasActiveMasternodes && pwallet) {
                     LOCK2(cs_main, pwallet->cs_wallet);
-                    std::vector<CPubKey> pool = GetAdamMinerPool(pindexPrev->nHeight);
+                    std::set<CPubKey> mnKeys;
+                    std::vector<CPubKey> pool = GetAdamMinerPool(pindexPrev->nHeight, nullptr, &mnKeys);
                     for (const auto& poolKey : pool) {
-                        if (poolKey.IsCompressed() && pwallet->HaveKey(poolKey.GetID())) {
+                        if (!mnKeys.count(poolKey) && poolKey.IsCompressed() && pwallet->HaveKey(poolKey.GetID())) {
                             minerPubKey = poolKey;
                             gotKey = true;
                             break;
@@ -2127,22 +2097,16 @@ void BitcoinMiner(CWallet* pwallet, bool fProofOfStake)
                 std::vector<bool> vStandbyUnlocked(vStandbyMiners.size(), false);
                 if (nElapsedTipSecs >= ADAM_COMMITTEE_FALLBACK_TIMEOUT_SECS && !vStandbyMiners.empty()) {
                     int nSlot = 1 + (int)((nElapsedTipSecs - ADAM_COMMITTEE_FALLBACK_TIMEOUT_SECS) / ADAM_COMMITTEE_FALLBACK_SLOT_SECS);
-                    std::set<CPubKey> mnKeys, coinLockKeys;
-                    const bool fDualTrack = IsAdamDualTrackActive(pindexPrev->nHeight + 1);
-                    if (fDualTrack) {
-                        GetAdamMinerPool(pindexPrev->nHeight, nullptr, &mnKeys, &coinLockKeys);
-                    }
+                    std::set<CPubKey> coinLockKeys;
+                    GetAdamMinerPool(pindexPrev->nHeight, nullptr, nullptr, &coinLockKeys);
                     auto getTrack = [&](const CPubKey& k) -> int {
-                        if (!fDualTrack) return 0;
-                        if (mnKeys.count(k) > 0) return 0;
-                        if (coinLockKeys.count(k) > 0) return 1;
-                        return 2;
+                        return (coinLockKeys.count(k) > 0) ? 0 : 1;
                     };
-                    size_t nPrimaryInTrack[3] = {0, 0, 0};
+                    size_t nPrimaryInTrack[2] = {0, 0};
                     for (const auto& pk : vExpectedMiners) {
                         nPrimaryInTrack[getTrack(pk)]++;
                     }
-                    size_t nStandbySeenInTrack[3] = {0, 0, 0};
+                    size_t nStandbySeenInTrack[2] = {0, 0};
                     for (size_t s = 0; s < vStandbyMiners.size(); ++s) {
                         int t = getTrack(vStandbyMiners[s]);
                         if (nStandbySeenInTrack[t] < nPrimaryInTrack[t] + (size_t)nSlot) {
@@ -2496,14 +2460,16 @@ void BitcoinMiner(CWallet* pwallet, bool fProofOfStake)
                             pindexPrev->GetBlockHash(), adamSeed, nNextHeight, timeElapsed,
                             nBits, dummyHeader.nVersion, vExpectedMiners, vStandbyMiners,
                             currentSols, vResolvedMiners, vResolvedSols, nAvailSols,
-                            nullptr, nullptr, nullptr);
+                            nullptr, nullptr);
                         const auto verifiedSols = BuildVerifiedSolutionsMap(vResolvedMiners, vResolvedSols);
                         CPubKey fallbackCoordinator;
                         bool ownsFallback = false;
                         int rotationIndex = 0;
                         const std::vector<CPubKey>& vFbPool = !vExpectedMiners.empty()
                             ? vExpectedMiners : vResolvedMiners;
-                        if (TrySelectFallbackSlotCoordinator(adamSeed, nNextHeight, timeElapsed, vFbPool, verifiedSols, pindexPrev, pwallet, fallbackCoordinator, ownsFallback, rotationIndex)) {
+                        const std::vector<CPubKey> vFbCands = GetAdamFallbackCoordinatorCandidates(
+                            nNextHeight, expectedCoordinator, vFbPool, pindexPrev);
+                        if (TrySelectFallbackSlotCoordinator(adamSeed, nNextHeight, timeElapsed, vFbCands, verifiedSols, pindexPrev, pwallet, fallbackCoordinator, ownsFallback, rotationIndex)) {
                             expectedCoordinator = fallbackCoordinator;
                             isCoordinator = ownsFallback;
                             if (isCoordinator && !fWasPrimaryCoordinator) {
@@ -2586,8 +2552,7 @@ void BitcoinMiner(CWallet* pwallet, bool fProofOfStake)
                 dummyHeader.nVersion = 12;
                 UpdateTime(&dummyHeader, pindexPrev);
                 int64_t timeElapsed = std::max<int64_t>(0, dummyHeader.GetBlockTime() - pindexPrev->GetBlockTime());
-                int nActiveMns = GetActiveMasternodePoolCount(nHeight - 1, nullptr);
-                int threshold = consensus.GetAdamEffectiveThreshold(nHeight, timeElapsed, nActiveMns);
+                int threshold = consensus.GetAdamEffectiveThreshold(nHeight, timeElapsed);
 
                 std::map<CPubKey, std::vector<unsigned char>> currentSols;
                 {
@@ -2605,7 +2570,7 @@ void BitcoinMiner(CWallet* pwallet, bool fProofOfStake)
                     pindexPrev->GetBlockHash(), adamSeed, nHeight, timeElapsed,
                     nBits, dummyHeader.nVersion, vExpectedMiners, vStandbyMiners,
                     currentSols, vResolvedMiners, vResolvedSols, nAvailSols,
-                    nullptr, nullptr, nullptr);
+                    nullptr, nullptr);
 
                 if (!Params().IsRegTestNet() && nHeight > consensus.nAdamQuorumEnforcementHeight && nAvailSols < threshold) {
                     MilliSleep(250);
@@ -2626,7 +2591,9 @@ void BitcoinMiner(CWallet* pwallet, bool fProofOfStake)
                     int rotationIndex = 0;
                     const std::vector<CPubKey>& vFbPool = !vExpectedMiners.empty()
                         ? vExpectedMiners : vResolvedMiners;
-                    if (TrySelectFallbackSlotCoordinator(adamSeed, nHeight, timeElapsed, vFbPool, verifiedSols, pindexPrev, pwallet, fallbackCoordinator, ownsFallback, rotationIndex)) {
+                    const std::vector<CPubKey> vFbCands = GetAdamFallbackCoordinatorCandidates(
+                        nHeight, expectedCoordinator, vFbPool, pindexPrev);
+                    if (TrySelectFallbackSlotCoordinator(adamSeed, nHeight, timeElapsed, vFbCands, verifiedSols, pindexPrev, pwallet, fallbackCoordinator, ownsFallback, rotationIndex)) {
                         expectedCoordinator = fallbackCoordinator;
                         isCoordinator = ownsFallback;
                         if (isCoordinator && !fWasPrimaryCoordinator) {
@@ -2844,7 +2811,7 @@ void TryAssembleCoordinatorBlockAsync(const uint256& tipHash)
     bool fTestOpOnly = false;
     bool fOwnsAnyCoordinatorCandidate = ResolveLocalSigningKey(expectedCoordinator, pwalletMain, nNextHeight, testKey, testBlsKey, fTestOpOnly, pindexPrev);
     if (!fOwnsAnyCoordinatorCandidate) {
-        for (const auto& k : vExpectedMiners) {
+        for (const auto& k : GetAdamFallbackCoordinatorCandidates(nNextHeight, expectedCoordinator, vExpectedMiners, pindexPrev)) {
             if (ResolveLocalSigningKey(k, pwalletMain, nNextHeight, testKey, testBlsKey, fTestOpOnly, pindexPrev)) {
                 fOwnsAnyCoordinatorCandidate = true;
                 break;
@@ -2920,8 +2887,7 @@ void TryAssembleCoordinatorBlockAsync(const uint256& tipHash)
             dummyHeader.nVersion = 12;
             UpdateTime(&dummyHeader, pindexPrev);
             int64_t timeElapsed = std::max<int64_t>(0, dummyHeader.GetBlockTime() - pindexPrev->GetBlockTime());
-            int nActiveMns = GetActiveMasternodePoolCount(nNextHeight - 1, nullptr);
-            int threshold = consensus.GetAdamEffectiveThreshold(nNextHeight, timeElapsed, nActiveMns);
+            int threshold = consensus.GetAdamEffectiveThreshold(nNextHeight, timeElapsed);
 
             std::map<CPubKey, std::vector<unsigned char>> currentSols;
             {
@@ -2939,7 +2905,7 @@ void TryAssembleCoordinatorBlockAsync(const uint256& tipHash)
                 tipHash, adamSeed, nNextHeight, timeElapsed,
                 nBits, dummyHeader.nVersion, vExpectedMiners, vStandbyMiners,
                 currentSols, vResolvedMiners, vResolvedSols, nAvailSols,
-                nullptr, nullptr, nullptr);
+                nullptr, nullptr);
 
             if (!Params().IsRegTestNet() && nNextHeight > consensus.nAdamQuorumEnforcementHeight && nAvailSols < threshold) {
                 return;
@@ -2957,7 +2923,9 @@ void TryAssembleCoordinatorBlockAsync(const uint256& tipHash)
                 int rotationIndex = 0;
                 const std::vector<CPubKey>& vFbPool = !vExpectedMiners.empty()
                     ? vExpectedMiners : vResolvedMiners;
-                if (TrySelectFallbackSlotCoordinator(adamSeed, nNextHeight, timeElapsed, vFbPool, verifiedSols, pindexPrev, pwalletMain, fallbackCoordinator, ownsFallback, rotationIndex)) {
+                const std::vector<CPubKey> vFbCands = GetAdamFallbackCoordinatorCandidates(
+                    nNextHeight, expectedCoordinator, vFbPool, pindexPrev);
+                if (TrySelectFallbackSlotCoordinator(adamSeed, nNextHeight, timeElapsed, vFbCands, verifiedSols, pindexPrev, pwalletMain, fallbackCoordinator, ownsFallback, rotationIndex)) {
                     expectedCoordinator = fallbackCoordinator;
                     isCoordinator = ownsFallback;
                 }

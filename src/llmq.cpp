@@ -747,15 +747,13 @@ std::vector<CQuorumMember> ElectQuorumMembers(int nHeight, int nQuorumSize, cons
 
     // Bootstrap fallback when < 5 verified Active Masternodes exist:
     // Keep all 1..4 real Active Masternodes guaranteed in the quorum and fill ONLY the remaining slots
-    // using quota-isolated validator candidates (at most 1 Coin-Lock + up to 3 primary Funded PoW-Locks,
-    // followed by Open PoW overflow and last-resort Coin-Lock fallback), preventing multi-lock quorum capture.
+    // using quota-isolated miner candidates (max 2 Coin-Locks, then Bootstrap/Zero-Coin, then overflow Coin-Lock).
     if (nVerifiedOnChainMNs < 5 && members.size() < (size_t)nEffectiveQuorumSize) {
-        std::set<CPubKey> mnPoolKeys, coinLockKeys, fundedPoWKeys, bootstrapKeys;
+        std::set<CPubKey> mnPoolKeys, coinLockKeys, bootstrapKeys;
         std::map<CPubKey, CBLSPubKey> poolBlsKeys;
-        std::vector<CPubKey> pool = GetAdamMinerPool(nHeight - 1, pView, &mnPoolKeys, &coinLockKeys, nullptr, nullptr, &fundedPoWKeys, &bootstrapKeys, nullptr, &poolBlsKeys);
+        std::vector<CPubKey> pool = GetAdamMinerPool(nHeight - 1, pView, &mnPoolKeys, &coinLockKeys, nullptr, nullptr, &bootstrapKeys, nullptr, &poolBlsKeys);
 
         std::vector<std::pair<uint256, CQuorumMember>> vCoinLockRanked;
-        std::vector<std::pair<uint256, CQuorumMember>> vFundedPoWRanked;
         std::vector<std::pair<uint256, CQuorumMember>> vBootstrapRanked;
         std::vector<std::pair<uint256, CQuorumMember>> vZeroOrUntieredRanked;
 
@@ -771,8 +769,6 @@ std::vector<CQuorumMember> ElectQuorumMembers(int nHeight, int nQuorumSize, cons
             const std::pair<uint256, CQuorumMember> item(scoreCandidate(synthOut, UINT256_ZERO), CQuorumMember(synthOut, pk, candBls));
             if (coinLockKeys.count(pk)) {
                 vCoinLockRanked.push_back(item);
-            } else if (fundedPoWKeys.count(pk)) {
-                vFundedPoWRanked.push_back(item);
             } else if (bootstrapKeys.count(pk)) {
                 vBootstrapRanked.push_back(item);
             } else {
@@ -784,22 +780,15 @@ std::vector<CQuorumMember> ElectQuorumMembers(int nHeight, int nQuorumSize, cons
             return a.first < b.first;
         };
         std::sort(vCoinLockRanked.begin(), vCoinLockRanked.end(), cmpScore);
-        std::sort(vFundedPoWRanked.begin(), vFundedPoWRanked.end(), cmpScore);
         std::sort(vBootstrapRanked.begin(), vBootstrapRanked.end(), cmpScore);
         std::sort(vZeroOrUntieredRanked.begin(), vZeroOrUntieredRanked.end(), cmpScore);
 
-        // Primary quota-capped funded fallback tier: max 1 Coin-Lock + max 3 Funded PoW-Locks, ranked fairly by score
-        static constexpr size_t LLMQ_FALLBACK_COIN_LOCK_CAP = 1;
-        static constexpr size_t LLMQ_FALLBACK_FUNDED_POW_CAP = 3;
-        std::vector<std::pair<uint256, CQuorumMember>> vPrimaryQuotaFunded;
+        static constexpr size_t LLMQ_FALLBACK_COIN_LOCK_CAP = 2;
         const size_t nClPrimary = std::min<size_t>(vCoinLockRanked.size(), LLMQ_FALLBACK_COIN_LOCK_CAP);
-        const size_t nFpPrimary = std::min<size_t>(vFundedPoWRanked.size(), LLMQ_FALLBACK_FUNDED_POW_CAP);
-        for (size_t i = 0; i < nClPrimary; ++i) vPrimaryQuotaFunded.push_back(vCoinLockRanked[i]);
-        for (size_t i = 0; i < nFpPrimary; ++i) vPrimaryQuotaFunded.push_back(vFundedPoWRanked[i]);
-        std::sort(vPrimaryQuotaFunded.begin(), vPrimaryQuotaFunded.end(), cmpScore);
 
-        auto appendUpToQuorum = [&](const std::vector<std::pair<uint256, CQuorumMember>>& vec, size_t startIdx) {
-            for (size_t i = startIdx; i < vec.size() && members.size() < (size_t)nEffectiveQuorumSize; ++i) {
+        auto appendUpToQuorum = [&](const std::vector<std::pair<uint256, CQuorumMember>>& vec, size_t startIdx, size_t maxCount = std::numeric_limits<size_t>::max()) {
+            const size_t limit = (maxCount == std::numeric_limits<size_t>::max()) ? vec.size() : std::min(vec.size(), maxCount);
+            for (size_t i = startIdx; i < limit && members.size() < (size_t)nEffectiveQuorumSize; ++i) {
                 const CPubKey& candPk = vec[i].second.pubKeyMasternode;
                 if (selectedPubKeys.count(candPk)) {
                     continue;
@@ -817,8 +806,7 @@ std::vector<CQuorumMember> ElectQuorumMembers(int nHeight, int nQuorumSize, cons
             }
         };
 
-        appendUpToQuorum(vPrimaryQuotaFunded, 0);
-        appendUpToQuorum(vFundedPoWRanked, nFpPrimary);
+        appendUpToQuorum(vCoinLockRanked, 0, nClPrimary);
         appendUpToQuorum(vBootstrapRanked, 0);
         appendUpToQuorum(vZeroOrUntieredRanked, 0);
         appendUpToQuorum(vCoinLockRanked, nClPrimary);

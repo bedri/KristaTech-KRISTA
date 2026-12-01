@@ -2633,7 +2633,6 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         std::vector<CPubKey> vExpectedMiners;
         std::vector<CPubKey> vStandbyMiners;
         CPubKey expectedCoordinator;
-        std::set<CPubKey> localMnKeys;
         std::set<CPubKey> localCoinLockKeys;
         bool fHasTrackKeys = false;
 
@@ -2656,8 +2655,8 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
                 return true;
             }
 
-            if (msg.block.vAdamMiners != vExpectedMiners && IsAdamDualTrackActive(nProposalHeight)) {
-                GetAdamMinerPool(nProposalHeight - 1, pProposalView, &localMnKeys, &localCoinLockKeys);
+            if (msg.block.vAdamMiners != vExpectedMiners) {
+                GetAdamMinerPool(nProposalHeight - 1, pProposalView, nullptr, &localCoinLockKeys);
                 fHasTrackKeys = true;
             }
         }
@@ -2667,7 +2666,6 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             msg.block.hashPrevBlock, adamSeed, nProposalHeight, nBlockTimeDiff,
             msg.block.nBits, msg.block.nVersion, msg.block.vAdamMiners, msg.block.vAdamSolutions,
             vExpectedMiners, vStandbyMiners,
-            fHasTrackKeys ? &localMnKeys : nullptr,
             fHasTrackKeys ? &localCoinLockKeys : nullptr,
             nullptr);
 
@@ -2687,9 +2685,11 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
                         const std::map<CPubKey, std::vector<unsigned char>> emptySolutions;
                         const std::vector<CPubKey>& vFbMiners = !vExpectedMiners.empty()
                             ? vExpectedMiners : msg.block.vAdamMiners;
+                        const std::vector<CPubKey> vFbCoords = GetAdamFallbackCoordinatorCandidates(
+                            nProposalHeight, expectedCoordinator, vFbMiners, pindexPrev, nullptr);
                         CPubKey activeFallback, prevFallback;
                         int rotationIndex = 0;
-                        if (GetAdamFallbackCoordinatorForSlot(adamSeed, nProposalHeight, nBlockTimeDiff, vFbMiners, emptySolutions, activeFallback, prevFallback, rotationIndex, pindexPrev)) {
+                        if (GetAdamFallbackCoordinatorForSlot(adamSeed, nProposalHeight, nBlockTimeDiff, vFbCoords, emptySolutions, activeFallback, prevFallback, rotationIndex, pindexPrev)) {
                             if (VerifyAdamCoordinatorSig(msg.block, activeFallback, &blockHash, nProposalHeight, pindexPrev)) {
                                 signingCoordinator = activeFallback;
                                 fCoordSigValid = true;
@@ -3337,9 +3337,11 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
                     const std::map<CPubKey, std::vector<unsigned char>> emptySolutions;
                     const std::vector<CPubKey>& vFbMiners = !vExpectedMiners.empty()
                         ? vExpectedMiners : msg.block.vAdamMiners;
+                    const std::vector<CPubKey> vFbCoords = GetAdamFallbackCoordinatorCandidates(
+                        nProposalHeight, expectedCoordinator, vFbMiners, pindexPrev, pcoinsTip);
                     CPubKey activeFallback, prevFallback;
                     int rotationIndex = 0;
-                    if (GetAdamFallbackCoordinatorForSlot(adamSeed, nProposalHeight, nBlockTimeDiff, vFbMiners, emptySolutions, activeFallback, prevFallback, rotationIndex, pindexPrev) &&
+                    if (GetAdamFallbackCoordinatorForSlot(adamSeed, nProposalHeight, nBlockTimeDiff, vFbCoords, emptySolutions, activeFallback, prevFallback, rotationIndex, pindexPrev) &&
                         (msg.targetCoordinator == activeFallback || msg.targetCoordinator == prevFallback)) {
                         fValidTargetCoordinator = true;
                     }

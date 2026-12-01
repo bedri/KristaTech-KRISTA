@@ -1324,29 +1324,11 @@ UniValue getblockchaininfo(const JSONRPCRequest& request)
                 upgradeEntries.push_back(entry);
             }
         }
-        if (consensusParams.nAdamDualTrackHeight >= 0) {
-            HeightGateUpgradePushBack(
-                upgradeEntries, "ADAM Dual Track", consensusParams.nAdamDualTrackHeight,
-                nTipHeight >= consensusParams.nAdamDualTrackHeight,
-                "ADAM Dual-Track (7+1+3) validator committee quotas");
-        }
         if (consensusParams.nAdamQuorumEnforcementHeight >= 0) {
             HeightGateUpgradePushBack(
                 upgradeEntries, "ADAM Quorum Enforcement", consensusParams.nAdamQuorumEnforcementHeight,
                 nTipHeight > consensusParams.nAdamQuorumEnforcementHeight,
                 "ADAM mandatory quorum solution threshold enforcement (active strictly above height)");
-        }
-        if (consensusParams.nAdamCoordWeightV2Height > 0) {
-            HeightGateUpgradePushBack(
-                upgradeEntries, "ADAM Coord Weight v2", consensusParams.nAdamCoordWeightV2Height,
-                nTipHeight >= consensusParams.nAdamCoordWeightV2Height,
-                "Sybil-hardened V2 quadratic Coordinator VRF weights (65:8:2)");
-        }
-        if (consensusParams.nAdamOpenEntryHeight > 0) {
-            HeightGateUpgradePushBack(
-                upgradeEntries, "ADAM Open Entry", consensusParams.nAdamOpenEntryHeight,
-                consensusParams.IsAdamOpenEntryActive(nTipHeight),
-                "Permanent 1-seat 0-KRISTA Open-Entry validator admission in Track 2");
         }
         if (consensusParams.nTreasuryGovernanceStartHeight >= 0) {
             HeightGateUpgradePushBack(

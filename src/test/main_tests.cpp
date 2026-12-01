@@ -229,7 +229,7 @@ BOOST_AUTO_TEST_CASE(debug_block_hashing)
 
 BOOST_AUTO_TEST_CASE(adam_pow_limits_test)
 {
-    // Test GetZeroCoinPoWLimit for Mainnet, Testnet, Regtest (HashX11KVS + Fairness)
+    // Test GetZeroCoinPoWLimit for Mainnet, Testnet, Regtest (HashX11KVS + KTIP-0016 Free Entry)
     uint256 mainZeroLimit = GetZeroCoinPoWLimit("main");
     BOOST_CHECK_EQUAL(mainZeroLimit.GetHex(), uint256S("0001ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff").GetHex());
 
@@ -239,23 +239,9 @@ BOOST_AUTO_TEST_CASE(adam_pow_limits_test)
     uint256 regtestZeroLimit = GetZeroCoinPoWLimit("regtest");
     BOOST_CHECK_EQUAL(regtestZeroLimit.GetHex(), uint256S("00ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff").GetHex());
 
-    // Test GetMinerPoWLimit for Mainnet, Testnet, Regtest (HashX11KVS)
-    uint256 mainMinerLimit = GetMinerPoWLimit("main");
-    BOOST_CHECK_EQUAL(mainMinerLimit.GetHex(), uint256S("0001ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff").GetHex());
-    uint256 testMinerLimit = GetMinerPoWLimit("test");
-    BOOST_CHECK_EQUAL(testMinerLimit.GetHex(), uint256S("0007ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff").GetHex());
-    uint256 regtestMinerLimit = GetMinerPoWLimit("regtest");
-    BOOST_CHECK_EQUAL(regtestMinerLimit.GetHex(), uint256S("00ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff").GetHex());
-
-    // Mainnet equalizes Zero-Coin and Funded PoW-Lock registration work (15 zero bits); Testnet Zero-Coin is larger target
-    BOOST_CHECK(mainZeroLimit == mainMinerLimit);
-    BOOST_CHECK(testZeroLimit > testMinerLimit);
-
-    // Baseline adaptive targets with 0 active miners must equal baseline limits
+    // Baseline adaptive target with 0 active miners must equal baseline Zero-Coin limit
     BOOST_CHECK(ComputeAdaptivePoWTarget("main", 0, true) == mainZeroLimit);
-    BOOST_CHECK(ComputeAdaptivePoWTarget("main", 0, false) == mainMinerLimit);
     BOOST_CHECK(ComputeAdaptivePoWTarget("main", 160, true) < mainZeroLimit);
-    BOOST_CHECK(ComputeAdaptivePoWTarget("main", 480, false) < mainMinerLimit);
 }
 
 BOOST_AUTO_TEST_CASE(adam_pow_registration_script_matching_test)
@@ -541,7 +527,7 @@ BOOST_AUTO_TEST_CASE(phase2_m3_m7_l1_regression_test)
 
         // H-1: Huge nTimeElapsed must not wrap nRelaxSteps negative inside GetAdamEffectiveThreshold
         const int extremeThreshold = Params(CBaseChainParams::MAIN).GetConsensus().GetAdamEffectiveThreshold(10000, 1000000000000LL, 8);
-        BOOST_CHECK_EQUAL(extremeThreshold, 8);
+        BOOST_CHECK_EQUAL(extremeThreshold, Consensus::Params::ADAM_MODELD_MIN_RELAXED_THRESHOLD);
 
         // M-6: CTransaction::GetValueOut() overflow protection throws std::runtime_error cleanly
         CMutableTransaction overflowTx;

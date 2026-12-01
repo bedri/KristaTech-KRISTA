@@ -1151,7 +1151,7 @@ void TopBar::updateBalances(const interfaces::WalletBalances& newBalance)
         "<qt><b>Wallet Balance Breakdown</b><br/>"
         "• <b>Total:</b> %1<br/>"
         "• <b>Available (Spendable):</b> %2<br/>"
-        "• <b>Locked Collateral (MN / Coin-Lock / PoW-Lock):</b> %3<br/>"
+        "• <b>Locked Collateral (MN / Coin-Lock):</b> %3<br/>"
         "• <b>Immature (100-block maturity):</b> %4<br/>"
         "• <b>Pending (Unconfirmed):</b> %5<br/>"
         "• <b>Accruing Rewards (%6):</b> %7</qt>")
@@ -1171,7 +1171,7 @@ void TopBar::updateBalances(const interfaces::WalletBalances& newBalance)
     ui->labelImmaturePiv->setText(strImmature);
     ui->labelImmaturePiv->setToolTip(tr("Newly mined/staked rewards awaiting 100-block maturity"));
     ui->labelLockedPiv->setText(strLocked);
-    ui->labelLockedPiv->setToolTip(tr("Locked collateral (Masternodes, Coin-Lock & PoW-Lock) — click to open Miner Hub"));
+    ui->labelLockedPiv->setToolTip(tr("Locked collateral (Masternodes & Coin-Lock) — click to open Miner Hub"));
 
     refreshMasternodeStatus();
 

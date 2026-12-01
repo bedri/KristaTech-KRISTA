@@ -108,7 +108,6 @@ private:
         int mnCollateralCount = 0;
         CAmount minerCltvAmount = 0;
         int coinLock250Count = 0;
-        int powLock10Count = 0;
         CAmount otherManualAmount = 0;
         int otherManualCount = 0;
     };

@@ -575,15 +575,17 @@ BOOST_AUTO_TEST_CASE(dip3_process_block_null_phashblock_just_check)
 BOOST_AUTO_TEST_CASE(dip3_activation_heights_parity)
 {
     const Consensus::Params& mainConsensus = Params(CBaseChainParams::MAIN).GetConsensus();
-    BOOST_CHECK(!mainConsensus.NetworkUpgradeActive(0, Consensus::UPGRADE_DIP3));
-    BOOST_CHECK(mainConsensus.NetworkUpgradeActive(1, Consensus::UPGRADE_DIP3));
+    BOOST_CHECK(mainConsensus.NetworkUpgradeActive(1, Consensus::BASE_NETWORK));
+    BOOST_CHECK_EQUAL(mainConsensus.vUpgrades[Consensus::UPGRADE_MODELD].nActivationHeight, 200);
+    BOOST_CHECK_EQUAL(mainConsensus.vUpgrades[Consensus::UPGRADE_LLMQ_RECEIPT].nActivationHeight, 201);
 
     const Consensus::Params& testConsensus = Params(CBaseChainParams::TESTNET).GetConsensus();
-    BOOST_CHECK(!testConsensus.NetworkUpgradeActive(0, Consensus::UPGRADE_DIP3));
-    BOOST_CHECK(testConsensus.NetworkUpgradeActive(1, Consensus::UPGRADE_DIP3));
+    BOOST_CHECK(testConsensus.NetworkUpgradeActive(1, Consensus::BASE_NETWORK));
+    BOOST_CHECK_EQUAL(testConsensus.vUpgrades[Consensus::UPGRADE_MODELD].nActivationHeight, 200);
+    BOOST_CHECK_EQUAL(testConsensus.vUpgrades[Consensus::UPGRADE_LLMQ_RECEIPT].nActivationHeight, 201);
 
     const Consensus::Params& regConsensus = Params(CBaseChainParams::REGTEST).GetConsensus();
-    BOOST_CHECK(regConsensus.NetworkUpgradeActive(1, Consensus::UPGRADE_DIP3));
+    BOOST_CHECK(regConsensus.NetworkUpgradeActive(1, Consensus::BASE_NETWORK));
 }
 
 BOOST_AUTO_TEST_CASE(dip3_faz3_canonical_payout_and_pose_lifecycle)
@@ -667,47 +669,122 @@ BOOST_AUTO_TEST_CASE(dip3_faz3_canonical_payout_and_pose_lifecycle)
     BOOST_CHECK(!mgr.CheckSpecialTx(CTransaction(mtxBadUpReg), &idxReg, stBadUpReg, view));
     BOOST_CHECK_EQUAL(stBadUpReg.GetRejectReason(), "bad-proupreg-payout-script");
 
-    // Deterministic PoSe scoring: 19 missed committee blocks -> 95 penalty; 1 solved -> 90; 2 missed -> 100 (PoSeBanned) -> ProUpServTx revival
+    // KTIP-0016 PoSe lifecycle: 19 missed primary Coordinator blocks -> 95 penalty; 1 valid Coordinator-signed block -> 90;
+    // 2 missed blocks -> 100 (PoSeBanned) -> ProUpServTx revival after cooldown
+    const CBaseChainParams::Network prevNet = Params().NetworkID();
+    CBlockIndex* const pOrigTip = chainActive.Tip();
+    std::unique_ptr<dip3::CDeterministicMNManager> origMgr = std::move(deterministicMNManager);
+    deterministicMNManager.reset(new dip3::CDeterministicMNManager(1 << 20, /*fMemory=*/true, /*fWipe=*/true));
+    dip3::CDeterministicMNManager& poseMgr = *deterministicMNManager;
     std::deque<uint256> vHashes;
     std::vector<CBlockIndex*> vIdxs;
-    CBlockIndex* pCursor = &idxReg;
-    auto pushPoseBlock = [&](bool solved) {
+    struct PoseCleanup {
+        CBaseChainParams::Network net;
+        CBlockIndex* origTip;
+        std::unique_ptr<dip3::CDeterministicMNManager>& origM;
+        std::deque<uint256>& hashes;
+        std::vector<CBlockIndex*>& idxs;
+        ~PoseCleanup() {
+            BumpAdamStateGen();
+            {
+                LOCK(cs_recent_vrf_proofs);
+                for (const uint256& h : hashes) {
+                    mapBlockIndex.erase(h);
+                    mapRecentVRFProofs.erase(h);
+                }
+            }
+            chainActive.SetTip(origTip);
+            for (CBlockIndex* p : idxs) delete p;
+            deterministicMNManager = std::move(origM);
+            SelectParams(net);
+        }
+    } poseCleanup{prevNet, pOrigTip, origMgr, vHashes, vIdxs};
+
+    SelectParams(CBaseChainParams::REGTEST);
+
+    auto makeDisklessIdx = [&](const CBlock& blk, CBlockIndex* pParent, int h) -> CBlockIndex* {
+        vHashes.push_back(blk.GetHash());
+        {
+            LOCK(cs_recent_vrf_proofs);
+            mapRecentVRFProofs[vHashes.back()] = blk.vAdamVRFProof;
+        }
+        CBlockIndex* idx = new CBlockIndex(blk);
+        idx->nHeight = h;
+        idx->pprev = pParent;
+        auto ins = mapBlockIndex.insert(std::make_pair(vHashes.back(), idx));
+        idx->phashBlock = &(ins.first->first);
+        idx->BuildSkip();
+        vIdxs.push_back(idx);
+        chainActive.SetTip(idx);
+        view.SetBestBlock(vHashes.back());
+        return idx;
+    };
+
+    // Seed parent block 199 and register sole MN owner at height 200 inside poseMgr
+    CBlock blk199;
+    blk199.nVersion = 12;
+    blk199.nTime = 1795864000;
+    blk199.nNonce = 199;
+    CBlockIndex* pPosePrev = makeDisklessIdx(blk199, pOrigTip, 199);
+    {
+        CValidationState st;
+        BOOST_REQUIRE(poseMgr.ProcessBlock(blk199, pPosePrev, st, view, false));
+    }
+
+    CBlock blk200;
+    blk200.nVersion = 12;
+    blk200.hashPrevBlock = pPosePrev->GetBlockHash();
+    blk200.nTime = pPosePrev->nTime + 30;
+    blk200.nNonce = 200;
+    blk200.vtx.push_back(txReg);
+    blk200.hashMerkleRoot = BlockMerkleRoot(blk200);
+    CBlockIndex* pCursor = makeDisklessIdx(blk200, pPosePrev, 200);
+    {
+        CValidationState st;
+        BOOST_REQUIRE(poseMgr.ProcessBlock(blk200, pCursor, st, view, false));
+    }
+
+    CBLSSecretKey wrongCoordSk;
+    wrongCoordSk.MakeNewKey();
+    auto pushPoseBlock = [&](bool signedByPrimaryCoord) {
         CBlock blk;
         blk.nVersion = 12;
-        blk.vAdamMiners.push_back(owner.GetPubKey());
-        blk.vAdamSolutions.push_back(solved ? std::vector<unsigned char>{1, 2, 3} : std::vector<unsigned char>{});
-        CBlockIndex* idx = new CBlockIndex();
-        idx->nHeight = pCursor->nHeight + 1;
-        idx->pprev = pCursor;
-        uint256 h = GetRandHash();
-        vHashes.push_back(h);
-        idx->phashBlock = &vHashes.back();
-        vIdxs.push_back(idx);
+        blk.hashPrevBlock = pCursor->GetBlockHash();
+        blk.nTime = pCursor->nTime + 45;
+        blk.nNonce = static_cast<uint32_t>(pCursor->nHeight + 1);
+        CMutableTransaction cb;
+        cb.vin.push_back(CTxIn(COutPoint(), CScript() << (pCursor->nHeight + 1) << OP_0));
+        cb.vout.push_back(CTxOut(0, CScript()));
+        blk.vtx.push_back(cb);
+        blk.hashMerkleRoot = BlockMerkleRoot(blk);
+        const CBLSSecretKey& signerSk = signedByPrimaryCoord ? opSk1 : wrongCoordSk;
+        BOOST_REQUIRE(SignBLSOperatorOnly(blk.GetHash(), signerSk, blk.vAdamCoordinatorSig, GetBLSDomainTag(BLSDomain::ADAM_COORD)));
+        CBlockIndex* idx = makeDisklessIdx(blk, pCursor, pCursor->nHeight + 1);
         CValidationState st;
-        BOOST_REQUIRE(mgr.ProcessBlock(blk, idx, st, view, false));
+        BOOST_REQUIRE(poseMgr.ProcessBlock(blk, idx, st, view, false));
         pCursor = idx;
     };
 
     for (int i = 0; i < 19; ++i) {
         pushPoseBlock(false);
     }
-    const dip3::CDeterministicMN* mnAt95 = mgr.GetListForBlock(pCursor).GetMN(txReg.GetHash());
+    const dip3::CDeterministicMN* mnAt95 = poseMgr.GetListForBlock(pCursor).GetMN(txReg.GetHash());
     BOOST_REQUIRE(mnAt95 != nullptr);
     BOOST_CHECK_EQUAL(mnAt95->state.nPoSePenalty, 95);
     BOOST_CHECK(!mnAt95->state.IsBanned());
 
-    pushPoseBlock(true); // Penalty decays by 5 -> 90
-    const dip3::CDeterministicMN* mnAt90 = mgr.GetListForBlock(pCursor).GetMN(txReg.GetHash());
+    pushPoseBlock(true); // Valid primary Coordinator signature decays penalty by 5 -> 90
+    const dip3::CDeterministicMN* mnAt90 = poseMgr.GetListForBlock(pCursor).GetMN(txReg.GetHash());
     BOOST_REQUIRE(mnAt90 != nullptr);
     BOOST_CHECK_EQUAL(mnAt90->state.nPoSePenalty, 90);
 
     pushPoseBlock(false);
     pushPoseBlock(false); // Penalty reaches 100 -> PoSeBanned!
-    const dip3::CDeterministicMN* mnBanned = mgr.GetListForBlock(pCursor).GetMN(txReg.GetHash());
+    const dip3::CDeterministicMN* mnBanned = poseMgr.GetListForBlock(pCursor).GetMN(txReg.GetHash());
     BOOST_REQUIRE(mnBanned != nullptr);
     BOOST_CHECK_EQUAL(mnBanned->state.nPoSePenalty, 100);
     BOOST_CHECK(mnBanned->state.IsBanned());
-    BOOST_CHECK_EQUAL(mgr.GetListForBlock(pCursor).GetValidMNsCount(), 0U);
+    BOOST_CHECK_EQUAL(poseMgr.GetListForBlock(pCursor).GetValidMNsCount(), 0U);
 
     // Early revive inside M-4 PoSe cooldown must fail; after advancing cooldown blocks it succeeds
     {
@@ -721,7 +798,7 @@ BOOST_AUTO_TEST_CASE(dip3_faz3_canonical_payout_and_pose_lifecycle)
         BOOST_REQUIRE(tooSoonTx.blsSig.Sign(opSk1, tooSoonTx.GetSignHash(), GetBLSDomainTag(BLSDomain::PROTX_UPSERV)));
         mtxTooSoon.vout.push_back(CTxOut(0, dip3::BuildProTxScript(dip3::PROTX_UPSERV, tooSoonTx)));
         CValidationState stTooSoon;
-        BOOST_CHECK(!mgr.CheckSpecialTx(CTransaction(mtxTooSoon), pCursor, stTooSoon, view));
+        BOOST_CHECK(!poseMgr.CheckSpecialTx(CTransaction(mtxTooSoon), pCursor, stTooSoon, view));
         BOOST_CHECK_EQUAL(stTooSoon.GetRejectReason(), "bad-protx-pose-cooldown");
     }
 
@@ -729,15 +806,12 @@ BOOST_AUTO_TEST_CASE(dip3_faz3_canonical_payout_and_pose_lifecycle)
     for (int i = 1; i < nCooldown; ++i) {
         CBlock blkEmpty;
         blkEmpty.nVersion = 12;
-        CBlockIndex* idx = new CBlockIndex();
-        idx->nHeight = pCursor->nHeight + 1;
-        idx->pprev = pCursor;
-        uint256 h = GetRandHash();
-        vHashes.push_back(h);
-        idx->phashBlock = &vHashes.back();
-        vIdxs.push_back(idx);
+        blkEmpty.hashPrevBlock = pCursor->GetBlockHash();
+        blkEmpty.nTime = pCursor->nTime + 30;
+        blkEmpty.nNonce = static_cast<uint32_t>(pCursor->nHeight + 1);
+        CBlockIndex* idx = makeDisklessIdx(blkEmpty, pCursor, pCursor->nHeight + 1);
         CValidationState st;
-        BOOST_REQUIRE(mgr.ProcessBlock(blkEmpty, idx, st, view, false));
+        BOOST_REQUIRE(poseMgr.ProcessBlock(blkEmpty, idx, st, view, false));
         pCursor = idx;
     }
 
@@ -752,22 +826,21 @@ BOOST_AUTO_TEST_CASE(dip3_faz3_canonical_payout_and_pose_lifecycle)
     BOOST_REQUIRE(reviveTx.blsSig.Sign(opSk1, reviveTx.GetSignHash(), GetBLSDomainTag(BLSDomain::PROTX_UPSERV)));
     mtxRevive.vout.push_back(CTxOut(0, dip3::BuildProTxScript(dip3::PROTX_UPSERV, reviveTx)));
     CBlock blkRevive;
+    blkRevive.nVersion = 12;
+    blkRevive.hashPrevBlock = pCursor->GetBlockHash();
+    blkRevive.nTime = pCursor->nTime + 30;
+    blkRevive.nNonce = static_cast<uint32_t>(pCursor->nHeight + 1);
     blkRevive.vtx.push_back(CTransaction(mtxRevive));
-    CBlockIndex idxRevive;
-    idxRevive.nHeight = pCursor->nHeight + 1;
-    idxRevive.pprev = pCursor;
-    uint256 hRevive = GetRandHash();
-    idxRevive.phashBlock = &hRevive;
+    blkRevive.hashMerkleRoot = BlockMerkleRoot(blkRevive);
+    CBlockIndex* idxRevive = makeDisklessIdx(blkRevive, pCursor, pCursor->nHeight + 1);
     CValidationState stRevive;
-    BOOST_REQUIRE(mgr.ProcessBlock(blkRevive, &idxRevive, stRevive, view, false));
+    BOOST_REQUIRE(poseMgr.ProcessBlock(blkRevive, idxRevive, stRevive, view, false));
 
-    const dip3::CDeterministicMN* mnRevived = mgr.GetListForBlock(&idxRevive).GetMN(txReg.GetHash());
+    const dip3::CDeterministicMN* mnRevived = poseMgr.GetListForBlock(idxRevive).GetMN(txReg.GetHash());
     BOOST_REQUIRE(mnRevived != nullptr);
     BOOST_CHECK(!mnRevived->state.IsBanned());
     BOOST_CHECK_EQUAL(mnRevived->state.nPoSePenalty, 0);
-    BOOST_CHECK_EQUAL(mgr.GetListForBlock(&idxRevive).GetValidMNsCount(), 1U);
-
-    for (CBlockIndex* p : vIdxs) delete p;
+    BOOST_CHECK_EQUAL(poseMgr.GetListForBlock(idxRevive).GetValidMNsCount(), 1U);
 }
 
 #ifdef ENABLE_WALLET
@@ -942,7 +1015,7 @@ BOOST_AUTO_TEST_CASE(dip3_fail_closed_missing_parent_evodb)
     CCoinsViewCache view(&coinsDummy);
 
     CBlockIndex idxMissingParent;
-    idxMissingParent.nHeight = 1; // UPGRADE_DIP3 active (activation height == 1), but never stored in mgr
+    idxMissingParent.nHeight = 1; // DIP3 always active from genesis/block 1, but never stored in mgr
     uint256 missingParentHash = GetRandHash();
     idxMissingParent.phashBlock = &missingParentHash;
     BOOST_CHECK(!mgr.HasListForBlock(missingParentHash));

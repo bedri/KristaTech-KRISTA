@@ -1214,12 +1214,14 @@ void DashboardWidget::refreshOverviewStats()
             }
             if (chainActive.Tip()) {
                 height = std::max(height, chainActive.Height());
-                std::set<CPubKey> mnKeys, clKeys, fundedKeys, bootKeys;
-                const auto poolKeys = GetAdamMinerPool(height, nullptr, &mnKeys, &clKeys, nullptr, nullptr, &fundedKeys, &bootKeys);
+                std::set<CPubKey> mnKeys, clKeys, bootKeys;
+                const auto poolKeys = GetAdamMinerPool(height, nullptr, &mnKeys, &clKeys, nullptr, nullptr, &bootKeys);
                 cachedPoolTotal = poolKeys.size();
                 cachedMnPoolCount = mnKeys.size();
                 cachedClPoolCount = clKeys.size();
-                cachedPowPoolCount = fundedKeys.size() + bootKeys.size();
+                cachedPowPoolCount = (poolKeys.size() > mnKeys.size() + clKeys.size())
+                    ? (poolKeys.size() - mnKeys.size() - clKeys.size())
+                    : bootKeys.size();
 
                 int mnEnabled = 0;
                 if (hasDip3List) {

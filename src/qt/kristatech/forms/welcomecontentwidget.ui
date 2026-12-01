@@ -963,7 +963,7 @@ KristaTech Wallet</string>
                    <item alignment="Qt::AlignHCenter">
                     <widget class="QLabel" name="labelMessage2">
                      <property name="text">
-                      <string>KRISTA combines cooperative 15-seat ADAM Dual-Track mining (PoW, PoS &amp; PoL), 30-second block targets, and Proportional Coordinator VRF (4200:250:10) into a fair, self-custodial public blockchain.</string>
+                      <string>KRISTA combines cooperative 10-seat ADAM mining (6 Coin-Lock + 4 Free Entry, 30% net), 40% LLMQ finality + 10% passive + PoBLS Masternode coordination, and 30-second block targets into a fair, self-custodial public blockchain.</string>
                      </property>
                      <property name="alignment">
                       <set>Qt::AlignHCenter|Qt::AlignTop</set>
@@ -1056,7 +1056,7 @@ KristaTech Wallet</string>
                 <item>
                  <widget class="QLabel" name="labelMessage3">
                   <property name="text">
-                   <string>&lt;html&gt;&lt;head/&gt;&lt;body&gt;&lt;p&gt;Participate directly from Miner Hub via 250 KRISTA Coin-Lock (8%), 10 KRISTA Funded PoW-Lock (4%), or 0 KRISTA Zero-Coin PoW, and deploy stateless MESCAL v2 &amp;amp; Taproot (kt1p...) smart contracts.&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;</string>
+                   <string>&lt;html&gt;&lt;head/&gt;&lt;body&gt;&lt;p&gt;Participate directly from Miner Hub via 250 KRISTA Coin-Lock (6 seats, 18% net) or 0 KRISTA Free Entry Zero-Coin PoW (4 seats, 12% net), and deploy stateless MESCAL v2 &amp;amp; Taproot (kt1p...) smart contracts.&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;</string>
                   </property>
                   <property name="alignment">
                    <set>Qt::AlignHCenter|Qt::AlignTop</set>
@@ -1139,7 +1139,7 @@ KristaTech Wallet</string>
                 <item>
                  <widget class="QLabel" name="labelMessage4">
                   <property name="text">
-                   <string>4,200 KRISTA Masternodes secure rotating BLS LLMQ quorums, earn 10% passive + up to 8/15 validator seats (4% each) + 10% LLMQ rewards, and support single-IP multi-node operation via activemasternode.conf.</string>
+                   <string>4,200 KRISTA Masternodes secure rotating BLS LLMQ quorums, earn 40% signer-only LLMQ + 10% passive + 3% PoS coordinator rewards, and support single-IP multi-node operation via activemasternode.conf.</string>
                   </property>
                   <property name="alignment">
                    <set>Qt::AlignCenter</set>

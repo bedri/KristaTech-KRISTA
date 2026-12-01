@@ -2,10 +2,13 @@
 KTIP: 0006
 Title: Model D Network Upgrade (LLMQ topologies, Deterministic Quorum epoch timing, and verification thresholds)
 Author: KristaTech Core Developers
-Status: Active
+Status: Partially Superseded by KTIP-0016 (v2.3.0.0)
 Type: Standard Track (Consensus)
 Created: 2026-06-16
 ```
+
+> [!NOTE]
+> **Updated by [KTIP-0016](./KTIP-0016_Role_Separation_Simplification.md) (`v2.3.0.0`, `PROTOCOL_VERSION = 71008`):** The 4-tier `15`-seat (`8 MN + 2 Coin-Lock + 3 PoW-Lock + 2 Free`) ADAM committee and `10% LLMQ / 60% Validators` split below were superseded by **3-tier role separation** (`Masternodes` in LLMQ/Passive/Coordinator ONLY; **`10`-seat** ADAM miner committee = `6 Coin-Lock + 4 Free Entry`, threshold `5` -> `3`; `10 KRISTA PoW-Lock` deprecated with `bad-txns-powlock-deprecated`) and the **`50 / 30 / 20` Model D net reward split (`10%` Passive MN + `40%` Signer-Only LLMQ + `30%` ADAM Miner Committee + `20%` Producer)**. Obsolete `UPGRADE_HARDENING_V1..V4`, `UPGRADE_DIP3`, `UPGRADE_FAIRNESS`, and `UPGRADE_ADAM_V2` flags were also removed.
 
 ## Abstract
 This proposal specifies the **Model D Network Upgrade**, which marks the transition of the KRISTA network from the initial bootstrap phase to its mature, long-term consensus and economic design. Model D activates Long-Living Masternode Quorums (LLMQs) using deterministic epoch-seed committee selection (`BuildDeterministicQuorum`), enforces compact O(1) BLS12-381 quorum signature validation (`FORMAT_COMPACT_AGG_BLS = 0x02` / `FORMAT_HYBRID_BOOTSTRAP_BLS = 0x03`), reduces the active miner registration period to prevent stale/abandoned slots, and enables the final economic block reward split.

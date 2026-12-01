@@ -162,72 +162,15 @@ BOOST_AUTO_TEST_CASE(NextActivationHeightTest)
     BOOST_CHECK(NextActivationHeight(1000000, params) == nullopt);
 }
 
-BOOST_AUTO_TEST_CASE(HardeningV2UpgradeMetadataTest)
+BOOST_AUTO_TEST_CASE(ProtocolHardeningDefaultsTest)
 {
-    BOOST_CHECK_EQUAL(std::string(NetworkUpgradeInfo[Consensus::UPGRADE_HARDENING_V2].strName), "Hardening_v2");
-    BOOST_CHECK_EQUAL(DefaultActivation[Consensus::UPGRADE_HARDENING_V2], 1);
-
-    SelectParams(CBaseChainParams::MAIN);
-    BOOST_CHECK_EQUAL(Params().GetConsensus().vUpgrades[Consensus::UPGRADE_HARDENING_V2].nActivationHeight, 1);
-    BOOST_CHECK(!Params().GetConsensus().NetworkUpgradeActive(0, Consensus::UPGRADE_HARDENING_V2));
-    BOOST_CHECK(Params().GetConsensus().NetworkUpgradeActive(1, Consensus::UPGRADE_HARDENING_V2));
-
-    SelectParams(CBaseChainParams::TESTNET);
-    BOOST_CHECK_EQUAL(Params().GetConsensus().vUpgrades[Consensus::UPGRADE_HARDENING_V2].nActivationHeight, 1);
-    BOOST_CHECK(Params().GetConsensus().NetworkUpgradeActive(1, Consensus::UPGRADE_HARDENING_V2));
-
-    SelectParams(CBaseChainParams::REGTEST);
-}
-
-BOOST_AUTO_TEST_CASE(FairnessUpgradeMetadataTest)
-{
-    BOOST_CHECK_EQUAL(std::string(NetworkUpgradeInfo[Consensus::UPGRADE_FAIRNESS].strName), "Fairness");
-    BOOST_CHECK_EQUAL(DefaultActivation[Consensus::UPGRADE_FAIRNESS], 1);
-
-    for (CBaseChainParams::Network net : {CBaseChainParams::MAIN, CBaseChainParams::TESTNET}) {
-        SelectParams(net);
-        BOOST_CHECK_EQUAL(Params().GetConsensus().vUpgrades[Consensus::UPGRADE_FAIRNESS].nActivationHeight, 1);
-        BOOST_CHECK(!Params().GetConsensus().NetworkUpgradeActive(0, Consensus::UPGRADE_FAIRNESS));
-        BOOST_CHECK(Params().GetConsensus().NetworkUpgradeActive(1, Consensus::UPGRADE_FAIRNESS));
-    }
-
-    SelectParams(CBaseChainParams::REGTEST);
-}
-
-BOOST_AUTO_TEST_CASE(HardeningV3UpgradeMetadataTest)
-{
-    BOOST_CHECK_EQUAL(std::string(NetworkUpgradeInfo[Consensus::UPGRADE_HARDENING_V3].strName), "Hardening_v3");
-    BOOST_CHECK_EQUAL(DefaultActivation[Consensus::UPGRADE_HARDENING_V3], 1);
-
-    for (CBaseChainParams::Network net : {CBaseChainParams::MAIN, CBaseChainParams::TESTNET}) {
-        SelectParams(net);
-        BOOST_CHECK_EQUAL(Params().GetConsensus().vUpgrades[Consensus::UPGRADE_HARDENING_V3].nActivationHeight, 1);
-        BOOST_CHECK(!Params().GetConsensus().NetworkUpgradeActive(0, Consensus::UPGRADE_HARDENING_V3));
-        BOOST_CHECK(Params().GetConsensus().NetworkUpgradeActive(1, Consensus::UPGRADE_HARDENING_V3));
-    }
     BOOST_CHECK_EQUAL(Params(CBaseChainParams::MAIN).GetConsensus().nPoseReviveCooldownBlocks, 120);
     BOOST_CHECK_EQUAL(Params(CBaseChainParams::TESTNET).GetConsensus().nPoseReviveCooldownBlocks, 12);
+    BOOST_CHECK_EQUAL(Params(CBaseChainParams::MAIN).GetConsensus().nProUpRegCooldownBlocks, 100);
+    BOOST_CHECK_EQUAL(Params(CBaseChainParams::TESTNET).GetConsensus().nProUpRegCooldownBlocks, 100);
 
     SelectParams(CBaseChainParams::REGTEST);
-    BOOST_CHECK_EQUAL(DefaultActivation[Consensus::UPGRADE_HARDENING_V3], 1);
     BOOST_CHECK_EQUAL(Params().GetConsensus().nPoseReviveCooldownBlocks, 12);
-}
-
-BOOST_AUTO_TEST_CASE(HardeningV4UpgradeMetadataTest)
-{
-    BOOST_CHECK_EQUAL(std::string(NetworkUpgradeInfo[Consensus::UPGRADE_HARDENING_V4].strName), "Hardening_v4");
-    BOOST_CHECK_EQUAL(DefaultActivation[Consensus::UPGRADE_HARDENING_V4], 1);
-
-    for (CBaseChainParams::Network net : {CBaseChainParams::MAIN, CBaseChainParams::TESTNET}) {
-        SelectParams(net);
-        BOOST_CHECK_EQUAL(Params().GetConsensus().vUpgrades[Consensus::UPGRADE_HARDENING_V4].nActivationHeight, 1);
-        BOOST_CHECK(!Params().GetConsensus().NetworkUpgradeActive(0, Consensus::UPGRADE_HARDENING_V4));
-        BOOST_CHECK(Params().GetConsensus().NetworkUpgradeActive(1, Consensus::UPGRADE_HARDENING_V4));
-        BOOST_CHECK_EQUAL(Params().GetConsensus().nProUpRegCooldownBlocks, 100);
-    }
-
-    SelectParams(CBaseChainParams::REGTEST);
-    BOOST_CHECK_EQUAL(DefaultActivation[Consensus::UPGRADE_HARDENING_V4], 1);
     BOOST_CHECK_EQUAL(Params().GetConsensus().nProUpRegCooldownBlocks, 100);
 }
 
@@ -326,7 +269,6 @@ BOOST_AUTO_TEST_CASE(OutOfOrderEpochProgressionTest)
     BOOST_CHECK(NextActivationHeight(0, mainParams) == Optional<int>(1));
     BOOST_CHECK_EQUAL(CurrentEpoch(1, mainParams), (int)Consensus::UPGRADE_REWARD_LEDGER);
     BOOST_CHECK_EQUAL(mainParams.nAdamBootstrapLimit, 2500);
-    BOOST_CHECK_EQUAL(mainParams.nAdamOpenEntryHeight, 1);
     BOOST_CHECK_EQUAL(mainParams.nTreasuryGovernanceStartHeight, 200);
     BOOST_CHECK(NextEpoch(1, mainParams) == Optional<int>(Consensus::UPGRADE_POS));
     BOOST_CHECK(NextActivationHeight(1, mainParams) == Optional<int>(200));
@@ -352,7 +294,7 @@ BOOST_AUTO_TEST_CASE(RegtestExplicitUpgradeDefaultsTest)
 {
     BOOST_CHECK_EQUAL(DefaultActivation[Consensus::UPGRADE_STAKE_MIN_DEPTH_V2],
                       (int)Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
-    BOOST_CHECK_EQUAL(DefaultActivation[Consensus::UPGRADE_ADAM_V2], 200);
+    BOOST_CHECK_EQUAL(DefaultActivation[Consensus::UPGRADE_ADAM], 200);
 
     const Consensus::Params& regParams = Params(CBaseChainParams::REGTEST).GetConsensus();
     BOOST_CHECK_EQUAL(regParams.nStakeMinDepth, 2);

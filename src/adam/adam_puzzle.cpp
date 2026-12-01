@@ -149,7 +149,7 @@ bool VerifyAdamOrDip3Signature(const uint256& hash, const CPubKey& ownerPubKey, 
     const int nPoolH = pindexRef ? pindexRef->nHeight : (effHeight > 0 ? (effHeight - 1) : -1);
     if (nPoolH >= 0) {
         std::map<CPubKey, CBLSPubKey> poolBlsKeys;
-        GetAdamMinerPool(nPoolH, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &poolBlsKeys);
+        GetAdamMinerPool(nPoolH, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &poolBlsKeys);
         auto itPin = poolBlsKeys.find(ownerPubKey);
         if (itPin != poolBlsKeys.end() && itPin->second.IsValid() && extractedBlsPk != itPin->second) {
             return false;

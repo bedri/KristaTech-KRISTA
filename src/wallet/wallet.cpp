@@ -1847,10 +1847,6 @@ void CWallet::ReacceptWalletTransactions(bool fFirstLoad)
         const int nCurHeight = chainActive.Height();
         if (nCurHeight <= 0) return false;
         const int nNextHeight = nCurHeight + 1;
-        const size_t nGateCount = GetFundedAdamMinerPoolCount(nCurHeight);
-        if (!Params().GetConsensus().IsAdamOpenEntryActive(nNextHeight) && nGateCount >= (size_t)(Params().GetConsensus().GetAdamMinersCount(nNextHeight) + 2)) {
-            return true;
-        }
         const std::vector<CPubKey> activePool = GetAdamMinerPool(nCurHeight);
         for (const auto& k : activePool) {
             if (k == zPubKey) return true;
@@ -2012,9 +2008,6 @@ void CWallet::ResendWalletTransactions(CConnman* connman)
                     const int nNextHeight = nCurHeight + 1;
                     const int nMinZeroPeriod = GetZeroCoinRegPeriod(nNextHeight);
                     const int nMaxChallengeAge = ADAM_ZEROCOIN_CHALLENGE_WINDOW_V2 - 2;
-                    const size_t nGateCount = GetFundedAdamMinerPoolCount(nCurHeight);
-                    const bool fBootstrapFull = !Params().GetConsensus().IsAdamOpenEntryActive(nNextHeight) &&
-                                                (nGateCount >= (size_t)(Params().GetConsensus().GetAdamMinersCount(nNextHeight) + 2));
                     std::vector<uint256> vAbandon;
                     std::vector<CWalletTx*> vReaccept;
                     for (auto& item : mapWallet) {
@@ -2031,7 +2024,6 @@ void CWallet::ResendWalletTransactions(CConnman* connman)
                             MatchPoWLockRegistration(wtx.vout[0].scriptPubKey, zNonce, zChallenge, zPubKey, zLockTime, zPubKeyHash) &&
                             zPubKey.IsCompressed() &&
                             zPubKey.GetID() == zPubKeyHash &&
-                            !fBootstrapFull &&
                             zLockTime >= nNextHeight + nMinZeroPeriod &&
                             zLockTime < LOCKTIME_THRESHOLD &&
                             zLockTime <= nNextHeight + 5760);

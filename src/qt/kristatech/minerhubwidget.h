@@ -93,10 +93,8 @@ private:
     QPushButton* btnRenewLock = nullptr;
     QWidget* minerRegRowWidget = nullptr;
     QFrame* cardTrackCoinLock = nullptr;
-    QFrame* cardTrackPoWLock = nullptr;
     QFrame* cardTrackZeroPoW = nullptr;
     QLabel* lblTrackCoinLockMeta = nullptr;
-    QLabel* lblTrackPoWLockMeta = nullptr;
     QLabel* lblTrackZeroPoWMeta = nullptr;
     QLabel* lblMinerThreads = nullptr;
     QFrame* minerThreadsStepperFrame = nullptr;
@@ -105,7 +103,6 @@ private:
     QPushButton* btnMinerThreadsInc = nullptr;
     QPushButton* btnToggleMining = nullptr;
     QLabel* lblTrackSection = nullptr;
-    QPushButton* btnRegPoW = nullptr;
     QPushButton* btnRegZeroPoW = nullptr;
     QPushButton* btnRegCoinLock = nullptr;
     QFrame* statsStripFrame = nullptr;
@@ -124,7 +121,7 @@ private:
     QTableWidget* tableMyMiners = nullptr;
     QTimer* minerStatusTimer = nullptr;
     bool fMinerHubFullScreen = false;
-    int pendingRenewTrack = 1; // 1 = PoW-Lock / Zero-Coin, 2 = Coin-Lock (250 KRISTA)
+    int pendingRenewTrack = 1; // 1 = Free Entry Zero-Coin (0 KRISTA), 2 = Coin-Lock (250 KRISTA)
     int cachedMinerStatsHeight = -1;
     size_t cachedMinerStatsWalletSize = 0;
     bool cachedMinerGenerating = false;

@@ -70,36 +70,6 @@ uint32_t SolveZeroCoinPoWForTest(const CPubKey& pk, const uint256& challengeHash
     }
     return bestNonce.load();
 }
-uint32_t SolveMinerPoWForTest(const CPubKey& pk, const uint256& challengeHash, const uint256& target, const CBLSPubKey& blsPubKey)
-{
-    const unsigned int nWorkers = std::max(1U, std::min(16U, std::thread::hardware_concurrency()));
-    if (nWorkers == 1) {
-        for (uint32_t n = 0;; ++n) {
-            if (ComputeMinerPoWRegistrationHash(n, challengeHash, pk, blsPubKey) <= target) {
-                return n;
-            }
-        }
-    }
-    std::atomic<bool> found{false};
-    std::atomic<uint32_t> bestNonce{0};
-    std::vector<std::thread> workers;
-    workers.reserve(nWorkers);
-    for (unsigned int w = 0; w < nWorkers; ++w) {
-        workers.emplace_back([&, w]() {
-            for (uint32_t n = w; !found.load(std::memory_order_relaxed); n += nWorkers) {
-                if (ComputeMinerPoWRegistrationHash(n, challengeHash, pk, blsPubKey) <= target) {
-                    bestNonce.store(n, std::memory_order_relaxed);
-                    found.store(true, std::memory_order_relaxed);
-                    break;
-                }
-            }
-        });
-    }
-    for (auto& t : workers) {
-        t.join();
-    }
-    return bestNonce.load();
-}
 CBLSPubKey DeriveTestBlsPubKey(const CKey& key)
 {
     return CBLSPubKey(DeriveBLSFromCKey(key));
@@ -158,7 +128,7 @@ BOOST_FIXTURE_TEST_SUITE(adam_tests, TestingSetup)
 
 BOOST_AUTO_TEST_CASE(adam_pow_limits_test)
 {
-    // Test GetZeroCoinPoWLimit (HashX11KVS + Fairness: 15/12/8 zero bits)
+    // Test GetZeroCoinPoWLimit (HashX11KVS + KTIP-0016 Free Entry: 15/12/8 zero bits)
     uint256 mainZeroLimit = GetZeroCoinPoWLimit("main");
     uint256 testZeroLimit = GetZeroCoinPoWLimit("test");
     uint256 regtestZeroLimit = GetZeroCoinPoWLimit("regtest");
@@ -166,26 +136,19 @@ BOOST_AUTO_TEST_CASE(adam_pow_limits_test)
     BOOST_CHECK_EQUAL(testZeroLimit.GetHex(), uint256S("000fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff").GetHex());
     BOOST_CHECK_EQUAL(regtestZeroLimit.GetHex(), uint256S("00ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff").GetHex());
 
-    // Test GetMinerPoWLimit (HashX11KVS: 15/13/8 zero bits)
-    uint256 mainMinerLimit = GetMinerPoWLimit("main");
-    uint256 testMinerLimit = GetMinerPoWLimit("test");
-    uint256 regtestMinerLimit = GetMinerPoWLimit("regtest");
-    BOOST_CHECK_EQUAL(mainMinerLimit.GetHex(), uint256S("0001ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff").GetHex());
-    BOOST_CHECK_EQUAL(testMinerLimit.GetHex(), uint256S("0007ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff").GetHex());
-    BOOST_CHECK_EQUAL(regtestMinerLimit.GetHex(), uint256S("00ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff").GetHex());
-
-    // Mainnet Equal Work -> Equal Pay (15 zero bits); Testnet Zero-Coin is larger target than Funded PoW-Lock
-    BOOST_CHECK(mainZeroLimit == mainMinerLimit);
-    BOOST_CHECK(testZeroLimit > testMinerLimit);
-
-    // Domain separation: KRPL/POWLKv4 (Funded PoW-Lock) vs KRZC/SYBILV4 (Zero-Coin PoW) must never collide
+    // Domain commitment & determinism: KRZC/SYBILV4 Zero-Coin hash commits to nonce, pubkey, and BLS pubkey
     {
         CKey domKey;
         domKey.MakeNewKey(true);
+        CKey otherKey;
+        otherKey.MakeNewKey(true);
         const CBLSPubKey domBls = DeriveTestBlsPubKey(domKey);
+        const CBLSPubKey otherBls = DeriveTestBlsPubKey(otherKey);
         const uint256 domChal = uint256S("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
-        BOOST_CHECK(ComputeMinerPoWRegistrationHash(42, domChal, domKey.GetPubKey(), domBls) !=
-                    ComputeZeroCoinRegistrationHash(42, domChal, domKey.GetPubKey(), domBls));
+        const uint256 h0 = ComputeZeroCoinRegistrationHash(42, domChal, domKey.GetPubKey(), domBls);
+        BOOST_CHECK(h0 == ComputeZeroCoinRegistrationHash(42, domChal, domKey.GetPubKey(), domBls));
+        BOOST_CHECK(h0 != ComputeZeroCoinRegistrationHash(43, domChal, domKey.GetPubKey(), domBls));
+        BOOST_CHECK(h0 != ComputeZeroCoinRegistrationHash(42, domChal, domKey.GetPubKey(), otherBls));
     }
 }
 
@@ -355,12 +318,12 @@ BOOST_AUTO_TEST_CASE(adam_node_selection_test)
     CPubKey coordinator1;
 
     BOOST_CHECK(SelectAdamNodes(seed1, Params().GetConsensus(), miners1, coordinator1));
-    BOOST_CHECK_EQUAL(miners1.size(), 15U);
+    BOOST_CHECK_EQUAL(miners1.size(), 10U);
     BOOST_CHECK(coordinator1.IsValid());
 
     std::set<CPubKey> uniqueMiners(miners1.begin(), miners1.end());
-    BOOST_CHECK_EQUAL(uniqueMiners.size(), 15U);
-    // Coordinator must be distinct from the 15 elected miners
+    BOOST_CHECK_EQUAL(uniqueMiners.size(), 10U);
+    // Coordinator must be distinct from the 10 elected miners
     BOOST_CHECK_EQUAL(uniqueMiners.count(coordinator1), 0U);
 
     // Determinism check: identical seed must elect identical miners in identical order and identical coordinator
@@ -375,7 +338,7 @@ BOOST_AUTO_TEST_CASE(adam_node_selection_test)
     std::vector<CPubKey> miners2;
     CPubKey coordinator2;
     BOOST_CHECK(SelectAdamNodes(seed2, Params().GetConsensus(), miners2, coordinator2));
-    BOOST_CHECK_EQUAL(miners2.size(), 15U);
+    BOOST_CHECK_EQUAL(miners2.size(), 10U);
     BOOST_CHECK(miners1 != miners2 || coordinator1 != coordinator2);
 }
 
@@ -859,7 +822,7 @@ BOOST_AUTO_TEST_CASE(rev44_hardening_llmq_regcache_zerocoin_and_ping_test)
     // 1. Dynamic Active-MN-Scaled LLMQ Quorum Sizing (Section 2: 5 -> 9 -> 11 -> 15) & BFT Thresholds
     {
         ScopedChainParams mainParams(CBaseChainParams::MAIN);
-        BOOST_CHECK_EQUAL(llmq::GetTargetQuorumSize(0, 120), 5); // Pre-UPGRADE_HARDENING_V1 (Block 0) stays 5
+        BOOST_CHECK_EQUAL(llmq::GetTargetQuorumSize(0, 120), 5); // Block 0 stays 5
         BOOST_CHECK_EQUAL(llmq::GetTargetQuorumSize(1, 0), 5);
         BOOST_CHECK_EQUAL(llmq::GetTargetQuorumSize(1, 8), 5);
         BOOST_CHECK_EQUAL(llmq::GetTargetQuorumSize(1, 24), 5);
@@ -1105,8 +1068,8 @@ BOOST_AUTO_TEST_CASE(rev44_hardening_llmq_regcache_zerocoin_and_ping_test)
         for (int i = 0; i < 13; ++i) {
             BOOST_CHECK(std::find(poolAfterFunded.begin(), poolAfterFunded.end(), vFundedKeys[i].GetPubKey()) != poolAfterFunded.end());
         }
-        // Under permanent Open-Entry (nAdamOpenEntryHeight = 1 on Regtest), newest 16 Zero-Coin keys
-        // remain admitted even when 13+ funded validators are active (competing for the 1 Open-Entry seat).
+        // Free Entry Zero-Coin keys remain admitted unconditionally up to maxZeroCoinCap (240)
+        // even when 13+ Coin-Lock miners are active (competing for the 4 Free Entry seats).
         for (int i = 0; i < 16; ++i) {
             BOOST_CHECK(std::find(poolAfterFunded.begin(), poolAfterFunded.end(), vZeroCoinKeys[i].GetPubKey()) != poolAfterFunded.end());
         }
@@ -1390,7 +1353,7 @@ BOOST_AUTO_TEST_CASE(rev45_hardening_v2_zerocoin_sybil_defense_test)
 
         {
             std::set<CPubKey> setBootOut;
-            std::vector<CPubKey> poolCapCheck = GetAdamMinerPool(pPrev->nHeight, &testCoins, nullptr, nullptr, nullptr, nullptr, nullptr, &setBootOut);
+            std::vector<CPubKey> poolCapCheck = GetAdamMinerPool(pPrev->nHeight, &testCoins, nullptr, nullptr, nullptr, nullptr, &setBootOut);
             size_t activeSybilCount = 0;
             for (const CPubKey& pk : poolCapCheck) {
                 if (sybilPubKeySet.count(pk)) activeSybilCount++;
@@ -1403,41 +1366,46 @@ BOOST_AUTO_TEST_CASE(rev45_hardening_v2_zerocoin_sybil_defense_test)
             }
         }
 
-        // (2d) Rule 2 Sybil Defense: Add 6 Funded 10 KRISTA PoW-Lock miners across 2 blocks (3 per block = ADAM_MAX_POW_LOCK_TX_PER_BLOCK)
-        //      (0 Masternodes, total funded = 6 < 13, so 16 Sybil keys stay in pool!).
-        //      Across 50 random VRF seeds at an ADAM Dual-Track height (>= 200):
-        //      - 100% of Coordinator elections (50/50) MUST be won by the 6 Funded 10 KRISTA miners (0/50 Sybil coordinators!)
-        //      - All remaining 5 Funded 10 KRISTA miners MUST win committee seats in 50/50 rounds!
-        std::vector<CKey> fundedPoWKeysVec(6);
-        std::set<CPubKey> fundedPoWSet;
-        std::vector<CTransaction> fundedPoWTxs;
-        const uint256 targetMinerTest = GetMinerPoWLimit(Params().NetworkIDString());
-        for (int idx = 0; idx < 6; ++idx) {
-            const int hFunded = pPrev->nHeight + 1;
-            const uint256 chFunded = pPrev->GetBlockHash();
-            fundedPoWKeysVec[idx].MakeNewKey(true);
-            const CPubKey pk = fundedPoWKeysVec[idx].GetPubKey();
-            fundedPoWSet.insert(pk);
-            const CBLSPubKey blsFunded = DeriveTestBlsPubKey(fundedPoWKeysVec[idx]);
-            const uint32_t nonceFunded = SolveMinerPoWForTest(pk, chFunded, targetMinerTest, blsFunded);
+        // (2d) Rule 2 Sybil Defense: Register 8 Coin-Lock (250 KRISTA) miners (1 per block) AND verify 10 KRISTA PoW-Lock is rejected!
+        //      (0 Masternodes so Coin-Locks fill all 6 Coin-Lock quota seats, leaving at most 4 seats to Free Entry Sybils;
+        //       with 10 active MNs added, MNs never enter vElected and Coin-Lock still gets all 6 seats.)
+        std::vector<CKey> coinLockVec(8);
+        std::set<CPubKey> coinLockSet;
+        std::vector<CTransaction> coinLockTxs;
+        const uint256 targetZeroTest = GetZeroCoinPoWLimit(Params().NetworkIDString());
+        for (int idx = 0; idx < 8; ++idx) {
+            const int hCl = pPrev->nHeight + 1;
+            const uint256 chCl = pPrev->GetBlockHash();
+            coinLockVec[idx].MakeNewKey(true);
+            const CPubKey pk = coinLockVec[idx].GetPubKey();
+            coinLockSet.insert(pk);
+            if (idx == 0) {
+                const CBLSPubKey blsDep = DeriveTestBlsPubKey(coinLockVec[idx]);
+                const uint32_t nonceDep = SolveZeroCoinPoWForTest(pk, chCl, targetZeroTest, blsDep);
+                CMutableTransaction depTx;
+                depTx.vin.push_back(CTxIn(COutPoint(uint256S("5500000000000000000000000000000000000000000000000000000000000000"), 999)));
+                depTx.vout.push_back(CTxOut(10 * COIN, makeRegScriptWithNonce(coinLockVec[idx], chCl, nonceDep, hCl + 2900)));
+                CValidationState depState;
+                BOOST_CHECK(!CheckTransaction(depTx, depState));
+                BOOST_CHECK_EQUAL(depState.GetRejectReason(), "bad-txns-powlock-deprecated");
+            }
             CMutableTransaction ftx;
             ftx.vin.push_back(CTxIn(COutPoint(uint256S("5500000000000000000000000000000000000000000000000000000000000000"), (uint32_t)idx)));
-            ftx.vout.push_back(CTxOut(POW_LOCK_REGISTRATION_AMOUNT, makeRegScriptWithNonce(fundedPoWKeysVec[idx], chFunded, nonceFunded, hFunded + 2900)));
+            ftx.vout.push_back(CTxOut(MINER_REGISTRATION_LOCK_AMOUNT, BuildTestCoinLockScript(coinLockVec[idx], hCl + 2900)));
             CTransaction ftxConst(ftx);
-            fundedPoWTxs.push_back(ftxConst);
-            testCoins.AddCoin(COutPoint(ftxConst.GetHash(), 0), Coin(ftxConst.vout[0], hFunded, false, false), true);
-            pcoinsTip->AddCoin(COutPoint(ftxConst.GetHash(), 0), Coin(ftxConst.vout[0], hFunded, false, false), true);
+            coinLockTxs.push_back(ftxConst);
+            testCoins.AddCoin(COutPoint(ftxConst.GetHash(), 0), Coin(ftxConst.vout[0], hCl, false, false), true);
+            pcoinsTip->AddCoin(COutPoint(ftxConst.GetHash(), 0), Coin(ftxConst.vout[0], hCl, false, false), true);
             appendTestBlock({ftxConst});
         }
-        BOOST_REQUIRE_GE(pPrev->nHeight, Params().GetConsensus().nAdamDualTrackHeight);
 
         {
-            std::set<CPubKey> mnSet, clSet, fpSet, bootSet;
+            std::set<CPubKey> mnSet, clSet, bootSet;
             size_t nExplicit = 0, nFunded = 0;
-            std::vector<CPubKey> globalPool = GetAdamMinerPool(pPrev->nHeight, pcoinsTip, &mnSet, &clSet, &nExplicit, &nFunded, &fpSet, &bootSet);
-            BOOST_REQUIRE_EQUAL(nFunded, 6U);
-            BOOST_REQUIRE_EQUAL(fpSet.size(), 6U);
-            BOOST_REQUIRE_GE(globalPool.size(), 22U); // 6 Funded + Bootstrap + 16 Sybils
+            std::vector<CPubKey> globalPool = GetAdamMinerPool(pPrev->nHeight, pcoinsTip, &mnSet, &clSet, &nExplicit, &nFunded, &bootSet);
+            BOOST_REQUIRE_EQUAL(nFunded, 8U);
+            BOOST_REQUIRE_EQUAL(clSet.size(), 8U);
+            BOOST_REQUIRE_GE(globalPool.size(), 24U); // 8 Coin-Lock + Bootstrap + 16 Sybils
 
             int nSybilCoordinators = 0;
             int nFundedCoordinators = 0;
@@ -1450,34 +1418,33 @@ BOOST_AUTO_TEST_CASE(rev45_hardening_v2_zerocoin_sybil_defense_test)
                 CPubKey coord;
                 BOOST_REQUIRE(SelectAdamNodes(seed, Params().GetConsensus(), vElected, coord, pPrev->nHeight + 1, nullptr, &vStandby));
                 BOOST_CHECK_EQUAL(vElected.size(), (size_t)Params().GetConsensus().GetAdamMinersCount(pPrev->nHeight + 1));
-                if (fundedPoWSet.count(coord)) {
+                if (coinLockSet.count(coord)) {
                     nFundedCoordinators++;
                 }
                 if (sybilPubKeySet.count(coord)) {
                     nSybilCoordinators++;
                 }
 
-                // All 5 remaining Funded 10 KRISTA miners (other than coord) MUST be in vElected!
-                int nFundedInCommittee = 0;
+                // Under 0-MN cold-start, 1 Coin-Lock is coordinator leaving 7 Coin-Locks for 6 dedicated Coin-Lock seats!
+                int nCoinLockInCommittee = 0;
                 for (const CPubKey& pk : vElected) {
-                    if (fundedPoWSet.count(pk)) nFundedInCommittee++;
+                    if (coinLockSet.count(pk)) nCoinLockInCommittee++;
                 }
-                BOOST_CHECK_EQUAL(nFundedInCommittee, 5);
+                BOOST_CHECK_GE(nCoinLockInCommittee, 6);
             }
             BOOST_CHECK_EQUAL(nFundedCoordinators, 50);
             BOOST_CHECK_EQUAL(nSybilCoordinators, 0);
 
-            // (2e) Rule 1 Sybil Defense: Test ElectDualTrackValidators directly with 8 Masternodes + 1 Coin-Lock + 3 Funded PoW-Lock (= 12 < 13) + 16 Zero-Coin Sybils
-            std::set<CPubKey> r1MNs, r1CLs, r1FundedPoW, r1Boot;
+            // (2e) Rule 1 Sybil Defense: Test ElectDualTrackValidators with 6 Coin-Locks + 16 Zero-Coin Sybils ->
+            //      ALL 6 Coin-Locks win dedicated seats and Sybils NEVER displace any Coin-Lock!
+            std::set<CPubKey> r1CLs;
             std::vector<CPubKey> r1Pool;
-            std::vector<CKey> tmpKeys(12);
-            for (int i = 0; i < 12; ++i) {
+            std::vector<CKey> tmpKeys(6);
+            for (int i = 0; i < 6; ++i) {
                 tmpKeys[i].MakeNewKey(true);
                 CPubKey pk = tmpKeys[i].GetPubKey();
                 r1Pool.push_back(pk);
-                if (i < 8) r1MNs.insert(pk);
-                else if (i == 8) r1CLs.insert(pk);
-                else r1FundedPoW.insert(pk);
+                r1CLs.insert(pk);
             }
             for (int i = 4; i < 20; ++i) {
                 r1Pool.push_back(sybilKeys[i].GetPubKey());
@@ -1486,18 +1453,20 @@ BOOST_AUTO_TEST_CASE(rev45_hardening_v2_zerocoin_sybil_defense_test)
                 CHashWriter ssSeed(SER_GETHASH, 0);
                 ssSeed << uint256S("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb") << round;
                 const uint256 seed = ssSeed.GetHash();
-                const CPubKey r1Coord = *r1MNs.begin();
                 std::vector<CPubKey> vElectedR1, vStandbyR1;
-                ElectDualTrackValidators(seed, r1Pool, r1MNs, r1Coord, 11, vElectedR1, r1CLs, &vStandbyR1, &r1FundedPoW, &r1Boot);
-                BOOST_REQUIRE_EQUAL(vElectedR1.size(), 11U);
+                ElectDualTrackValidators(seed, r1Pool, r1CLs, CPubKey(), Consensus::Params::ADAM_MODELD_MINERS_COUNT, vElectedR1, &vStandbyR1);
+                BOOST_REQUIRE_EQUAL(vElectedR1.size(), 10U);
+                int clCount = 0, sybilCount = 0;
                 for (const CPubKey& pk : vElectedR1) {
-                    BOOST_CHECK_MESSAGE(!sybilPubKeySet.count(pk), "Zero-Coin Sybil key must NEVER displace any MN, Coin-Lock, or 10 KRISTA PoW-Lock validator!");
+                    if (r1CLs.count(pk)) ++clCount;
+                    else if (sybilPubKeySet.count(pk)) ++sybilCount;
                 }
-                // Standby order check: any Track 2 standby in vStandbyR1 comes strictly after all 3 Funded PoW-Lock keys won primary seats
-                BOOST_CHECK_GE(vStandbyR1.size(), 16U);
+                BOOST_CHECK_EQUAL(clCount, 6);
+                BOOST_CHECK_EQUAL(sybilCount, 4);
+                BOOST_CHECK_EQUAL(vStandbyR1.size(), 12U);
             }
 
-            for (const auto& ftxConst : fundedPoWTxs) {
+            for (const auto& ftxConst : coinLockTxs) {
                 pcoinsTip->SpendCoin(COutPoint(ftxConst.GetHash(), 0));
             }
         }
@@ -1540,98 +1509,79 @@ BOOST_AUTO_TEST_CASE(adam_fairness_overflow_and_weighted_coordinator_test)
             const uint256 seed = ssSeed.GetHash();
 
             std::vector<CPubKey> vElected, vStandby;
-            ElectDualTrackValidators(seed, pool, mnSet, coord, Consensus::Params::ADAM_MODELD_MINERS_COUNT,
-                                     vElected, clSet, &vStandby, &fpSet, &bootSet);
-            BOOST_REQUIRE_EQUAL(vElected.size(), 15U);
+            ElectDualTrackValidators(seed, pool, clSet, CPubKey(), Consensus::Params::ADAM_MODELD_MINERS_COUNT,
+                                     vElected, &vStandby);
+            BOOST_REQUIRE_EQUAL(vElected.size(), 10U);
 
             std::set<CPubKey> electedUnique(vElected.begin(), vElected.end());
-            BOOST_CHECK_EQUAL(electedUnique.size(), 15U);
+            BOOST_CHECK_EQUAL(electedUnique.size(), 10U);
 
             std::set<CPubKey> standbyUnique;
             for (const CPubKey& spk : vStandby) {
                 BOOST_CHECK(!electedUnique.count(spk));
                 BOOST_CHECK(standbyUnique.insert(spk).second);
             }
-            BOOST_CHECK_EQUAL(electedUnique.size() + standbyUnique.size(), 41U);
+            BOOST_CHECK_EQUAL(electedUnique.size() + standbyUnique.size(), pool.size());
 
-            int nMnSeats = 0, nClSeats = 0, nFpSeats = 0, nSybilSeats = 0;
+            int nClSeats = 0, nFreeSeats = 0;
             for (const CPubKey& pk : vElected) {
-                if (mnSet.count(pk)) nMnSeats++;
-                else if (clSet.count(pk)) nClSeats++;
-                else if (fpSet.count(pk)) nFpSeats++;
-                else if (sybilSet.count(pk)) nSybilSeats++;
+                if (clSet.count(pk)) nClSeats++;
+                else nFreeSeats++;
             }
-            // Coin-Lock MUST stay strictly isolated to its 2 dedicated seats; all 5 Funded PoW-Locks keep Track 2!
-            BOOST_CHECK_EQUAL(nMnSeats, 8);
-            BOOST_CHECK_EQUAL(nClSeats, 2);
-            BOOST_CHECK_EQUAL(nFpSeats, 5);
-            BOOST_CHECK_EQUAL(nSybilSeats, 0);
+            BOOST_CHECK_EQUAL(nClSeats, 6);
+            BOOST_CHECK_EQUAL(nFreeSeats, 4);
         }
 
-        // Empty-MN Spillover Check: 0 Active MNs, 10 Coin-Locks, 5 Funded PoW-Locks, 7 Bootstrap keys (= 12 Open PoW)
-        // Open PoW (5 Funded PoW-Lock + 7 Bootstrap = 12 seats) MUST fill vacant MN seats BEFORE extra Coin-Locks,
-        // so Coin-Locks take 2 primary seats + only 1 last-resort liveness fallback seat (3 total, NOT 10)!
-        std::set<CPubKey> emptyMnSet, clSet2, fpSet2, bootSet2;
+        // Spillover Check: 8 Coin-Locks + 2 Free Entry -> 8 Coin-Locks + 2 Free Entry (fills all 10 seats without leaving any empty!)
+        std::set<CPubKey> clSet2, freeSet2;
         std::vector<CPubKey> pool2;
-        std::vector<CKey> keys2(23);
+        std::vector<CKey> keys2(10);
         for (size_t i = 0; i < keys2.size(); ++i) {
             keys2[i].MakeNewKey(true);
             const CPubKey pk = keys2[i].GetPubKey();
             pool2.push_back(pk);
-            if (i < 10) clSet2.insert(pk);
-            else if (i < 15) fpSet2.insert(pk);
-            else bootSet2.insert(pk);
+            if (i < 8) clSet2.insert(pk);
+            else freeSet2.insert(pk);
         }
-        const CPubKey coord2 = *bootSet2.begin(); // 7 Bootstrap keys remain + 5 Funded PoW-Locks = 12 Open PoW
         std::vector<CPubKey> vElected2, vStandby2;
         ElectDualTrackValidators(uint256S("abababababababababababababababababababababababababababababababab"),
-                                 pool2, emptyMnSet, coord2, Consensus::Params::ADAM_MODELD_MINERS_COUNT,
-                                 vElected2, clSet2, &vStandby2, &fpSet2, &bootSet2);
-        BOOST_REQUIRE_EQUAL(vElected2.size(), 15U);
-        int nCl2 = 0, nFp2 = 0, nBoot2 = 0;
+                                 pool2, clSet2, CPubKey(), Consensus::Params::ADAM_MODELD_MINERS_COUNT,
+                                 vElected2, &vStandby2);
+        BOOST_REQUIRE_EQUAL(vElected2.size(), 10U);
+        int nCl2 = 0, nFree2 = 0;
         for (const CPubKey& pk : vElected2) {
             if (clSet2.count(pk)) nCl2++;
-            else if (fpSet2.count(pk)) nFp2++;
-            else if (bootSet2.count(pk)) nBoot2++;
+            else if (freeSet2.count(pk)) nFree2++;
         }
-        BOOST_CHECK_EQUAL(nFp2, 5);
-        BOOST_CHECK_EQUAL(nBoot2, 7);
-        BOOST_CHECK_EQUAL(nCl2, 3); // 2 dedicated Sub-track 1B seats + 1 last-resort liveness fallback seat
+        BOOST_CHECK_EQUAL(nCl2, 8);
+        BOOST_CHECK_EQUAL(nFree2, 2);
 
-        // 1b. Balanced Model D 15-seat Dual-Track quota test (8 MN + 2 Coin-Lock + 3 Funded PoW-Lock + 2 Free Entry)
+        // 1b. KTIP-0016 Model D 10-seat Miner Quota Test (6 Coin-Lock + 4 Free Entry)
         {
-            std::set<CPubKey> mdMnSet, mdClSet, mdFpSet, mdZeroSet;
+            std::set<CPubKey> mdClSet, mdZeroSet;
             std::vector<CPubKey> mdPool;
-            std::vector<CKey> mdKeys(45);
+            std::vector<CKey> mdKeys(33);
             for (size_t i = 0; i < mdKeys.size(); ++i) {
                 mdKeys[i].MakeNewKey(true);
                 const CPubKey pk = mdKeys[i].GetPubKey();
                 mdPool.push_back(pk);
-                if (i < 12) mdMnSet.insert(pk);         // 12 Active MNs (1 coord + 11 pool)
-                else if (i < 18) mdClSet.insert(pk);    // 6 Coin-Locks (250 KRISTA)
-                else if (i < 24) mdFpSet.insert(pk);    // 6 Funded PoW-Locks (10 KRISTA)
-                else mdZeroSet.insert(pk);              // 21 Zero-Coin Free Entry (0 KRISTA)
+                if (i < 12) mdClSet.insert(pk);     // 12 Coin-Locks (250 KRISTA)
+                else mdZeroSet.insert(pk);          // 21 Zero-Coin Free Entry (0 KRISTA)
             }
-            const CPubKey mdCoord = *mdMnSet.begin();
             std::vector<CPubKey> vElectedMD, vStandbyMD;
             ElectDualTrackValidators(uint256S("deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"),
-                                     mdPool, mdMnSet, mdCoord, Consensus::Params::ADAM_MODELD_MINERS_COUNT,
-                                     vElectedMD, mdClSet, &vStandbyMD, &mdFpSet, nullptr, true,
-                                     Consensus::Params::ADAM_MODELD_MASTERNODE_TRACK_QUOTA,
+                                     mdPool, mdClSet, CPubKey(), Consensus::Params::ADAM_MODELD_MINERS_COUNT,
+                                     vElectedMD, &vStandbyMD,
                                      Consensus::Params::ADAM_MODELD_COIN_LOCK_TRACK_QUOTA,
-                                     Consensus::Params::ADAM_MODELD_ZERO_COIN_OPEN_SEATS);
-            BOOST_REQUIRE_EQUAL(vElectedMD.size(), 15U);
-            int cMn = 0, cCl = 0, cFp = 0, cZero = 0;
+                                     Consensus::Params::ADAM_MODELD_FREE_TRACK_QUOTA);
+            BOOST_REQUIRE_EQUAL(vElectedMD.size(), 10U);
+            int cCl = 0, cZero = 0;
             for (const CPubKey& pk : vElectedMD) {
-                if (mdMnSet.count(pk)) ++cMn;
-                else if (mdClSet.count(pk)) ++cCl;
-                else if (mdFpSet.count(pk)) ++cFp;
+                if (mdClSet.count(pk)) ++cCl;
                 else if (mdZeroSet.count(pk)) ++cZero;
             }
-            BOOST_CHECK_EQUAL(cMn, 8);
-            BOOST_CHECK_EQUAL(cCl, 2);
-            BOOST_CHECK_EQUAL(cFp, 3);
-            BOOST_CHECK_EQUAL(cZero, 2);
+            BOOST_CHECK_EQUAL(cCl, 6);
+            BOOST_CHECK_EQUAL(cZero, 4);
         }
     }
 
@@ -1765,91 +1715,82 @@ BOOST_AUTO_TEST_CASE(adam_fairness_overflow_and_weighted_coordinator_test)
             appendTestBlock({ctx});
         }
 
-        // Verify legacy SHA256D nonce on a 10 KRISTA PoW-Lock output is strictly ignored
-        CPubKey legacyShaKey;
+        // Verify 10 KRISTA PoW-Lock outputs (legacy SHA256D and HashX11KVS alike) are deprecated and excluded
+        CPubKey deprecatedPoWLockKey;
+        const uint256 targetZeroTest = GetZeroCoinPoWLimit(Params().NetworkIDString());
         {
             const int hLegacy = pPrev->nHeight + 1;
             const uint256 chLegacy = pPrev->GetBlockHash();
-            const uint256 legacyShaTarget = GetMinerPoWLimit(Params().NetworkIDString());
             CKey kLeg;
             kLeg.MakeNewKey(true);
-            legacyShaKey = kLeg.GetPubKey();
+            deprecatedPoWLockKey = kLeg.GetPubKey();
             const CBLSPubKey blsLeg = DeriveTestBlsPubKey(kLeg);
-            uint32_t nonceSha = 0;
-            for (;; ++nonceSha) {
-                CHashWriter ss(SER_GETHASH, 0);
-                ss << nonceSha << chLegacy << legacyShaKey;
-                if (ss.GetHash() <= legacyShaTarget &&
-                    ComputeMinerPoWRegistrationHash(nonceSha, chLegacy, legacyShaKey, blsLeg) > legacyShaTarget) {
-                    break;
-                }
-            }
+            const uint32_t nonceDep = SolveZeroCoinPoWForTest(deprecatedPoWLockKey, chLegacy, targetZeroTest, blsLeg);
             CMutableTransaction mtxLeg;
             mtxLeg.vin.push_back(CTxIn(COutPoint(uint256S("7250000000000000000000000000000000000000000000000000000000000000"), 0)));
-            mtxLeg.vout.push_back(CTxOut(POW_LOCK_REGISTRATION_AMOUNT, makePoWLockScript(kLeg, chLegacy, nonceSha, hLegacy + 2900)));
-            CTransaction ctxLeg(mtxLeg);
-            COutPoint outLeg(ctxLeg.GetHash(), 0);
-            testCoins.AddCoin(outLeg, Coin(ctxLeg.vout[0], hLegacy, false, false), true);
-            pcoinsTip->AddCoin(outLeg, Coin(ctxLeg.vout[0], hLegacy, false, false), true);
-            vAddedCoins.push_back(outLeg);
-            appendTestBlock({ctxLeg});
+            mtxLeg.vout.push_back(CTxOut(10 * COIN, makePoWLockScript(kLeg, chLegacy, nonceDep, hLegacy + 2900)));
+            CValidationState stDep;
+            BOOST_CHECK(!CheckTransaction(mtxLeg, stDep));
+            BOOST_CHECK_EQUAL(stDep.GetRejectReason(), "bad-txns-powlock-deprecated");
         }
 
-        const uint256 targetMinerTest = GetMinerPoWLimit(Params().NetworkIDString());
+        // Register 6 Free Entry Zero-Coin PoW (0 KRISTA) miners via HashX11KVS
+        std::set<CPubKey> zcKeysSet;
+        static const COutPoint zcSentinelCoordTest(uint256S("0000000000000000000000000000000000000000000000000000000000000001"), 0);
         for (int j = 0; j < 6; ++j) {
-            const int hFp = pPrev->nHeight + 1;
-            const uint256 chFp = pPrev->GetBlockHash();
+            const int hZc = pPrev->nHeight + 1;
+            const uint256 chZc = pPrev->GetBlockHash();
             CKey k;
             k.MakeNewKey(true);
             const CPubKey pk = k.GetPubKey();
-            fpKeysSet.insert(pk);
-            const CBLSPubKey blsFp = DeriveTestBlsPubKey(k);
-            const uint32_t nonceFp = SolveMinerPoWForTest(pk, chFp, targetMinerTest, blsFp);
+            zcKeysSet.insert(pk);
+            const CBLSPubKey blsZc = DeriveTestBlsPubKey(k);
+            const uint32_t nonceZc = SolveZeroCoinPoWForTest(pk, chZc, targetZeroTest, blsZc);
             CMutableTransaction mtx;
-            mtx.vin.push_back(CTxIn(COutPoint(uint256S("7300000000000000000000000000000000000000000000000000000000000000"), (uint32_t)j)));
-            mtx.vout.push_back(CTxOut(POW_LOCK_REGISTRATION_AMOUNT, makePoWLockScript(k, chFp, nonceFp, hFp + 2900)));
+            mtx.vin.push_back(CTxIn(zcSentinelCoordTest));
+            mtx.vout.push_back(CTxOut(0, makePoWLockScript(k, chZc, nonceZc, hZc + 260)));
             CTransaction ctx(mtx);
-            COutPoint outp(ctx.GetHash(), 0);
-            testCoins.AddCoin(outp, Coin(ctx.vout[0], hFp, false, false), true);
-            pcoinsTip->AddCoin(outp, Coin(ctx.vout[0], hFp, false, false), true);
-            vAddedCoins.push_back(outp);
             appendTestBlock({ctx});
         }
 
         {
-            std::set<CPubKey> checkClSet, checkFpSet;
-            std::vector<CPubKey> checkPool = GetAdamMinerPool(pPrev->nHeight, &testCoins, nullptr, &checkClSet, nullptr, nullptr, &checkFpSet);
-            BOOST_CHECK_EQUAL(checkFpSet.count(legacyShaKey), 0U);
+            std::set<CPubKey> checkMnSet, checkClSet;
+            std::vector<CPubKey> checkPool = GetAdamMinerPool(pPrev->nHeight, &testCoins, &checkMnSet, &checkClSet);
+            BOOST_CHECK(std::find(checkPool.begin(), checkPool.end(), deprecatedPoWLockKey) == checkPool.end());
+            BOOST_CHECK_EQUAL(checkMnSet.size(), 7U);
             BOOST_CHECK_EQUAL(checkClSet.size(), 16U);
-            BOOST_CHECK_EQUAL(checkFpSet.size(), 6U);
+            for (const CPubKey& zpk : zcKeysSet) {
+                BOOST_CHECK(std::find(checkPool.begin(), checkPool.end(), zpk) != checkPool.end());
+            }
         }
 
-        // (2a) Proportional Capital Coordinator Weighting (ADAM_FAIR_COORD_V5: 4200 : 250 : 10) at h=229 with
-        //      7 Active MNs (29,400 weight) + 16 Coin-Locks (4,000 weight) + 6 Funded PoW-Locks (60 weight) = 33,460 total weight.
-        //      11 * 4,060 = 44,660 <= 9 * 29,400 = 264,600 (no floor clamp): MN ~87.9% (~1757/2000), CL ~12.0% (~239/2000), FP ~0.18% (~4/2000).
-        int nMnCoord = 0, nClCoord = 0, nFpCoord = 0, nOtherCoord = 0;
-        for (int round = 0; round < 2000; ++round) {
+        // (2a) Role Separation (KTIP-0016): When >=1 Active MNs exist alongside 16 Coin-Locks + 6 Free Entry:
+        //      - 100% of Coordinators (500/500) are Active Masternodes
+        //      - 0 Active Masternodes appear in vElected (6 Coin-Lock + 4 Free Entry only)
+        int nMnCoord = 0, nClCoord = 0, nZcCoord = 0, nOtherCoord = 0, nMnInCommittee = 0;
+        for (int round = 0; round < 500; ++round) {
             CHashWriter ssSeed(SER_GETHASH, 0);
             ssSeed << uint256S("dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd") << round;
             std::vector<CPubKey> vElected;
             CPubKey coord;
             BOOST_REQUIRE(SelectAdamNodes(ssSeed.GetHash(), Params().GetConsensus(), vElected, coord, pPrev->nHeight + 1, &testCoins));
+            BOOST_CHECK_EQUAL(vElected.size(), 10U);
+            for (const CPubKey& pk : vElected) {
+                if (mnKeysSet.count(pk)) ++nMnInCommittee;
+            }
             if (mnKeysSet.count(coord)) nMnCoord++;
             else if (clKeysSet.count(coord)) nClCoord++;
-            else if (fpKeysSet.count(coord)) nFpCoord++;
+            else if (zcKeysSet.count(coord)) nZcCoord++;
             else nOtherCoord++;
         }
+        BOOST_CHECK_EQUAL(nMnInCommittee, 0);
         BOOST_CHECK_EQUAL(nOtherCoord, 0);
-        BOOST_CHECK_EQUAL(nMnCoord + nClCoord + nFpCoord, 2000);
-        BOOST_CHECK_GT(nMnCoord, 1650);
-        BOOST_CHECK_LT(nMnCoord, 1860);
-        BOOST_CHECK_GT(nClCoord, 175);
-        BOOST_CHECK_LT(nClCoord, 310);
-        BOOST_CHECK_LT(nFpCoord, 20);
+        BOOST_CHECK_EQUAL(nClCoord, 0);
+        BOOST_CHECK_EQUAL(nZcCoord, 0);
+        BOOST_CHECK_EQUAL(nMnCoord, 500);
 
-        // (2b) Single-MN Anti-Domination Floor under Balanced Model D (ADAM_FAIR_COORD_V5 at 55.0% MN floor):
-        //      1 Active MN (4,200 weight) vs 16 Coin-Locks (4,000 weight) + 6 Funded PoW-Locks (60 weight) = 4,060 non-MN weight.
-        //      Verifies 11 * 4,060 = 44,660 > 9 * 4,200 = 37,800 -> exact 55.0% MN floor (~1100 / 2000).
+        // (2b) Single-MN Coordinator Ownership: Spend 6 MNs leaving only vMnPubKeys[0] ->
+        //      vMnPubKeys[0] wins 100% (200/200) of Coordinator draws at both h=235 and ModelD h>=200.
         {
             CMutableTransaction spendMns;
             for (int i = 1; i < 7; ++i) {
@@ -1862,44 +1803,37 @@ BOOST_AUTO_TEST_CASE(adam_fairness_overflow_and_weighted_coordinator_test)
         }
         BumpAdamStateGen();
 
-        BOOST_CHECK_EQUAL(Params().GetConsensus().nAdamCoordWeightV2Height, 1);
-
         int nSingleMnCoord = 0, nSplitPoolCoord = 0;
-        for (int round = 0; round < 2000; ++round) {
+        for (int round = 0; round < 200; ++round) {
             CHashWriter ssSeed(SER_GETHASH, 0);
             ssSeed << uint256S("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee") << round;
             std::vector<CPubKey> vElected;
             CPubKey coord;
             BOOST_REQUIRE(SelectAdamNodes(ssSeed.GetHash(), Params().GetConsensus(), vElected, coord, pPrev->nHeight + 1, &testCoins));
             if (coord == vMnPubKeys[0]) nSingleMnCoord++;
-            else if (clKeysSet.count(coord) || fpKeysSet.count(coord)) nSplitPoolCoord++;
+            else nSplitPoolCoord++;
         }
-        BOOST_CHECK_EQUAL(nSingleMnCoord + nSplitPoolCoord, 2000);
-        BOOST_CHECK_GT(nSingleMnCoord, 1010);
-        BOOST_CHECK_LT(nSingleMnCoord, 1190);
+        BOOST_CHECK_EQUAL(nSingleMnCoord, 200);
+        BOOST_CHECK_EQUAL(nSplitPoolCoord, 0);
 
-        // (2b-ModelD) Verify Balanced Model D (active at UPGRADE_MODELD = 200 on Testnet) maintains the
-        //             exact 55.0% MN Coordinator VRF floor (~1100 / 2000) under ADAM_FAIR_COORD_V5.
         {
             int nSingleMnCoordModelD = 0, nSplitPoolCoordModelD = 0;
             const int hModelDCord = std::max(pPrev->nHeight + 1, Params().GetConsensus().vUpgrades[Consensus::UPGRADE_MODELD].nActivationHeight);
-            for (int round = 0; round < 2000; ++round) {
+            for (int round = 0; round < 200; ++round) {
                 CHashWriter ssSeed(SER_GETHASH, 0);
                 ssSeed << uint256S("ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff") << round;
                 std::vector<CPubKey> vElected;
                 CPubKey coord;
                 BOOST_REQUIRE(SelectAdamNodes(ssSeed.GetHash(), Params().GetConsensus(), vElected, coord, hModelDCord, &testCoins));
                 if (coord == vMnPubKeys[0]) nSingleMnCoordModelD++;
-                else if (clKeysSet.count(coord) || fpKeysSet.count(coord)) nSplitPoolCoordModelD++;
+                else nSplitPoolCoordModelD++;
             }
-            BOOST_CHECK_EQUAL(nSingleMnCoordModelD + nSplitPoolCoordModelD, 2000);
-            BOOST_CHECK_GT(nSingleMnCoordModelD, 1010);
-            BOOST_CHECK_LT(nSingleMnCoordModelD, 1190);
+            BOOST_CHECK_EQUAL(nSingleMnCoordModelD, 200);
+            BOOST_CHECK_EQUAL(nSplitPoolCoordModelD, 0);
         }
 
-        // (2c) Pre-Masternode (0 Active MNs) Proportional Capital Balance: Spend the last MN's collateral so 0 MNs exist,
-        //      leaving 16 Coin-Locks (16 * 250 = 4,000 weight) vs 6 Funded PoW-Locks (6 * 10 = 60 weight) = 4,060 total weight!
-        //      Coin-Lock wins ~98.52% (~985 / 1000) and Funded PoW-Lock wins ~1.48% (~15 / 1000).
+        // (2c) Cold-Start Fallback Coordinator when 0 Active MNs exist:
+        //      Spend the last MN's collateral -> 100% (200/200) of cold-start Coordinator draws prefer Coin-Lock over Zero-Coin!
         {
             CMutableTransaction spendLastMn;
             spendLastMn.vin.push_back(CTxIn(vMnColOuts[0]));
@@ -1910,22 +1844,18 @@ BOOST_AUTO_TEST_CASE(adam_fairness_overflow_and_weighted_coordinator_test)
         }
         BumpAdamStateGen();
 
-        int nPreMnClCoord = 0, nPreMnFpCoord = 0, nPreMnOther = 0;
-        for (int round = 0; round < 1000; ++round) {
+        int nPreMnClCoord = 0, nPreMnOther = 0;
+        for (int round = 0; round < 200; ++round) {
             CHashWriter ssSeed(SER_GETHASH, 0);
             ssSeed << uint256S("abababababababababababababababababababababababababababababababab") << round;
             std::vector<CPubKey> vElected;
             CPubKey coord;
             BOOST_REQUIRE(SelectAdamNodes(ssSeed.GetHash(), Params().GetConsensus(), vElected, coord, pPrev->nHeight + 1, &testCoins));
             if (clKeysSet.count(coord)) nPreMnClCoord++;
-            else if (fpKeysSet.count(coord)) nPreMnFpCoord++;
             else nPreMnOther++;
         }
+        BOOST_CHECK_EQUAL(nPreMnClCoord, 200);
         BOOST_CHECK_EQUAL(nPreMnOther, 0);
-        BOOST_CHECK_GT(nPreMnClCoord, 950);
-        BOOST_CHECK_LT(nPreMnClCoord, 1000);
-        BOOST_CHECK_GT(nPreMnFpCoord, 0);
-        BOOST_CHECK_LT(nPreMnFpCoord, 50);
 
         // Cleanup all temporary state
         BumpAdamStateGen();
@@ -2025,40 +1955,32 @@ BOOST_AUTO_TEST_CASE(adam_create_new_block_pow_lock_cap_and_depth_test)
             const int64_t targetTime = nowSlot - static_cast<int64_t>(205 - nextH) * 15;
             appendRegBlock(std::max<int64_t>(pPrev->GetBlockTime() + 15, targetTime));
         }
-        BOOST_REQUIRE(IsAdamDualTrackActive(pPrev->nHeight + 1));
         pcoinsTip->SetBestBlock(pPrev->GetBlockHash());
 
         const uint256 chHash = pPrev->GetBlockHash();
-        const uint256 minerTarget = GetMinerPoWLimit(Params().NetworkIDString());
+        const uint256 zcTarget = GetZeroCoinPoWLimit(Params().NetworkIDString());
 
-        // Add 2 mature (>= 100 confirmations) + 1 immature (< 100 confirmations) funded 10 KRISTA PoW-Lock txs
-        for (int i = 0; i < 3; ++i) {
+        // Verify deprecated 10 KRISTA PoW-Lock fails AcceptToMemoryPool with bad-txns-powlock-deprecated
+        {
             CKey fundKey, regKey;
             fundKey.MakeNewKey(true);
             regKey.MakeNewKey(true);
             keystore.AddKey(fundKey);
-
             const CScript fundScript = GetScriptForDestination(fundKey.GetPubKey().GetID());
-            const COutPoint prevOut(uint256S("8100000000000000000000000000000000000000000000000000000000000000"), static_cast<uint32_t>(i));
-            const int coinHeight = (i < 2) ? 2 : (pPrev->nHeight - 80); // >= 100 confs vs 81 confs (< 100)
-            pcoinsTip->AddCoin(prevOut, Coin(CTxOut(15 * COIN, fundScript), coinHeight, false, false), true);
-            vAddedCoins.push_back(prevOut);
+            const COutPoint depOut(uint256S("8100000000000000000000000000000000000000000000000000000000000099"), 0);
+            pcoinsTip->AddCoin(depOut, Coin(CTxOut(15 * COIN, fundScript), 2, false, false), true);
+            vAddedCoins.push_back(depOut);
 
             const CBLSPubKey regBlsPk = DeriveTestBlsPubKey(regKey);
-            const uint32_t nonce = SolveMinerPoWForTest(regKey.GetPubKey(), chHash, minerTarget, regBlsPk);
-            CMutableTransaction mtx;
-            mtx.vin.push_back(CTxIn(prevOut));
-            mtx.vout.push_back(CTxOut(POW_LOCK_REGISTRATION_AMOUNT, makePoWLockScript(regKey, chHash, nonce, pPrev->nHeight + 200)));
-            mtx.vout.push_back(CTxOut(5 * COIN - 10000, fundScript));
-            BOOST_REQUIRE(SignSignature(keystore, fundScript, mtx, 0, 15 * COIN, SIGHASH_ALL));
-
-            CTransaction ctx(mtx);
-            if (i < 2) {
-                maturePoWTxids.insert(ctx.GetHash());
-            } else {
-                immaturePoWTxid = ctx.GetHash();
-            }
-            mempool.addUnchecked(ctx.GetHash(), entry.Fee(10000).Time(GetTime()).Priority(1e8).Height(pPrev->nHeight).FromTx(mtx, &mempool));
+            const uint32_t nonce = SolveZeroCoinPoWForTest(regKey.GetPubKey(), chHash, zcTarget, regBlsPk);
+            CMutableTransaction depMtx;
+            depMtx.vin.push_back(CTxIn(depOut));
+            depMtx.vout.push_back(CTxOut(10 * COIN, makePoWLockScript(regKey, chHash, nonce, pPrev->nHeight + 200)));
+            depMtx.vout.push_back(CTxOut(5 * COIN - 10000, fundScript));
+            BOOST_REQUIRE(SignSignature(keystore, fundScript, depMtx, 0, 15 * COIN, SIGHASH_ALL));
+            CValidationState depState;
+            BOOST_CHECK(!AcceptToMemoryPool(mempool, depState, depMtx, false, nullptr, false, true));
+            BOOST_CHECK_EQUAL(depState.GetRejectReason(), "bad-txns-powlock-deprecated");
         }
 
         // Add 2 mature (>= 100 confirmations) + 1 immature (< 100 confirmations) 250 KRISTA Coin-Lock txs
@@ -2088,32 +2010,26 @@ BOOST_AUTO_TEST_CASE(adam_create_new_block_pow_lock_cap_and_depth_test)
             }
             mempool.addUnchecked(ctx.GetHash(), entry.Fee(10000).Time(GetTime()).Priority(1e8).Height(pPrev->nHeight).FromTx(mtx, &mempool));
         }
-        BOOST_CHECK_EQUAL(mempool.size(), 6U);
+        BOOST_CHECK_EQUAL(mempool.size(), 3U);
     }
 
-    // Block 1: must include strictly 1 mature PoW-Lock tx AND strictly 1 mature Coin-Lock tx, deferring immature inputs!
+    // Block 1: must include strictly 1 mature Coin-Lock tx, deferring immature input!
     std::unique_ptr<CBlockTemplate> pbt1(CreateNewBlock(minerScript, nullptr, false));
     BOOST_REQUIRE(pbt1 != nullptr);
 
-    std::set<uint256> confirmedMaturePoWTxids, confirmedMatureCoinLockTxids;
-    int nPoWLockInBlock1 = 0, nCoinLockInBlock1 = 0;
+    std::set<uint256> confirmedMatureCoinLockTxids;
+    int nCoinLockInBlock1 = 0;
     for (size_t idx = 1; idx < pbt1->block.vtx.size(); ++idx) {
         const uint256 txid = pbt1->block.vtx[idx].GetHash();
-        BOOST_CHECK(txid != immaturePoWTxid);
         BOOST_CHECK(txid != immatureCoinLockTxid);
-        if (maturePoWTxids.count(txid)) {
-            nPoWLockInBlock1++;
-            confirmedMaturePoWTxids.insert(txid);
-        }
         if (matureCoinLockTxids.count(txid)) {
             nCoinLockInBlock1++;
             confirmedMatureCoinLockTxids.insert(txid);
         }
     }
-    BOOST_CHECK_EQUAL(nPoWLockInBlock1, ADAM_MAX_POW_LOCK_TX_PER_BLOCK);
     BOOST_CHECK_EQUAL(nCoinLockInBlock1, ADAM_MAX_COIN_LOCK_TX_PER_BLOCK);
 
-    // Confirm Block 1's 1 PoW-Lock + 1 Coin-Lock tx, leaving 1 mature + 1 immature of each in mempool
+    // Confirm Block 1's 1 Coin-Lock tx, leaving 1 mature + 1 immature in mempool
     {
         LOCK2(cs_main, mempool.cs);
         std::list<CTransaction> removed;
@@ -2126,34 +2042,27 @@ BOOST_AUTO_TEST_CASE(adam_create_new_block_pow_lock_cap_and_depth_test)
         }
         appendRegBlock(pPrev->GetBlockTime() + 15);
         pcoinsTip->SetBestBlock(pPrev->GetBlockHash());
-        BOOST_CHECK_EQUAL(mempool.size(), 4U);
+        BOOST_CHECK_EQUAL(mempool.size(), 2U);
     }
 
-    // Block 2: must include the remaining 1 mature PoW-Lock + 1 mature Coin-Lock tx while still deferring both immature txs!
+    // Block 2: must include the remaining 1 mature Coin-Lock tx while still deferring the immature tx!
     std::unique_ptr<CBlockTemplate> pbt2(CreateNewBlock(minerScript, nullptr, false));
     BOOST_REQUIRE(pbt2 != nullptr);
 
-    int nPoWLockInBlock2 = 0, nCoinLockInBlock2 = 0;
+    int nCoinLockInBlock2 = 0;
     for (size_t idx = 1; idx < pbt2->block.vtx.size(); ++idx) {
         const uint256 txid = pbt2->block.vtx[idx].GetHash();
-        BOOST_CHECK(txid != immaturePoWTxid);
         BOOST_CHECK(txid != immatureCoinLockTxid);
-        if (maturePoWTxids.count(txid)) {
-            nPoWLockInBlock2++;
-            confirmedMaturePoWTxids.insert(txid);
-        }
         if (matureCoinLockTxids.count(txid)) {
             nCoinLockInBlock2++;
             confirmedMatureCoinLockTxids.insert(txid);
         }
     }
-    BOOST_CHECK_EQUAL(nPoWLockInBlock2, 1);
     BOOST_CHECK_EQUAL(nCoinLockInBlock2, 1);
-    BOOST_CHECK_EQUAL(confirmedMaturePoWTxids.size(), 2U);
     BOOST_CHECK_EQUAL(confirmedMatureCoinLockTxids.size(), 2U);
 
-    // Mixed Zero-Coin PoW + 2 Funded PoW-Lock + 2 Coin-Lock txs in mempool:
-    // Zero-Coin PoW must NOT starve Funded PoW-Lock; block includes 1 Zero-Coin + 1 Funded PoW-Lock + 1 Coin-Lock!
+    // Mixed Zero-Coin PoW + 2 Coin-Lock txs in mempool:
+    // Block includes strictly 1 Zero-Coin Free Entry + 1 Coin-Lock!
     {
         LOCK2(cs_main, mempool.cs);
         mempool.clear();
@@ -2162,7 +2071,6 @@ BOOST_AUTO_TEST_CASE(adam_create_new_block_pow_lock_cap_and_depth_test)
 
         const uint256 chHash = pPrev->GetBlockHash();
         const uint256 zcTarget = GetZeroCoinPoWLimit(Params().NetworkIDString());
-        const uint256 minerTarget = GetMinerPoWLimit(Params().NetworkIDString());
 
         CKey zcKey;
         zcKey.MakeNewKey(true);
@@ -2174,27 +2082,6 @@ BOOST_AUTO_TEST_CASE(adam_create_new_block_pow_lock_cap_and_depth_test)
         CTransaction zcCtx(zcMtx);
         BOOST_REQUIRE(IsZeroCoinPoWTransaction(zcCtx));
         mempool.addUnchecked(zcCtx.GetHash(), entry.Fee(0).Time(GetTime()).Priority(1e9).Height(pPrev->nHeight).FromTx(zcMtx, &mempool));
-
-        for (int i = 0; i < 2; ++i) {
-            CKey fundKey, regKey;
-            fundKey.MakeNewKey(true);
-            regKey.MakeNewKey(true);
-            keystore.AddKey(fundKey);
-            const CScript fundScript = GetScriptForDestination(fundKey.GetPubKey().GetID());
-            const COutPoint prevOut(uint256S("8200000000000000000000000000000000000000000000000000000000000000"), static_cast<uint32_t>(i));
-            pcoinsTip->AddCoin(prevOut, Coin(CTxOut(15 * COIN, fundScript), 2, false, false), true);
-            vAddedCoins.push_back(prevOut);
-
-            const CBLSPubKey regBlsPk = DeriveTestBlsPubKey(regKey);
-            const uint32_t nonce = SolveMinerPoWForTest(regKey.GetPubKey(), chHash, minerTarget, regBlsPk);
-            CMutableTransaction mtx;
-            mtx.vin.push_back(CTxIn(prevOut));
-            mtx.vout.push_back(CTxOut(POW_LOCK_REGISTRATION_AMOUNT, makePoWLockScript(regKey, chHash, nonce, pPrev->nHeight + 200)));
-            mtx.vout.push_back(CTxOut(5 * COIN - 10000, fundScript));
-            BOOST_REQUIRE(SignSignature(keystore, fundScript, mtx, 0, 15 * COIN, SIGHASH_ALL));
-            CTransaction ctx(mtx);
-            mempool.addUnchecked(ctx.GetHash(), entry.Fee(10000).Time(GetTime()).Priority(1e8).Height(pPrev->nHeight).FromTx(mtx, &mempool));
-        }
 
         for (int i = 0; i < 2; ++i) {
             CKey fundKey, regKey;
@@ -2214,19 +2101,17 @@ BOOST_AUTO_TEST_CASE(adam_create_new_block_pow_lock_cap_and_depth_test)
             CTransaction ctx(mtx);
             mempool.addUnchecked(ctx.GetHash(), entry.Fee(10000).Time(GetTime()).Priority(1e8).Height(pPrev->nHeight).FromTx(mtx, &mempool));
         }
-        BOOST_CHECK_EQUAL(mempool.size(), 5U);
+        BOOST_CHECK_EQUAL(mempool.size(), 3U);
     }
 
     std::unique_ptr<CBlockTemplate> pbt3(CreateNewBlock(minerScript, nullptr, false));
     BOOST_REQUIRE(pbt3 != nullptr);
-    int nZeroCoinInBlock3 = 0, nFundedPoWInBlock3 = 0, nCoinLockInBlock3 = 0;
+    int nZeroCoinInBlock3 = 0, nCoinLockInBlock3 = 0;
     for (size_t idx = 1; idx < pbt3->block.vtx.size(); ++idx) {
         const CTransaction& btx = pbt3->block.vtx[idx];
         const bool isZc = IsZeroCoinPoWTransaction(btx);
         if (isZc) nZeroCoinInBlock3++;
         for (const CTxOut& txout : btx.vout) {
-            std::vector<unsigned char> vchNonce;
-            uint256 hashChallenge;
             CPubKey regPubKey;
             int64_t nRegLockTime = 0;
             CKeyID regKeyId;
@@ -2234,14 +2119,9 @@ BOOST_AUTO_TEST_CASE(adam_create_new_block_pow_lock_cap_and_depth_test)
                 nCoinLockInBlock3++;
                 break;
             }
-            if (!isZc && MatchPoWLockRegistration(txout.scriptPubKey, vchNonce, hashChallenge, regPubKey, nRegLockTime, regKeyId)) {
-                nFundedPoWInBlock3++;
-                break;
-            }
         }
     }
     BOOST_CHECK_EQUAL(nZeroCoinInBlock3, 1);
-    BOOST_CHECK_EQUAL(nFundedPoWInBlock3, ADAM_MAX_POW_LOCK_TX_PER_BLOCK);
     BOOST_CHECK_EQUAL(nCoinLockInBlock3, ADAM_MAX_COIN_LOCK_TX_PER_BLOCK);
 
     // Cleanup temporary mempool, coins, solutions cache, and chain state
@@ -2444,6 +2324,8 @@ BOOST_AUTO_TEST_CASE(adam_phase2_coord_llmq_cache_regression_test)
             g_fAdamStateInitialized = pingInit;
             deterministicMNManager = std::move(origM);
             InitializeAdamMinerRegCache(true);
+            boost::system::error_code ec;
+            fs::remove(GetBlockPosFilename(CDiskBlockPos(97, 0), "blk"), ec);
             SelectParams(net);
         }
     } cleanup{prevNet, pOrigTip, origPingInit, origMgr, vHashes, vIndices, vCoins};
@@ -2495,6 +2377,7 @@ BOOST_AUTO_TEST_CASE(adam_phase2_coord_llmq_cache_regression_test)
 
     BOOST_REQUIRE(pOrigTip != nullptr);
     CBlockIndex* pPrev = pOrigTip;
+    unsigned int nextDiskPos97 = 0;
     auto pushBlock = [&](const std::vector<CTransaction>& txs) -> CBlockIndex* {
         const int h = pPrev->nHeight + 1;
         CBlock blk;
@@ -2516,6 +2399,14 @@ BOOST_AUTO_TEST_CASE(adam_phase2_coord_llmq_cache_regression_test)
         CBlockIndex* pIdx = new CBlockIndex(blk);
         pIdx->nHeight = h;
         pIdx->pprev = pPrev;
+        if (!txs.empty()) {
+            CDiskBlockPos pos(97, nextDiskPos97);
+            BOOST_REQUIRE(WriteBlockToDisk(blk, pos));
+            nextDiskPos97 = pos.nPos + ::GetSerializeSize(blk, SER_DISK, CLIENT_VERSION);
+            pIdx->nFile = pos.nFile;
+            pIdx->nDataPos = pos.nPos;
+            pIdx->nStatus |= BLOCK_HAVE_DATA;
+        }
         auto ins = mapBlockIndex.insert(std::make_pair(vHashes.back(), pIdx));
         pIdx->phashBlock = &(ins.first->first);
         pIdx->BuildSkip();
@@ -2572,6 +2463,25 @@ BOOST_AUTO_TEST_CASE(adam_phase2_coord_llmq_cache_regression_test)
     }
     pushBlock(preSnapTxs); // height 1000
 
+    // KTIP-0016: register 5 non-MN Free Entry miners (heights 1001..1005) mined to Mainnet target so SelectAdamNodes on MAIN succeeds at 1015
+    {
+        static const COutPoint zcSentinel(uint256S("0000000000000000000000000000000000000000000000000000000000000001"), 0);
+        const uint256 mainZeroTarget = GetZeroCoinPoWLimit("main");
+        for (int m = 0; m < 5; ++m) {
+            CKey mk;
+            mk.MakeNewKey(true);
+            const CPubKey pk = mk.GetPubKey();
+            const uint256 ch = pPrev->GetBlockHash();
+            const int hNext = pPrev->nHeight + 1;
+            const CBLSPubKey blsPk = DeriveTestBlsPubKey(mk);
+            const uint32_t nonce = SolveZeroCoinPoWForTest(pk, ch, mainZeroTarget, blsPk);
+            CMutableTransaction ztx;
+            ztx.vin.push_back(CTxIn(zcSentinel));
+            ztx.vout.push_back(CTxOut(0, BuildTestPoWLockScript(mk, ch, nonce, hNext + 260)));
+            pushBlock({CTransaction(ztx)});
+        }
+    }
+
     while (pPrev->nHeight < 1008) {
         pushBlock({});
     }
@@ -2598,18 +2508,14 @@ BOOST_AUTO_TEST_CASE(adam_phase2_coord_llmq_cache_regression_test)
     std::vector<CPubKey> fullPool = GetAdamMinerPool(1014, pcoinsTip, &mnPoolPks);
     BOOST_CHECK(mnPoolPks.count(lateOwner.GetPubKey()) > 0);
 
-    // M-2: Mainnet enables nAdamOpenEntryHeight = 1 from genesis; also verify SelectAdamNodes cache key isolates across an explicit fOpenEntry boundary
+    // Verify SelectAdamNodes selects 10 non-MN miners cleanly
     {
         const uint256 sameSeed = GetAdamSeed(pPrev);
         SelectParams(CBaseChainParams::MAIN);
-        BOOST_REQUIRE_EQUAL(Params().GetConsensus().nAdamOpenEntryHeight, 1);
-        Consensus::Params openEntryParams = Params().GetConsensus();
-        openEntryParams.nAdamOpenEntryHeight = 2500;
-        std::vector<CPubKey> vPreOpen, vPostOpen;
-        CPubKey cPreOpen, cPostOpen;
-        BOOST_CHECK(SelectAdamNodes(sameSeed, openEntryParams, vPreOpen, cPreOpen, openEntryParams.nAdamOpenEntryHeight - 1, pcoinsTip));
-        BOOST_CHECK(SelectAdamNodes(sameSeed, openEntryParams, vPostOpen, cPostOpen, openEntryParams.nAdamOpenEntryHeight, pcoinsTip));
-        BOOST_CHECK(!vPreOpen.empty() && !vPostOpen.empty());
+        std::vector<CPubKey> vMainMiners;
+        CPubKey cMainCoord;
+        BOOST_CHECK(SelectAdamNodes(sameSeed, Params().GetConsensus(), vMainMiners, cMainCoord, 1015, pcoinsTip));
+        BOOST_CHECK(!vMainMiners.empty());
     }
 }
 
@@ -2761,13 +2667,13 @@ BOOST_AUTO_TEST_CASE(hardening_v4_bls_reg_fork_maturity_and_cltv_test)
         BOOST_CHECK(!CheckRegistrationBlsBinding(kA.GetPubKey(), pkBlsA, popWrong, baseH + 1, pPrev, &testCoins, true, err));
         BOOST_CHECK_EQUAL(err, "bad-txns-minerreg-bls-pop");
 
-        // PoW registration puzzle hash commits to BLS public key under V4
+        // PoW registration puzzle hash commits to BLS public key under Zero-Coin KRZC/SYBILV4
         const uint256 ch = pPrev->GetBlockHash();
-        const uint256 targetMiner = GetMinerPoWLimit(Params().NetworkIDString());
-        const uint32_t nonceBound = SolveMinerPoWForTest(kA.GetPubKey(), ch, targetMiner, pkBlsA);
-        BOOST_CHECK(ComputeMinerPoWRegistrationHash(nonceBound, ch, kA.GetPubKey(), pkBlsA) <= targetMiner);
-        BOOST_CHECK(ComputeMinerPoWRegistrationHash(nonceBound, ch, kA.GetPubKey(), pkBlsB) !=
-                    ComputeMinerPoWRegistrationHash(nonceBound, ch, kA.GetPubKey(), pkBlsA));
+        const uint256 targetMiner = GetZeroCoinPoWLimit(Params().NetworkIDString());
+        const uint32_t nonceBound = SolveZeroCoinPoWForTest(kA.GetPubKey(), ch, targetMiner, pkBlsA);
+        BOOST_CHECK(ComputeZeroCoinRegistrationHash(nonceBound, ch, kA.GetPubKey(), pkBlsA) <= targetMiner);
+        BOOST_CHECK(ComputeZeroCoinRegistrationHash(nonceBound, ch, kA.GetPubKey(), pkBlsB) !=
+                    ComputeZeroCoinRegistrationHash(nonceBound, ch, kA.GetPubKey(), pkBlsA));
     }
 
     // 2. H-6: Fork-safe pinned BLS lookup + UnpinBLSPubKeysAtHeight
@@ -2901,9 +2807,9 @@ BOOST_AUTO_TEST_CASE(hardening_v4_bls_reg_fork_maturity_and_cltv_test)
         newKey1.MakeNewKey(true);
         newKey2.MakeNewKey(true);
 
-        const int hMat = pPrev->nHeight + 1;
-        std::vector<CTransaction> vMatTxs;
+        // Register each of the 5 Coin-Lock miners in its own block (ADAM_MAX_COIN_LOCK_TX_PER_BLOCK = 1)
         for (int i = 0; i < 5; ++i) {
+            const int hMat = pPrev->nHeight + 1;
             CMutableTransaction mtxMat;
             mtxMat.vin.push_back(CTxIn(COutPoint(uint256S("9911000000000000000000000000000000000000000000000000000000000000"), (uint32_t)(i + 1))));
             mtxMat.vout.push_back(CTxOut(MINER_REGISTRATION_LOCK_AMOUNT, BuildTestCoinLockScript(matKeys[i], hMat + 2900)));
@@ -2911,9 +2817,8 @@ BOOST_AUTO_TEST_CASE(hardening_v4_bls_reg_fork_maturity_and_cltv_test)
             COutPoint outMat(txMat.GetHash(), 0);
             testCoinsMain.AddCoin(outMat, Coin(txMat.vout[0], hMat, false, false), true);
             vAddedCoins.push_back(outMat);
-            vMatTxs.push_back(txMat);
+            appendMainBlock({txMat});
         }
-        appendMainBlock(vMatTxs);
 
         // Advance to 202 on Mainnet (UPGRADE_MODELD=200, nRegPeriod=2880, matKeys age >= 100)
         while (pPrev->nHeight < 202) {
@@ -2933,7 +2838,7 @@ BOOST_AUTO_TEST_CASE(hardening_v4_bls_reg_fork_maturity_and_cltv_test)
         }
         const int evalH = pPrev->nHeight + 1;
         std::set<CPubKey> maturedSet;
-        GetAdamMinerPool(pPrev->nHeight, &testCoinsMain, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &maturedSet);
+        GetAdamMinerPool(pPrev->nHeight, &testCoinsMain, nullptr, nullptr, nullptr, nullptr, nullptr, &maturedSet);
         BOOST_CHECK_EQUAL(maturedSet.size(), 5U);
         for (int i = 0; i < 5; ++i) {
             BOOST_CHECK(maturedSet.count(matKeys[i].GetPubKey()) == 1U);
@@ -2953,9 +2858,7 @@ BOOST_AUTO_TEST_CASE(hardening_v4_bls_reg_fork_maturity_and_cltv_test)
         }
 
         const Consensus::Params& mainParams = Params(CBaseChainParams::MAIN).GetConsensus();
-        BOOST_CHECK_EQUAL(mainParams.nAdamOpenEntryHeight, 1);
-        BOOST_CHECK(mainParams.IsAdamOpenEntryActive(mainParams.nAdamOpenEntryHeight));
-        BOOST_CHECK(!mainParams.IsAdamOpenEntryActive(mainParams.nAdamOpenEntryHeight - 1));
+        BOOST_CHECK_EQUAL(mainParams.nAdamThresholdModelD, 5);
 
         for (const COutPoint& outp : vAddedCoins) {
             if (testCoinsMain.HaveCoin(outp)) testCoinsMain.SpendCoin(outp);
@@ -3150,8 +3053,10 @@ BOOST_AUTO_TEST_CASE(proposeblock_r35_1_omission_veto_5s_test)
     }
 
     std::map<CPubKey, CBLSSecretKey> mapOpSks;
+    std::map<CPubKey, CKey> mapMinerEcKeys;
+    std::map<CPubKey, CBLSSecretKey> mapMinerBlsKeys;
     std::vector<CTransaction> regTxs;
-    for (int i = 0; i < 20; ++i) {
+    for (int i = 0; i < 10; ++i) {
         CKey owner = GetAdamDeterministicKey(i);
         const CPubKey pk = owner.GetPubKey();
         const CScript spk = GetScriptForDestination(pk.GetID());
@@ -3182,6 +3087,12 @@ BOOST_AUTO_TEST_CASE(proposeblock_r35_1_omission_veto_5s_test)
         BOOST_REQUIRE(owner.Sign(ptx.GetSignHash(), ptx.vchSig));
         mtx.vout.push_back(CTxOut(0, dip3::BuildProTxScript(dip3::PROTX_REG, ptx)));
         regTxs.push_back(CTransaction(mtx));
+    }
+    for (int i = 10; i < 20; ++i) {
+        CKey minerKey = GetAdamDeterministicKey(i);
+        const CPubKey pk = minerKey.GetPubKey();
+        mapMinerEcKeys[pk] = minerKey;
+        mapMinerBlsKeys[pk] = DeriveBLSFromCKey(minerKey);
     }
     pushRegBlock(regTxs); // height 798 (<= snapHeight 798 for epoch 800)
     while (pPrev->nHeight < 805) {
@@ -3222,7 +3133,6 @@ BOOST_AUTO_TEST_CASE(proposeblock_r35_1_omission_veto_5s_test)
     const CBLSSecretKey& coordOpSk = mapOpSks.at(expectedCoordinator);
 
     auto buildValidSol = [&](const uint256& solPrevHash, const uint256& solSeed, int solHeight, int idx, const CPubKey& minerPk) -> std::vector<unsigned char> {
-        const CBLSSecretKey& opSk = mapOpSks.at(minerPk);
         arith_uint256 bnTarget;
         bnTarget.SetCompact(0x207fffff);
         unsigned char inputBuf[104];
@@ -3245,7 +3155,11 @@ BOOST_AUTO_TEST_CASE(proposeblock_r35_1_omission_veto_5s_test)
             uint256 puzzleHash = CalculateAdamPuzzleHash(algo1, m2.begin(), m2.begin() + 32);
             if (UintToArith256(puzzleHash) <= bnTarget) {
                 std::vector<unsigned char> vchSig;
-                BOOST_REQUIRE(SignBLSOperatorOnly(puzzleHash, opSk, vchSig, GetBLSDomainTag(BLSDomain::ADAM_SOL)));
+                if (mapOpSks.count(minerPk)) {
+                    BOOST_REQUIRE(SignBLSOperatorOnly(puzzleHash, mapOpSks.at(minerPk), vchSig, GetBLSDomainTag(BLSDomain::ADAM_SOL)));
+                } else {
+                    BOOST_REQUIRE(SignBLSWithECDSAFallback(puzzleHash, mapMinerEcKeys.at(minerPk), mapMinerBlsKeys.at(minerPk), vchSig, GetBLSDomainTag(BLSDomain::ADAM_SOL)));
+                }
                 CDataStream ss(SER_NETWORK, PROTOCOL_VERSION);
                 ss << solNonce << vchSig;
                 std::vector<unsigned char> sol(ss.begin(), ss.end());
@@ -3535,9 +3449,11 @@ BOOST_AUTO_TEST_CASE(proposeblock_r35_1_omission_veto_5s_test)
     }
     {
         const std::map<CPubKey, std::vector<unsigned char>> emptySols;
+        const std::vector<CPubKey> vFbCandsC4 = GetAdamFallbackCoordinatorCandidates(
+            nHC4, expectedCoordinatorC4, vExpectedMinersC4, pPrevC4, pcoinsTip);
         CPubKey activeFb, prevFb;
         int rotIdx = 0;
-        BOOST_REQUIRE(GetAdamFallbackCoordinatorForSlot(adamSeedC4, nHC4, 90, vExpectedMinersC4, emptySols, activeFb, prevFb, rotIdx, pPrevC4));
+        BOOST_REQUIRE(GetAdamFallbackCoordinatorForSlot(adamSeedC4, nHC4, 90, vFbCandsC4, emptySols, activeFb, prevFb, rotIdx, pPrevC4));
         const CBlock blkStallBypass = makeFullAdamPartialKtlqProposal(pPrevC4, nHC4, adamSeedC4, vExpectedMinersC4, fullAdamSolsC4, partialKtlqC4, 1005, 90, activeFb);
         CBlockProposeMsg propMsg;
         propMsg.block = blkStallBypass;
@@ -3558,10 +3474,9 @@ BOOST_AUTO_TEST_CASE(mainnet_unified_200_boundary_transition_test)
     ScopedChainParams mainParams(CBaseChainParams::MAIN);
     const Consensus::Params& consensus = Params().GetConsensus();
 
-    // 1. Verify unified Mainnet #200 upgrade schedule and preserved bootstrap limits
+    // 1. Verify unified Mainnet #200 upgrade schedule and KTIP-0016 simplified constants
     BOOST_CHECK_EQUAL(consensus.vUpgrades[Consensus::UPGRADE_ADAM].nActivationHeight, 200);
     BOOST_CHECK_EQUAL(consensus.vUpgrades[Consensus::UPGRADE_STAKE_MIN_DEPTH_V2].nActivationHeight, 200);
-    BOOST_CHECK_EQUAL(consensus.vUpgrades[Consensus::UPGRADE_ADAM_V2].nActivationHeight, 200);
     BOOST_CHECK_EQUAL(consensus.vUpgrades[Consensus::UPGRADE_POMBL].nActivationHeight, 200);
     BOOST_CHECK_EQUAL(consensus.vUpgrades[Consensus::UPGRADE_MODELD].nActivationHeight, 200);
     BOOST_CHECK_EQUAL(consensus.vUpgrades[Consensus::UPGRADE_LLMQ_RECEIPT].nActivationHeight, 201);
@@ -3571,9 +3486,8 @@ BOOST_AUTO_TEST_CASE(mainnet_unified_200_boundary_transition_test)
     BOOST_CHECK_EQUAL(consensus.nTreasuryPayoutInterval, 240);
     BOOST_CHECK_EQUAL(consensus.nTreasuryGovernanceStartHeight, 200);
     BOOST_CHECK_EQUAL(consensus.nAdamQuorumEnforcementHeight, 200);
-    BOOST_CHECK_EQUAL(consensus.nAdamOpenEntryHeight, 1);
     BOOST_CHECK_EQUAL(consensus.nAdamBootstrapLimit, 2500);
-    BOOST_CHECK_EQUAL(consensus.nAdamThresholdBootstrapLimit, 50000);
+    BOOST_CHECK_EQUAL(consensus.nAdamThresholdModelD, 5);
     BOOST_CHECK_EQUAL(CurrentEpoch(1, consensus), (int)Consensus::UPGRADE_REWARD_LEDGER);
     BOOST_CHECK(NextEpoch(199, consensus) == Optional<int>(Consensus::UPGRADE_POS));
     BOOST_CHECK(NextActivationHeight(199, consensus) == Optional<int>(200));
@@ -3731,7 +3645,7 @@ BOOST_AUTO_TEST_CASE(mainnet_unified_200_boundary_transition_test)
     BOOST_REQUIRE_EQUAL(pPrev->nHeight, 199);
     BOOST_CHECK(deterministicMNManager->GetListAtChainTip().GetValidMNs().empty());
     std::set<CPubKey> bootSet;
-    const std::vector<CPubKey> pool199 = GetAdamMinerPool(199, pcoinsTip, nullptr, nullptr, nullptr, nullptr, nullptr, &bootSet);
+    const std::vector<CPubKey> pool199 = GetAdamMinerPool(199, pcoinsTip, nullptr, nullptr, nullptr, nullptr, &bootSet);
     BOOST_REQUIRE_GE(bootSet.size(), 8U);
     BOOST_REQUIRE_GE(pool199.size(), 8U);
 
@@ -3810,7 +3724,7 @@ BOOST_AUTO_TEST_CASE(mainnet_unified_200_boundary_transition_test)
     for (int h = 200; h <= 202; ++h) {
         BOOST_CHECK(IsModelDActive(h));
         BOOST_CHECK(IsAdamActive(h, consensus));
-        BOOST_CHECK(consensus.NetworkUpgradeActive(h, Consensus::UPGRADE_ADAM_V2));
+        BOOST_CHECK(consensus.NetworkUpgradeActive(h, Consensus::UPGRADE_ADAM));
         BOOST_CHECK(consensus.NetworkUpgradeActive(h, Consensus::UPGRADE_POMBL));
         BOOST_CHECK_EQUAL(consensus.GetAdamThreshold(h, 0), 5);
 
@@ -3986,7 +3900,7 @@ BOOST_AUTO_TEST_CASE(mainnet_unified_200_boundary_transition_test)
 
 BOOST_AUTO_TEST_CASE(adaptive_pow_curve_and_consensus_test)
 {
-    // 1. Exact step boundaries for Zero-Coin and Funded PoW-Lock
+    // 1. Exact step boundaries for Zero-Coin (fZeroCoin parameter ignored under KTIP-0016 single curve)
     BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(0, true), 0);
     BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(19, true), 0);
     BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(20, true), 1);
@@ -3997,25 +3911,20 @@ BOOST_AUTO_TEST_CASE(adaptive_pow_curve_and_consensus_test)
     BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(159, true), 3);
     BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(160, true), 4);
     BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(240, true), 4);
+    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(1000, true), 4);
 
     BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(0, false), 0);
-    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(29, false), 0);
-    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(30, false), 1);
-    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(59, false), 1);
-    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(60, false), 2);
-    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(119, false), 2);
-    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(120, false), 3);
-    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(239, false), 3);
-    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(240, false), 4);
-    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(479, false), 4);
-    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(480, false), 5);
-    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(1000, false), 5);
+    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(20, false), 1);
+    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(40, false), 2);
+    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(80, false), 3);
+    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(160, false), 4);
+    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(1000, false), 4);
 
     // 2. Leading zero bits and arithmetic shift verification across networks
     BOOST_CHECK_EQUAL(GetBasePoWLeadingZeroBits("main", true), 15);
     BOOST_CHECK_EQUAL(GetBasePoWLeadingZeroBits("main", false), 15);
     BOOST_CHECK_EQUAL(GetBasePoWLeadingZeroBits("test", true), 12);
-    BOOST_CHECK_EQUAL(GetBasePoWLeadingZeroBits("test", false), 13);
+    BOOST_CHECK_EQUAL(GetBasePoWLeadingZeroBits("test", false), 12);
     BOOST_CHECK_EQUAL(GetBasePoWLeadingZeroBits("regtest", true), 8);
     BOOST_CHECK_EQUAL(GetBasePoWLeadingZeroBits("regtest", false), 8);
 
@@ -4024,23 +3933,21 @@ BOOST_AUTO_TEST_CASE(adaptive_pow_curve_and_consensus_test)
                       uint256S("0000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff").GetHex());
     BOOST_CHECK_EQUAL(ComputeAdaptivePoWTarget("main", 160, true).GetHex(),
                       uint256S("00001fffffffffffffffffffffffffffffffffffffffffffffffffffffffffff").GetHex());
-    BOOST_CHECK_EQUAL(ComputeAdaptivePoWTarget("main", 480, false).GetHex(),
-                      uint256S("00000fffffffffffffffffffffffffffffffffffffffffffffffffffffffffff").GetHex());
     BOOST_CHECK_EQUAL(ComputeAdaptivePoWTarget("regtest", 20, true).GetHex(),
                       uint256S("007fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff").GetHex());
     BOOST_CHECK_EQUAL(ComputeAdaptivePoWTarget("regtest", 40, true).GetHex(),
                       uint256S("003fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff").GetHex());
 
-    // 3. Challenge window and Model D track economy math
+    // 3. Challenge window and Model D track economy math (KTIP-0016: 4 Free Entry seats, 3.00% = 0.4743 KRISTA/seat)
     {
         ScopedChainParams mainCheck(CBaseChainParams::MAIN);
         BOOST_CHECK_EQUAL(GetZeroCoinChallengeWindow(0), 10);
         BOOST_CHECK_EQUAL(GetZeroCoinChallengeWindow(1), 20);
-        BOOST_CHECK_EQUAL(GetModelDValidatorSeatPayout(200), 63240000);
-        const CAdamTrackEstimate floorEst = EstimateAdamTrackEconomy(240, 2, 200, 30);
-        BOOST_CHECK_EQUAL(floorEst.nSeatPayout, 63240000);
-        BOOST_CHECK_CLOSE(floorEst.dSelectionProb * 100.0, 200.0 / 240.0, 1e-6);
-        BOOST_CHECK_EQUAL(floorEst.nEstDailyReward, (CAmount)63240000 * 24);
+        BOOST_CHECK_EQUAL(GetModelDValidatorSeatPayout(200), 47430000);
+        const CAdamTrackEstimate floorEst = EstimateAdamTrackEconomy(240, 4, 200, 30);
+        BOOST_CHECK_EQUAL(floorEst.nSeatPayout, 47430000);
+        BOOST_CHECK_CLOSE(floorEst.dSelectionProb * 100.0, 400.0 / 240.0, 1e-6);
+        BOOST_CHECK_EQUAL(floorEst.nEstDailyReward, (CAmount)47430000 * 48);
     }
 
     // 4. Parallel registration solver (nThreads = 2) meets 10-bit Regtest target
@@ -4146,7 +4053,7 @@ BOOST_AUTO_TEST_CASE(adaptive_pow_curve_and_consensus_test)
     BOOST_REQUIRE_EQUAL(pPrev->nHeight, 799);
 
     size_t nZeroActive799 = 0;
-    GetAdamMinerPool(799, &testCoins, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &nZeroActive799);
+    GetAdamMinerPool(799, &testCoins, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &nZeroActive799);
     BOOST_REQUIRE_EQUAL(nZeroActive799, 20U);
 
     int extraBitsOut = 0;
@@ -4335,18 +4242,18 @@ BOOST_AUTO_TEST_CASE(bootstrap_cache_reorg_determinism_test)
 
     auto verifyCanonicalPools = [&]() {
         std::set<CPubKey> bootSet18;
-        GetAdamMinerPool(18, &testCoins, nullptr, nullptr, nullptr, nullptr, nullptr, &bootSet18);
+        GetAdamMinerPool(18, &testCoins, nullptr, nullptr, nullptr, nullptr, &bootSet18);
         BOOST_CHECK(!bootSet18.count(orphanPk));
         const size_t expectedMax18 = (size_t)(Params().GetConsensus().GetAdamMinersCount(19) + 2);
-        BOOST_REQUIRE_EQUAL(expectedMax18, 17U);
-        BOOST_CHECK_EQUAL(bootSet18.size(), 17U);
-        for (int i = 1; i <= 17; ++i) {
+        BOOST_REQUIRE_EQUAL(expectedMax18, 12U);
+        BOOST_CHECK_EQUAL(bootSet18.size(), 12U);
+        for (int i = 1; i <= 12; ++i) {
             BOOST_CHECK(bootSet18.count(sortedPks[i]));
         }
 
         // Historical height lookback at height 5 must include ONLY blocks 1..5 (not 6..18 or orphanPk)
         std::set<CPubKey> bootSet5;
-        GetAdamMinerPool(5, &testCoins, nullptr, nullptr, nullptr, nullptr, nullptr, &bootSet5);
+        GetAdamMinerPool(5, &testCoins, nullptr, nullptr, nullptr, nullptr, &bootSet5);
         BOOST_CHECK(!bootSet5.count(orphanPk));
         BOOST_CHECK_EQUAL(bootSet5.size(), 5U);
         for (int i = 1; i <= 5; ++i) {

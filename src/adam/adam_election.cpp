@@ -22,23 +22,18 @@ using AdamInternal::MinerRank;
 void ElectDualTrackValidators(
     const uint256& hashAdamSeed,
     const std::vector<CPubKey>& pool,
-    const std::set<CPubKey>& primaryColKeys,
-    const CPubKey& coordinatorKey,
+    const std::set<CPubKey>& coinLockKeys,
+    const CPubKey& excludeKey,
     int minCount,
     std::vector<CPubKey>& vSelectedMinersOut,
-    const std::set<CPubKey>& secondaryColKeys,
     std::vector<CPubKey>* pvStandbyMinersOut,
-    const std::set<CPubKey>* pFundedPoWKeys,
-    const std::set<CPubKey>* pBootstrapKeys,
-    bool fOpenEntry,
-    int nPrimaryQuota,
-    int nSecondaryQuota,
-    int nZeroCoinMaxSeats)
+    int nCoinLockQuota,
+    int nFreeQuota)
 {
     std::vector<MinerRank> rankedPool;
     rankedPool.reserve(pool.size());
     for (const auto& key : pool) {
-        if (coordinatorKey.IsValid() && key == coordinatorKey) {
+        if (excludeKey.IsValid() && key == excludeKey) {
             continue;
         }
         CHashWriter ss(SER_GETHASH, 0);
@@ -51,7 +46,7 @@ void ElectDualTrackValidators(
     }
     std::sort(rankedPool.begin(), rankedPool.end());
 
-    int electCount = std::min(minCount, (int)rankedPool.size());
+    const int electCount = std::min(minCount, (int)rankedPool.size());
     vSelectedMinersOut.clear();
     if (pvStandbyMinersOut) {
         pvStandbyMinersOut->clear();
@@ -60,128 +55,50 @@ void ElectDualTrackValidators(
         return;
     }
 
-    const int nEffPrimary = (nPrimaryQuota >= 0) ? nPrimaryQuota : ADAM_MODELD_MASTERNODE_TRACK_QUOTA;
-    const int nEffSecondary = (nSecondaryQuota >= 0) ? nSecondaryQuota : ADAM_MODELD_COIN_LOCK_TRACK_QUOTA;
-    const int nEffZeroCoinMax = (nZeroCoinMaxSeats >= 0) ? nZeroCoinMaxSeats : ADAM_MODELD_ZERO_COIN_OPEN_SEATS;
+    const int nEffCoinLock = (nCoinLockQuota >= 0) ? nCoinLockQuota : ADAM_MODELD_COIN_LOCK_TRACK_QUOTA;
+    const int nEffFree = (nFreeQuota >= 0) ? nFreeQuota : ADAM_MODELD_FREE_TRACK_QUOTA;
 
-    const bool fTieredV2 = (pFundedPoWKeys != nullptr || pBootstrapKeys != nullptr);
-    std::vector<MinerRank> vPrimaryColRanked;
-    std::vector<MinerRank> vSecondaryColRanked;
-    std::vector<MinerRank> vFundedPoWRanked;
-    std::vector<MinerRank> vBootstrapRanked;
-    std::vector<MinerRank> vZeroCoinRanked;
-    std::vector<MinerRank> vOpenPowRanked;
-    vPrimaryColRanked.reserve(rankedPool.size());
-    vSecondaryColRanked.reserve(rankedPool.size());
-    vOpenPowRanked.reserve(rankedPool.size());
-    if (fTieredV2) {
-        vFundedPoWRanked.reserve(rankedPool.size());
-        vBootstrapRanked.reserve(rankedPool.size());
-        vZeroCoinRanked.reserve(rankedPool.size());
-        for (const auto& r : rankedPool) {
-            if (primaryColKeys.count(r.key) > 0) {
-                vPrimaryColRanked.push_back(r);
-            } else if (secondaryColKeys.count(r.key) > 0) {
-                vSecondaryColRanked.push_back(r);
-            } else if (pFundedPoWKeys && pFundedPoWKeys->count(r.key) > 0) {
-                vFundedPoWRanked.push_back(r);
-            } else if (pBootstrapKeys && pBootstrapKeys->count(r.key) > 0) {
-                vBootstrapRanked.push_back(r);
-            } else {
-                vZeroCoinRanked.push_back(r);
-            }
-        }
-    } else {
-        for (const auto& r : rankedPool) {
-            if (primaryColKeys.count(r.key) > 0) {
-                vPrimaryColRanked.push_back(r);
-            } else if (secondaryColKeys.count(r.key) > 0) {
-                vSecondaryColRanked.push_back(r);
-            } else {
-                vOpenPowRanked.push_back(r);
-            }
+    std::vector<MinerRank> vCoinLockRanked;
+    std::vector<MinerRank> vFreeRanked;
+    vCoinLockRanked.reserve(rankedPool.size());
+    vFreeRanked.reserve(rankedPool.size());
+    for (const auto& r : rankedPool) {
+        if (coinLockKeys.count(r.key) > 0) {
+            vCoinLockRanked.push_back(r);
+        } else {
+            vFreeRanked.push_back(r);
         }
     }
 
-    int nTargetTrack1 = std::min(nEffPrimary + nEffSecondary, electCount);
-    int nTargetPrimary = std::min(nEffPrimary, nTargetTrack1);
-    int nTargetSecondary = std::max(0, nTargetTrack1 - nTargetPrimary);
-    int nTargetTrack2 = std::max(0, electCount - nTargetTrack1);
+    // KTIP-0016 10-seat miner committee: 6 Coin-Lock (250 KRISTA) + 4 Free Entry (0 KRISTA / Bootstrap) with bidirectional spillover.
+    int nTakeCoinLock = std::min((int)vCoinLockRanked.size(), std::min(nEffCoinLock, electCount));
+    int nTakeFree = std::min((int)vFreeRanked.size(), std::min(nEffFree, std::max(0, electCount - nTakeCoinLock)));
 
-    // Strict Track Quotas (Model D, 15 seats):
-    // 8 Active MN + 2 Coin-Lock + 5 Open PoW (3 Funded + 2 Free 0-KRISTA)
-    int nTakePrimary = std::min((int)vPrimaryColRanked.size(), nTargetPrimary);
-    int nTakeSecondary = std::min((int)vSecondaryColRanked.size(), nTargetSecondary);
-
-    int nTakeOpenPoW = 0;
-    int nTakeZeroCoin = 0;
-    if (fTieredV2 && fOpenEntry) {
-        vOpenPowRanked.insert(vOpenPowRanked.end(), vFundedPoWRanked.begin(), vFundedPoWRanked.end());
-        vOpenPowRanked.insert(vOpenPowRanked.end(), vBootstrapRanked.begin(), vBootstrapRanked.end());
-        const int nTargetZeroCoin = std::min((int)vZeroCoinRanked.size(), std::min(nEffZeroCoinMax, nTargetTrack2));
-        const int nTargetFundedOpenPoW = std::max(0, nTargetTrack2 - nTargetZeroCoin);
-        nTakeZeroCoin = std::min((int)vZeroCoinRanked.size(), nTargetZeroCoin);
-        nTakeOpenPoW = std::min((int)vOpenPowRanked.size(), nTargetFundedOpenPoW);
-    } else {
-        if (fTieredV2) {
-            vOpenPowRanked.insert(vOpenPowRanked.end(), vFundedPoWRanked.begin(), vFundedPoWRanked.end());
-            vOpenPowRanked.insert(vOpenPowRanked.end(), vBootstrapRanked.begin(), vBootstrapRanked.end());
-            vOpenPowRanked.insert(vOpenPowRanked.end(), vZeroCoinRanked.begin(), vZeroCoinRanked.end());
-        }
-        nTakeOpenPoW = std::min((int)vOpenPowRanked.size(), nTargetTrack2);
-    }
-
-    // Dynamic spillover when < electCount seats are filled:
-    // 1. Extra Active Masternodes (4,200 KRISTA) fill vacant Coin-Lock / Open PoW seats first.
-    // 2. Extra Open PoW validators (PoW-Lock 10 -> Bootstrap -> Zero-Coin) fill vacant seats next.
-    // 3. Extra Coin-Lock validators (250 KRISTA) step in ONLY as last-resort liveness fallback if total seats < electCount.
-    int nRemainingSeats = electCount - (nTakePrimary + nTakeSecondary + nTakeOpenPoW + nTakeZeroCoin);
+    int nRemainingSeats = electCount - (nTakeCoinLock + nTakeFree);
     if (nRemainingSeats > 0) {
-        int nExtraPrimaryAvail = (int)vPrimaryColRanked.size() - nTakePrimary;
-        if (nExtraPrimaryAvail > 0) {
-            int nAddPrimary = std::min(nRemainingSeats, nExtraPrimaryAvail);
-            nTakePrimary += nAddPrimary;
-            nRemainingSeats -= nAddPrimary;
+        const int nExtraCoinLockAvail = (int)vCoinLockRanked.size() - nTakeCoinLock;
+        if (nExtraCoinLockAvail > 0) {
+            const int nAddCoinLock = std::min(nRemainingSeats, nExtraCoinLockAvail);
+            nTakeCoinLock += nAddCoinLock;
+            nRemainingSeats -= nAddCoinLock;
         }
     }
     if (nRemainingSeats > 0) {
-        int nExtraPoWAvail = (int)vOpenPowRanked.size() - nTakeOpenPoW;
-        if (nExtraPoWAvail > 0) {
-            int nAddPoW = std::min(nRemainingSeats, nExtraPoWAvail);
-            nTakeOpenPoW += nAddPoW;
-            nRemainingSeats -= nAddPoW;
-        }
-    }
-    if (nRemainingSeats > 0 && fTieredV2 && fOpenEntry) {
-        int nExtraZeroAvail = (int)vZeroCoinRanked.size() - nTakeZeroCoin;
-        if (nExtraZeroAvail > 0) {
-            int nAddZero = std::min(nRemainingSeats, nExtraZeroAvail);
-            nTakeZeroCoin += nAddZero;
-            nRemainingSeats -= nAddZero;
-        }
-    }
-    if (nRemainingSeats > 0) {
-        int nExtraSecondaryAvail = (int)vSecondaryColRanked.size() - nTakeSecondary;
-        if (nExtraSecondaryAvail > 0) {
-            int nAddSecondary = std::min(nRemainingSeats, nExtraSecondaryAvail);
-            nTakeSecondary += nAddSecondary;
-            nRemainingSeats -= nAddSecondary;
+        const int nExtraFreeAvail = (int)vFreeRanked.size() - nTakeFree;
+        if (nExtraFreeAvail > 0) {
+            const int nAddFree = std::min(nRemainingSeats, nExtraFreeAvail);
+            nTakeFree += nAddFree;
+            nRemainingSeats -= nAddFree;
         }
     }
 
     std::vector<MinerRank> vElectedRanks;
-    vElectedRanks.reserve(nTakePrimary + nTakeSecondary + nTakeOpenPoW + nTakeZeroCoin);
-    for (int i = 0; i < nTakePrimary; ++i) {
-        vElectedRanks.push_back(vPrimaryColRanked[i]);
+    vElectedRanks.reserve(nTakeCoinLock + nTakeFree);
+    for (int i = 0; i < nTakeCoinLock; ++i) {
+        vElectedRanks.push_back(vCoinLockRanked[i]);
     }
-    for (int i = 0; i < nTakeSecondary; ++i) {
-        vElectedRanks.push_back(vSecondaryColRanked[i]);
-    }
-    for (int i = 0; i < nTakeOpenPoW; ++i) {
-        vElectedRanks.push_back(vOpenPowRanked[i]);
-    }
-    for (int i = 0; i < nTakeZeroCoin; ++i) {
-        vElectedRanks.push_back(vZeroCoinRanked[i]);
+    for (int i = 0; i < nTakeFree; ++i) {
+        vElectedRanks.push_back(vFreeRanked[i]);
     }
     std::sort(vElectedRanks.begin(), vElectedRanks.end());
 
@@ -192,19 +109,11 @@ void ElectDualTrackValidators(
 
     if (pvStandbyMinersOut) {
         pvStandbyMinersOut->reserve(rankedPool.size() - vSelectedMinersOut.size());
-        for (size_t i = (size_t)nTakePrimary; i < vPrimaryColRanked.size(); ++i) {
-            pvStandbyMinersOut->push_back(vPrimaryColRanked[i].key);
+        for (size_t i = (size_t)nTakeCoinLock; i < vCoinLockRanked.size(); ++i) {
+            pvStandbyMinersOut->push_back(vCoinLockRanked[i].key);
         }
-        for (size_t i = (size_t)nTakeOpenPoW; i < vOpenPowRanked.size(); ++i) {
-            pvStandbyMinersOut->push_back(vOpenPowRanked[i].key);
-        }
-        if (fTieredV2 && fOpenEntry) {
-            for (size_t i = (size_t)nTakeZeroCoin; i < vZeroCoinRanked.size(); ++i) {
-                pvStandbyMinersOut->push_back(vZeroCoinRanked[i].key);
-            }
-        }
-        for (size_t i = (size_t)nTakeSecondary; i < vSecondaryColRanked.size(); ++i) {
-            pvStandbyMinersOut->push_back(vSecondaryColRanked[i].key);
+        for (size_t i = (size_t)nTakeFree; i < vFreeRanked.size(); ++i) {
+            pvStandbyMinersOut->push_back(vFreeRanked[i].key);
         }
     }
 }
@@ -237,27 +146,33 @@ bool SelectAdamNodes(
             }
         }
     }
-    std::set<CPubKey> collateralizedKeys;
+    std::set<CPubKey> masternodeKeys;
     std::set<CPubKey> coinLockKeys;
-    std::set<CPubKey> fundedPoWKeys;
     std::set<CPubKey> bootstrapKeys;
     std::set<CPubKey> vrfMaturedKeys;
-    std::vector<CPubKey> pool = GetAdamMinerPool(nHeight, pView, &collateralizedKeys, &coinLockKeys, nullptr, nullptr, &fundedPoWKeys, &bootstrapKeys, &vrfMaturedKeys);
+    std::vector<CPubKey> pool = GetAdamMinerPool(nHeight, pView, &masternodeKeys, &coinLockKeys, nullptr, nullptr, &bootstrapKeys, &vrfMaturedKeys);
     CBlockIndex* pindexTip = nullptr;
     {
         LOCK(cs_main);
         pindexTip = chainActive.Tip();
     }
-    int effectiveBlockHeight = (nBlockHeight > 0) ? nBlockHeight : ((nHeight >= 0) ? (nHeight + 1) : (pindexTip ? pindexTip->nHeight + 1 : 0));
+    const int effectiveBlockHeight = (nBlockHeight > 0) ? nBlockHeight : ((nHeight >= 0) ? (nHeight + 1) : (pindexTip ? pindexTip->nHeight + 1 : 0));
     const int effH = std::max(0, effectiveBlockHeight);
-    int minCount = params.GetAdamMinersCount(effH);
-    const bool fModelD = params.NetworkUpgradeActive(effH, Consensus::UPGRADE_MODELD);
-    int nQuotaMn = 8, nQuotaCoinLock = 2, nQuotaOpenPoW = 5, nQuotaZeroCoin = 3;
-    params.GetAdamTrackQuotas(effH, nQuotaMn, nQuotaCoinLock, nQuotaOpenPoW, nQuotaZeroCoin);
-    const bool fDualTrack = IsAdamDualTrackActive(effectiveBlockHeight);
-    const bool fOpenEntry = params.IsAdamOpenEntryActive(effectiveBlockHeight);
-    int threshold = params.GetAdamThreshold(nHeight >= 0 ? nHeight : (pindexTip ? pindexTip->nHeight : 0));
-    if (pool.size() < (size_t)threshold) {
+    const int minCount = params.GetAdamMinersCount(effH);
+    int nQuotaCoinLock = ADAM_MODELD_COIN_LOCK_TRACK_QUOTA;
+    int nQuotaFree = ADAM_MODELD_FREE_TRACK_QUOTA;
+    params.GetAdamTrackQuotas(effH, nQuotaCoinLock, nQuotaFree);
+    const int threshold = params.GetAdamThreshold(nHeight >= 0 ? nHeight : (pindexTip ? pindexTip->nHeight : 0));
+
+    // Role separation: Masternodes participate in LLMQ/Passive/Coordinator ONLY; ADAM miner committee is strictly non-MN miners.
+    std::vector<CPubKey> minerPool;
+    minerPool.reserve(pool.size());
+    for (const auto& k : pool) {
+        if (!masternodeKeys.count(k)) {
+            minerPool.push_back(k);
+        }
+    }
+    if (minerPool.size() < (size_t)threshold) {
         return false;
     }
 
@@ -265,13 +180,9 @@ bool SelectAdamNodes(
     static uint256 cachedSeed;
     static int cachedMinCount = -1;
     static int cachedThreshold = -1;
-    static bool cachedDualTrack = false;
-    static bool cachedOpenEntry = false;
-    static bool cachedModelD = false;
     static std::vector<CPubKey> cachedPool;
-    static std::set<CPubKey> cachedCollateralized;
+    static std::set<CPubKey> cachedMasternodes;
     static std::set<CPubKey> cachedCoinLocks;
-    static std::set<CPubKey> cachedFundedPoW;
     static std::set<CPubKey> cachedBootstrap;
     static std::set<CPubKey> cachedVrfMatured;
     static std::vector<CPubKey> cachedSelectedMiners;
@@ -283,13 +194,9 @@ bool SelectAdamNodes(
             cachedSeed == hashAdamSeed &&
             cachedMinCount == minCount &&
             cachedThreshold == threshold &&
-            cachedDualTrack == fDualTrack &&
-            cachedOpenEntry == fOpenEntry &&
-            cachedModelD == fModelD &&
             cachedPool == pool &&
-            cachedCollateralized == collateralizedKeys &&
+            cachedMasternodes == masternodeKeys &&
             cachedCoinLocks == coinLockKeys &&
-            cachedFundedPoW == fundedPoWKeys &&
             cachedBootstrap == bootstrapKeys &&
             cachedVrfMatured == vrfMaturedKeys) {
             vSelectedMinersOut = cachedSelectedMiners;
@@ -300,100 +207,60 @@ bool SelectAdamNodes(
             return true;
         }
     }
-    
-    // Rank all keys in the combined pool by hashing seed + key
-    std::vector<MinerRank> rankedPool;
-    rankedPool.reserve(pool.size());
-    for (const auto& key : pool) {
-        CHashWriter ss(SER_GETHASH, 0);
-        ss << hashAdamSeed;
-        ss << key;
-        MinerRank rank;
-        rank.key = key;
-        rank.hash = ss.GetHash();
-        rankedPool.push_back(rank);
-    }
-    std::sort(rankedPool.begin(), rankedPool.end());
 
-    std::vector<CPubKey> vStandbyMiners;
+    coordinatorOut = CPubKey();
+    CPubKey excludedCoord;
 
-    const std::set<CPubKey>& activeMnSet = collateralizedKeys;
-    const bool hasTieredValidators = fDualTrack &&
-        (!activeMnSet.empty() || !coinLockKeys.empty() || !fundedPoWKeys.empty() || !bootstrapKeys.empty());
-
-    if (hasTieredValidators) {
-        coordinatorOut = CPubKey();
-        // Proportional locked-capital Coordinator weights (4200 : 250 : 10)
-        // Model D: >= 55% Active MN floor (11 * sumNonMN > 9 * sumMN, ADAM_FAIR_COORD_V5)
-        uint64_t countMN = 0;
-        uint64_t countCL = 0;
-        uint64_t countPL = 0;
-        for (const auto& r : rankedPool) {
-            if (activeMnSet.count(r.key)) {
-                ++countMN;
-            } else if (coinLockKeys.count(r.key)) {
-                ++countCL;
-            } else if (fundedPoWKeys.count(r.key)) {
-                ++countPL;
+    if (!masternodeKeys.empty()) {
+        std::vector<CPubKey> maturedMns;
+        std::vector<CPubKey> allMns;
+        allMns.reserve(masternodeKeys.size());
+        maturedMns.reserve(masternodeKeys.size());
+        for (const auto& mnKey : masternodeKeys) {
+            allMns.push_back(mnKey);
+            if (vrfMaturedKeys.count(mnKey)) {
+                maturedMns.push_back(mnKey);
             }
         }
-        const uint64_t sumMN = countMN * 4200ULL;
-        const uint64_t sumNonMN = (countCL * 250ULL) + (countPL * 10ULL);
-        const bool fApplyFloor = (sumMN > 0 && sumNonMN > 0 && (arith_uint256(11) * arith_uint256(sumNonMN)) > (arith_uint256(9) * arith_uint256(sumMN)));
-        const arith_uint256 mnWeight = fApplyFloor
-            ? (arith_uint256(4200ULL) * arith_uint256(11) * arith_uint256(sumNonMN))
-            : arith_uint256(4200ULL);
-        const arith_uint256 clWeight = fApplyFloor
-            ? (arith_uint256(250ULL) * arith_uint256(9) * arith_uint256(sumMN))
-            : arith_uint256(250ULL);
-        const arith_uint256 plWeight = fApplyFloor
-            ? (arith_uint256(10ULL) * arith_uint256(9) * arith_uint256(sumMN))
-            : arith_uint256(10ULL);
+        const std::vector<CPubKey>& drawMns = !maturedMns.empty() ? maturedMns : allMns;
+        CHashWriter ssCoord(SER_GETHASH, 0);
+        ssCoord << hashAdamSeed;
+        ssCoord << std::string("ADAM_MN_COORD_V6");
+        const arith_uint256 hCoord = UintToArith256(ssCoord.GetHash());
+        const arith_uint256 nDrawCount(static_cast<uint64_t>(drawMns.size()));
+        const arith_uint256 targetTicket = hCoord - (hCoord / nDrawCount) * nDrawCount;
+        coordinatorOut = drawMns[static_cast<size_t>(targetTicket.GetLow64())];
+    } else {
+        // Cold-start / Regtest fallback when 0 active Masternodes exist
+        std::vector<MinerRank> rankedMiners;
+        rankedMiners.reserve(minerPool.size());
+        for (const auto& key : minerPool) {
+            CHashWriter ss(SER_GETHASH, 0);
+            ss << hashAdamSeed;
+            ss << key;
+            MinerRank rank;
+            rank.key = key;
+            rank.hash = ss.GetHash();
+            rankedMiners.push_back(rank);
+        }
+        std::sort(rankedMiners.begin(), rankedMiners.end());
 
-        std::vector<std::pair<CPubKey, arith_uint256>> weightedCandidates;
-        std::vector<std::pair<CPubKey, arith_uint256>> maturedCandidates;
-        weightedCandidates.reserve(rankedPool.size());
-        arith_uint256 totalFundedWeight(0);
-        arith_uint256 totalMaturedWeight(0);
-        for (const auto& r : rankedPool) {
-            const CPubKey& key = r.key;
-            arith_uint256 w(0);
-            if (activeMnSet.count(key)) {
-                w = mnWeight;
-            } else if (coinLockKeys.count(key)) {
-                w = clWeight;
-            } else if (fundedPoWKeys.count(key)) {
-                w = plWeight;
-            }
-            if (w > arith_uint256(0)) {
-                weightedCandidates.push_back(std::make_pair(key, w));
-                totalFundedWeight += w;
-                if (vrfMaturedKeys.count(key)) {
-                    maturedCandidates.push_back(std::make_pair(key, w));
-                    totalMaturedWeight += w;
-                }
+        for (const auto& r : rankedMiners) {
+            if (coinLockKeys.count(r.key) && vrfMaturedKeys.count(r.key)) {
+                coordinatorOut = r.key;
+                break;
             }
         }
-        const bool fUseMatured = totalMaturedWeight > arith_uint256(0);
-        const auto& drawCandidates = fUseMatured ? maturedCandidates : weightedCandidates;
-        const arith_uint256 drawTotalWeight = fUseMatured ? totalMaturedWeight : totalFundedWeight;
-        if (drawTotalWeight > arith_uint256(0)) {
-            CHashWriter ssCoord(SER_GETHASH, 0);
-            ssCoord << hashAdamSeed;
-            ssCoord << std::string("ADAM_FAIR_COORD_V5");
-            const arith_uint256 hCoord = UintToArith256(ssCoord.GetHash());
-            const arith_uint256 targetTicket = hCoord - (hCoord / drawTotalWeight) * drawTotalWeight;
-            arith_uint256 cumWeight(0);
-            for (const auto& wc : drawCandidates) {
-                cumWeight += wc.second;
-                if (targetTicket < cumWeight) {
-                    coordinatorOut = wc.first;
+        if (!coordinatorOut.IsValid()) {
+            for (const auto& r : rankedMiners) {
+                if (coinLockKeys.count(r.key)) {
+                    coordinatorOut = r.key;
                     break;
                 }
             }
         }
         if (!coordinatorOut.IsValid()) {
-            for (const auto& r : rankedPool) {
+            for (const auto& r : rankedMiners) {
                 if (bootstrapKeys.count(r.key)) {
                     coordinatorOut = r.key;
                     break;
@@ -401,79 +268,15 @@ bool SelectAdamNodes(
             }
         }
         if (!coordinatorOut.IsValid()) {
-            coordinatorOut = rankedPool[0].key;
+            coordinatorOut = rankedMiners[0].key;
         }
-        const CPubKey excludedCoord = (pool.size() > (size_t)minCount) ? coordinatorOut : CPubKey();
-        ElectDualTrackValidators(hashAdamSeed, pool, activeMnSet, excludedCoord, minCount, vSelectedMinersOut, coinLockKeys, &vStandbyMiners,
-                                 &fundedPoWKeys, &bootstrapKeys, fOpenEntry, nQuotaMn, nQuotaCoinLock, nQuotaZeroCoin);
-    } else if ((int)activeMnSet.size() > threshold) {
-        // Pre-DualTrack fallback when Active Masternodes count > Threshold.
-        std::vector<MinerRank> rankedMns;
-        rankedMns.reserve(activeMnSet.size());
-        for (const auto& key : activeMnSet) {
-            CHashWriter ss(SER_GETHASH, 0);
-            ss << hashAdamSeed;
-            ss << key;
-            MinerRank rank;
-            rank.key = key;
-            rank.hash = ss.GetHash();
-            rankedMns.push_back(rank);
-        }
-        std::sort(rankedMns.begin(), rankedMns.end());
-        coordinatorOut = rankedMns[0].key;
-
-        if (fDualTrack) {
-            ElectDualTrackValidators(hashAdamSeed, pool, collateralizedKeys, coordinatorOut, minCount, vSelectedMinersOut, coinLockKeys, &vStandbyMiners,
-                                     &fundedPoWKeys, &bootstrapKeys,
-                                     fOpenEntry, nQuotaMn, nQuotaCoinLock, nQuotaZeroCoin);
-        } else {
-            std::vector<MinerRank> remainingPool;
-            remainingPool.reserve(rankedPool.size());
-            for (const auto& r : rankedPool) {
-                if (r.key != coordinatorOut) {
-                    remainingPool.push_back(r);
-                }
-            }
-            vSelectedMinersOut.clear();
-            int electCount = std::min(minCount, (int)remainingPool.size());
-            for (int i = 0; i < electCount; ++i) {
-                vSelectedMinersOut.push_back(remainingPool[i].key);
-            }
-            for (size_t i = (size_t)electCount; i < remainingPool.size(); ++i) {
-                vStandbyMiners.push_back(remainingPool[i].key);
-            }
-        }
-    } else {
-        // Untiered / Regtest synthetic fallback when no tiered validators exist
-        if (fDualTrack) {
-            ElectDualTrackValidators(hashAdamSeed, pool, collateralizedKeys, CPubKey(), minCount, vSelectedMinersOut, coinLockKeys, &vStandbyMiners,
-                                     &fundedPoWKeys, &bootstrapKeys,
-                                     fOpenEntry, nQuotaMn, nQuotaCoinLock, nQuotaZeroCoin);
-            std::set<CPubKey> electedSet(vSelectedMinersOut.begin(), vSelectedMinersOut.end());
-            coordinatorOut = rankedPool[0].key;
-            for (const auto& r : rankedPool) {
-                if (!electedSet.count(r.key)) {
-                    coordinatorOut = r.key;
-                    break;
-                }
-            }
-            vStandbyMiners.erase(std::remove(vStandbyMiners.begin(), vStandbyMiners.end(), coordinatorOut), vStandbyMiners.end());
-        } else {
-            vSelectedMinersOut.clear();
-            int electCount = std::min(minCount, (int)rankedPool.size());
-            for (int i = 0; i < electCount; ++i) {
-                vSelectedMinersOut.push_back(rankedPool[i].key);
-            }
-            if ((int)rankedPool.size() > electCount) {
-                coordinatorOut = rankedPool[electCount].key;
-                for (size_t i = (size_t)electCount + 1; i < rankedPool.size(); ++i) {
-                    vStandbyMiners.push_back(rankedPool[i].key);
-                }
-            } else {
-                coordinatorOut = rankedPool[0].key;
-            }
+        if (minerPool.size() > (size_t)minCount) {
+            excludedCoord = coordinatorOut;
         }
     }
+
+    std::vector<CPubKey> vStandbyMiners;
+    ElectDualTrackValidators(hashAdamSeed, minerPool, coinLockKeys, excludedCoord, minCount, vSelectedMinersOut, &vStandbyMiners, nQuotaCoinLock, nQuotaFree);
 
     if (pvStandbyMinersOut) {
         *pvStandbyMinersOut = vStandbyMiners;
@@ -484,20 +287,16 @@ bool SelectAdamNodes(
         cachedSeed = hashAdamSeed;
         cachedMinCount = minCount;
         cachedThreshold = threshold;
-        cachedDualTrack = fDualTrack;
-        cachedOpenEntry = fOpenEntry;
-        cachedModelD = fModelD;
         cachedPool = std::move(pool);
-        cachedCollateralized = std::move(collateralizedKeys);
+        cachedMasternodes = std::move(masternodeKeys);
         cachedCoinLocks = std::move(coinLockKeys);
-        cachedFundedPoW = std::move(fundedPoWKeys);
         cachedBootstrap = std::move(bootstrapKeys);
         cachedVrfMatured = std::move(vrfMaturedKeys);
         cachedSelectedMiners = vSelectedMinersOut;
         cachedStandbyMiners = std::move(vStandbyMiners);
         cachedCoordinator = coordinatorOut;
     }
-    
+
     return true;
 }
 
@@ -514,8 +313,7 @@ void ResolveAdamCommitteeForTime(
     std::vector<CPubKey>& vEffectiveMinersOut,
     std::vector<std::vector<unsigned char>>& vEffectiveSolutionsOut,
     int& nValidSolutionsOut,
-    const std::set<CPubKey>* pPrimaryColKeys,
-    const std::set<CPubKey>* pSecondaryColKeys,
+    const std::set<CPubKey>* pCoinLockKeys,
     const CCoinsViewCache* pView)
 {
     vEffectiveMinersOut = vExpectedMiners;
@@ -533,32 +331,26 @@ void ResolveAdamCommitteeForTime(
     }
 
     if (nBlockTimeDiff >= ADAM_COMMITTEE_FALLBACK_TIMEOUT_SECS && !vStandbyMiners.empty()) {
-        std::set<CPubKey> localMnKeys;
         std::set<CPubKey> localCoinLockKeys;
-        const bool fDualTrack = IsAdamDualTrackActive(nHeight);
-        if (fDualTrack && (!pPrimaryColKeys || !pSecondaryColKeys)) {
+        if (!pCoinLockKeys) {
             int nPoolHeight = (nHeight > 0) ? (nHeight - 1) : -1;
-            GetAdamMinerPool(nPoolHeight, pView, &localMnKeys, &localCoinLockKeys);
-            if (!pPrimaryColKeys) pPrimaryColKeys = &localMnKeys;
-            if (!pSecondaryColKeys) pSecondaryColKeys = &localCoinLockKeys;
+            GetAdamMinerPool(nPoolHeight, pView, nullptr, &localCoinLockKeys);
+            pCoinLockKeys = &localCoinLockKeys;
         }
 
         auto getValidatorTrack = [&](const CPubKey& k) -> int {
-            if (!fDualTrack) return 0;
-            if (pPrimaryColKeys && pPrimaryColKeys->count(k) > 0) return 0;
-            if (pSecondaryColKeys && pSecondaryColKeys->count(k) > 0) return 1;
-            return 2;
+            return (pCoinLockKeys && pCoinLockKeys->count(k) > 0) ? 0 : 1;
         };
 
-        std::vector<std::pair<CPubKey, int>> vTrackStandby[3];
+        std::vector<std::pair<CPubKey, int>> vTrackStandby[2];
         for (size_t s = 0; s < vStandbyMiners.size(); ++s) {
             int t = getValidatorTrack(vStandbyMiners[s]);
             vTrackStandby[t].push_back({vStandbyMiners[s], (int)s});
         }
 
         int nSlot = 1 + (int)((nBlockTimeDiff - ADAM_COMMITTEE_FALLBACK_TIMEOUT_SECS) / ADAM_COMMITTEE_FALLBACK_SLOT_SECS);
-        int prevStandbyIdxInTrack[3] = {-1, -1, -1};
-        int nReplacedInTrack[3] = {0, 0, 0};
+        int prevStandbyIdxInTrack[2] = {-1, -1};
+        int nReplacedInTrack[2] = {0, 0};
 
         for (size_t i = 0; i < vEffectiveMinersOut.size(); ++i) {
             if (!vEffectiveSolutionsOut[i].empty()) {
@@ -596,8 +388,7 @@ bool ValidateAdamCommitteeForTime(
     const std::vector<std::vector<unsigned char>>& vBlockSolutions,
     const std::vector<CPubKey>& vExpectedMiners,
     const std::vector<CPubKey>& vStandbyMiners,
-    const std::set<CPubKey>* pPrimaryColKeys,
-    const std::set<CPubKey>* pSecondaryColKeys,
+    const std::set<CPubKey>* pCoinLockKeys,
     const CCoinsViewCache* pView)
 {
     if (vBlockMiners.size() != vExpectedMiners.size() || vBlockSolutions.size() != vBlockMiners.size()) {
@@ -610,32 +401,26 @@ bool ValidateAdamCommitteeForTime(
         return false;
     }
 
-    std::set<CPubKey> localMnKeys;
     std::set<CPubKey> localCoinLockKeys;
-    const bool fDualTrack = IsAdamDualTrackActive(nHeight);
-    if (fDualTrack && (!pPrimaryColKeys || !pSecondaryColKeys)) {
+    if (!pCoinLockKeys) {
         int nPoolHeight = (nHeight > 0) ? (nHeight - 1) : -1;
-        GetAdamMinerPool(nPoolHeight, pView, &localMnKeys, &localCoinLockKeys);
-        if (!pPrimaryColKeys) pPrimaryColKeys = &localMnKeys;
-        if (!pSecondaryColKeys) pSecondaryColKeys = &localCoinLockKeys;
+        GetAdamMinerPool(nPoolHeight, pView, nullptr, &localCoinLockKeys);
+        pCoinLockKeys = &localCoinLockKeys;
     }
 
     auto getValidatorTrack = [&](const CPubKey& k) -> int {
-        if (!fDualTrack) return 0;
-        if (pPrimaryColKeys && pPrimaryColKeys->count(k) > 0) return 0;
-        if (pSecondaryColKeys && pSecondaryColKeys->count(k) > 0) return 1;
-        return 2;
+        return (pCoinLockKeys && pCoinLockKeys->count(k) > 0) ? 0 : 1;
     };
 
-    std::vector<std::pair<CPubKey, int>> vTrackStandby[3];
+    std::vector<std::pair<CPubKey, int>> vTrackStandby[2];
     for (size_t s = 0; s < vStandbyMiners.size(); ++s) {
         int t = getValidatorTrack(vStandbyMiners[s]);
         vTrackStandby[t].push_back({vStandbyMiners[s], (int)s});
     }
 
     int nSlot = 1 + (int)((nBlockTimeDiff - ADAM_COMMITTEE_FALLBACK_TIMEOUT_SECS) / ADAM_COMMITTEE_FALLBACK_SLOT_SECS);
-    int prevStandbyIdxInTrack[3] = {-1, -1, -1};
-    int nReplacedInTrack[3] = {0, 0, 0};
+    int prevStandbyIdxInTrack[2] = {-1, -1};
+    int nReplacedInTrack[2] = {0, 0};
 
     std::set<CPubKey> seenKeys;
     for (size_t i = 0; i < vBlockMiners.size(); ++i) {
@@ -676,6 +461,52 @@ bool ValidateAdamCommitteeForTime(
         nReplacedInTrack[expectedTrack]++;
     }
     return true;
+}
+
+std::vector<CPubKey> GetAdamFallbackCoordinatorCandidates(
+    int nBlockHeight,
+    const CPubKey& primaryCoordinator,
+    const std::vector<CPubKey>& vFallbackMiners,
+    const CBlockIndex* pindexPrev,
+    const CCoinsViewCache* pView)
+{
+    const int nPoolH = pindexPrev ? pindexPrev->nHeight : ((nBlockHeight > 0) ? (nBlockHeight - 1) : -1);
+    std::set<CPubKey> mnKeys;
+    if (nPoolH >= 0) {
+        GetAdamMinerPool(nPoolH, pView, &mnKeys);
+    }
+    std::vector<CPubKey> candidates;
+    auto appendUnique = [&](const CPubKey& k) {
+        if (k.IsValid() && std::find(candidates.begin(), candidates.end(), k) == candidates.end()) {
+            candidates.push_back(k);
+        }
+    };
+    if (mnKeys.size() >= 2) {
+        for (const CPubKey& k : mnKeys) {
+            if (!primaryCoordinator.IsValid() || k != primaryCoordinator) {
+                appendUnique(k);
+            }
+        }
+        if (!candidates.empty()) {
+            return candidates;
+        }
+    }
+    for (const CPubKey& k : mnKeys) {
+        if (!primaryCoordinator.IsValid() || k != primaryCoordinator) {
+            appendUnique(k);
+        }
+    }
+    for (const CPubKey& k : vFallbackMiners) {
+        if (!primaryCoordinator.IsValid() || k != primaryCoordinator) {
+            appendUnique(k);
+        }
+    }
+    if (candidates.empty()) {
+        for (const CPubKey& k : vFallbackMiners) {
+            appendUnique(k);
+        }
+    }
+    return candidates;
 }
 
 uint256 ComputePoBLSTicket(const CBLSPubKey& blsPubKey, const CBLSSignature& blsSig, int nBlockHeight) {
@@ -748,7 +579,7 @@ std::vector<CPubKey> RankValidatorsByPoBLSDistance(
     std::set<CPubKey> maturedKeys;
     const int nPoolH = pindexPrev ? pindexPrev->nHeight : (effHeight > 0 ? (effHeight - 1) : -1);
     if (nPoolH >= 0) {
-        GetAdamMinerPool(nPoolH, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &maturedKeys);
+        GetAdamMinerPool(nPoolH, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &maturedKeys);
     }
     uint256 targetHash = ComputePoBLSTarget(hashAdamSeed, nBlockHeight);
     struct ValidatorDistance {

@@ -90,7 +90,7 @@ void AutoRegisterMiner(CWallet* pwallet, const CPubKey& pubkey)
         std::vector<CAdamValidatorPoolInfo> detailedPool = GetAdamMinerPoolDetailed(nCurH);
         for (const auto& info : detailedPool) {
             const bool isMineKey = pwallet->HaveKey(info.pubkey.GetID());
-            const bool isFundedKey = (info.track == "masternode" || info.track == "coin_lock" || info.track == "pow_lock");
+            const bool isFundedKey = (info.track == "masternode" || info.track == "coin_lock");
             if (ComparePubKeys(info.pubkey, pubkey)) {
                 if (isFundedKey) {
                     const int64_t nRem = (info.nUnlockHeight > nCurH) ? (info.nUnlockHeight - nCurH) : 2880;
@@ -108,14 +108,12 @@ void AutoRegisterMiner(CWallet* pwallet, const CPubKey& pubkey)
                 if (info.track == "masternode") {
                     return;
                 }
-                if (info.track == "coin_lock" || info.track == "pow_lock") {
+                if (info.track == "coin_lock") {
                     const int64_t nRem = (info.nUnlockHeight > nCurH) ? (info.nUnlockHeight - nCurH) : 2880;
                     if (nRem > nFundedRenewWindow) {
                         return;
                     }
-                    if (info.track == "coin_lock") {
-                        fWalletRenewingCoinLock = true;
-                    }
+                    fWalletRenewingCoinLock = true;
                 } else if (info.track == "zerocoin_pow") {
                     const int64_t nRemZero = (info.nUnlockHeight > nCurH) ? (info.nUnlockHeight - nCurH) : GetZeroCoinRegPeriod(nCurH);
                     if (nRemZero > nZeroRenewWindow) {
@@ -125,27 +123,21 @@ void AutoRegisterMiner(CWallet* pwallet, const CPubKey& pubkey)
             }
         }
         if (fKeyUnfundedInPool || fWalletHasActiveZeroCoinSeat) {
-            // Only proceed if the wallet now holds matured funds (>= 100 confs) to upgrade to a Funded validator!
-            const bool fDualTrackNext = IsAdamDualTrackActive(nCurH + 1);
+            // Only proceed if the wallet now holds matured funds (>= 100 confs) to upgrade to a 250 KRISTA Coin-Lock seat!
             CAmount nMatureCoinLockAvail = 0;
-            CAmount nMaturePoWLockAvail = 0;
             std::vector<COutput> vCoins;
             pwallet->AvailableCoins(&vCoins, nullptr, ALL_COINS, true);
             for (const COutput& out : vCoins) {
                 if (!out.fSpendable) continue;
-                if (!fDualTrackNext || out.nDepth >= ADAM_COIN_LOCK_MIN_INPUT_DEPTH) {
+                if (out.nDepth >= ADAM_COIN_LOCK_MIN_INPUT_DEPTH) {
                     nMatureCoinLockAvail += out.Value();
-                }
-                if (!fDualTrackNext || out.nDepth >= ADAM_POW_LOCK_MIN_INPUT_DEPTH) {
-                    nMaturePoWLockAvail += out.Value();
                 }
             }
             const bool fCanUpgradeToCoinLock = (IsModelDActive(nCurH) && nMatureCoinLockAvail >= MINER_REGISTRATION_LOCK_AMOUNT + 1 * CENT);
-            const bool fCanUpgradeToFundedPoW = (nMaturePoWLockAvail >= POW_LOCK_REGISTRATION_AMOUNT + (COIN / 100));
-            if (!fCanUpgradeToCoinLock && !fCanUpgradeToFundedPoW) {
+            if (!fCanUpgradeToCoinLock) {
                 return;
             }
-            LogPrintf("AutoRegisterMiner: Upgrading unfunded validator seat to a Funded registration...\n");
+            LogPrintf("AutoRegisterMiner: Upgrading unfunded validator seat to a 250 KRISTA Coin-Lock registration...\n");
         }
     }
 
@@ -183,7 +175,7 @@ void AutoRegisterMiner(CWallet* pwallet, const CPubKey& pubkey)
         }
         for (const CPubKey& pkey : vMempoolPoWKeys) {
             if (ComparePubKeys(pkey, pubkey) || pwallet->HaveKey(pkey.GetID())) {
-                LogPrintf("AutoRegisterMiner: A PoW-Lock registration transaction for this wallet is already in the mempool. Skipping.\n");
+                LogPrintf("AutoRegisterMiner: A Zero-Coin PoW registration transaction for this wallet is already in the mempool. Skipping.\n");
                 return;
             }
         }
@@ -214,7 +206,7 @@ void AutoRegisterMiner(CWallet* pwallet, const CPubKey& pubkey)
                     uint256 challenge;
                     if (MatchPoWLockRegistration(vout.scriptPubKey, nonce, challenge, pkey, lockTime, pubkeyHash)) {
                         if (ComparePubKeys(pkey, pubkey) || pwallet->HaveKey(pkey.GetID())) {
-                            LogPrintf("AutoRegisterMiner: An unconfirmed PoW-Lock registration transaction exists in the wallet. Skipping.\n");
+                            LogPrintf("AutoRegisterMiner: An unconfirmed Zero-Coin PoW registration transaction exists in the wallet. Skipping.\n");
                             return;
                         }
                     }
@@ -270,15 +262,13 @@ void AutoRegisterMiner(CWallet* pwallet, const CPubKey& pubkey)
         CAmount nMatureCoinLockBal = 0;
         int nCurrentHeight = 0;
         size_t nOtherActiveCoinLocks = 0;
-        size_t nOtherFundedPoWLocks = 0;
         {
             LOCK2(cs_main, pwallet->cs_wallet);
             nCurrentHeight = chainActive.Height();
-            const bool fDualTrackNext = IsAdamDualTrackActive(nCurrentHeight + 1);
             std::vector<COutput> vCoins;
             pwallet->AvailableCoins(&vCoins, nullptr, ALL_COINS, true);
             for (const COutput& out : vCoins) {
-                if (out.fSpendable && (!fDualTrackNext || out.nDepth >= ADAM_COIN_LOCK_MIN_INPUT_DEPTH)) {
+                if (out.fSpendable && out.nDepth >= ADAM_COIN_LOCK_MIN_INPUT_DEPTH) {
                     nMatureCoinLockBal += out.Value();
                 }
             }
@@ -287,8 +277,6 @@ void AutoRegisterMiner(CWallet* pwallet, const CPubKey& pubkey)
                 if (pwallet->HaveKey(info.pubkey.GetID())) continue;
                 if (info.track == "coin_lock") {
                     ++nOtherActiveCoinLocks;
-                } else if (info.track == "pow_lock") {
-                    ++nOtherFundedPoWLocks;
                 }
             }
         }
@@ -308,16 +296,16 @@ void AutoRegisterMiner(CWallet* pwallet, const CPubKey& pubkey)
                 }
             }
         }
-        int nMnQuota = 7, nCoinLockQuota = 1, nOpenPoWQuota = 3, nZeroMax = 1;
-        Params().GetConsensus().GetAdamTrackQuotas(nCurrentHeight, nMnQuota, nCoinLockQuota, nOpenPoWQuota, nZeroMax);
-        const int nFundedPoWTarget = std::max(0, nOpenPoWQuota - nZeroMax);
+        int nCoinLockQuota = Consensus::Params::ADAM_MODELD_COIN_LOCK_TRACK_QUOTA;
+        int nFreeQuota = Consensus::Params::ADAM_MODELD_FREE_TRACK_QUOTA;
+        Params().GetConsensus().GetAdamTrackQuotas(nCurrentHeight, nCoinLockQuota, nFreeQuota);
+        (void)nFreeQuota;
         const bool fShouldAutoSelectCoinLock =
             fWalletRenewingCoinLock ||
-            ((nOtherActiveCoinLocks + nPendingOtherCoinLocks) < (size_t)nCoinLockQuota &&
-             nOtherFundedPoWLocks >= (size_t)nFundedPoWTarget);
+            ((nOtherActiveCoinLocks + nPendingOtherCoinLocks) < (size_t)nCoinLockQuota);
 
         if (IsModelDActive(nCurrentHeight) && fShouldAutoSelectCoinLock && pubkey.IsCompressed() && nMatureCoinLockBal >= MINER_REGISTRATION_LOCK_AMOUNT + 1 * CENT) {
-            // Renew our existing Coin-Lock seat or fill a vacant Coin-Lock quota slot once Funded PoW-Locks are populated!
+            // Renew our existing Coin-Lock seat or fill a vacant 250 KRISTA Coin-Lock quota slot!
             int64_t locktime = nCurrentHeight + 2900;
             if (!minerBlsKey.IsValid()) {
                 LogPrintf("AutoRegisterMiner: Valid BLS key required to build Coin-Lock registration.\n");
@@ -337,14 +325,14 @@ void AutoRegisterMiner(CWallet* pwallet, const CPubKey& pubkey)
             LogPrintf("AutoRegisterMiner: Selecting Coin-Lock (PoL) registration (lock amount: %d KRISTA, locktime: %d blocks)\n", MINER_REGISTRATION_LOCK_AMOUNT / COIN, locktime);
             break;
         } else {
-            // Fallback to PoW registration
+            // Fallback to 0 KRISTA Free Entry Zero-Coin PoW registration (always open; pool cap 240)
             static const COutPoint zeroCoinSentinel(uint256S("0000000000000000000000000000000000000000000000000000000000000001"), 0);
             uint256 challengeHash;
             uint256 target;
             int64_t currentHeight = 0;
             int extraBits = 0;
             {
-                LOCK2(cs_main, pwallet->cs_wallet);
+                LOCK(cs_main);
                 CBlockIndex* pindexChallenge = chainActive.Tip();
                 if (pindexChallenge) {
                     challengeHash = pindexChallenge->GetBlockHash();
@@ -353,51 +341,19 @@ void AutoRegisterMiner(CWallet* pwallet, const CPubKey& pubkey)
                     return;
                 }
                 currentHeight = pindexChallenge->nHeight;
-                const size_t nBootstrapGateCount = GetFundedAdamMinerPoolCount(currentHeight);
-                const size_t maxBootstrapPoolSize = (size_t)(Params().GetConsensus().GetAdamMinersCount(currentHeight + 1) + 2);
-                const bool fDualTrackNext = IsAdamDualTrackActive(currentHeight + 1);
 
-                CAmount nMatureSelected = 0;
-                std::vector<COutput> vCoins;
-                pwallet->AvailableCoins(&vCoins, nullptr, ALL_COINS, true);
-                for (const COutput& out : vCoins) {
-                    if (out.fSpendable && (!fDualTrackNext || out.nDepth >= ADAM_POW_LOCK_MIN_INPUT_DEPTH)) {
-                        if (out.nDepth >= ADAM_POW_LOCK_MIN_INPUT_DEPTH || (!fDualTrackNext && nBootstrapGateCount >= maxBootstrapPoolSize)) {
-                            nMatureSelected += out.Value();
-                        }
-                    }
+                if (fKeyUnfundedInPool || fWalletHasActiveZeroCoinSeat) {
+                    return;
                 }
-
-                if (nMatureSelected >= POW_LOCK_REGISTRATION_AMOUNT + (COIN / 100)) {
-                    if (!pubkey.IsCompressed()) {
-                        LogPrintf("AutoRegisterMiner: Funded PoW-Lock requires a compressed public key.\n");
-                        return;
-                    }
-                    nAmount = POW_LOCK_REGISTRATION_AMOUNT;
-                    target = GetAdaptiveMinerPoWLimit(currentHeight + 1, pindexChallenge, nullptr, &extraBits);
-                } else if (!fKeyUnfundedInPool && !fWalletHasActiveZeroCoinSeat &&
-                           (Params().GetConsensus().IsAdamOpenEntryActive(currentHeight + 1) || nBootstrapGateCount < maxBootstrapPoolSize)) {
-                    if (!pubkey.IsCompressed()) {
-                        LogPrintf("AutoRegisterMiner: Zero-Coin PoW requires a compressed public key.\n");
-                        return;
-                    }
-                    nAmount = 0;
-                    target = GetAdaptiveZeroCoinPoWLimit(currentHeight + 1, pindexChallenge, nullptr, &extraBits);
-                    LOCK(mempool.cs);
-                    if (mempool.mapNextTx.count(zeroCoinSentinel) > 0) {
-                        LogPrintf("AutoRegisterMiner: Another Zero-Coin PoW registration is already pending in mempool; deferring until next block.\n");
-                        return;
-                    }
-                } else {
-                    if (fWalletHasActiveZeroCoinSeat || fKeyUnfundedInPool) {
-                        return;
-                    }
-                    LogPrintf("AutoRegisterMiner: Zero-Coin bootstrap pool is full (%u/%u funded validators) and wallet lacks 10.01 KRISTA with %d confirmations.\n",
-                              (unsigned int)nBootstrapGateCount, (unsigned int)maxBootstrapPoolSize, ADAM_POW_LOCK_MIN_INPUT_DEPTH);
-                    {
-                        LOCK(cs_last_reg_send);
-                        nLastRegSendHeight = currentHeight - 30;
-                    }
+                if (!pubkey.IsCompressed()) {
+                    LogPrintf("AutoRegisterMiner: Zero-Coin PoW requires a compressed public key.\n");
+                    return;
+                }
+                nAmount = 0;
+                target = GetAdaptiveZeroCoinPoWLimit(currentHeight + 1, pindexChallenge, nullptr, &extraBits);
+                LOCK(mempool.cs);
+                if (mempool.mapNextTx.count(zeroCoinSentinel) > 0) {
+                    LogPrintf("AutoRegisterMiner: Another Zero-Coin PoW registration is already pending in mempool; deferring until next block.\n");
                     return;
                 }
             }
@@ -413,24 +369,17 @@ void AutoRegisterMiner(CWallet* pwallet, const CPubKey& pubkey)
                 return;
             }
             unsigned char powHeaderBuf[80];
-            if (nAmount == 0) {
-                BuildZeroCoinRegistrationHeaderPrefix(challengeHash, pubkey, powHeaderBuf, minerBlsPubKey);
-            } else {
-                BuildMinerPoWRegistrationHeaderPrefix(challengeHash, pubkey, powHeaderBuf, minerBlsPubKey);
-            }
+            BuildZeroCoinRegistrationHeaderPrefix(challengeHash, pubkey, powHeaderBuf, minerBlsPubKey);
             uint32_t nonce = 0;
             uint256 puzzleHash;
-            LogPrintf("AutoRegisterMiner: Starting PoW search (%s, extra_bits=%d) for challenge %s...\n",
-                      nAmount == 0 ? "Zero-Coin HashX11KVS" : "Funded HashX11KVS",
+            LogPrintf("AutoRegisterMiner: Starting PoW search (Zero-Coin HashX11KVS, extra_bits=%d) for challenge %s...\n",
                       extraBits,
                       challengeHash.ToString());
             bool fOutdated = false;
             bool fAbortExit = false;
             uint32_t pollCount = 0;
             const int nSolverThreads = (int)GetArg("-genproclimit", -1);
-            const int nMaxSearchBlockDrift = (nAmount == 0)
-                ? (Params().GetConsensus().NetworkUpgradeActive(currentHeight + 1, Consensus::UPGRADE_ADAPTIVE_POW) ? 12 : 6)
-                : 50;
+            const int nMaxSearchBlockDrift = Params().GetConsensus().NetworkUpgradeActive(currentHeight + 1, Consensus::UPGRADE_ADAPTIVE_POW) ? 12 : 6;
             const bool fSolved = SolveMinerRegistrationPoW(powHeaderBuf, target, nSolverThreads, nonce, puzzleHash, [&]() -> bool {
                 if (ShutdownRequested() || !fGenerateBitcoins) {
                     LogPrintf("AutoRegisterMiner: PoW search cancelled due to shutdown\n");
@@ -451,16 +400,12 @@ void AutoRegisterMiner(CWallet* pwallet, const CPubKey& pubkey)
                     }
                     {
                         LOCK(cs_main);
-                        std::set<CPubKey> mnKeys, coinLockKeys, fundedPoWKeys;
-                        std::vector<CPubKey> pool = GetAdamMinerPool(chainActive.Height(), nullptr, &mnKeys, &coinLockKeys, nullptr, nullptr, &fundedPoWKeys);
+                        std::vector<CPubKey> pool = GetAdamMinerPool(chainActive.Height());
                         for (const auto& key : pool) {
                             if (key == pubkey) {
-                                const bool isNowFunded = mnKeys.count(key) || coinLockKeys.count(key) || fundedPoWKeys.count(key);
-                                if (nAmount == 0 || isNowFunded) {
-                                    LogPrintf("AutoRegisterMiner: Key %s is now registered in the pool. Aborting PoW search.\n", pubkey.GetID().ToString());
-                                    fAbortExit = true;
-                                    return true;
-                                }
+                                LogPrintf("AutoRegisterMiner: Key %s is now registered in the pool. Aborting PoW search.\n", pubkey.GetID().ToString());
+                                fAbortExit = true;
+                                return true;
                             }
                         }
                     }
@@ -512,9 +457,7 @@ void AutoRegisterMiner(CWallet* pwallet, const CPubKey& pubkey)
             
             LogPrintf("AutoRegisterMiner: Found PoW solution! nonce=%u, hash=%s\n", nonce, puzzleHash.ToString());
 
-            int64_t locktime = (nAmount == 0)
-                ? (currentHeight + GetZeroCoinRegPeriod(currentHeight + 1) + 20)
-                : (currentHeight + 2900);
+            int64_t locktime = currentHeight + GetZeroCoinRegPeriod(currentHeight + 1) + 20;
             CDataStream ssNonce(SER_NETWORK, PROTOCOL_VERSION);
             ssNonce << nonce;
             scriptPubKey = CScript() << ToByteVector(minerBlsPubKey) << ToByteVector(minerBlsPoP) << OP_2DROP
@@ -524,7 +467,7 @@ void AutoRegisterMiner(CWallet* pwallet, const CPubKey& pubkey)
                                      << OP_DROP << OP_DROP << OP_DROP
                                      << CScriptNum(locktime) << OP_CHECKLOCKTIMEVERIFY << OP_DROP
                                      << OP_DUP << OP_HASH160 << ToByteVector(pubkey.GetID()) << OP_EQUALVERIFY << OP_CHECKSIG;
-            LogPrintf("AutoRegisterMiner: Selecting PoW-Lock registration (amount: %lld, locktime: %d blocks)\n", (long long)nAmount, locktime);
+            LogPrintf("AutoRegisterMiner: Selecting Free Entry Zero-Coin PoW registration (amount: %lld, locktime: %d blocks)\n", (long long)nAmount, locktime);
             break;
         }
     }
@@ -541,15 +484,7 @@ void AutoRegisterMiner(CWallet* pwallet, const CPubKey& pubkey)
     if (nAmount == 0) {
         static const COutPoint zeroCoinSentinel(uint256S("0000000000000000000000000000000000000000000000000000000000000001"), 0);
         {
-            LOCK2(cs_main, mempool.cs);
-            const int nTipNow = chainActive.Height();
-            const size_t maxBootstrapPoolSize = (size_t)(Params().GetConsensus().GetAdamMinersCount(nTipNow + 1) + 2);
-            const size_t nGateNow = GetFundedAdamMinerPoolCount(nTipNow);
-            if (!Params().GetConsensus().IsAdamOpenEntryActive(nTipNow + 1) && nGateNow >= maxBootstrapPoolSize) {
-                LogPrintf("AutoRegisterMiner: Funded validator pool reached %u/%u while solving Zero-Coin PoW; aborting.\n",
-                          (unsigned int)nGateNow, (unsigned int)maxBootstrapPoolSize);
-                return;
-            }
+            LOCK(mempool.cs);
             if (mempool.mapNextTx.count(zeroCoinSentinel) > 0) {
                 LogPrintf("AutoRegisterMiner: Another Zero-Coin PoW registration is already in mempool; deferring until next block.\n");
                 return;
@@ -568,11 +503,8 @@ void AutoRegisterMiner(CWallet* pwallet, const CPubKey& pubkey)
         created = true;
     } else {
         LOCK2(cs_main, pwallet->cs_wallet);
-        if ((nAmount == POW_LOCK_REGISTRATION_AMOUNT || nAmount == MINER_REGISTRATION_LOCK_AMOUNT) &&
-            IsAdamDualTrackActive(chainActive.Height() + 1)) {
-            const int nReqInputDepth = (nAmount == MINER_REGISTRATION_LOCK_AMOUNT)
-                ? ADAM_COIN_LOCK_MIN_INPUT_DEPTH
-                : ADAM_POW_LOCK_MIN_INPUT_DEPTH;
+        if (nAmount == MINER_REGISTRATION_LOCK_AMOUNT) {
+            const int nReqInputDepth = ADAM_COIN_LOCK_MIN_INPUT_DEPTH;
             CCoinControl regCoinControl;
             regCoinControl.fAllowOtherInputs = false;
             std::vector<COutput> vCoins;

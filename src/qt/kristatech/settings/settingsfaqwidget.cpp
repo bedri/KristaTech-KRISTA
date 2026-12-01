@@ -348,7 +348,6 @@ void SettingsFaqWidget::buildFaqContent()
     const int stakeConfs = cp.nStakeMinDepthV2;
     const int stakeAgeMins = cp.nStakeMinAge / 60;
     const int modelDHeight = cp.vUpgrades[Consensus::UPGRADE_MODELD].nActivationHeight;
-    const int openEntryHeight = cp.nAdamOpenEntryHeight;
     const QString devAddr = QString::fromStdString(Params().DeveloperFundAddress());
 
     struct GroupSpec {
@@ -477,7 +476,7 @@ void SettingsFaqWidget::buildFaqContent()
                      tr("An incoming transfer is waiting for the next block and becomes spendable right after.")},
                     {tr("<b>Immature Reward</b>"), tr("<b>~%1 minutes</b> (%2 blocks)").arg(coinbaseMins).arg(coinbaseMat),
                      tr("Freshly mined or staked rewards have a built-in cooling period before they can be spent or locked.")},
-                    {tr("<b>Miner Seat Lock</b> (10 or 250 KRISTA)"), tr("<b>~24 hours</b>"),
+                    {tr("<b>Miner Seat Lock</b> (250 KRISTA)"), tr("<b>~24 hours</b>"),
                      tr("Coins locked for a Miner Hub seat remain inside your wallet and unlock automatically when the 24-hour timer ends.")},
                     {tr("<b>Masternode Collateral</b> (4,200 KRISTA)"), tr("While Masternode is running"),
                      tr("Safely held in your wallet and protected from accidental spending; unlock anytime if you retire the Masternode.")}
@@ -490,7 +489,7 @@ void SettingsFaqWidget::buildFaqContent()
                 "<p><b>Protocol Mechanics:</b></p>"
                 "<ul>"
                 "<li><b>Hover Breakdown:</b> Hover your mouse over the TopBar <b>Locked / Pending</b> badge to see exact amounts per category.</li>"
-                "<li><b>On-Chain <code>CLTV</code>:</b> Coin-Lock (<code>250 KRISTA</code>) and PoW-Lock (<code>10 KRISTA</code>) seats stay locked for <code>2,880 blocks</code> (+ a 20-block wallet auto-renewal buffer) via <code>OP_CHECKLOCKTIMEVERIFY</code> to keys you control.</li>"
+                "<li><b>On-Chain <code>CLTV</code>:</b> Coin-Lock (<code>250 KRISTA</code>) seats stay locked for <code>2,880 blocks</code> (+ a 20-block wallet auto-renewal buffer) via <code>OP_CHECKLOCKTIMEVERIFY</code> to keys you control.</li>"
                 "<li><b>Proof of Lock (PoL):</b> Staking UTXOs with CLTV locks preserve both principal and lock script upon winning stakes until the chosen unlock block/date passes.</li>"
                 "</ul>"
             );
@@ -602,7 +601,7 @@ void SettingsFaqWidget::buildFaqContent()
                 "<p><b>4 steps to start mining in Miner Hub right now:</b></p>"
                 "<ol>"
                 "<li>Wait until TopBar says <code>✓ Synced</code> and unlock your wallet if encrypted.</li>"
-                "<li>Open <b>MINER HUB &rarr; Register Tracks</b> and pick <b>Zero-Coin (0 KRISTA)</b> (or 10 / 250 KRISTA once coins mature).</li>"
+                "<li>Open <b>MINER HUB &rarr; Register Tracks</b> and pick <b>Zero-Coin (0 KRISTA)</b> (or <b>Coin-Lock 250 KRISTA</b> once coins mature).</li>"
                 "<li>Wait 1 block (~%1 seconds) for your wallet to show up in your active list.</li>"
                 "<li>Click <b>Start 1-Click Mining</b> and leave the wallet open while participating.</li>"
                 "</ol>"
@@ -612,23 +611,20 @@ void SettingsFaqWidget::buildFaqContent()
         [=](bool isLight) -> QString {
             const FaqHtmlTheme t = makeHtmlTheme(isLight);
             const QString tbl = buildStyledTable(t,
-                {tr("Validator Track"), tr("Lock Required"), tr("Model D Committee Quota"), tr("Coordinator VRF Weight")},
+                {tr("Consensus Tier"), tr("Lock Required"), tr("Model D Role & Quota"), tr("Coordinator Role")},
                 {
-                    {tr("<b>Zero-Coin Open-Entry</b>"), QStringLiteral("<b>0 KRISTA</b><br/><small>15-bit HashX11KVS</small>"),
-                     tr("<b>2 seats / block</b> (1 Pre-Model D; active from block %1; max 240 bootstrap slots)").arg(loc.toString(openEntryHeight)),
-                     QStringLiteral("0")},
-                    {tr("<b>Funded PoW-Lock</b>"), QStringLiteral("<b>10 KRISTA</b> (24h CLTV)<br/><small>+ HashX11KVS PoW</small>"),
-                     tr("<b>3 seats / block</b> (up to 5 Open PoW incl. fallback; equal 4.00%/seat)"),
-                     QStringLiteral("10")},
-                    {tr("<b>Coin-Lock Validator</b>"), QStringLiteral("<b>250 KRISTA</b> (24h CLTV)"),
-                     tr("<b>2 dedicated seats / block</b> (passive CLTV lock + puzzle; equal 4.00%/seat)"),
-                     QStringLiteral("250")},
+                    {tr("<b>Free Entry Zero-Coin</b>"), QStringLiteral("<b>0 KRISTA</b><br/><small>15-bit HashX11KVS</small>"),
+                     tr("<b>4 permanent seats / block</b> (3.00% net / seat; always open, cap 240)"),
+                     QStringLiteral("—")},
+                    {tr("<b>Coin-Lock Miner</b>"), QStringLiteral("<b>250 KRISTA</b> (24h CLTV)"),
+                     tr("<b>6 dedicated seats / block</b> (18% total, 3.00% net / seat)"),
+                     QStringLiteral("—")},
                     {tr("<b>KTDIP3 Masternode</b>"), QStringLiteral("<b>4,200 KRISTA</b> Collateral"),
-                     tr("<b>8 seats / block</b> (+ 10% LLMQ + 5% passive MN queue)"),
-                     QStringLiteral("4,200 (55% MN Floor)")}
+                     tr("<b>0 miner seats</b> (40% LLMQ finality + 10% passive MN queue)"),
+                     tr("Primary &amp; XOR Fallback (3% PoS)")}
                 });
             const QString note = tr(
-                "<p align=\"justify\"><small>Funded lock inputs require &ge; %1 confirmations. Each wallet holds at most 1 Coin-Lock and 1 PoW-Lock seat; funded locks renew cleanly inside the final 240 blocks (15 Testnet post-Model D), and Zero-Coin renews in the final 24 blocks (8 Testnet post-Model D).</small></p>"
+                "<p align=\"justify\"><small>Coin-Lock (250 KRISTA) inputs require &ge; %1 confirmations. Funded locks renew cleanly inside the final 240 blocks (15 Testnet post-Model D), and Zero-Coin renews in the final 24 blocks (8 Testnet post-Model D).</small></p>"
             ).arg(coinbaseMat);
             return wrapFaqHtml(t, tbl + note);
         },
@@ -678,14 +674,14 @@ void SettingsFaqWidget::buildFaqContent()
         tr("How Block Rewards Are Shared"),
         tr("How are block rewards created and shared?"),
         tr("New blocks start at 17 KRISTA (slowly tapering over time). 7% funds ecosystem development, and the other 93% is shared fairly among miners, stakers, and masternodes."),
-        QStringLiteral("reward emission subsidy model d 17 krista 7% 93% 10% 60% 20% 17% dev treasury pos fee shared"),
+        QStringLiteral("reward emission subsidy model d 17 krista 7% 93% 40% 30% 10% 20% 17% dev treasury pos fee shared"),
         [=](bool isLight) -> QString {
             const FaqHtmlTheme t = makeHtmlTheme(isLight);
             const QString body = tr(
                 "<p align=\"justify\">Every ~%1 seconds, newly minted KRISTA rewards are divided automatically by the network so no single group takes everything:</p>"
                 "<ul>"
                 "<li><b>7% Ecosystem Development:</b> Supports ongoing core development and infrastructure.</li>"
-                "<li><b>93% Community Consensus Rewards:</b> Split between active Miner Hub / Masternode puzzle solvers (<b>60%</b> equal per seat), the block Producer / Staker (<b>20%</b>), Masternode finality signers (<b>10%</b>), and passive Masternodes (<b>10%</b>).</li>"
+                "<li><b>93% Community Consensus Rewards:</b> Split between active BLS LLMQ Masternode finality signers (<b>40%</b>), ADAM Miner Hub puzzle solvers (<b>30%</b> equal across 10 seats), the block Producer / Staker (<b>20%</b>), and passive Masternodes (<b>10%</b>).</li>"
                 "<li><b>Unclaimed Slots Never Inflate Rewards:</b> If a seat goes unfilled, half is permanently burned out of supply and half goes to Ecosystem Development.</li>"
                 "</ul>"
             ).arg(targetSec);
@@ -694,19 +690,19 @@ void SettingsFaqWidget::buildFaqContent()
         [=](bool isLight) -> QString {
             const FaqHtmlTheme t = makeHtmlTheme(isLight);
             const QString top = tr(
-                "<p align=\"justify\">Period 0 (first 259,200 blocks, ~90 days) mints <b>17.00 KRISTA/block</b>: <b>7.0%</b> (<code>1.19 KRISTA</code>) goes to Dev Treasury (<code>%1</code>) and <b>93.0%</b> (<code>15.81 KRISTA</code>) forms the Net Consensus Pool under <b>Model D</b> (active from block <b>%2</b>; Pre-Model D splits <code>75%/11</code> per validator + <code>25%</code> Producer):</p>"
+                "<p align=\"justify\">Period 0 (first 259,200 blocks, ~90 days) mints <b>17.00 KRISTA/block</b>: <b>7.0%</b> (<code>1.19 KRISTA</code>) goes to Dev Treasury (<code>%1</code>) and <b>93.0%</b> (<code>15.81 KRISTA</code>) forms the Net Consensus Pool under <b>Model D</b> (active from block <b>%2</b>):</p>"
             ).arg(devAddr, loc.toString(modelDHeight));
             const QString tbl = buildStyledTable(t,
                 {tr("Pool Share"), tr("% of Net Pool"), tr("Base KRISTA (Period 0)"), tr("Who Receives It")},
                 {
+                    {tr("<b>BLS LLMQ Finality Quorum</b>"), QStringLiteral("<b>40%</b>"), QStringLiteral("6.3240 KRISTA"),
+                     tr("Signer-only split (<code>40% / N</code>) paid to previous-block KTLQ Masternode signers (1-block lag).")},
+                    {tr("<b>Active ADAM Miners</b> (10 seats)"), QStringLiteral("<b>30%</b> (3.00% / seat)"), QStringLiteral("0.4743 / seat"),
+                     tr("Equal pay per solved seat: 6 Coin-Lock (250) + 4 Free Entry Zero-Coin (0) = 4.7430 total.")},
                     {tr("<b>Passive Masternodes</b>"), QStringLiteral("<b>10%</b>"), QStringLiteral("1.5810 KRISTA"),
                      tr("Deterministic queue across active KTDIP3 Masternodes.")},
-                    {tr("<b>Active MPA Validators</b> (15 seats)"), QStringLiteral("<b>60%</b> (4.00% / seat)"), QStringLiteral("0.6324 / seat"),
-                     tr("Equal pay per solved seat: 8 MN + 2 Coin-Lock + 3 PoW-Lock + 2 Zero-Coin (9.4860 total).")},
                     {tr("<b>Producer / Staker</b>"), QStringLiteral("<b>20%</b>"), QStringLiteral("3.1620 KRISTA"),
-                     tr("MPA Block Coordinator (PoW), or <b>17% Staker (2.6877) + 3% Coord (0.4743) + 100% tx fees</b> on PoS.")},
-                    {tr("<b>BLS LLMQ Finality Quorum</b>"), QStringLiteral("<b>10%</b>"), QStringLiteral("1.5810 KRISTA"),
-                     tr("Signer-only split (<code>10% / N</code>) paid to previous-block LLMQ signers (1-block lag).")}
+                     tr("Block Producer (PoW), or <b>17% Staker (2.6877) + 3% MN Coord (0.4743) + 100% tx fees</b> on PoS.")}
                 });
             return wrapFaqHtml(t, top + tbl);
         },
@@ -844,12 +840,12 @@ void SettingsFaqWidget::buildFaqContent()
         [=](bool isLight) -> QString {
             const FaqHtmlTheme t = makeHtmlTheme(isLight);
             const QString tech = tr(
-                "<p><b>Five Consensus Defense Layers:</b></p>"
+                "<p><b>Four Consensus Defense Layers:</b></p>"
                 "<ul>"
-                "<li><b>Strict Track Isolation (8 / 2 / 3 / 2 Model D; 7 / 1 / 2 / 1 Pre-Model D):</b> Zero-Coin PoW competes strictly for its two Open-Entry seats.</li>"
-                "<li><b>Maturity &amp; Burst Caps:</b> Funded lock inputs require <b>%1+ confirmations</b>, 1 active seat per track per wallet, and max 1 Coin-Lock + 1 Funded PoW-Lock + 1 Zero-Coin registration per block (<code>0x01:0</code> sentinel).</li>"
-                "<li><b>Proportional Coordinator VRF (4,200 : 250 : 10, 55% Model D / 75% Pre-Model D MN Floor):</b> Coordinator election scales linearly with locked capital; Zero-Coin holds <code>0</code> Coordinator weight.</li>"
-                "<li><b>BFT LLMQ Finality + 50/50 Withholding Burn:</b> Finality signatures require active Masternodes, and unsolved validator shares split <b>50% Burn / 50% Dev Treasury</b>.</li>"
+                "<li><b>Strict 3-Tier Role Isolation (6 Coin-Lock + 4 Free Entry Model D):</b> Masternodes focus on LLMQ/Passive/Coordinator duties only, and Zero-Coin competes strictly for its 4 Free Entry seats.</li>"
+                "<li><b>Maturity &amp; Burst Caps:</b> Coin-Lock (250 KRISTA) inputs require <b>%1+ confirmations</b>, and at most 1 Coin-Lock and 1 Zero-Coin registration enter per block (<code>0x01:0</code> sentinel).</li>"
+                "<li><b>Masternode-Only PoBLS Coordinator (XOR-Ranked Fallback):</b> Active KTDIP3 Masternodes rotate coordinator duties with deterministic 45s/60s/120s BLS fallback.</li>"
+                "<li><b>BFT LLMQ Finality + 50/50 Withholding Burn:</b> Finality signatures require active Masternodes, and unsolved miner shares split <b>50% Burn / 50% Dev Treasury</b>.</li>"
                 "</ul>"
             ).arg(coinbaseMat);
             return wrapFaqHtml(t, tech);
@@ -917,7 +913,7 @@ void SettingsFaqWidget::buildFaqContent()
                 {
                     {QStringLiteral("<code>getinfo</code>"), tr("Block height, connections, supply, wallet balance, and sync health.")},
                     {QStringLiteral("<code>getmininginfo</code> / <code>getstakingstatus</code>"), tr("Active difficulty, ADAM solver status, and PoS staking readiness.")},
-                    {QStringLiteral("<code>getadamminers</code>"), tr("Live validator pool across Masternode, Coin-Lock, PoW-Lock, and Zero-Coin seats.")},
+                    {QStringLiteral("<code>getadamminers</code>"), tr("Live pool across Masternode, Coin-Lock (250 KRISTA), and Free Entry Zero-Coin (0 KRISTA) entries.")},
                     {QStringLiteral("<code>protx list valid</code> / <code>listmasternodes</code>"), tr("Registered KTDIP3 Masternodes, PoSe penalty scores, and payout queue.")},
                     {QStringLiteral("<code>getactivequorum</code>"), tr("Current rotating BLS LLMQ quorum members and signature threshold.")}
                 });

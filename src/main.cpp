@@ -530,12 +530,6 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, const C
             if (!CheckRegistrationBlsBinding(zPubKey, zBlsPk, zBlsPoP, nNextHeight, chainActive.Tip(), &view, true, strBlsErr)) {
                 return state.DoS(100, false, REJECT_INVALID, strBlsErr);
             }
-            const size_t maxBootstrapPoolSize = (size_t)(consensus.GetAdamMinersCount(nNextHeight) + 2);
-            const size_t nActiveGateCount = GetFundedAdamMinerPoolCount(chainHeight);
-            if (!consensus.IsAdamOpenEntryActive(nNextHeight) && nActiveGateCount >= maxBootstrapPoolSize) {
-                return state.Invalid(false, REJECT_NONSTANDARD, "bad-zerocoin-pow-pool-full",
-                    strprintf("Zero-Coin bootstrap pool is closed because %u+ funded validators are active", (unsigned int)maxBootstrapPoolSize));
-            }
             {
                 const std::vector<CPubKey> activePool = GetAdamMinerPool(chainHeight);
                 if (std::find(activePool.begin(), activePool.end(), zPubKey) != activePool.end()) {
@@ -612,18 +606,16 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, const C
 
         nValueIn = fZeroCoinPoW ? 0 : view.GetValueIn(tx);
 
-        // Enforce Coin-Lock / PoW-Lock locktime bounds, output limits, PoW proof validity, V4 BLS+PoP pinning, and 100-block input UTXO maturity
+        // Enforce Coin-Lock locktime bounds, output limits, BLS+PoP pinning, 100-block input maturity, and deprecate non-zero PoW-Lock
         std::vector<uint256> vProTxToEvict;
         if (!fZeroCoinPoW && chainActive.Tip() != nullptr) {
             const int nNextHeight = chainActive.Height() + 1;
-            const bool fDualTrackNext = IsAdamDualTrackActive(nNextHeight);
             int nRegPeriod = 2880;
             if ((Params().NetworkID() == CBaseChainParams::TESTNET || Params().NetworkID() == CBaseChainParams::REGTEST) &&
                 IsModelDActive(nNextHeight)) {
                 nRegPeriod = 100;
             }
             int nCoinLockOutputs = 0;
-            int nPoWLockOutputs = 0;
             std::map<CBLSPubKey, CPubKey> seenTxRegBls;
             for (const CTxOut& txout : tx.vout) {
                 std::vector<unsigned char> vchNonce;
@@ -634,53 +626,13 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, const C
                 CBLSPubKey regBlsPk;
                 CBLSSignature regBlsPoP;
                 if (MatchPoWLockRegistration(txout.scriptPubKey, vchNonce, hashChallenge, regPubKey, nRegLockTime, regKeyId, &regBlsPk, &regBlsPoP)) {
-                    if (nRegLockTime >= LOCKTIME_THRESHOLD || nRegLockTime < nNextHeight + nRegPeriod || nRegLockTime > nNextHeight + nRegPeriod + 2880) {
-                        return state.DoS(20, false, REJECT_INVALID, "bad-txns-minerlock-locktime");
-                    }
-                    if (fDualTrackNext && txout.nValue < POW_LOCK_REGISTRATION_AMOUNT) {
-                        return state.Invalid(false, REJECT_NONSTANDARD, "bad-txns-powlock-amount-too-small",
-                            strprintf("Funded PoW-Lock registration requires at least %d KRISTA", POW_LOCK_REGISTRATION_AMOUNT / COIN));
-                    }
-                    std::string strBlsErr;
-                    if (!CheckRegistrationBlsBinding(regPubKey, regBlsPk, regBlsPoP, nNextHeight, chainActive.Tip(), &view, true, strBlsErr)) {
-                        return state.DoS(100, false, REJECT_INVALID, strBlsErr);
-                    }
-                    if (regBlsPk.IsValid()) {
-                        auto itSeen = seenTxRegBls.find(regBlsPk);
-                        if (itSeen != seenTxRegBls.end() && itSeen->second != regPubKey) {
-                            return state.DoS(100, false, REJECT_INVALID, "bad-txns-minerreg-dup-bls");
-                        }
-                        seenTxRegBls.emplace(regBlsPk, regPubKey);
-                    }
-                    if (!regPubKey.IsValid() || !regPubKey.IsCompressed() || regPubKey.GetID() != regKeyId || vchNonce.size() != 4) {
-                        return state.DoS(20, false, REJECT_INVALID, "bad-txns-powlock-invalid-key");
-                    }
-                    bool fChallengeFresh = false;
-                    CBlockIndex* pindexChal = nullptr;
-                    auto miChal = mapBlockIndex.find(hashChallenge);
-                    if (miChal != mapBlockIndex.end() && miChal->second &&
-                        miChal->second->nHeight >= 0 && miChal->second->nHeight <= chainActive.Height() &&
-                        chainActive[miChal->second->nHeight] == miChal->second &&
-                        miChal->second->nHeight >= nNextHeight - 100 && miChal->second->nHeight < nNextHeight) {
-                        fChallengeFresh = true;
-                        pindexChal = miChal->second;
-                    }
-                    if (!fChallengeFresh) {
-                        return state.Invalid(false, REJECT_NONSTANDARD, "bad-txns-powlock-stale-challenge",
-                            "Funded PoW-Lock challenge block must be on active chain within the last 100 blocks");
-                    }
-                    const uint256 powLimitTarget = GetAdaptiveMinerPoWLimit(nNextHeight, pindexChal);
-                    const uint32_t nRegNonce = (uint32_t)vchNonce[0] | ((uint32_t)vchNonce[1] << 8) |
-                                               ((uint32_t)vchNonce[2] << 16) | ((uint32_t)vchNonce[3] << 24);
-                    if (ComputeMinerPoWRegistrationHash(nRegNonce, hashChallenge, regPubKey, regBlsPk) > powLimitTarget) {
-                        return state.DoS(20, false, REJECT_INVALID, "bad-txns-powlock-invalid");
-                    }
-                    nPoWLockOutputs++;
+                    return state.Invalid(false, REJECT_INVALID, "bad-txns-powlock-deprecated",
+                        "Funded PoW-Lock registration is removed; use 250 KRISTA Coin-Lock or 0 KRISTA Free Entry");
                 } else if (MatchCoinLockRegistration(txout.scriptPubKey, regPubKey, nRegLockTime, regKeyId, &regBlsPk, &regBlsPoP)) {
                     if (nRegLockTime >= LOCKTIME_THRESHOLD || nRegLockTime < nNextHeight + nRegPeriod || nRegLockTime > nNextHeight + nRegPeriod + 2880) {
                         return state.DoS(20, false, REJECT_INVALID, "bad-txns-minerlock-locktime");
                     }
-                    if (fDualTrackNext && txout.nValue < MINER_REGISTRATION_LOCK_AMOUNT) {
+                    if (txout.nValue < MINER_REGISTRATION_LOCK_AMOUNT) {
                         return state.Invalid(false, REJECT_NONSTANDARD, "bad-txns-coinlock-amount-too-small",
                             strprintf("Coin-Lock registration requires at least %d KRISTA", MINER_REGISTRATION_LOCK_AMOUNT / COIN));
                     }
@@ -701,29 +653,15 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, const C
                     nCoinLockOutputs++;
                 }
             }
-            if (fDualTrackNext) {
-                if (nCoinLockOutputs > 1) {
-                    return state.DoS(100, false, REJECT_INVALID, "bad-txns-too-many-coinlock");
-                }
-                if (nCoinLockOutputs > 0) {
-                    for (const CTxIn& txin : tx.vin) {
-                        const Coin& coin = view.AccessCoin(txin.prevout);
-                        if (coin.IsSpent() || (int)coin.nHeight > chainActive.Height() || nNextHeight - (int)coin.nHeight < ADAM_COIN_LOCK_MIN_INPUT_DEPTH) {
-                            return state.Invalid(false, REJECT_NONSTANDARD, "bad-txns-coinlock-input-immature",
-                                strprintf("Coin-Lock registration input UTXO requires at least %d confirmations", ADAM_COIN_LOCK_MIN_INPUT_DEPTH));
-                        }
-                    }
-                }
-                if (nPoWLockOutputs > 1) {
-                    return state.DoS(100, false, REJECT_INVALID, "bad-txns-too-many-powlock");
-                }
-                if (nPoWLockOutputs > 0) {
-                    for (const CTxIn& txin : tx.vin) {
-                        const Coin& coin = view.AccessCoin(txin.prevout);
-                        if (coin.IsSpent() || (int)coin.nHeight > chainActive.Height() || nNextHeight - (int)coin.nHeight < ADAM_POW_LOCK_MIN_INPUT_DEPTH) {
-                            return state.Invalid(false, REJECT_NONSTANDARD, "bad-txns-powlock-input-immature",
-                                strprintf("PoW-Lock registration input UTXO requires at least %d confirmations", ADAM_POW_LOCK_MIN_INPUT_DEPTH));
-                        }
+            if (nCoinLockOutputs > 1) {
+                return state.DoS(100, false, REJECT_INVALID, "bad-txns-too-many-coinlock");
+            }
+            if (nCoinLockOutputs > 0) {
+                for (const CTxIn& txin : tx.vin) {
+                    const Coin& coin = view.AccessCoin(txin.prevout);
+                    if (coin.IsSpent() || (int)coin.nHeight > chainActive.Height() || nNextHeight - (int)coin.nHeight < ADAM_COIN_LOCK_MIN_INPUT_DEPTH) {
+                        return state.Invalid(false, REJECT_NONSTANDARD, "bad-txns-coinlock-input-immature",
+                            strprintf("Coin-Lock registration input UTXO requires at least %d confirmations", ADAM_COIN_LOCK_MIN_INPUT_DEPTH));
                     }
                 }
             }
@@ -2312,7 +2250,6 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
 
     std::vector<PrecomputedTransactionData> precomTxData;
     precomTxData.reserve(block.vtx.size()); // Required so that pointers to individual precomTxData don't get invalidated
-    const bool fDualTrackBlock = IsAdamDualTrackActive(pindex->nHeight);
     std::map<CBLSPubKey, CPubKey> seenBlockRegBls;
     auto checkBlockRegBls = [&](const CPubKey& regPubKey, const CBLSPubKey& regBlsPk, const CBLSSignature& regBlsPoP) -> bool {
         std::string strBlsErr;
@@ -2381,10 +2318,9 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
                 }
             }
 
-            // Enforce Coin-Lock & PoW-Lock registration output limits, BLS binding, and input UTXO maturity
+            // Enforce Coin-Lock registration output limits, BLS binding, input UTXO maturity, and reject non-zero PoW-Lock outputs
             {
                 int nCoinLockOutputs = 0;
-                int nPoWLockOutputs = 0;
                 for (const CTxOut& txout : tx.vout) {
                     std::vector<unsigned char> vchNonce;
                     uint256 hashChallenge;
@@ -2399,64 +2335,21 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
                         }
                         nCoinLockOutputs++;
                     } else if (MatchPoWLockRegistration(txout.scriptPubKey, vchNonce, hashChallenge, regPubKey, nRegLockTime, regKeyId, &regBlsPk, &regBlsPoP)) {
-                        if (!checkBlockRegBls(regPubKey, regBlsPk, regBlsPoP)) {
-                            return false;
-                        }
-                        if (!regPubKey.IsValid() || !regPubKey.IsCompressed() || regPubKey.GetID() != regKeyId || vchNonce.size() != 4) {
-                            return state.DoS(100, error("ConnectBlock() : funded PoW-Lock registration invalid key or nonce"),
-                                REJECT_INVALID, "bad-txns-powlock-invalid-key");
-                        }
-                        bool fChallengeFresh = false;
-                        CBlockIndex* pindexChal = nullptr;
-                        auto miChal = mapBlockIndex.find(hashChallenge);
-                        if (miChal != mapBlockIndex.end() && miChal->second && pindex->pprev &&
-                            miChal->second->nHeight >= 0 && miChal->second->nHeight <= pindex->pprev->nHeight &&
-                            pindex->pprev->GetAncestor(miChal->second->nHeight) == miChal->second &&
-                            miChal->second->nHeight >= pindex->nHeight - 100 && miChal->second->nHeight < pindex->nHeight) {
-                            fChallengeFresh = true;
-                            pindexChal = miChal->second;
-                        }
-                        if (!fChallengeFresh) {
-                            return state.DoS(100, error("ConnectBlock() : funded PoW-Lock challenge block stale or not in ancestor chain"),
-                                REJECT_INVALID, "bad-txns-powlock-stale-challenge");
-                        }
-                        const uint256 minerPowLimit = GetAdaptiveMinerPoWLimit(pindex->nHeight, pindexChal, &view);
-                        const uint32_t nRegNonce = (uint32_t)vchNonce[0] | ((uint32_t)vchNonce[1] << 8) |
-                                                   ((uint32_t)vchNonce[2] << 16) | ((uint32_t)vchNonce[3] << 24);
-                        if (ComputeMinerPoWRegistrationHash(nRegNonce, hashChallenge, regPubKey, regBlsPk) > minerPowLimit) {
-                            return state.DoS(100, error("ConnectBlock() : funded PoW-Lock registration puzzle hash failed"),
-                                REJECT_INVALID, "bad-txns-powlock-invalid");
-                        }
-                        nPoWLockOutputs++;
+                        return state.DoS(100, error("ConnectBlock() : deprecated non-zero PoW-Lock registration output"),
+                            REJECT_INVALID, "bad-txns-powlock-deprecated");
                     }
                 }
-                if (fDualTrackBlock) {
-                    if (nCoinLockOutputs > 1) {
-                        return state.DoS(100, error("ConnectBlock() : more than one Coin-Lock registration output in a single transaction"),
-                            REJECT_INVALID, "bad-txns-too-many-coinlock");
-                    }
-                    if (nCoinLockOutputs > 0) {
-                        for (const CTxIn& txin : tx.vin) {
-                            const Coin& coin = view.AccessCoin(txin.prevout);
-                            if (coin.IsSpent() || pindex->nHeight - (int)coin.nHeight < ADAM_COIN_LOCK_MIN_INPUT_DEPTH) {
-                                return state.DoS(100, error("ConnectBlock() : Coin-Lock registration input UTXO requires at least %d confirmations (got %d)",
-                                    ADAM_COIN_LOCK_MIN_INPUT_DEPTH, pindex->nHeight - (int)coin.nHeight),
-                                    REJECT_INVALID, "bad-txns-coinlock-input-immature");
-                            }
-                        }
-                    }
-                    if (nPoWLockOutputs > 1) {
-                        return state.DoS(100, error("ConnectBlock() : more than one PoW-Lock registration output in a single transaction"),
-                            REJECT_INVALID, "bad-txns-too-many-powlock");
-                    }
-                    if (nPoWLockOutputs > 0) {
-                        for (const CTxIn& txin : tx.vin) {
-                            const Coin& coin = view.AccessCoin(txin.prevout);
-                            if (coin.IsSpent() || pindex->nHeight - (int)coin.nHeight < ADAM_POW_LOCK_MIN_INPUT_DEPTH) {
-                                return state.DoS(100, error("ConnectBlock() : PoW-Lock registration input UTXO requires at least %d confirmations (got %d)",
-                                    ADAM_POW_LOCK_MIN_INPUT_DEPTH, pindex->nHeight - (int)coin.nHeight),
-                                    REJECT_INVALID, "bad-txns-powlock-input-immature");
-                            }
+                if (nCoinLockOutputs > 1) {
+                    return state.DoS(100, error("ConnectBlock() : more than one Coin-Lock registration output in a single transaction"),
+                        REJECT_INVALID, "bad-txns-too-many-coinlock");
+                }
+                if (nCoinLockOutputs > 0) {
+                    for (const CTxIn& txin : tx.vin) {
+                        const Coin& coin = view.AccessCoin(txin.prevout);
+                        if (coin.IsSpent() || pindex->nHeight - (int)coin.nHeight < ADAM_COIN_LOCK_MIN_INPUT_DEPTH) {
+                            return state.DoS(100, error("ConnectBlock() : Coin-Lock registration input UTXO requires at least %d confirmations (got %d)",
+                                ADAM_COIN_LOCK_MIN_INPUT_DEPTH, pindex->nHeight - (int)coin.nHeight),
+                                REJECT_INVALID, "bad-txns-coinlock-input-immature");
                         }
                     }
                 }
@@ -2930,12 +2823,9 @@ bool static ConnectTip(CValidationState& state, CBlockIndex* pindexNew, const CB
             }
         }
         if (fHasZeroTx) {
-            const Consensus::Params& consensus = Params().GetConsensus();
             const int nNextHeight = pindexNew->nHeight + 1;
-            const size_t maxBootstrapPoolSize = (size_t)(consensus.GetAdamMinersCount(nNextHeight) + 2);
-            const size_t nGateCount = GetFundedAdamMinerPoolCount(pindexNew->nHeight);
-            bool fShouldEvict = (!consensus.IsAdamOpenEntryActive(nNextHeight) && nGateCount >= maxBootstrapPoolSize);
-            if (!fShouldEvict) {
+            bool fShouldEvict = false;
+            {
                 std::vector<unsigned char> zNonce;
                 uint256 zChallenge;
                 CPubKey zPubKey;
@@ -3858,8 +3748,6 @@ bool CheckBlock(const CBlock& block, CValidationState& state, bool fCheckPOW, bo
     // Check transactions
     int nZeroCoinPoWTxCount = 0;
     int nCoinLockTxCount = 0;
-    int nPoWLockTxCount = 0;
-    const bool fDualTrackRules = (nHeight >= 0 && IsAdamDualTrackActive(nHeight));
     std::map<CBLSPubKey, CPubKey> seenBlockRegBls;
     auto checkRegBlsInBlock = [&](const CPubKey& regPubKey, const CBLSPubKey& regBlsPk, const CBLSSignature& regBlsPoP) -> bool {
         std::string strBlsErr;
@@ -3891,7 +3779,6 @@ bool CheckBlock(const CBlock& block, CValidationState& state, bool fCheckPOW, bo
         }
 
         int nCoinLockOutputsInTx = 0;
-        int nPoWLockOutputsInTx = 0;
         const bool fZeroCoinTx = IsZeroCoinPoWTransaction(tx);
         for (const CTxOut& txout : tx.vout) {
             std::vector<unsigned char> vchNonce;
@@ -3902,7 +3789,7 @@ bool CheckBlock(const CBlock& block, CValidationState& state, bool fCheckPOW, bo
             CBLSPubKey regBlsPk;
             CBLSSignature regBlsPoP;
             if (MatchCoinLockRegistration(txout.scriptPubKey, regPubKey, nRegLockTime, regKeyId, &regBlsPk, &regBlsPoP)) {
-                if (fDualTrackRules && txout.nValue < MINER_REGISTRATION_LOCK_AMOUNT) {
+                if (txout.nValue < MINER_REGISTRATION_LOCK_AMOUNT) {
                     return state.DoS(100, false, REJECT_INVALID, "bad-txns-coinlock-amount-too-small", false, "Coin-Lock registration output below minimum amount");
                 }
                 if (!checkRegBlsInBlock(regPubKey, regBlsPk, regBlsPoP)) {
@@ -3910,33 +3797,21 @@ bool CheckBlock(const CBlock& block, CValidationState& state, bool fCheckPOW, bo
                 }
                 nCoinLockOutputsInTx++;
             } else if (MatchPoWLockRegistration(txout.scriptPubKey, vchNonce, hashChallenge, regPubKey, nRegLockTime, regKeyId, &regBlsPk, &regBlsPoP)) {
-                if (fDualTrackRules && !fZeroCoinTx && txout.nValue < POW_LOCK_REGISTRATION_AMOUNT) {
-                    return state.DoS(100, false, REJECT_INVALID, "bad-txns-powlock-amount-too-small", false, "funded PoW-Lock registration output below minimum amount");
+                if (!fZeroCoinTx || txout.nValue > 0) {
+                    return state.DoS(100, false, REJECT_INVALID, "bad-txns-powlock-deprecated", false, "non-zero PoW-Lock registration is deprecated under KTIP-0016");
                 }
                 if (!checkRegBlsInBlock(regPubKey, regBlsPk, regBlsPoP)) {
                     return false;
                 }
-                nPoWLockOutputsInTx++;
             }
         }
-        if (fDualTrackRules) {
-            if (nCoinLockOutputsInTx > 1) {
-                return state.DoS(100, false, REJECT_INVALID, "bad-txns-too-many-coinlock", false, "more than one Coin-Lock registration output in a transaction");
-            }
-            if (nCoinLockOutputsInTx > 0) {
-                nCoinLockTxCount++;
-                if (nCoinLockTxCount > ADAM_MAX_COIN_LOCK_TX_PER_BLOCK) {
-                    return state.DoS(100, false, REJECT_INVALID, "bad-blk-too-many-coinlock", false, "too many Coin-Lock registrations in a single block");
-                }
-            }
-            if (nPoWLockOutputsInTx > 1) {
-                return state.DoS(100, false, REJECT_INVALID, "bad-txns-too-many-powlock", false, "more than one PoW-Lock registration output in a transaction");
-            }
-            if (!fZeroCoinTx && nPoWLockOutputsInTx > 0) {
-                nPoWLockTxCount++;
-                if (nPoWLockTxCount > ADAM_MAX_POW_LOCK_TX_PER_BLOCK) {
-                    return state.DoS(100, false, REJECT_INVALID, "bad-blk-too-many-powlock", false, "too many PoW-Lock registrations in a single block");
-                }
+        if (nCoinLockOutputsInTx > 1) {
+            return state.DoS(100, false, REJECT_INVALID, "bad-txns-too-many-coinlock", false, "more than one Coin-Lock registration output in a transaction");
+        }
+        if (nCoinLockOutputsInTx > 0) {
+            nCoinLockTxCount++;
+            if (nCoinLockTxCount > ADAM_MAX_COIN_LOCK_TX_PER_BLOCK) {
+                return state.DoS(100, false, REJECT_INVALID, "bad-blk-too-many-coinlock", false, "too many Coin-Lock registrations in a single block");
             }
         }
     }

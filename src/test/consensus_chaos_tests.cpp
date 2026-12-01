@@ -158,17 +158,13 @@ BOOST_AUTO_TEST_CASE(liveness_state_machine_invariants_test)
             for (int64_t dt : elapsedSteps) {
                 const int eff = mainnet.GetAdamEffectiveThreshold(h, dt, mns);
                 BOOST_CHECK_LE(eff, prevEff);
-                if (h >= mainnet.nAdamThresholdBootstrapLimit || mns >= Consensus::Params::ADAM_MODELD_MASTERNODE_TRACK_QUOTA) {
-                    BOOST_CHECK_GE(eff, Consensus::Params::ADAM_MODELD_MIN_RELAXED_THRESHOLD);
-                } else {
-                    BOOST_CHECK_GE(eff, Consensus::Params::ADAM_MIN_RELAXED_THRESHOLD_BOOTSTRAP);
-                }
+                BOOST_CHECK_GE(eff, Consensus::Params::ADAM_MODELD_MIN_RELAXED_THRESHOLD);
                 prevEff = eff;
             }
         }
     }
 
-    // Bootstrap period without 8 active MNs uses base 5 relaxing to floor 3 at >=120s.
+    // Model D (KTIP-0016): base threshold 5 relaxing by 1 at 120s and to floor 3 at >=180s.
     BOOST_CHECK_EQUAL(mainnet.GetAdamEffectiveThreshold(500, 0, 0), 5);
     BOOST_CHECK_EQUAL(mainnet.GetAdamEffectiveThreshold(500, 119, 0), 5);
     BOOST_CHECK_EQUAL(mainnet.GetAdamEffectiveThreshold(500, 120, 0), 4);
@@ -182,16 +178,11 @@ BOOST_AUTO_TEST_CASE(property_dualtrack_and_modeld_conservation_test)
     uint64_t nextKeyId = 1;
 
     for (int trial = 0; trial < 200; ++trial) {
-        const int nMn = static_cast<int>(rng() % 31);        // 0..30
-        const int nCoinLock = static_cast<int>(rng() % 11);  // 0..10
-        const int nFundedPow = static_cast<int>(rng() % 21); // 0..20
-        const int nZeroCoin = static_cast<int>(rng() % 11);  // 0..10
+        const int nCoinLock = static_cast<int>(rng() % 13);  // 0..12
+        const int nZeroCoin = static_cast<int>(rng() % 13);  // 0..12
 
         std::vector<CPubKey> pool;
-        std::set<CPubKey> mnSet;
         std::set<CPubKey> coinLockSet;
-        std::set<CPubKey> fundedPowSet;
-        std::set<CPubKey> bootstrapSet;
         std::set<CPubKey> zeroCoinSet;
 
         auto allocKey = [&]() -> CPubKey {
@@ -200,26 +191,28 @@ BOOST_AUTO_TEST_CASE(property_dualtrack_and_modeld_conservation_test)
             return pk;
         };
 
-        for (int i = 0; i < nMn; ++i) mnSet.insert(allocKey());
         for (int i = 0; i < nCoinLock; ++i) coinLockSet.insert(allocKey());
-        for (int i = 0; i < nFundedPow; ++i) fundedPowSet.insert(allocKey());
         for (int i = 0; i < nZeroCoin; ++i) zeroCoinSet.insert(allocKey());
 
         std::shuffle(pool.begin(), pool.end(), rng);
-        const CPubKey coord = pool.empty() ? CPubKey() : pool[rng() % pool.size()];
+        const CPubKey coord = (!pool.empty() && (rng() % 2 == 0)) ? pool[rng() % pool.size()] : CPubKey();
         const uint256 seed = MakeDeterministicHash(trial, rng());
 
         std::vector<CPubKey> selected1, standby1, selected2, standby2;
         ElectDualTrackValidators(
-            seed, pool, mnSet, coord, 15, selected1, coinLockSet, &standby1,
-            &fundedPowSet, &bootstrapSet, true, 8, 2, 2);
+            seed, pool, coinLockSet, coord, Consensus::Params::ADAM_MODELD_MINERS_COUNT,
+            selected1, &standby1,
+            Consensus::Params::ADAM_MODELD_COIN_LOCK_TRACK_QUOTA,
+            Consensus::Params::ADAM_MODELD_FREE_TRACK_QUOTA);
         ElectDualTrackValidators(
-            seed, pool, mnSet, coord, 15, selected2, coinLockSet, &standby2,
-            &fundedPowSet, &bootstrapSet, true, 8, 2, 2);
+            seed, pool, coinLockSet, coord, Consensus::Params::ADAM_MODELD_MINERS_COUNT,
+            selected2, &standby2,
+            Consensus::Params::ADAM_MODELD_COIN_LOCK_TRACK_QUOTA,
+            Consensus::Params::ADAM_MODELD_FREE_TRACK_QUOTA);
 
         BOOST_CHECK(selected1 == selected2);
         BOOST_CHECK(standby1 == standby2);
-        BOOST_CHECK_LE(selected1.size(), 15U);
+        BOOST_CHECK_LE(selected1.size(), 10U);
 
         std::set<CPubKey> selectedUnique(selected1.begin(), selected1.end());
         std::set<CPubKey> standbyUnique(standby1.begin(), standby1.end());
@@ -242,12 +235,9 @@ BOOST_AUTO_TEST_CASE(property_dualtrack_and_modeld_conservation_test)
             }
         }
 
-        const int nonCoordMn = nMn - ((coord.IsValid() && mnSet.count(coord)) ? 1 : 0);
         const int nonCoordCl = nCoinLock - ((coord.IsValid() && coinLockSet.count(coord)) ? 1 : 0);
-        const int nonCoordFp = nFundedPow - ((coord.IsValid() && fundedPowSet.count(coord)) ? 1 : 0);
-        const int guaranteedFundedBeforeZeroSpill = nonCoordMn + std::min(nonCoordCl, 2) + nonCoordFp;
-        if (guaranteedFundedBeforeZeroSpill >= 13) {
-            BOOST_CHECK_LE(zeroCoinSelected, 2);
+        if (nonCoordCl >= Consensus::Params::ADAM_MODELD_COIN_LOCK_TRACK_QUOTA) {
+            BOOST_CHECK_LE(zeroCoinSelected, Consensus::Params::ADAM_MODELD_FREE_TRACK_QUOTA);
         }
     }
 
@@ -260,8 +250,8 @@ BOOST_AUTO_TEST_CASE(property_dualtrack_and_modeld_conservation_test)
         const CAmount nTreasurySplit = nBlockValActual * 7 / 100;
         const CAmount nNet = nBlockValActual - nTreasurySplit;
         const CAmount nMN = nNet * 10 / 100;
-        const CAmount nLLMQ = nNet * 10 / 100;
-        const CAmount nPart = nNet * 60 / 100;
+        const CAmount nLLMQ = nNet * 40 / 100;
+        const CAmount nPart = nNet * 30 / 100;
         const CAmount nPoWCoord = nNet - (nMN + nLLMQ + nPart);
         const CAmount nPoSCoord = nNet * 3 / 100;
         const CAmount nPoSStaker = nNet - (nMN + nLLMQ + nPart + nPoSCoord);
@@ -323,17 +313,16 @@ BOOST_AUTO_TEST_CASE(deterministic_deep_reorg_cache_consistency_test)
     BOOST_CHECK(seedA1 == manualSeedA);
 
     std::vector<CPubKey> committeePool;
-    std::set<CPubKey> mnSet, clSet;
+    std::set<CPubKey> clSet;
     for (uint64_t k = 1; k <= 20; ++k) {
         CPubKey pk = MakeDeterministicTestPubKey(50000 + k);
         committeePool.push_back(pk);
-        if (k <= 10) mnSet.insert(pk);
-        else if (k <= 13) clSet.insert(pk);
+        if (k <= 10) clSet.insert(pk);
     }
-    const CPubKey coordA = committeePool.front();
+    const CPubKey coordA;
 
     std::vector<CPubKey> selA1, standbyA1;
-    ElectDualTrackValidators(seedA1, committeePool, mnSet, coordA, 15, selA1, clSet, &standbyA1);
+    ElectDualTrackValidators(seedA1, committeePool, clSet, coordA, 10, selA1, &standbyA1);
 
     // Switch to Fork B (depth 10)
     BumpAdamStateGen();
@@ -343,7 +332,7 @@ BOOST_AUTO_TEST_CASE(deterministic_deep_reorg_cache_consistency_test)
     BOOST_CHECK(seedA1 != seedB);
 
     std::vector<CPubKey> selB, standbyB;
-    ElectDualTrackValidators(seedB, committeePool, mnSet, coordA, 15, selB, clSet, &standbyB);
+    ElectDualTrackValidators(seedB, committeePool, clSet, coordA, 10, selB, &standbyB);
 
     // Populate solution caches for Fork A and Fork B tips and verify strict isolation
     const uint256& tipHashA = hashA.back();
@@ -379,7 +368,7 @@ BOOST_AUTO_TEST_CASE(deterministic_deep_reorg_cache_consistency_test)
     BOOST_CHECK(seedA2 == seedA1);
 
     std::vector<CPubKey> selA2, standbyA2;
-    ElectDualTrackValidators(seedA2, committeePool, mnSet, coordA, 15, selA2, clSet, &standbyA2);
+    ElectDualTrackValidators(seedA2, committeePool, clSet, coordA, 10, selA2, &standbyA2);
     BOOST_CHECK(selA1 == selA2);
     BOOST_CHECK(standbyA1 == standbyA2);
 }

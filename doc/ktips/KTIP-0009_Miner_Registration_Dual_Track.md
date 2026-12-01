@@ -2,10 +2,13 @@
 KTIP: 0009
 Title: Dual-Path Miner Registration & Dual-Track (8 + 2 + 5 Balanced Model D / 7 + 1 + 3 Pre-Model D) Committee Quota Election
 Author: KristaTech Core Developers
-Status: Active
+Status: Partially Superseded by KTIP-0016 (v2.3.0.0)
 Type: Standard Track (Consensus)
 Created: 2026-08-15
 ```
+
+> [!NOTE]
+> **Updated by [KTIP-0016](./KTIP-0016_Role_Separation_Simplification.md) (`v2.3.0.0`, `PROTOCOL_VERSION = 71008`):** Funded `10 KRISTA PoW-Lock` has been removed (`bad-txns-powlock-deprecated`) and Active Masternodes are now strictly separated from the ADAM miner committee (`SelectAdamNodes`). Miner registration uses strictly **two tracks** for the **`10`-seat** ADAM committee (`6` Coin-Lock `250 KRISTA` seats + `4` permanent Free Entry `0 KRISTA` seats, bidirectional spillover, `18% + 12% = 30%` of net rewards), with no separate `nAdamDualTrackHeight` or `nAdamOpenEntryHeight` gates.
 
 ## Abstract
 This proposal specifies the on-chain **Dual-Path Miner Registration** (`Coin-Lock` and `PoW-Lock`) and **Dual-Track Committee Quota Election (`ElectDualTrackValidators`)** mechanisms in the ADAM consensus layer—supporting **15 seats (`8 + 2 + 5`)** under **Balanced Model D (`UPGRADE_MODELD`: block `200` on Mainnet / Testnet / Regtest; replacing legacy `11`-seat `7 + 1 + 3` Pre-Model D layout)**. Under Balanced Model D, partitioning the 15 validator seats into **Track 1 (Collateralized Pool — 10 Seats: 8 Active Masternodes [`4,200 KRISTA`, `32%`] + 2 Coin-Lock [`250 KRISTA`, `8%`])** and **Track 2 (Open PoW Pool — 5 Seats, `20%`: 3 Funded PoW-Lock [`10 KRISTA`, `12%`] + 2 Permanent Free Entry [`0 KRISTA`, `8%`])** guarantees that low-cost PoW registrations can never crowd out collateralized validators or reach the `8`-of-`15` quorum threshold alone, while preserving permissionless mining onboarding.

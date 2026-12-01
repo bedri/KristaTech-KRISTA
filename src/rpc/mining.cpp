@@ -500,8 +500,7 @@ UniValue getmininginfo(const JSONRPCRequest& request)
             "  \"testnet\": true|false      (boolean) If using testnet or not\n"
             "  \"chain\": \"xxxx\",         (string) current network name as defined in BIP70 (main, test, regtest)\n"
             "  \"adam_adaptive_pow_active\": true|false, (boolean) Whether UPGRADE_ADAPTIVE_POW is active for registration puzzles\n"
-            "  \"adam_zerocoin_pow_bits\": n, (numeric) Current required leading-zero bits for Zero-Coin (0 KRISTA) registration PoW\n"
-            "  \"adam_powlock_pow_bits\": n   (numeric) Current required leading-zero bits for Funded PoW-Lock (10 KRISTA) registration PoW\n"
+            "  \"adam_zerocoin_pow_bits\": n (numeric) Current required leading-zero bits for Zero-Coin (0 KRISTA) registration PoW\n"
             "}\n"
 
             "\nExamples:\n" +
@@ -524,7 +523,6 @@ UniValue getmininginfo(const JSONRPCRequest& request)
     obj.push_back(Pair("chain", Params().NetworkIDString()));
     obj.push_back(Pair("adam_adaptive_pow_active", powStats.fAdaptiveActive));
     obj.push_back(Pair("adam_zerocoin_pow_bits", powStats.nZeroCoinBits));
-    obj.push_back(Pair("adam_powlock_pow_bits", powStats.nFundedPoWBits));
 #ifdef ENABLE_WALLET
     obj.push_back(Pair("generate", getgenerate(request)));
     obj.push_back(Pair("hashespersec", gethashespersec(request)));
@@ -743,22 +741,16 @@ UniValue getblocktemplate(const JSONRPCRequest& request)
             int64_t nElapsedTipSecs = std::max<int64_t>(0, GetAdjustedTime() - pindexPrevTmp->GetBlockTime());
             if (nElapsedTipSecs >= ADAM_COMMITTEE_FALLBACK_TIMEOUT_SECS && !vStandbyMiners.empty()) {
                 int nSlot = 1 + (int)((nElapsedTipSecs - ADAM_COMMITTEE_FALLBACK_TIMEOUT_SECS) / ADAM_COMMITTEE_FALLBACK_SLOT_SECS);
-                std::set<CPubKey> mnKeys, coinLockKeys;
-                const bool fDualTrack = IsAdamDualTrackActive(pindexPrevTmp->nHeight + 1);
-                if (fDualTrack) {
-                    GetAdamMinerPool(pindexPrevTmp->nHeight, nullptr, &mnKeys, &coinLockKeys);
-                }
+                std::set<CPubKey> coinLockKeys;
+                GetAdamMinerPool(pindexPrevTmp->nHeight, nullptr, nullptr, &coinLockKeys);
                 auto getTrack = [&](const CPubKey& k) -> int {
-                    if (!fDualTrack) return 0;
-                    if (mnKeys.count(k) > 0) return 0;
-                    if (coinLockKeys.count(k) > 0) return 1;
-                    return 2;
+                    return (coinLockKeys.count(k) > 0) ? 0 : 1;
                 };
-                size_t nPrimaryInTrack[3] = {0, 0, 0};
+                size_t nPrimaryInTrack[2] = {0, 0};
                 for (const auto& pk : vExpectedMiners) {
                     nPrimaryInTrack[getTrack(pk)]++;
                 }
-                size_t nStandbySeenInTrack[3] = {0, 0, 0};
+                size_t nStandbySeenInTrack[2] = {0, 0};
                 for (size_t s = 0; s < vStandbyMiners.size(); ++s) {
                     int t = getTrack(vStandbyMiners[s]);
                     if (nStandbySeenInTrack[t] < nPrimaryInTrack[t] + (size_t)nSlot) {
@@ -1480,7 +1472,7 @@ UniValue getadamminers(const JSONRPCRequest& request)
             "    \"index\" : n,\n"
             "    \"address\" : \"xxxx\",\n"
             "    \"pubkey\" : \"xxxx\",\n"
-            "    \"track\" : \"masternode|coin_lock|pow_lock|zerocoin_pow|bootstrap\",\n"
+            "    \"track\" : \"masternode|coin_lock|zerocoin_pow|bootstrap\",\n"
             "    \"unlock_height\" : n\n"
             "  },...\n"
             "]\n"
@@ -1515,10 +1507,10 @@ UniValue getadammininginfo(const JSONRPCRequest& request)
             "  \"next_height\": n,                   (numeric) Next block height being evaluated\n"
             "  \"model_d_active\": true|false,       (boolean) Whether Model D validator split is active at next_height\n"
             "  \"block_reward\": x.xxxxxxxx,         (numeric) Total gross block reward at next_height\n"
-            "  \"validator_share_per_seat\": x.xxxx, (numeric) Model D payout per solved committee seat (4.00% of net reward)\n"
+            "  \"validator_share_per_seat\": x.xxxx, (numeric) Model D payout per solved committee seat (3.00% of net reward)\n"
             "  \"blocks_per_day\": n,                (numeric) Target blocks per 24h day\n"
-            "  \"adaptive_pow\": { ... },            (object) Current adaptive registration PoW status for Zero-Coin & PoW-Lock\n"
-            "  \"tracks\": { ... }                   (object) Per-track pool count, seats, selection %, and estimated daily KRISTA\n"
+            "  \"adaptive_pow\": { ... },            (object) Current adaptive registration PoW status for Zero-Coin Free Entry\n"
+            "  \"tracks\": { ... }                   (object) Per-tier/track pool count, seats, selection %, and estimated daily KRISTA\n"
             "}\n"
             "\nExamples:\n"
             + HelpExampleCli("getadammininginfo", "") + HelpExampleRpc("getadammininginfo", "")
@@ -1536,18 +1528,10 @@ UniValue getadammininginfo(const JSONRPCRequest& request)
     const CAmount nSeatPayout = GetModelDValidatorSeatPayout(nRefRewardHeight);
     const int64_t nBlocksPerDay = 86400 / std::max<int64_t>(1, consensus.nTargetSpacing);
 
-    int nMnSeats = 0;
     int nCoinLockSeats = 0;
-    int nOpenPoWSeats = 0;
-    int nZeroSeats = 0;
-    consensus.GetAdamTrackQuotas(nRefRewardHeight, nMnSeats, nCoinLockSeats, nOpenPoWSeats, nZeroSeats);
-    const int nFundedPoWSeats = std::max(0, nOpenPoWSeats - nZeroSeats);
+    int nFreeSeats = 0;
+    consensus.GetAdamTrackQuotas(nRefRewardHeight, nCoinLockSeats, nFreeSeats);
 
-    const int nFundedLeaseBlocks =
-        ((Params().NetworkID() == CBaseChainParams::TESTNET || Params().NetworkID() == CBaseChainParams::REGTEST) &&
-         IsModelDActive(nEvalHeight))
-            ? 100
-            : 2880;
     const int nZeroLeaseBlocks = GetZeroCoinRegPeriod(nEvalHeight);
 
     auto buildAdaptivePowTrackObj = [](size_t activePool, size_t poolCap, int baseBits, int extraBits, int bits,
@@ -1580,16 +1564,6 @@ UniValue getadammininginfo(const JSONRPCRequest& request)
         stats.zeroCoinTarget,
         stats.nZeroCoinChallengeWindow,
         nZeroLeaseBlocks));
-    adaptivePowObj.pushKV("pow_lock", buildAdaptivePowTrackObj(
-        stats.nFundedPoWCount,
-        0,
-        stats.nFundedPoWBaseBits,
-        stats.nFundedPoWExtraBits,
-        stats.nFundedPoWBits,
-        stats.nFundedPoWMultiplier,
-        stats.fundedPoWTarget,
-        stats.nFundedPoWChallengeWindow,
-        nFundedLeaseBlocks));
 
     struct TrackSpec {
         const char* key;
@@ -1598,10 +1572,9 @@ UniValue getadammininginfo(const JSONRPCRequest& request)
         size_t poolCap;
     };
     const TrackSpec trackSpecs[] = {
-        { "masternode",   stats.nMasternodeCount, nMnSeats,        0 },
-        { "coin_lock",    stats.nCoinLockCount,   nCoinLockSeats,  0 },
-        { "pow_lock",     stats.nFundedPoWCount,  nFundedPoWSeats, 0 },
-        { "zerocoin_pow", stats.nZeroCoinCount,   nZeroSeats,      MAX_ZEROCOIN_BOOTSTRAP_MINERS_FAIRNESS },
+        { "masternode",   stats.nMasternodeCount, 0,              0 },
+        { "coin_lock",    stats.nCoinLockCount,   nCoinLockSeats, 0 },
+        { "zerocoin_pow", stats.nZeroCoinCount,   nFreeSeats,     MAX_ZEROCOIN_BOOTSTRAP_MINERS_FAIRNESS },
     };
 
     UniValue tracksObj(UniValue::VOBJ);
@@ -1612,6 +1585,9 @@ UniValue getadammininginfo(const JSONRPCRequest& request)
         tObj.pushKV("seats", spec.seats);
         if (spec.poolCap > 0) {
             tObj.pushKV("pool_cap", (uint64_t)spec.poolCap);
+        }
+        if (std::string(spec.key) == "masternode") {
+            tObj.pushKV("role", "LLMQ (40%) + Passive MN (10%) + PoBLS Coordinator (3% PoS)");
         }
         tObj.pushKV("est_selection_pct", std::round(est.dSelectionProb * 10000.0) / 100.0);
         tObj.pushKV("est_daily_hits", std::round(est.dEstDailyHits * 100.0) / 100.0);
@@ -1660,8 +1636,8 @@ UniValue registerminer(const JSONRPCRequest& request)
             "\nArguments:\n"
             "1. \"type\"               (string, required) The registration type: 'lock' or 'pow'\n"
             "2. \"parameter\"          (numeric/string, optional)\n"
-            "                          For 'lock': The lock height (default: current height + 2880)\n"
-            "                          For 'pow': The challenge block hash (default: active chain tip hash)\n"
+            "                          For 'lock': The lock height (default: current height + 2900)\n"
+            "                          For 'pow': The challenge block hash (default: active chain tip hash; 0-KRISTA Free Entry)\n"
             "3. \"address_or_pubkey\"  (string, optional) Hex-encoded compressed public key or base58 address to register\n"
             "                          (default: reserved wallet key)\n"
             "\nResult:\n"
@@ -1741,8 +1717,8 @@ UniValue registerminer(const JSONRPCRequest& request)
         }
     }
 
-    // Reject early if this pubkey is already active as a funded validator OR if this wallet already holds an active seat on the requested track
-    bool fKeyUnfundedInPool = false;
+    // Reject early if this pubkey is already active as a MN/Coin-Lock/Bootstrap validator OR if this wallet already holds an active Coin-Lock seat
+    bool fKeyBootstrapInPool = false;
     {
         LOCK2(cs_main, pwalletMain->cs_wallet);
         const int nTipNow = chainActive.Height();
@@ -1753,15 +1729,15 @@ UniValue registerminer(const JSONRPCRequest& request)
                                         IsModelDActive(nTipNow + 1)) ? 15 : 240;
         std::vector<CAdamValidatorPoolInfo> detailedPool = GetAdamMinerPoolDetailed(nTipNow);
         for (const auto& info : detailedPool) {
-            const bool isFundedKey = (info.track == "masternode" || info.track == "coin_lock" || info.track == "pow_lock");
+            const bool isFundedKey = (info.track == "masternode" || info.track == "coin_lock");
             if (info.pubkey == pubkey) {
                 if (isFundedKey) {
                     const int64_t nRem = (info.nUnlockHeight > nTipNow) ? (info.nUnlockHeight - nTipNow) : 2880;
                     if (info.track == "masternode" || nRem > nFundedRenewWindow) {
                         throw JSONRPCError(RPC_MISC_ERROR, "Miner key is already active in the ADAM validator pool");
                     }
-                } else {
-                    fKeyUnfundedInPool = true;
+                } else if (info.track == "bootstrap") {
+                    fKeyBootstrapInPool = true;
                 }
             }
             if (pwalletMain->HaveKey(info.pubkey.GetID())) {
@@ -1769,14 +1745,7 @@ UniValue registerminer(const JSONRPCRequest& request)
                     const int64_t nRem = (info.nUnlockHeight > nTipNow) ? (info.nUnlockHeight - nTipNow) : 2880;
                     if (nRem > nFundedRenewWindow) {
                         throw JSONRPCError(RPC_MISC_ERROR,
-                            strprintf("This wallet already holds an active 250-KRISTA Coin-Lock seat (%s, %d blocks remaining). Sub-track 1B has 1 dedicated seat; early renewal opens in the final %d blocks, or register a 10-KRISTA PoW-Lock seat / 4,200-KRISTA Masternode.",
-                                      EncodeDestination(info.pubkey.GetID()), (int)nRem, nFundedRenewWindow));
-                    }
-                } else if (type == "pow" && info.track == "pow_lock") {
-                    const int64_t nRem = (info.nUnlockHeight > nTipNow) ? (info.nUnlockHeight - nTipNow) : 2880;
-                    if (nRem > nFundedRenewWindow) {
-                        throw JSONRPCError(RPC_MISC_ERROR,
-                            strprintf("This wallet already holds an active 10-KRISTA PoW-Lock seat (%s, %d blocks remaining). Early renewal opens in the final %d blocks, or register a 250-KRISTA Coin-Lock seat / 4,200-KRISTA Masternode.",
+                            strprintf("This wallet already holds an active 250-KRISTA Coin-Lock seat (%s, %d blocks remaining). Coin-Lock has 6 dedicated seats; early renewal opens in the final %d blocks, or register a 0-KRISTA Free Entry seat / 4,200-KRISTA Masternode.",
                                       EncodeDestination(info.pubkey.GetID()), (int)nRem, nFundedRenewWindow));
                     }
                 }
@@ -1820,7 +1789,7 @@ UniValue registerminer(const JSONRPCRequest& request)
         }
         for (const CPubKey& pkey : vMempoolPoWKeys) {
             if (pkey == pubkey) {
-                throw JSONRPCError(RPC_MISC_ERROR, "A PoW-Lock registration transaction for this miner key is already pending in the mempool");
+                throw JSONRPCError(RPC_MISC_ERROR, "A Free Entry PoW registration transaction for this miner key is already pending in the mempool");
             }
             if (type == "pow" && pwalletMain->HaveKey(pkey.GetID())) {
                 throw JSONRPCError(RPC_MISC_ERROR,
@@ -1913,89 +1882,60 @@ UniValue registerminer(const JSONRPCRequest& request)
             challengeHeight = pindexChallenge->nHeight;
 
             currentHeight = chainActive.Height();
-            const size_t nBootstrapGateCount = GetFundedAdamMinerPoolCount(currentHeight);
-            const size_t maxBootstrapPoolSize = (size_t)(Params().GetConsensus().GetAdamMinersCount(currentHeight + 1) + 2);
-            const bool fDualTrackNext = IsAdamDualTrackActive(currentHeight + 1);
-
-            CAmount nMatureSelected = 0;
-            std::vector<COutput> vCoins;
-            pwalletMain->AvailableCoins(&vCoins, nullptr, ALL_COINS, true);
-            for (const COutput& out : vCoins) {
-                if (out.fSpendable && (!fDualTrackNext || out.nDepth >= ADAM_POW_LOCK_MIN_INPUT_DEPTH)) {
-                    if (out.nDepth >= ADAM_POW_LOCK_MIN_INPUT_DEPTH || (!fDualTrackNext && nBootstrapGateCount >= maxBootstrapPoolSize)) {
-                        nMatureSelected += out.Value();
-                    }
-                }
-            }
-
-            if (nMatureSelected >= POW_LOCK_REGISTRATION_AMOUNT + (COIN / 100)) {
-                if (!pubkey.IsCompressed()) {
-                    throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "PoW-Lock registration requires a compressed public key");
-                }
-                if (challengeHeight < (currentHeight + 1) - 100) {
-                    throw JSONRPCError(RPC_INVALID_PARAMETER, "Challenge block hash is older than 100 blocks");
-                }
-                nAmount = POW_LOCK_REGISTRATION_AMOUNT;
-                target = GetAdaptiveMinerPoWLimit(currentHeight + 1, pindexChallenge, nullptr, &extraBits);
-            } else if (fKeyUnfundedInPool) {
+            if (fKeyBootstrapInPool) {
                 throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS,
-                    strprintf("Miner key is already active in the ADAM bootstrap pool; upgrading to Funded PoW-Lock requires at least 10.01 KRISTA with %d confirmations",
-                              ADAM_POW_LOCK_MIN_INPUT_DEPTH));
-            } else if (Params().GetConsensus().IsAdamOpenEntryActive(currentHeight + 1) || nBootstrapGateCount < maxBootstrapPoolSize) {
-                if (!pubkey.IsCompressed()) {
-                    throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Zero-Coin PoW registration requires a compressed public key");
-                }
-                const int nAllowedChallengeLag = std::max(1, GetZeroCoinChallengeWindow(currentHeight + 1) - 2);
-                if (challengeHeight < (currentHeight + 1) - nAllowedChallengeLag) {
-                    throw JSONRPCError(RPC_INVALID_PARAMETER,
-                        strprintf("Challenge block hash is too old for Zero-Coin PoW registration (must be within the last %d blocks)", nAllowedChallengeLag));
-                }
-                if (!Params().IsRegTestNet()) {
-                    const int nZeroRenewWindow = ((Params().NetworkID() == CBaseChainParams::TESTNET || Params().NetworkID() == CBaseChainParams::REGTEST) &&
-                                                  IsModelDActive(currentHeight + 1)) ? 8 : 24;
-                    std::set<CPubKey> mnKeys, coinLockKeys, fundedPoWKeys, bootstrapKeys;
-                    std::vector<CPubKey> activePool = GetAdamMinerPool(currentHeight, nullptr, &mnKeys, &coinLockKeys, nullptr, nullptr, &fundedPoWKeys, &bootstrapKeys);
-                    for (const auto& k : activePool) {
-                        if (!mnKeys.count(k) && !coinLockKeys.count(k) && !fundedPoWKeys.count(k) && !bootstrapKeys.count(k) &&
-                            pwalletMain->HaveKey(k.GetID())) {
-                            int64_t nLatestZeroExpiry = -1;
-                            for (const auto& wpair : pwalletMain->mapWallet) {
-                                const CWalletTx& wtx = wpair.second;
-                                if (wtx.GetDepthInMainChain() <= 0 || wtx.hashBlock.IsNull() || wtx.vout.empty() || wtx.vout[0].nValue != 0) continue;
-                                auto miBlk = mapBlockIndex.find(wtx.hashBlock);
-                                if (miBlk == mapBlockIndex.end() || !miBlk->second) continue;
-                                std::vector<unsigned char> zN;
-                                uint256 zC;
-                                CPubKey zPk;
-                                int64_t zLt = 0;
-                                CKeyID zKid;
-                                if (MatchPoWLockRegistration(wtx.vout[0].scriptPubKey, zN, zC, zPk, zLt, zKid) && zPk == k) {
-                                    const int nRegH = miBlk->second->nHeight;
-                                    const int64_t nEffExp = std::min<int64_t>(zLt, (int64_t)nRegH + GetZeroCoinRegPeriod(nRegH));
-                                    if (nEffExp > nLatestZeroExpiry) nLatestZeroExpiry = nEffExp;
-                                }
+                    strprintf("Miner key is already active in the ADAM bootstrap pool; upgrading to 250 KRISTA Coin-Lock requires 'registerminer lock' with %d+ confirmations",
+                              ADAM_COIN_LOCK_MIN_INPUT_DEPTH));
+            }
+            if (!pubkey.IsCompressed()) {
+                throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Zero-Coin PoW registration requires a compressed public key");
+            }
+            const int nAllowedChallengeLag = std::max(1, GetZeroCoinChallengeWindow(currentHeight + 1) - 2);
+            if (challengeHeight < (currentHeight + 1) - nAllowedChallengeLag) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER,
+                    strprintf("Challenge block hash is too old for Zero-Coin PoW registration (must be within the last %d blocks)", nAllowedChallengeLag));
+            }
+            if (!Params().IsRegTestNet()) {
+                const int nZeroRenewWindow = ((Params().NetworkID() == CBaseChainParams::TESTNET || Params().NetworkID() == CBaseChainParams::REGTEST) &&
+                                              IsModelDActive(currentHeight + 1)) ? 8 : 24;
+                std::set<CPubKey> mnKeys, coinLockKeys, bootstrapKeys;
+                std::vector<CPubKey> activePool = GetAdamMinerPool(currentHeight, nullptr, &mnKeys, &coinLockKeys, nullptr, nullptr, &bootstrapKeys);
+                for (const auto& k : activePool) {
+                    if (!mnKeys.count(k) && !coinLockKeys.count(k) && !bootstrapKeys.count(k) &&
+                        pwalletMain->HaveKey(k.GetID())) {
+                        int64_t nLatestZeroExpiry = -1;
+                        for (const auto& wpair : pwalletMain->mapWallet) {
+                            const CWalletTx& wtx = wpair.second;
+                            if (wtx.GetDepthInMainChain() <= 0 || wtx.hashBlock.IsNull() || wtx.vout.empty() || wtx.vout[0].nValue != 0) continue;
+                            auto miBlk = mapBlockIndex.find(wtx.hashBlock);
+                            if (miBlk == mapBlockIndex.end() || !miBlk->second) continue;
+                            std::vector<unsigned char> zN;
+                            uint256 zC;
+                            CPubKey zPk;
+                            int64_t zLt = 0;
+                            CKeyID zKid;
+                            if (MatchPoWLockRegistration(wtx.vout[0].scriptPubKey, zN, zC, zPk, zLt, zKid) && zPk == k) {
+                                const int nRegH = miBlk->second->nHeight;
+                                const int64_t nEffExp = std::min<int64_t>(zLt, (int64_t)nRegH + GetZeroCoinRegPeriod(nRegH));
+                                if (nEffExp > nLatestZeroExpiry) nLatestZeroExpiry = nEffExp;
                             }
-                            const int64_t nRemZeroBlocks = (nLatestZeroExpiry > 0)
-                                ? (nLatestZeroExpiry - currentHeight)
-                                : GetZeroCoinRegPeriod(currentHeight);
-                            if (nRemZeroBlocks > nZeroRenewWindow) {
-                                throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS,
-                                    strprintf("This wallet already holds an active 0-KRISTA bootstrap seat (%s, %d blocks remaining). Early renewal opens in the final %d blocks, or upgrade anytime with at least 10.01 KRISTA (%d+ confirmations) for PoW-Lock / 250 KRISTA for Coin-Lock.",
-                                              EncodeDestination(k.GetID()), (int)nRemZeroBlocks, nZeroRenewWindow, ADAM_POW_LOCK_MIN_INPUT_DEPTH));
-                            }
+                        }
+                        const int64_t nRemZeroBlocks = (nLatestZeroExpiry > 0)
+                            ? (nLatestZeroExpiry - currentHeight)
+                            : GetZeroCoinRegPeriod(currentHeight);
+                        if (nRemZeroBlocks > nZeroRenewWindow) {
+                            throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS,
+                                strprintf("This wallet already holds an active 0-KRISTA Free Entry seat (%s, %d blocks remaining). Early renewal opens in the final %d blocks, or upgrade anytime with 250 KRISTA Coin-Lock (%d+ confirmations).",
+                                          EncodeDestination(k.GetID()), (int)nRemZeroBlocks, nZeroRenewWindow, ADAM_COIN_LOCK_MIN_INPUT_DEPTH));
                         }
                     }
                 }
-                nAmount = 0;
-                target = GetAdaptiveZeroCoinPoWLimit(currentHeight + 1, pindexChallenge, nullptr, &extraBits);
-                LOCK(mempool.cs);
-                if (mempool.mapNextTx.count(zeroCoinSentinel) > 0) {
-                    throw JSONRPCError(RPC_MISC_ERROR, "Another Zero-Coin PoW registration is already pending in mempool for the next block; please retry after the next block");
-                }
-            } else {
-                throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS,
-                    strprintf("Zero-Coin bootstrap pool is full (%u/%u funded validators); funded PoW-Lock registration requires at least 10.01 KRISTA with %d confirmations",
-                              (unsigned int)nBootstrapGateCount, (unsigned int)maxBootstrapPoolSize, ADAM_POW_LOCK_MIN_INPUT_DEPTH));
+            }
+            nAmount = 0;
+            target = GetAdaptiveZeroCoinPoWLimit(currentHeight + 1, pindexChallenge, nullptr, &extraBits);
+            LOCK(mempool.cs);
+            if (mempool.mapNextTx.count(zeroCoinSentinel) > 0) {
+                throw JSONRPCError(RPC_MISC_ERROR, "Another Zero-Coin PoW registration is already pending in mempool for the next block; please retry after the next block");
             }
         }
 
@@ -2012,13 +1952,8 @@ UniValue registerminer(const JSONRPCRequest& request)
         const int nSolverThreads = (int)GetArg("-genproclimit", -1);
         while (true) {
             unsigned char powHeaderBuf[80];
-            if (nAmount == 0) {
-                BuildZeroCoinRegistrationHeaderPrefix(challengeHash, pubkey, powHeaderBuf, minerBlsPubKey);
-            } else {
-                BuildMinerPoWRegistrationHeaderPrefix(challengeHash, pubkey, powHeaderBuf, minerBlsPubKey);
-            }
-            LogPrintf("registerminer pow: Starting CPU search (%s, extra_bits=%d) for challenge %s...\n",
-                      nAmount == 0 ? "Zero-Coin HashX11KVS" : "Funded HashX11KVS",
+            BuildZeroCoinRegistrationHeaderPrefix(challengeHash, pubkey, powHeaderBuf, minerBlsPubKey);
+            LogPrintf("registerminer pow: Starting CPU search (Zero-Coin HashX11KVS, extra_bits=%d) for challenge %s...\n",
                       extraBits,
                       challengeHash.ToString());
             bool fCancelled = false;
@@ -2031,7 +1966,7 @@ UniValue registerminer(const JSONRPCRequest& request)
                     return true;
                 }
                 if ((pollCount++ & 0x7U) == 0) {
-                    if (nAmount == 0) {
+                    {
                         LOCK(mempool.cs);
                         if (mempool.mapNextTx.count(zeroCoinSentinel) > 0) {
                             fMempoolConflict = true;
@@ -2040,9 +1975,7 @@ UniValue registerminer(const JSONRPCRequest& request)
                     }
                     if (fAutoChallenge) {
                         LOCK(cs_main);
-                        const int nMaxDrift = (nAmount == 0)
-                            ? (Params().GetConsensus().NetworkUpgradeActive(currentHeight + 1, Consensus::UPGRADE_ADAPTIVE_POW) ? 12 : 6)
-                            : 50;
+                        const int nMaxDrift = Params().GetConsensus().NetworkUpgradeActive(currentHeight + 1, Consensus::UPGRADE_ADAPTIVE_POW) ? 12 : 6;
                         if (chainActive.Tip() && chainActive.Height() - challengeHeight >= nMaxDrift) {
                             fDrifted = true;
                             return true;
@@ -2066,9 +1999,7 @@ UniValue registerminer(const JSONRPCRequest& request)
                 CBlockIndex* pindexNewChal = chainActive.Tip();
                 challengeHeight = pindexNewChal->nHeight;
                 challengeHash = pindexNewChal->GetBlockHash();
-                target = (nAmount == 0)
-                    ? GetAdaptiveZeroCoinPoWLimit(currentHeight + 1, pindexNewChal, nullptr, &extraBits)
-                    : GetAdaptiveMinerPoWLimit(currentHeight + 1, pindexNewChal, nullptr, &extraBits);
+                target = GetAdaptiveZeroCoinPoWLimit(currentHeight + 1, pindexNewChal, nullptr, &extraBits);
                 continue;
             }
             if (!fSolved) {
@@ -2078,9 +2009,7 @@ UniValue registerminer(const JSONRPCRequest& request)
         }
         LogPrintf("registerminer pow: Found solution! nonce=%u, hash=%s\n", nonce, puzzleHash.ToString());
 
-        int64_t locktime = (nAmount == 0)
-            ? (currentHeight + GetZeroCoinRegPeriod(currentHeight + 1) + 20)
-            : (currentHeight + 2900);
+        int64_t locktime = currentHeight + GetZeroCoinRegPeriod(currentHeight + 1) + 20;
 
         CDataStream ssNonce(SER_NETWORK, PROTOCOL_VERSION);
         ssNonce << nonce;
@@ -2125,11 +2054,6 @@ UniValue registerminer(const JSONRPCRequest& request)
                         if (nRem > nFundedRenewWindow) {
                             throw JSONRPCError(RPC_MISC_ERROR, "This wallet already holds an active 250-KRISTA Coin-Lock seat");
                         }
-                    } else if (type == "pow" && info.track == "pow_lock") {
-                        const int64_t nRem = (info.nUnlockHeight > nTipNow) ? (info.nUnlockHeight - nTipNow) : 2880;
-                        if (nRem > nFundedRenewWindow) {
-                            throw JSONRPCError(RPC_MISC_ERROR, "This wallet already holds an active 10-KRISTA PoW-Lock seat");
-                        }
                     }
                 }
             }
@@ -2151,7 +2075,7 @@ UniValue registerminer(const JSONRPCRequest& request)
                     uint256 existingChallenge;
                     if (MatchPoWLockRegistration(vout.scriptPubKey, existingNonce, existingChallenge, pkey, existingLockTime, pubkeyHash)) {
                         if (pkey == pubkey || (type == "pow" && pwalletMain->HaveKey(pkey.GetID()))) {
-                            throw JSONRPCError(RPC_MISC_ERROR, "A PoW-Lock registration transaction for this wallet is already pending in the mempool");
+                            throw JSONRPCError(RPC_MISC_ERROR, "A Free Entry PoW registration transaction for this wallet is already pending in the mempool");
                         }
                     }
                 }
@@ -2160,14 +2084,6 @@ UniValue registerminer(const JSONRPCRequest& request)
         bool created = false;
         if (nAmount == 0) {
             static const COutPoint zeroCoinSentinel(uint256S("0000000000000000000000000000000000000000000000000000000000000001"), 0);
-            const int nTipNow = chainActive.Height();
-            const size_t maxBootstrapPoolSize = (size_t)(Params().GetConsensus().GetAdamMinersCount(nTipNow + 1) + 2);
-            const size_t nGateNow = GetFundedAdamMinerPoolCount(nTipNow);
-            if (!Params().GetConsensus().IsAdamOpenEntryActive(nTipNow + 1) && nGateNow >= maxBootstrapPoolSize) {
-                throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS,
-                    strprintf("Zero-Coin bootstrap pool reached %u/%u funded validators while solving PoW; funded PoW-Lock requires 10.01 KRISTA with %d confirmations",
-                              (unsigned int)nGateNow, (unsigned int)maxBootstrapPoolSize, ADAM_POW_LOCK_MIN_INPUT_DEPTH));
-            }
             {
                 LOCK(mempool.cs);
                 if (mempool.mapNextTx.count(zeroCoinSentinel) > 0) {
@@ -2185,8 +2101,8 @@ UniValue registerminer(const JSONRPCRequest& request)
             wtx = CWalletTx(pwalletMain, mtx);
             wtx.fFromMe = true;
             created = true;
-        } else if ((type == "pow" || type == "lock") && IsAdamDualTrackActive(chainActive.Height() + 1)) {
-            const int nRequiredDepth = (type == "lock") ? ADAM_COIN_LOCK_MIN_INPUT_DEPTH : ADAM_POW_LOCK_MIN_INPUT_DEPTH;
+        } else if (type == "lock") {
+            const int nRequiredDepth = ADAM_COIN_LOCK_MIN_INPUT_DEPTH;
             CCoinControl regCoinControl;
             regCoinControl.fAllowOtherInputs = false;
             std::vector<COutput> vCoins;
@@ -2204,8 +2120,7 @@ UniValue registerminer(const JSONRPCRequest& request)
             }
             if (!regCoinControl.HasSelected() || nSelected < nAmount) {
                 throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS,
-                    strprintf("%s registration requires at least %d.01 KRISTA in UTXOs with at least %d confirmations",
-                              type == "lock" ? "Coin-Lock" : "Funded PoW-Lock",
+                    strprintf("Coin-Lock registration requires at least %d.01 KRISTA in UTXOs with at least %d confirmations",
                               nAmount / COIN, nRequiredDepth));
             }
             created = pwalletMain->CreateTransaction(scriptPubKey, nAmount, wtx, reservekey, nFeeRequired, strError, &regCoinControl, ALL_COINS, (CAmount)0);

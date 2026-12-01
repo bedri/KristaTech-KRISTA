@@ -794,19 +794,60 @@ bool CDeterministicMNManager::ProcessBlock(const CBlock& block,
             pruneHash = pPrune->GetBlockHash();
         }
     }
-    std::vector<CPubKey> vExpectedPrimary;
     CPubKey missedPrimaryCoordKey;
+    CPubKey signingCoordKey;
+    std::vector<CPubKey> vVerifiedLlmqSigners;
     if (pindex->nHeight > 0 &&
         block.nVersion >= 12 && IsAdamActive(pindex->nHeight, Params().GetConsensus()) &&
         pindex->pprev && (!block.vAdamCoordinatorSig.empty() || !block.vAdamMiners.empty())) {
         const uint256 adamSeed = GetAdamSeed(pindex->pprev);
+        std::vector<CPubKey> vExpectedPrimary;
         CPubKey expectedPrimaryCoord;
         if (!adamSeed.IsNull() &&
             SelectAdamNodes(adamSeed, Params().GetConsensus(), vExpectedPrimary, expectedPrimaryCoord, pindex->nHeight, &view) &&
-            !block.vAdamCoordinatorSig.empty() &&
-            expectedPrimaryCoord.IsValid() &&
-            !VerifyAdamCoordinatorSig(block, expectedPrimaryCoord, nullptr, pindex->nHeight, pindex->pprev)) {
-            missedPrimaryCoordKey = expectedPrimaryCoord;
+            !block.vAdamCoordinatorSig.empty()) {
+            const uint256 blockHash = pindex->phashBlock ? pindex->GetBlockHash() : block.GetHash();
+            if (expectedPrimaryCoord.IsValid() &&
+                VerifyAdamCoordinatorSig(block, expectedPrimaryCoord, &blockHash, pindex->nHeight, pindex->pprev)) {
+                signingCoordKey = expectedPrimaryCoord;
+            } else if (expectedPrimaryCoord.IsValid()) {
+                missedPrimaryCoordKey = expectedPrimaryCoord;
+                const int64_t nBlockTimeDiff = std::max<int64_t>(0, block.GetBlockTime() - pindex->pprev->GetBlockTime());
+                if (nBlockTimeDiff >= ADAM_FALLBACK_COORDINATOR_TIMEOUT_SECS) {
+                    const std::map<CPubKey, std::vector<unsigned char>> emptySolutions;
+                    const std::vector<CPubKey> vFbCands = GetAdamFallbackCoordinatorCandidates(
+                        pindex->nHeight, expectedPrimaryCoord, vExpectedPrimary, pindex->pprev, &view);
+                    CPubKey activeFb, prevFb;
+                    int rotIdx = 0;
+                    if (GetAdamFallbackCoordinatorForSlot(adamSeed, pindex->nHeight, nBlockTimeDiff, vFbCands, emptySolutions, activeFb, prevFb, rotIdx, pindex->pprev)) {
+                        if (activeFb.IsValid() && VerifyAdamCoordinatorSig(block, activeFb, &blockHash, pindex->nHeight, pindex->pprev)) {
+                            signingCoordKey = activeFb;
+                        } else if (prevFb.IsValid() && VerifyAdamCoordinatorSig(block, prevFb, &blockHash, pindex->nHeight, pindex->pprev)) {
+                            signingCoordKey = prevFb;
+                        }
+                    }
+                }
+            }
+        }
+        if (pindex->pprev->pprev && Params().GetConsensus().NetworkUpgradeActive(pindex->nHeight, Consensus::UPGRADE_LLMQ_RECEIPT)) {
+            const CTransaction* pTxNew = block.IsProofOfStake()
+                ? (block.vtx.size() > 1 ? &block.vtx[1] : nullptr)
+                : (!block.vtx.empty() ? &block.vtx[0] : nullptr);
+            if (pTxNew) {
+                llmq::CQuorumSignature qsigReceipt;
+                bool fFoundReceipt = false;
+                if (llmq::ExtractLlmqReceiptFromTx(*pTxNew, qsigReceipt, fFoundReceipt) && fFoundReceipt) {
+                    const llmq::CQuorum quorumPrev = llmq::GetActiveQuorum(pindex->nHeight - 1, pindex->pprev->pprev, &view);
+                    if (!quorumPrev.members.empty() &&
+                        qsigReceipt.Verify(pindex->pprev->GetBlockHash(), quorumPrev, pindex->pprev->pprev, BLSDomain::LLMQ_BLOCK, pindex->pprev->nHeight)) {
+                        for (size_t idx : qsigReceipt.GetSignerIndices(quorumPrev.members.size())) {
+                            if (idx < quorumPrev.members.size() && quorumPrev.members[idx].pubKeyMasternode.IsValid()) {
+                                vVerifiedLlmqSigners.push_back(quorumPrev.members[idx].pubKeyMasternode);
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
     LOCK(cs);
@@ -917,39 +958,25 @@ bool CDeterministicMNManager::ProcessBlock(const CBlock& block,
         }
     }
 
-    // 3. Deterministic on-chain PoSe scoring against committee participation
-    if (pindex->nHeight > 0 && block.nVersion >= 12 && IsAdamActive(pindex->nHeight, Params().GetConsensus()) && !block.vAdamMiners.empty()) {
-        const size_t nCommitteeCount = block.vAdamMiners.size();
-        const size_t nScored = std::min(nCommitteeCount, block.vAdamSolutions.size());
-        for (size_t idx = 0; idx < nScored; ++idx) {
-            const CDeterministicMN* dmn = newList.GetMNByOwner(block.vAdamMiners[idx]);
-            if (!dmn || !dmn->state.IsValid()) {
-                continue;
-            }
-            if (!block.vAdamSolutions[idx].empty()) {
-                if (dmn->state.nPoSePenalty > 0) {
-                    CDeterministicMNState st = dmn->state;
-                    st.nPoSePenalty = std::max(0, st.nPoSePenalty - 5);
-                    newList.UpdateMN(dmn->proTxHash, st);
-                }
-            } else {
-                ApplyPoSePunishment(newList, dmn->proTxHash, 5, pindex->nHeight);
-            }
-        }
-        // Penalize silent primary committee members displaced by standby substitution (+5 PoSe).
-        if (vExpectedPrimary.size() == nCommitteeCount) {
-            for (size_t idx = 0; idx < nCommitteeCount; ++idx) {
-                if (block.vAdamMiners[idx] != vExpectedPrimary[idx]) {
-                    const CDeterministicMN* silentPrimaryDmn = newList.GetMNByOwner(vExpectedPrimary[idx]);
-                    if (silentPrimaryDmn && silentPrimaryDmn->state.IsValid()) {
-                        ApplyPoSePunishment(newList, silentPrimaryDmn->proTxHash, 5, pindex->nHeight);
-                    }
-                }
-            }
+    // 3. Deterministic on-chain PoSe recovery via verified KTLQ LLMQ receipt signers (0 penalty for non-signers)
+    for (const CPubKey& signerOwner : vVerifiedLlmqSigners) {
+        const CDeterministicMN* dmn = newList.GetMNByOwner(signerOwner);
+        if (dmn && dmn->state.IsValid() && dmn->state.nPoSePenalty > 0) {
+            CDeterministicMNState st = dmn->state;
+            st.nPoSePenalty = std::max(0, st.nPoSePenalty - 5);
+            newList.UpdateMN(dmn->proTxHash, st);
         }
     }
 
-    // 3b. Missed primary coordinator PoSe penalty when a fallback coordinator produced the block (M-4)
+    // 3b. Active signing Coordinator recovers -5 PoSe; missed primary Coordinator accrues +5 PoSe
+    if (signingCoordKey.IsValid()) {
+        const CDeterministicMN* coordDmn = newList.GetMNByOwner(signingCoordKey);
+        if (coordDmn && coordDmn->state.IsValid() && coordDmn->state.nPoSePenalty > 0) {
+            CDeterministicMNState st = coordDmn->state;
+            st.nPoSePenalty = std::max(0, st.nPoSePenalty - 5);
+            newList.UpdateMN(coordDmn->proTxHash, st);
+        }
+    }
     if (missedPrimaryCoordKey.IsValid()) {
         const CDeterministicMN* primaryDmn = newList.GetMNByOwner(missedPrimaryCoordKey);
         if (primaryDmn && primaryDmn->state.IsValid()) {

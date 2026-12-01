@@ -20,14 +20,6 @@ const struct NUInfo NetworkUpgradeInfo[Consensus::MAX_NETWORK_UPGRADES] = {
                 /*.strInfo =*/ "KristaTech network",
         },
         {
-                /*.strName =*/ "Hardening_v1",
-                /*.strInfo =*/ "Rev 44 consensus, LLMQ, and validator pool hardening",
-        },
-        {
-                /*.strName =*/ "Hardening_v2",
-                /*.strInfo =*/ "Rev 45 Zero-Coin PoW Sybil defense and hierarchical validator priority",
-        },
-        {
                 /*.strName =*/ "PoS",
                 /*.strInfo =*/ "Proof of Stake Consensus activation",
         },
@@ -50,11 +42,7 @@ const struct NUInfo NetworkUpgradeInfo[Consensus::MAX_NETWORK_UPGRADES] = {
         },
         {
                 /*.strName =*/ "ADAM",
-                /*.strInfo =*/ "ADAM cooperative hybrid consensus activation",
-        },
-        {
-                /*.strName =*/ "adam_v2",
-                /*.strInfo =*/ "ADAM v2 (difficulty shift) consensus activation",
+                /*.strInfo =*/ "ADAM cooperative hybrid consensus activation (10-seat Coin-Lock + Free miner committee)",
         },
         {
                 /*.strName =*/ "POMBL",
@@ -62,23 +50,7 @@ const struct NUInfo NetworkUpgradeInfo[Consensus::MAX_NETWORK_UPGRADES] = {
         },
         {
                 /*.strName =*/ "ModelD",
-                /*.strInfo =*/ "Model D reward distribution model activation",
-        },
-        {
-                /*.strName =*/ "DIP3",
-                /*.strInfo =*/ "KTIP-0014 Deterministic On-Chain Masternodes, Hot/Cold operator BLS separation & payout routing",
-        },
-        {
-                /*.strName =*/ "Fairness",
-                /*.strInfo =*/ "Equal-work validator payouts, uniform 17-algo puzzles, signer-only LLMQ rewards, PoS coordinator/fee symmetry, live PoL renewal & anti-eviction Zero-Coin pool",
-        },
-        {
-                /*.strName =*/ "Hardening_v3",
-                /*.strInfo =*/ "Faz 2 security hardening: pre-seed LLMQ snapshot, KTDIP3 v2 BLS PoP, 10-domain BLS DST, strict DER, deterministic fallback coordinator, BIP341 Taproot sighash, StakeModifier V2",
-        },
-        {
-                /*.strName =*/ "Hardening_v4",
-                /*.strInfo =*/ "V4 security hardening: VRF key maturity & ProUpReg cooldown, BLS-pinned miner registrations, Model D threshold 8, LLMQ 2/3 BFT, PoW coinstake ban, BIP341 TapBranch memcmp, PoSe fairness",
+                /*.strInfo =*/ "KTIP-0016 3-tier role-separated Model D activation (50% MN/LLMQ, 30% ADAM miners, 20% Producer)",
         },
         {
                 /*.strName =*/ "SegWit",
@@ -94,7 +66,7 @@ const struct NUInfo NetworkUpgradeInfo[Consensus::MAX_NETWORK_UPGRADES] = {
         },
         {
                 /*.strName =*/ "Adaptive_PoW",
-                /*.strInfo =*/ "Dynamic pool-scaled adaptive registration PoW difficulty for Zero-Coin and Funded PoW-Lock tracks with 20-block Zero-Coin challenge window",
+                /*.strInfo =*/ "Dynamic pool-scaled adaptive registration PoW difficulty for Zero-Coin Free Entry track with 20-block challenge window",
         },
         {
                 /*.strName =*/ "Reward_Ledger",

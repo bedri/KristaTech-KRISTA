@@ -109,37 +109,19 @@ uint256 ComputeNextAdamSeed(const uint256& prevSeed, const std::vector<unsigned 
 // Helper functions for ADAM (A Decentralized Approach Model) cooperative consensus
 
 static const CAmount MINER_REGISTRATION_LOCK_AMOUNT = 250 * COIN;
-static const CAmount POW_LOCK_REGISTRATION_AMOUNT = 10 * COIN;
 static const int64_t ADAM_FALLBACK_COORDINATOR_TIMEOUT_SECS = Consensus::AdamStateMachine::FALLBACK_COORDINATOR_TIMEOUT_SECS;
 static const int ADAM_MODELD_MINERS_COUNT = Consensus::Params::ADAM_MODELD_MINERS_COUNT;
-static const int ADAM_MODELD_COLLATERALIZED_TRACK_QUOTA = Consensus::Params::ADAM_MODELD_COLLATERALIZED_TRACK_QUOTA;
-static const int ADAM_MODELD_MASTERNODE_TRACK_QUOTA = Consensus::Params::ADAM_MODELD_MASTERNODE_TRACK_QUOTA;
 static const int ADAM_MODELD_COIN_LOCK_TRACK_QUOTA = Consensus::Params::ADAM_MODELD_COIN_LOCK_TRACK_QUOTA;
-static const int ADAM_MODELD_OPEN_POW_TRACK_QUOTA = Consensus::Params::ADAM_MODELD_OPEN_POW_TRACK_QUOTA;
-static const int ADAM_MODELD_ZERO_COIN_OPEN_SEATS = Consensus::Params::ADAM_MODELD_ZERO_COIN_OPEN_SEATS;
-static const uint64_t ADAM_COORD_WEIGHT_MASTERNODE = Consensus::Params::ADAM_COORD_WEIGHT_MASTERNODE;
-static const uint64_t ADAM_COORD_WEIGHT_COIN_LOCK = Consensus::Params::ADAM_COORD_WEIGHT_COIN_LOCK;
-static const uint64_t ADAM_COORD_WEIGHT_POW_LOCK = Consensus::Params::ADAM_COORD_WEIGHT_POW_LOCK;
+static const int ADAM_MODELD_FREE_TRACK_QUOTA = Consensus::Params::ADAM_MODELD_FREE_TRACK_QUOTA;
 static const int64_t ADAM_COMMITTEE_FALLBACK_TIMEOUT_SECS = Consensus::Params::ADAM_COMMITTEE_FALLBACK_TIMEOUT_SECS;
 static const int64_t ADAM_COMMITTEE_FALLBACK_SLOT_SECS = Consensus::Params::ADAM_COMMITTEE_FALLBACK_SLOT_SECS;
 static const int64_t ADAM_THRESHOLD_RELAXATION_TIMEOUT_SECS = Consensus::Params::ADAM_THRESHOLD_RELAXATION_TIMEOUT_SECS;
 static const int64_t ADAM_THRESHOLD_RELAXATION_SLOT_SECS = Consensus::Params::ADAM_THRESHOLD_RELAXATION_SLOT_SECS;
 static const int ADAM_MODELD_MIN_RELAXED_THRESHOLD = Consensus::Params::ADAM_MODELD_MIN_RELAXED_THRESHOLD;
-static const int ADAM_MIN_RELAXED_THRESHOLD_BOOTSTRAP = Consensus::Params::ADAM_MIN_RELAXED_THRESHOLD_BOOTSTRAP;
-static_assert(ADAM_MODELD_MASTERNODE_TRACK_QUOTA + ADAM_MODELD_COIN_LOCK_TRACK_QUOTA == ADAM_MODELD_COLLATERALIZED_TRACK_QUOTA,
-              "Model D collateralized sub-track quotas must sum to ADAM_MODELD_COLLATERALIZED_TRACK_QUOTA");
-static_assert(ADAM_MODELD_COLLATERALIZED_TRACK_QUOTA + ADAM_MODELD_OPEN_POW_TRACK_QUOTA == ADAM_MODELD_MINERS_COUNT,
-              "Model D track quotas must sum to ADAM_MODELD_MINERS_COUNT");
-static_assert(ADAM_MODELD_MASTERNODE_TRACK_QUOTA >= Consensus::Params::ADAM_MODELD_MAX_CONSENSUS_THRESHOLD,
-              "Model D Masternode track quota must be at least ADAM_MODELD_MAX_CONSENSUS_THRESHOLD so Masternodes alone can form a quorum");
-static_assert(ADAM_MODELD_MIN_RELAXED_THRESHOLD > ADAM_MODELD_COIN_LOCK_TRACK_QUOTA + ADAM_MODELD_OPEN_POW_TRACK_QUOTA,
-              "Model D post-bootstrap relaxed threshold floor must exceed non-Masternode seats so at least 1 Masternode is always required");
+static_assert(ADAM_MODELD_COIN_LOCK_TRACK_QUOTA + ADAM_MODELD_FREE_TRACK_QUOTA == ADAM_MODELD_MINERS_COUNT,
+              "Model D miner track quotas must sum to ADAM_MODELD_MINERS_COUNT");
 static const int ADAM_COIN_LOCK_MIN_INPUT_DEPTH = 100;
 static const int ADAM_MAX_COIN_LOCK_TX_PER_BLOCK = 1;
-static const int ADAM_POW_LOCK_MIN_INPUT_DEPTH = 100;
-static const int ADAM_MAX_POW_LOCK_TX_PER_BLOCK = 1;
-static const size_t MAX_ZEROCOIN_BOOTSTRAP_MINERS = 128;
-static const size_t MAX_ZEROCOIN_BOOTSTRAP_MINERS_V2 = 16;
 static const size_t MAX_ZEROCOIN_BOOTSTRAP_MINERS_FAIRNESS = 240;
 static const int ADAM_ZEROCOIN_POW_REG_PERIOD_V2 = 240;
 static const int ADAM_ZEROCOIN_CHALLENGE_WINDOW_V2 = 10;
@@ -154,20 +136,13 @@ inline bool IsAdamActive(int nHeight, const Consensus::Params& params) {
 }
 
 /**
- * Check if ADAM Dual-Track (8 Collateralized + 3 Open PoW) committee selection
- * and anti-Sybil PoW-Lock rules are active at the given block height.
- * Controlled by Consensus::Params::nAdamDualTrackHeight.
- */
-bool IsAdamDualTrackActive(int nHeight);
-
-/**
  * Check if Model D reward split is active at the given height.
  */
 bool IsModelDActive(int nHeight);
 
 /**
- * Check if cooperative ADAM validator seat payouts (40% validator pool + unclaimed burn/treasury split)
- * are active at the given height (active throughout ADAM from UPGRADE_HARDENING_V2 onward and in Model D).
+ * Check if cooperative ADAM miner committee seat payouts (30% miner pool + unclaimed burn/treasury split)
+ * are active at the given height (active in Model D).
  */
 bool IsAdamValidatorSplitActive(int nHeight);
 
@@ -183,10 +158,11 @@ CPubKey GetAdamDeterministicPubKey(int index);
 
 /**
  * Get the pool of potential miners/coordinators, optionally outputting the sets of
- * Active Masternode keys (4,200 KRISTA), Coin-Lock keys (250 KRISTA), the count of
- * explicitly registered validators, and the count of funded validators (Active MNs + Coin-Lock + Funded PoW-Lock).
+ * Active Masternode keys (4,200 KRISTA — LLMQ/Passive/Coordinator only),
+ * Coin-Lock miner keys (250 KRISTA), the count of explicitly registered validators,
+ * and the count of funded validators (Active MNs + Coin-Lock).
  */
-std::vector<CPubKey> GetAdamMinerPool(int nHeight = -1, const CCoinsViewCache* pView = nullptr, std::set<CPubKey>* pMasternodeKeysOut = nullptr, std::set<CPubKey>* pCoinLockKeysOut = nullptr, size_t* pExplicitCountOut = nullptr, size_t* pFundedCountOut = nullptr, std::set<CPubKey>* pFundedPoWKeysOut = nullptr, std::set<CPubKey>* pBootstrapKeysOut = nullptr, std::set<CPubKey>* pMaturedKeysOut = nullptr, std::map<CPubKey, CBLSPubKey>* pPoolBlsKeysOut = nullptr, size_t* pZeroCoinCountOut = nullptr);
+std::vector<CPubKey> GetAdamMinerPool(int nHeight = -1, const CCoinsViewCache* pView = nullptr, std::set<CPubKey>* pMasternodeKeysOut = nullptr, std::set<CPubKey>* pCoinLockKeysOut = nullptr, size_t* pExplicitCountOut = nullptr, size_t* pFundedCountOut = nullptr, std::set<CPubKey>* pBootstrapKeysOut = nullptr, std::set<CPubKey>* pMaturedKeysOut = nullptr, std::map<CPubKey, CBLSPubKey>* pPoolBlsKeysOut = nullptr, size_t* pZeroCoinCountOut = nullptr);
 
 /**
  * Return detailed read-only validator pool entries (pubkey, track, unlock_height) for RPC / UI.
@@ -194,36 +170,41 @@ std::vector<CPubKey> GetAdamMinerPool(int nHeight = -1, const CCoinsViewCache* p
 std::vector<CAdamValidatorPoolInfo> GetAdamMinerPoolDetailed(int nHeight = -1);
 
 /**
- * Return the number of funded validators (Active Masternodes + 250 KRISTA Coin-Lock +
- * 10 KRISTA Funded PoW-Lock, excluding Zero-Coin PoW, Block 1..199 bootstrap, and Regtest synthetic keys) at nHeight.
+ * Return the number of funded validators (Active Masternodes + 250 KRISTA Coin-Lock,
+ * excluding Zero-Coin PoW, Block 1..199 bootstrap, and Regtest synthetic keys) at nHeight.
  */
 size_t GetFundedAdamMinerPoolCount(int nHeight = -1, const CCoinsViewCache* pView = nullptr);
 
 /**
- * Return the number of Active Masternodes (Track 1A: 4,200 KRISTA) in the ADAM validator pool at nHeight.
+ * Return the number of Active Masternodes (4,200 KRISTA) at nHeight.
  */
 int GetActiveMasternodePoolCount(int nHeight = -1, const CCoinsViewCache* pView = nullptr);
 
 /**
- * Pure helper to elect the 11-validator committee using the 8+3 Dual-Track rule
- * (7 Active Masternode + 1 Coin-Lock + 3 Open PoW) with bidirectional spillover,
- * optionally outputting the ordered standby validator list (remaining MNs -> Coin-Locks -> Open PoW).
+ * Return deterministic PoBLS fallback coordinator candidates for nBlockHeight
+ * (all active Masternodes except primaryCoordinator; falls back to vFallbackMiners when < 2 MNs exist).
+ */
+std::vector<CPubKey> GetAdamFallbackCoordinatorCandidates(
+    int nBlockHeight,
+    const CPubKey& primaryCoordinator,
+    const std::vector<CPubKey>& vFallbackMiners,
+    const CBlockIndex* pindexPrev = nullptr,
+    const CCoinsViewCache* pView = nullptr);
+
+/**
+ * Pure helper to elect the 10-miner ADAM committee using the 6 Coin-Lock + 4 Free track quotas
+ * with bidirectional spillover, optionally outputting the ordered standby miner list.
  */
 void ElectDualTrackValidators(
     const uint256& hashAdamSeed,
     const std::vector<CPubKey>& pool,
-    const std::set<CPubKey>& primaryColKeys,
-    const CPubKey& coordinatorKey,
+    const std::set<CPubKey>& coinLockKeys,
+    const CPubKey& excludeKey,
     int minCount,
     std::vector<CPubKey>& vSelectedMinersOut,
-    const std::set<CPubKey>& secondaryColKeys = std::set<CPubKey>(),
     std::vector<CPubKey>* pvStandbyMinersOut = nullptr,
-    const std::set<CPubKey>* pFundedPoWKeys = nullptr,
-    const std::set<CPubKey>* pBootstrapKeys = nullptr,
-    bool fOpenEntry = false,
-    int nPrimaryQuota = -1,
-    int nSecondaryQuota = -1,
-    int nZeroCoinMaxSeats = -1);
+    int nCoinLockQuota = -1,
+    int nFreeQuota = -1);
 
 class CBlockIndex;
 
@@ -246,8 +227,8 @@ bool SelectAdamNodes(
     std::vector<CPubKey>* pvStandbyMinersOut = nullptr);
 
 /**
- * Resolve the effective 11-validator committee and solution vector for a given elapsed block time,
- * substituting unlocked same-track standby validators in sequential rank order into silent primary seats
+ * Resolve the effective 10-miner committee and solution vector for a given elapsed block time,
+ * substituting unlocked same-track standby miners in sequential rank order into silent primary seats
  * when nBlockTimeDiff >= ADAM_COMMITTEE_FALLBACK_TIMEOUT_SECS.
  */
 void ResolveAdamCommitteeForTime(
@@ -263,12 +244,11 @@ void ResolveAdamCommitteeForTime(
     std::vector<CPubKey>& vEffectiveMinersOut,
     std::vector<std::vector<unsigned char>>& vEffectiveSolutionsOut,
     int& nValidSolutionsOut,
-    const std::set<CPubKey>* pPrimaryColKeys = nullptr,
-    const std::set<CPubKey>* pSecondaryColKeys = nullptr,
+    const std::set<CPubKey>* pCoinLockKeys = nullptr,
     const CCoinsViewCache* pView = nullptr);
 
 /**
- * Validate a block's vAdamMiners against the primary committee and unlocked same-track standby validators.
+ * Validate a block's vAdamMiners against the primary committee and unlocked same-track standby miners.
  */
 bool ValidateAdamCommitteeForTime(
     const uint256& hashPrevBlock,
@@ -281,8 +261,7 @@ bool ValidateAdamCommitteeForTime(
     const std::vector<std::vector<unsigned char>>& vBlockSolutions,
     const std::vector<CPubKey>& vExpectedMiners,
     const std::vector<CPubKey>& vStandbyMiners,
-    const std::set<CPubKey>* pPrimaryColKeys = nullptr,
-    const std::set<CPubKey>* pSecondaryColKeys = nullptr,
+    const std::set<CPubKey>* pCoinLockKeys = nullptr,
     const CCoinsViewCache* pView = nullptr);
 
 
@@ -359,7 +338,6 @@ struct CAdamAdaptivePoWStats {
 
     size_t nMasternodeCount = 0;
     size_t nCoinLockCount = 0;
-    size_t nFundedPoWCount = 0;
     size_t nZeroCoinCount = 0;
     size_t nBootstrapCount = 0;
     size_t nTotalPoolCount = 0;
@@ -370,23 +348,14 @@ struct CAdamAdaptivePoWStats {
     uint64_t nZeroCoinMultiplier = 1;
     uint256 zeroCoinTarget;
     int nZeroCoinChallengeWindow = ADAM_ZEROCOIN_CHALLENGE_WINDOW_V2;
-
-    int nFundedPoWBaseBits = 0;
-    int nFundedPoWExtraBits = 0;
-    int nFundedPoWBits = 0;
-    uint64_t nFundedPoWMultiplier = 1;
-    uint256 fundedPoWTarget;
-    int nFundedPoWChallengeWindow = 100;
 };
 
-uint256 GetMinerPoWLimit(const std::string& networkId);
 uint256 GetZeroCoinPoWLimit(const std::string& networkId);
 int GetZeroCoinRegPeriod(int nHeight);
 int GetZeroCoinChallengeWindow(int nHeight);
-int GetBasePoWLeadingZeroBits(const std::string& networkId, bool fZeroCoin);
-int GetAdaptivePoWExtraBits(size_t nActiveTrackCount, bool fZeroCoin);
-uint256 ComputeAdaptivePoWTarget(const std::string& networkId, size_t nActiveTrackCount, bool fZeroCoin);
-uint256 GetAdaptiveMinerPoWLimit(int nSpendHeight, const CBlockIndex* pindexChallenge, const CCoinsViewCache* pView = nullptr, int* pExtraBitsOut = nullptr, size_t* pActiveCountOut = nullptr);
+int GetBasePoWLeadingZeroBits(const std::string& networkId, bool fZeroCoin = true);
+int GetAdaptivePoWExtraBits(size_t nActiveTrackCount, bool fZeroCoin = true);
+uint256 ComputeAdaptivePoWTarget(const std::string& networkId, size_t nActiveTrackCount, bool fZeroCoin = true);
 uint256 GetAdaptiveZeroCoinPoWLimit(int nSpendHeight, const CBlockIndex* pindexChallenge, const CCoinsViewCache* pView = nullptr, int* pExtraBitsOut = nullptr, size_t* pActiveCountOut = nullptr);
 struct CAdamTrackEstimate {
     int nSeats = 0;
@@ -402,8 +371,6 @@ CAmount GetModelDValidatorSeatPayout(int nHeight);
 CAdamTrackEstimate EstimateAdamTrackEconomy(size_t nActivePool, int nSeats, int nRefHeight, int64_t nTargetSpacingSecs);
 CAdamAdaptivePoWStats GetAdamAdaptivePoWStats(int nTipHeight = -1);
 bool SolveMinerRegistrationPoW(const unsigned char prefix76[76], const uint256& target, int nThreads, uint32_t& nonceOut, uint256& hashOut, const std::function<bool()>& fnShouldAbort);
-void BuildMinerPoWRegistrationHeaderPrefix(const uint256& challenge, const CPubKey& pubkey, unsigned char outPrefix76[76], const CBLSPubKey& blsPubKey);
-uint256 ComputeMinerPoWRegistrationHash(uint32_t nNonce, const uint256& challenge, const CPubKey& pubkey, const CBLSPubKey& blsPubKey);
 void BuildZeroCoinRegistrationHeaderPrefix(const uint256& challenge, const CPubKey& pubkey, unsigned char outPrefix76[76], const CBLSPubKey& blsPubKey);
 uint256 ComputeZeroCoinRegistrationHash(uint32_t nNonce, const uint256& challenge, const CPubKey& pubkey, const CBLSPubKey& blsPubKey);
 

@@ -237,8 +237,8 @@ void MinerHubWidget::initMinerHub()
     titleFont.setPointSize(14);
     lblMinerHubTitle->setFont(titleFont);
 
-    lblMinerHubSubtitle = new QLabel(tr("Cooperative CPU & GPU Mining — validators sleep idle until VRF-elected (no 24/7 CPU burn): 0 → 10 → 250 KRISTA."), minerHubCard);
-    lblMinerHubSubtitle->setToolTip(tr("<qt><b>Dual-Track ADAM MPA (Model D — 15 seats):</b> 8 Active Masternodes • 2 Coin-Lock (250 KRISTA) • 5 Open PoW (3 Funded 10 KRISTA + 2 Free 0 KRISTA).<br/><b>Idle-Until-Elected CPU Model:</b> Registered nodes burn zero CPU while waiting and solve only 1 short puzzle per elected block.<br/><b>Progression Ladder:</b> 0 KRISTA (Free Entry) &rarr; 10 KRISTA (Priority PoW-Lock) &rarr; PoS Staking / 250 KRISTA (Coin-Lock) &rarr; 4,200 KRISTA (Masternode).<br/><b>Coordinator VRF Weight:</b> Proportional capital 4,200 : 250 : 10 (55% Active Masternode floor under Model D).</qt>"));
+    lblMinerHubSubtitle = new QLabel(tr("Cooperative CPU & GPU Mining — validators sleep idle until VRF-elected (no 24/7 CPU burn): 0 → 250 KRISTA."), minerHubCard);
+    lblMinerHubSubtitle->setToolTip(tr("<qt><b>3-Tier Role-Separated ADAM Consensus (Model D — 10 miner seats):</b> 6 Coin-Lock (250 KRISTA) + 4 Free Entry (0 KRISTA), each earning <b>3.00%</b> net per solved puzzle (30% total).<br/><b>Masternodes (4,200 KRISTA):</b> Dedicated to LLMQ Finality (40%), Passive MN Queue (10%), and PoBLS Coordinator (3% PoS) — MNs do not compete for miner seats.<br/><b>Idle-Until-Elected CPU Model:</b> Registered miners burn zero CPU while waiting and solve only 1 short puzzle per elected block.<br/><b>Progression Ladder:</b> 0 KRISTA (Free Entry) &rarr; PoS Staking / 250 KRISTA (Coin-Lock) &rarr; 4,200 KRISTA (Masternode).</qt>"));
     titleCol->addWidget(lblMinerHubTitle);
     titleCol->addWidget(lblMinerHubSubtitle);
 
@@ -316,13 +316,13 @@ void MinerHubWidget::initMinerHub()
     headerRow->addWidget(btnFullScreenMinerHub);
     cardLayout->addLayout(headerRow);
 
-    // Proportional Capital Coordinator VRF (4,200 : 250 : 10) & Mature UTXO Readiness Strip
+    // 3-Tier Role Separation & Mature UTXO Readiness Strip
     coordVrfStripFrame = new QFrame(minerHubCard);
     coordVrfStripFrame->setObjectName("coordVrfStripFrame");
     QHBoxLayout* vrfLayout = new QHBoxLayout(coordVrfStripFrame);
     vrfLayout->setContentsMargins(14, 8, 14, 8);
     vrfLayout->setSpacing(14);
-    lblCoordVrfSummary = new QLabel(tr("Idle-until-elected CPU model (0 → 10 → 250 → 4,200 KRISTA ladder) • Coordinator VRF Weight: MN (4,200) : Coin-Lock (250) : PoW-Lock (10)"), coordVrfStripFrame);
+    lblCoordVrfSummary = new QLabel(tr("Idle-until-elected CPU model (0 → 250 → 4,200 KRISTA ladder) • Role Separation: Miners (6 Coin-Lock + 4 Free = 30%) | Masternodes (LLMQ 40% + Passive 10% + Coord)"), coordVrfStripFrame);
     lblCoordVrfSummary->setWordWrap(true);
     lblMatureUtxoSummary = new QLabel(tr("Mature Balance (100+ conf): —"), coordVrfStripFrame);
     lblMatureUtxoSummary->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
@@ -408,32 +408,22 @@ void MinerHubWidget::initMinerHub()
     buildTrackCard(cardTrackCoinLock,
                    "cardTrackCoinLock",
                    tr("Dedicated Seat — Coin-Lock (250 KRISTA)"),
-                   tr("4.00% reward per solved puzzle (Model D) • Dedicated slot & higher coordinator chance"),
+                   tr("3.00% net reward per solved puzzle (Model D) • 6 dedicated slots (18% net)"),
                    lblTrackCoinLockMeta,
                    btnRegCoinLock,
                    tr("Register Coin-Lock (250 KRISTA)"),
-                   tr("<qt><b>Dedicated Coin-Lock Validator Seat</b> (2 dedicated slots under Model D [1 Pre-Model D] • Equal 1/15 validator share: 4.00% Model D / ~6.82% Pre-Model D per solved puzzle • 250 proportional Coordinator VRF weight)<br/>"
+                   tr("<qt><b>Dedicated Coin-Lock Miner Seat</b> (6 dedicated slots under Model D • Equal 1/10 miner share: 3.00% net per solved puzzle)<br/>"
                       "Locks 250 KRISTA (100+ conf UTXO) inside your own wallet via refundable CLTV for 2,880 blocks (2,900 wallet buffer); renewable in the final 240 blocks.</qt>"));
-
-    buildTrackCard(cardTrackPoWLock,
-                   "cardTrackPoWLock",
-                   tr("Priority Miner — PoW-Lock (10 KRISTA)"),
-                   tr("4.00% reward per solved puzzle • Priority over free seats (up to 5 Open PoW slots)"),
-                   lblTrackPoWLockMeta,
-                   btnRegPoW,
-                   tr("Register PoW-Lock (10 KRISTA)"),
-                   tr("<qt><b>Priority Open PoW Validator Seat</b> (3 priority seats + fallback in 5-slot Open PoW under Model D [2+1 Pre-Model D] • Equal 1/15 validator share: 4.00% Model D per solved puzzle • 10 proportional Coordinator VRF weight)<br/>"
-                      "Combines an anti-Sybil registration PoW puzzle with a refundable 10 KRISTA (100+ conf UTXO) CLTV self-lock in your own wallet.</qt>"));
 
     buildTrackCard(cardTrackZeroPoW,
                    "cardTrackZeroPoW",
                    tr("Free Entry — Zero-Coin PoW (0 KRISTA)"),
-                   tr("Start with 0 KRISTA • 4.00% reward per solved puzzle (2 permanent open slots)"),
+                   tr("Start with 0 KRISTA • 3.00% net reward per solved puzzle (4 permanent open slots, 12% net)"),
                    lblTrackZeroPoWMeta,
                    btnRegZeroPoW,
                    tr("Register Free Entry (0 KRISTA)"),
-                   tr("<qt><b>Free Entry Open PoW Seat</b> (2 permanent open slots under Model D [1 Pre-Model D] for 0-KRISTA newcomers, plus fallback slots when Funded Pool &lt; 17 • Equal 1/15 validator share: 4.00% Model D per solved puzzle)<br/>"
-                      "Requires 0 KRISTA collateral (only a 240-block registration PoW puzzle; 0 Coordinator VRF weight).</qt>"));
+                   tr("<qt><b>Free Entry Zero-Coin Seat</b> (4 permanent slots under Model D for 0-KRISTA newcomers, cap 240 • Equal 1/10 miner share: 3.00% net per solved puzzle)<br/>"
+                      "Requires 0 KRISTA collateral (only a 240-block adaptive HashX11KVS registration PoW puzzle).</qt>"));
 
     cardLayout->addWidget(minerRegRowWidget);
 
@@ -517,7 +507,6 @@ void MinerHubWidget::initMinerHub()
     comboTrackFilter->addItem(tr("All Tracks"), -1);
     comboTrackFilter->addItem(tr("Masternode"), 4);
     comboTrackFilter->addItem(tr("Coin-Lock (250)"), 3);
-    comboTrackFilter->addItem(tr("PoW-Lock (10)"), 2);
     comboTrackFilter->addItem(tr("Zero-Coin (0)"), 1);
     comboTrackFilter->addItem(tr("Unregistered"), 99);
     rosterFilterRow->addWidget(comboTrackFilter);
@@ -610,7 +599,6 @@ void MinerHubWidget::initMinerHub()
     connect(btnMinerThreadsDec, &QPushButton::clicked, spinMinerThreads, &QSpinBox::stepDown);
     connect(btnMinerThreadsInc, &QPushButton::clicked, spinMinerThreads, &QSpinBox::stepUp);
     connect(spinMinerThreads, static_cast<void (QSpinBox::*)(int)>(&QSpinBox::valueChanged), this, &MinerHubWidget::onMinerThreadsChanged);
-    connect(btnRegPoW, &QPushButton::clicked, this, &MinerHubWidget::onRegisterPoWClicked);
     connect(btnRegZeroPoW, &QPushButton::clicked, this, &MinerHubWidget::onRegisterPoWClicked);
     connect(btnRegCoinLock, &QPushButton::clicked, this, &MinerHubWidget::onRegisterCoinLockClicked);
 
@@ -667,7 +655,6 @@ void MinerHubWidget::updateMinerHubTheme()
         "QFrame#minerHubCard { background-color: %1; border: 1px solid %2; border-radius: 12px; }"
         "QFrame#coordVrfStripFrame { background-color: %3; border: 1px solid #7695CD; border-radius: 8px; }"
         "QFrame#cardTrackCoinLock { background-color: %3; border: 1px solid %2; border-radius: 9px; }"
-        "QFrame#cardTrackPoWLock  { background-color: %3; border: 1px solid %2; border-radius: 9px; }"
         "QFrame#cardTrackZeroPoW  { background-color: %3; border: 1px solid %2; border-radius: 9px; }"
         "QLabel#trackCardTitle { color: %4; font-size: 13px; font-weight: bold; background: transparent; border: none; }"
         "QLabel#trackCardSpecs { color: %5; font-size: 12px; background: transparent; border: none; }"
@@ -736,17 +723,6 @@ void MinerHubWidget::updateMinerHubTheme()
             "QPushButton:focus { outline: none; border: 1.5px solid %6; }"
         ).arg(salmonBtnBg, salmonBtnText, disabledBtnBg, stepBtnDisabled, disabledBtnBorder, focCol));
     }
-    if (btnRegPoW) {
-        btnRegPoW->setStyleSheet(
-            QString(
-                "QPushButton { background-color: %1; color: %2; border: 1px solid #7695CD; border-radius: 6px; padding: 6px 10px; font-size: 12px; font-weight: 600; }"
-                "QPushButton:hover:enabled { background-color: %3; color: %4; border-color: %5; }"
-                "QPushButton:pressed:enabled { background-color: %6; color: %2; border-color: #7695CD; }"
-                "QPushButton:focus { outline: none; border: 1.5px solid %7; }"
-            ).arg(slateBtnBg, slateBtnText, slateBtnHoverBg, slateBtnHoverText, slateBtnHoverBorder, slateBtnPressedBg, focCol) +
-            QString("QPushButton:disabled { background-color: %1; color: %2; border: 1px solid %3; }")
-                .arg(disabledBtnBg, stepBtnDisabled, disabledBtnBorder));
-    }
     if (btnRegZeroPoW) {
         btnRegZeroPoW->setStyleSheet(
             QString(
@@ -754,7 +730,7 @@ void MinerHubWidget::updateMinerHubTheme()
                 "QPushButton:hover:enabled { background-color: %3; color: %4; border-color: %5; }"
                 "QPushButton:pressed:enabled { background-color: %6; color: %7; border-color: #7695CD; }"
                 "QPushButton:focus { outline: none; border: 1.5px solid %8; }"
-            ).arg(stepBtnBg, stepBtnText, slateBtnHoverBg, slateBtnHoverText, slateBtnHoverBorder, slateBtnPressedBg, slateBtnText, focCol) +
+            ).arg(slateBtnBg, slateBtnText, slateBtnHoverBg, slateBtnHoverText, slateBtnHoverBorder, slateBtnPressedBg, slateBtnText, focCol) +
             QString("QPushButton:disabled { background-color: %1; color: %2; border: 1px solid %3; }")
                 .arg(disabledBtnBg, stepBtnDisabled, disabledBtnBorder));
     }
@@ -1043,7 +1019,6 @@ void MinerHubWidget::refreshMinerHubStatus()
     enum MinerTrackType {
         TRACK_BOOTSTRAP = 0,
         TRACK_ZEROCOIN = 1,
-        TRACK_POW_LOCK = 2,
         TRACK_COIN_LOCK = 3,
         TRACK_MASTERNODE = 4
     };
@@ -1158,7 +1133,7 @@ void MinerHubWidget::refreshMinerHubStatus()
             } else if (setCoinLockKeys.count(pk)) {
                 e.track = TRACK_COIN_LOCK;
             } else {
-                // Tentatively Bootstrap fallback until upgraded by an explicit PoW-Lock / Zero-PoW tx in Pass 2a
+                // Tentatively Bootstrap fallback until upgraded by an explicit Zero-PoW tx in Pass 2a
                 e.track = TRACK_BOOTSTRAP;
             }
         }
@@ -1167,7 +1142,7 @@ void MinerHubWidget::refreshMinerHubStatus()
     const int nAdamStartHeight = Params().GetConsensus().vUpgrades[Consensus::UPGRADE_ADAM].nActivationHeight;
     const int nModelDStartHeight = Params().GetConsensus().vUpgrades[Consensus::UPGRADE_MODELD].nActivationHeight;
 
-    // 2a. First pass: discover all explicit Coin-Lock / PoW-Lock / Zero-Coin registrations in wallet
+    // 2a. First pass: discover all explicit Coin-Lock / Zero-Coin registrations in wallet
     for (const auto& pair : pwalletMain->mapWallet) {
         const uint256& txid = pair.first;
         const CWalletTx& wtx = pair.second;
@@ -1219,9 +1194,7 @@ void MinerHubWidget::refreshMinerHubStatus()
                         if (e.track != TRACK_MASTERNODE) {
                             if (isCoinLock || vout.nValue == MINER_REGISTRATION_LOCK_AMOUNT) {
                                 e.track = TRACK_COIN_LOCK;
-                            } else if (vout.nValue >= POW_LOCK_REGISTRATION_AMOUNT) {
-                                e.track = TRACK_POW_LOCK;
-                            } else {
+                            } else if (vout.nValue == 0) {
                                 e.track = TRACK_ZEROCOIN;
                             }
                         }
@@ -1428,7 +1401,7 @@ void MinerHubWidget::refreshMinerHubStatus()
         });
     }
 
-    // 3. Filter to miners that are either in the active pool OR explicitly registered via PoW-Lock / Coin-Lock / Zero-Coin
+    // 3. Filter to miners that are either in the active pool OR explicitly registered via Coin-Lock / Zero-Coin
     std::vector<MyMinerEntry> vDisplayMiners;
     std::set<CKeyID> seenDisplayKeys;
     int nMyActivePoolCount = 0;
@@ -1473,7 +1446,7 @@ void MinerHubWidget::refreshMinerHubStatus()
     }
 
     // Sort: Unregistered External RPC miners at top so active cpuminer/ccminer workers are immediately visible,
-    // then Active in pool (MN > Coin-Lock > PoW-Lock > Zero-Coin > Bootstrap), then Earned > Puzzles > CoordSigned
+    // then Active in pool (MN > Coin-Lock > Zero-Coin > Bootstrap), then Earned > Puzzles > CoordSigned
     std::sort(vDisplayMiners.begin(), vDisplayMiners.end(), [](const MyMinerEntry& a, const MyMinerEntry& b) {
         if (a.isUnregisteredExt != b.isUnregisteredExt) return a.isUnregisteredExt > b.isUnregisteredExt;
         if (a.inActivePool != b.inActivePool) return a.inActivePool > b.inActivePool;
@@ -1675,50 +1648,41 @@ void MinerHubWidget::refreshMinerHubStatus()
     bool fPendingCoinLock = false;
     bool fPendingPoW = false;
     int nActiveCoinLockRem = 0;
-    int nActiveFundedPoWRem = 0;
     int nActiveZeroPoWRem = 0;
-    bool fHasUnspentExpiredFundedLock = false;
-    MinerTrackType expiredFundedTrack = TRACK_POW_LOCK;
+    bool fHasUnspentExpiredCoinLock = false;
     bool fHasRecentExpiredZeroSeat = false;
 
     for (const MyMinerEntry& e : vDisplayMiners) {
         if (e.fRegPending) {
             fAnyPendingReg = true;
             if (e.track == TRACK_COIN_LOCK) fPendingCoinLock = true;
-            else if (e.track == TRACK_POW_LOCK || e.track == TRACK_ZEROCOIN) fPendingPoW = true;
+            else if (e.track == TRACK_ZEROCOIN) fPendingPoW = true;
         }
-        if (e.track != TRACK_COIN_LOCK && e.track != TRACK_POW_LOCK && e.track != TRACK_ZEROCOIN) {
+        if (e.track != TRACK_COIN_LOCK && e.track != TRACK_ZEROCOIN) {
             continue;
         }
         if (e.inActivePool && e.nUnlockHeight > nTipHeight) {
             const int nRem = e.nUnlockHeight - nTipHeight;
             if (e.track == TRACK_COIN_LOCK && nRem > nActiveCoinLockRem) nActiveCoinLockRem = nRem;
-            else if (e.track == TRACK_POW_LOCK && nRem > nActiveFundedPoWRem) nActiveFundedPoWRem = nRem;
             else if (e.track == TRACK_ZEROCOIN && nRem > nActiveZeroPoWRem) nActiveZeroPoWRem = nRem;
         } else if (e.hasExplicitReg && e.nUnlockHeight > 0 && e.nUnlockHeight <= nTipHeight) {
             if (e.track == TRACK_ZEROCOIN) {
                 if ((nTipHeight - e.nUnlockHeight) <= 240) {
                     fHasRecentExpiredZeroSeat = true;
                 }
-            } else if (!e.fLockSpent && (nTipHeight - e.nUnlockHeight) <= 2880) {
-                fHasUnspentExpiredFundedLock = true;
-                if (e.track == TRACK_COIN_LOCK) expiredFundedTrack = TRACK_COIN_LOCK;
+            } else if (e.track == TRACK_COIN_LOCK && !e.fLockSpent && (nTipHeight - e.nUnlockHeight) <= 2880) {
+                fHasUnspentExpiredCoinLock = true;
             }
         }
     }
 
     int nMinExpiringBlocks = INT_MAX;
-    MinerTrackType expiringTrack = TRACK_POW_LOCK;
+    MinerTrackType expiringTrack = TRACK_ZEROCOIN;
     if (!fPendingCoinLock && nActiveCoinLockRem > 0 && nActiveCoinLockRem <= nFundedWarnThreshold) {
         nMinExpiringBlocks = nActiveCoinLockRem;
         expiringTrack = TRACK_COIN_LOCK;
     }
-    if (!fPendingPoW && nActiveFundedPoWRem > 0 && nActiveFundedPoWRem <= nFundedWarnThreshold &&
-        nActiveFundedPoWRem < nMinExpiringBlocks) {
-        nMinExpiringBlocks = nActiveFundedPoWRem;
-        expiringTrack = TRACK_POW_LOCK;
-    }
-    if (!fPendingPoW && nActiveFundedPoWRem == 0 && nActiveZeroPoWRem > 0 &&
+    if (!fPendingPoW && nActiveZeroPoWRem > 0 &&
         nActiveZeroPoWRem <= nZeroWarnThreshold && nActiveZeroPoWRem < nMinExpiringBlocks) {
         nMinExpiringBlocks = nActiveZeroPoWRem;
         expiringTrack = TRACK_ZEROCOIN;
@@ -1727,37 +1691,30 @@ void MinerHubWidget::refreshMinerHubStatus()
     if (lockExpiryBanner && lblLockExpiryWarning && btnRenewLock) {
 
         const int nSpacingSec = std::max(1, (int)Params().GetConsensus().nTargetSpacing);
-        CAmount nMaturePoWBal = 0;
+        CAmount nMatureCoinLockBal = 0;
         if (pwalletMain) {
-            const bool fDualTrackNext = IsAdamDualTrackActive(nNextHeight);
             std::vector<COutput> vCoins;
             pwalletMain->AvailableCoins(&vCoins, nullptr, ALL_COINS, true);
             for (const COutput& out : vCoins) {
-                if (out.fSpendable && (!fDualTrackNext || out.nDepth >= ADAM_POW_LOCK_MIN_INPUT_DEPTH)) {
-                    nMaturePoWBal += out.Value();
+                if (out.fSpendable && out.nDepth >= ADAM_COIN_LOCK_MIN_INPUT_DEPTH) {
+                    nMatureCoinLockBal += out.Value();
                 }
             }
         }
 
         const bool fLocked = pwalletMain && pwalletMain->IsLocked();
         const Consensus::Params& consensus = Params().GetConsensus();
-        const size_t nMaxBootstrapSeats = (size_t)(consensus.GetAdamMinersCount(nNextHeight) + 2);
         const CAdamAdaptivePoWStats powStats = GetAdamAdaptivePoWStats(nTipHeight);
-        const size_t nFundedPoolNow = powStats.nMasternodeCount + powStats.nCoinLockCount + powStats.nFundedPoWCount;
-        const bool fOpenEntryActive = consensus.IsAdamOpenEntryActive(nNextHeight);
-        const bool fZeroBootstrapOpen = fOpenEntryActive || (nFundedPoolNow < nMaxBootstrapSeats);
         const CAmount availBal = pwalletMain->GetAvailableBalance();
 
-        int nMnSeats = 0, nCoinLockSeats = 0, nOpenPoWSeats = 0, nZeroSeats = 0;
-        consensus.GetAdamTrackQuotas(nNextHeight, nMnSeats, nCoinLockSeats, nOpenPoWSeats, nZeroSeats);
-        const int nFundedPoWSeats = std::max(0, nOpenPoWSeats - nZeroSeats);
+        int nCoinLockSeats = 0, nFreeSeats = 0;
+        consensus.GetAdamTrackQuotas(nNextHeight, nCoinLockSeats, nFreeSeats);
         const bool fModelDNow = IsModelDActive(nNextHeight);
         const int nModelDActHeight = consensus.vUpgrades[Consensus::UPGRADE_MODELD].nActivationHeight;
         const int nRefRewardHeight = fModelDNow ? nNextHeight : std::max(nNextHeight, nModelDActHeight);
 
         const CAdamTrackEstimate estCoinLock = EstimateAdamTrackEconomy(powStats.nCoinLockCount, nCoinLockSeats, nRefRewardHeight, nSpacingSec);
-        const CAdamTrackEstimate estPoWLock  = EstimateAdamTrackEconomy(powStats.nFundedPoWCount, nFundedPoWSeats, nRefRewardHeight, nSpacingSec);
-        const CAdamTrackEstimate estZeroPoW  = EstimateAdamTrackEconomy(powStats.nZeroCoinCount, nZeroSeats, nRefRewardHeight, nSpacingSec);
+        const CAdamTrackEstimate estZeroPoW  = EstimateAdamTrackEconomy(powStats.nZeroCoinCount, nFreeSeats, nRefRewardHeight, nSpacingSec);
 
         const QLocale loc;
         auto formatDailyEst = [&](const CAdamTrackEstimate& est) -> QString {
@@ -1784,7 +1741,7 @@ void MinerHubWidget::refreshMinerHubStatus()
                 walletLine = (nActiveCoinLockRem == 1
                     ? tr("Active in wallet: 1 block (~%1h) remaining").arg(loc.toString(remHrs, 'f', 1))
                     : tr("Active in wallet: %1 blocks (~%2h) remaining").arg(loc.toString(nActiveCoinLockRem), loc.toString(remHrs, 'f', 1)));
-            } else if (nMaturePoWBal >= MINER_REGISTRATION_LOCK_AMOUNT + (COIN / 100)) {
+            } else if (nMatureCoinLockBal >= MINER_REGISTRATION_LOCK_AMOUNT + (COIN / 100)) {
                 walletLine = tr("Ready: 250+ mature KRISTA available");
             } else {
                 walletLine = tr("Requires >= 250.01 mature KRISTA (100+ conf)");
@@ -1796,41 +1753,11 @@ void MinerHubWidget::refreshMinerHubStatus()
                      formatDailyEst(estCoinLock));
             lblTrackCoinLockMeta->setText(walletLine + "\n" + econLine);
             if (cardTrackCoinLock) {
-                cardTrackCoinLock->setToolTip(tr("<qt><b>Track 1B — Coin-Lock (250 KRISTA):</b> Refundable 2,880-block (~24h) CLTV lock.<br/>• Active Pool: <b>%1</b> miners sharing <b>%2</b> dedicated seats.<br/>• Est. Selection Chance: <b>%3%</b>/block (%4).<br/>• <b>Idle CPU:</b> Sleeps idle unless VRF-elected; earns PoS/validator progression toward 4,200 KRISTA MN.</qt>")
+                cardTrackCoinLock->setToolTip(tr("<qt><b>Coin-Lock (250 KRISTA):</b> Refundable 2,880-block (~24h) CLTV lock.<br/>• Active Pool: <b>%1</b> miners sharing <b>%2</b> dedicated seats.<br/>• Est. Selection Chance: <b>%3%</b>/block (%4).<br/>• <b>Idle CPU:</b> Sleeps idle unless VRF-elected; earns toward 4,200 KRISTA MN.</qt>")
                     .arg(loc.toString((qulonglong)powStats.nCoinLockCount),
                          QString::number(nCoinLockSeats),
                          formatChancePct(estCoinLock),
                          formatDailyEst(estCoinLock)));
-            }
-        }
-
-        if (lblTrackPoWLockMeta) {
-            QString walletLine;
-            if (nActiveFundedPoWRem > 0) {
-                double remHrs = (nActiveFundedPoWRem * (double)nSpacingSec) / 3600.0;
-                walletLine = (nActiveFundedPoWRem == 1
-                    ? tr("Active in wallet: 1 block (~%1h) remaining").arg(loc.toString(remHrs, 'f', 1))
-                    : tr("Active in wallet: %1 blocks (~%2h) remaining").arg(loc.toString(nActiveFundedPoWRem), loc.toString(remHrs, 'f', 1)));
-            } else if (nMaturePoWBal >= POW_LOCK_REGISTRATION_AMOUNT + (COIN / 100)) {
-                walletLine = tr("Ready: 10+ mature KRISTA available");
-            } else {
-                walletLine = tr("Requires >= 10.01 mature KRISTA (100+ conf)");
-            }
-            const QString econLine = tr("Pool: %1 • Diff: %2 • %3% (%4)")
-                .arg(loc.toString((qulonglong)powStats.nFundedPoWCount),
-                     formatAdaptiveDiff(powStats.nFundedPoWBits, powStats.nFundedPoWMultiplier),
-                     formatChancePct(estPoWLock),
-                     formatDailyEst(estPoWLock));
-            lblTrackPoWLockMeta->setText(walletLine + "\n" + econLine);
-            if (cardTrackPoWLock) {
-                cardTrackPoWLock->setToolTip(tr("<qt><b>Track 2A — Priority PoW-Lock (10 KRISTA):</b> Refundable 2,880-block (~24h) CLTV + adaptive anti-Sybil puzzle.<br/>• Active Pool: <b>%1</b> miners (%2 priority seats, up to %3 Open PoW).<br/>• Current Reg Difficulty: <b>%4</b> (%5, 100-block challenge window).<br/>• Est. Selection Chance: <b>%6%</b>/block (%7).<br/>• <b>Idle CPU:</b> Sleeps idle between elected blocks — earn 10→250 KRISTA to climb to Coin-Lock.</qt>")
-                    .arg(loc.toString((qulonglong)powStats.nFundedPoWCount),
-                         QString::number(nFundedPoWSeats),
-                         QString::number(nOpenPoWSeats),
-                         formatAdaptiveDiff(powStats.nFundedPoWBits, powStats.nFundedPoWMultiplier),
-                         powStats.fAdaptiveActive ? tr("Adaptive active") : tr("Adaptive @#%1").arg(loc.toString(powStats.nActivationHeight)),
-                         formatChancePct(estPoWLock),
-                         formatDailyEst(estPoWLock)));
             }
         }
 
@@ -1840,15 +1767,13 @@ void MinerHubWidget::refreshMinerHubStatus()
                 walletLine = (nActiveZeroPoWRem == 1
                     ? tr("Active Zero-PoW lease: 1 block remaining")
                     : tr("Active Zero-PoW lease: %1 blocks remaining").arg(loc.toString(nActiveZeroPoWRem)));
-            } else if (fOpenEntryActive) {
-                walletLine = tr("OPEN-ENTRY ACTIVE — %1 permanent 0-KRISTA seats (Funded: %2)")
-                    .arg(QString::number(nZeroSeats), loc.toString((qulonglong)nFundedPoolNow));
-            } else if (fZeroBootstrapOpen) {
-                walletLine = tr("OPEN — Funded Pool %1 / %2 (< %2)")
-                    .arg(loc.toString((qulonglong)nFundedPoolNow), loc.toString((qulonglong)nMaxBootstrapSeats));
+            } else if (powStats.nZeroCoinCount < MAX_ZEROCOIN_BOOTSTRAP_MINERS_FAIRNESS) {
+                walletLine = tr("OPEN — %1 permanent 0-KRISTA seats (always open)")
+                    .arg(QString::number(nFreeSeats));
             } else {
-                walletLine = tr("CLOSED — Funded Pool %1 / %2 (>= %2)")
-                    .arg(loc.toString((qulonglong)nFundedPoolNow), loc.toString((qulonglong)nMaxBootstrapSeats));
+                walletLine = tr("POOL FULL — %1 / %2 active")
+                    .arg(loc.toString((qulonglong)powStats.nZeroCoinCount),
+                         loc.toString((qulonglong)MAX_ZEROCOIN_BOOTSTRAP_MINERS_FAIRNESS));
             }
             const QString econLine = tr("Pool: %1/%2 • Diff: %3 • %4% (%5)")
                 .arg(loc.toString((qulonglong)powStats.nZeroCoinCount),
@@ -1858,10 +1783,10 @@ void MinerHubWidget::refreshMinerHubStatus()
                      formatDailyEst(estZeroPoW));
             lblTrackZeroPoWMeta->setText(walletLine + "\n" + econLine);
             if (cardTrackZeroPoW) {
-                cardTrackZeroPoW->setToolTip(tr("<qt><b>Track 2C — Free Entry Zero-Coin (0 KRISTA):</b> 240-block (~2h) zero-collateral seat.<br/>• Active Pool: <b>%1 / %2</b> miners sharing <b>%3</b> Open-Entry seats.<br/>• Current Reg Difficulty: <b>%4</b> (%5, %6-block challenge window).<br/>• Est. Selection Chance: <b>%7%</b>/block (%8).<br/>• <b>Starter Track:</b> Ideal for 0 KRISTA — save 10 KRISTA to upgrade to Priority PoW-Lock (24h lock + 10x lower turnover).</qt>")
+                cardTrackZeroPoW->setToolTip(tr("<qt><b>Free Entry Zero-Coin (0 KRISTA):</b> 240-block (~2h) zero-collateral seat.<br/>• Active Pool: <b>%1 / %2</b> miners sharing <b>%3</b> permanent seats.<br/>• Current Reg Difficulty: <b>%4</b> (%5, %6-block challenge window).<br/>• Est. Selection Chance: <b>%7%</b>/block (%8).<br/>• <b>Starter Track:</b> Ideal for 0 KRISTA — save 250 KRISTA to upgrade to Coin-Lock (6 dedicated seats + 24h lock).</qt>")
                     .arg(loc.toString((qulonglong)powStats.nZeroCoinCount),
                          loc.toString((qulonglong)MAX_ZEROCOIN_BOOTSTRAP_MINERS_FAIRNESS),
-                         QString::number(nZeroSeats),
+                         QString::number(nFreeSeats),
                          formatAdaptiveDiff(powStats.nZeroCoinBits, powStats.nZeroCoinMultiplier),
                          powStats.fAdaptiveActive ? tr("Adaptive active") : tr("Adaptive @#%1").arg(loc.toString(powStats.nActivationHeight)),
                          QString::number(powStats.nZeroCoinChallengeWindow),
@@ -1871,7 +1796,7 @@ void MinerHubWidget::refreshMinerHubStatus()
         }
 
         if (btnRegCoinLock) {
-            const bool hasMature250 = (nMaturePoWBal >= MINER_REGISTRATION_LOCK_AMOUNT + (COIN / 100));
+            const bool hasMature250 = (nMatureCoinLockBal >= MINER_REGISTRATION_LOCK_AMOUNT + (COIN / 100));
             if (fPendingCoinLock) {
                 btnRegCoinLock->setEnabled(false);
                 btnRegCoinLock->setText(tr("Coin-Lock Pending..."));
@@ -1887,46 +1812,19 @@ void MinerHubWidget::refreshMinerHubStatus()
             }
         }
 
-        if (btnRegPoW && !isSolvingPoWReg.load()) {
-            const bool hasMature10 = (nMaturePoWBal >= POW_LOCK_REGISTRATION_AMOUNT + (COIN / 100));
-            if (fPendingPoW) {
-                btnRegPoW->setEnabled(false);
-                btnRegPoW->setText(tr("PoW Seat Pending..."));
-            } else if (nActiveFundedPoWRem > nFundedWarnThreshold) {
-                btnRegPoW->setEnabled(false);
-                btnRegPoW->setText(tr("PoW-Lock Active (%1b left)").arg(QLocale().toString(nActiveFundedPoWRem)));
-            } else if (nActiveZeroPoWRem > nZeroWarnThreshold) {
-                btnRegPoW->setEnabled(hasMature10);
-                btnRegPoW->setText(tr("Upgrade to PoW-Lock (10 KRISTA)"));
-            } else if (nActiveFundedPoWRem > 0) {
-                btnRegPoW->setEnabled(hasMature10);
-                btnRegPoW->setText(tr("Renew PoW-Lock (10 KRISTA)"));
-            } else {
-                btnRegPoW->setEnabled(hasMature10);
-                btnRegPoW->setText(tr("Register PoW-Lock (10 KRISTA)"));
-            }
-        }
-
         if (btnRegZeroPoW && !isSolvingPoWReg.load()) {
-            const bool hasMature10 = (nMaturePoWBal >= POW_LOCK_REGISTRATION_AMOUNT + (COIN / 100));
-            btnRegZeroPoW->setToolTip(tr("<qt><b>Zero-Coin Open PoW Entry</b> (%1 permanent Open-Entry seats for 0-KRISTA newcomers, plus fallback seats when Funded Pool &lt; %2 • %3-bit reg PoW)</qt>")
-                .arg(QString::number(nZeroSeats), loc.toString((qulonglong)nMaxBootstrapSeats), QString::number(powStats.nZeroCoinBits)));
+            const bool fZeroPoolFull = (powStats.nZeroCoinCount >= MAX_ZEROCOIN_BOOTSTRAP_MINERS_FAIRNESS);
+            btnRegZeroPoW->setToolTip(tr("<qt><b>Free Entry Zero-Coin PoW</b> (%1 permanent seats for 0-KRISTA newcomers, cap %2 • %3-bit reg PoW)</qt>")
+                .arg(QString::number(nFreeSeats), loc.toString((qulonglong)MAX_ZEROCOIN_BOOTSTRAP_MINERS_FAIRNESS), QString::number(powStats.nZeroCoinBits)));
             if (fPendingPoW) {
                 btnRegZeroPoW->setEnabled(false);
                 btnRegZeroPoW->setText(tr("PoW Seat Pending..."));
-            } else if (nActiveFundedPoWRem > nFundedWarnThreshold) {
-                btnRegZeroPoW->setEnabled(false);
-                btnRegZeroPoW->setText(tr("Covered by PoW-Lock"));
-                btnRegZeroPoW->setToolTip(tr("Only one active Open-PoW validator seat (Priority PoW-Lock or Free Entry) is allowed per wallet at a time; your Priority PoW-Lock seat is already active."));
             } else if (nActiveZeroPoWRem > nZeroWarnThreshold) {
                 btnRegZeroPoW->setEnabled(false);
                 btnRegZeroPoW->setText(tr("Zero-PoW Active (%1b left)").arg(QLocale().toString(nActiveZeroPoWRem)));
-            } else if (!fZeroBootstrapOpen) {
+            } else if (fZeroPoolFull) {
                 btnRegZeroPoW->setEnabled(false);
-                btnRegZeroPoW->setText(tr("Bootstrap Closed (Pool >= %1)").arg(QLocale().toString((qulonglong)nMaxBootstrapSeats)));
-            } else if (hasMature10) {
-                btnRegZeroPoW->setEnabled(false);
-                btnRegZeroPoW->setText(tr("Use Funded PoW-Lock (10+ Ready)"));
+                btnRegZeroPoW->setText(tr("Free Entry Pool Full (%1/%1)").arg(QLocale().toString((qulonglong)MAX_ZEROCOIN_BOOTSTRAP_MINERS_FAIRNESS)));
             } else if (nActiveZeroPoWRem > 0) {
                 btnRegZeroPoW->setEnabled(true);
                 btnRegZeroPoW->setText(tr("Renew Free Entry (0 KRISTA)"));
@@ -1938,14 +1836,9 @@ void MinerHubWidget::refreshMinerHubStatus()
 
         if (nMinExpiringBlocks < INT_MAX) {
             const int nMins = std::max(1, (nMinExpiringBlocks * nSpacingSec) / 60);
-            QString trackName;
-            if (expiringTrack == TRACK_COIN_LOCK) {
-                trackName = tr("Coin-Lock (250 KRISTA)");
-            } else if (expiringTrack == TRACK_POW_LOCK) {
-                trackName = tr("PoW-Lock (10 KRISTA)");
-            } else {
-                trackName = tr("Zero-PoW Seat");
-            }
+            QString trackName = (expiringTrack == TRACK_COIN_LOCK)
+                ? tr("Coin-Lock (250 KRISTA)")
+                : tr("Zero-PoW Seat");
             pendingRenewTrack = (expiringTrack == TRACK_COIN_LOCK) ? 2 : 1;
             if (lblLockExpiryIcon) {
                 lblLockExpiryIcon->setPixmap(MakeMinerHubVectorPixmap(MinerHubGlyph::Clock, QColor("#C94A3E"), 14));
@@ -1958,16 +1851,15 @@ void MinerHubWidget::refreshMinerHubStatus()
                           .arg(trackName, QLocale().toString(nMinExpiringBlocks), QLocale().toString(nMins))));
             updateRenewButtonAppearance(fLocked);
             lockExpiryBanner->setVisible(true);
-        } else if (!fAnyPendingReg && nMyActivePoolCount == 0 && fHasUnspentExpiredFundedLock) {
-            pendingRenewTrack = (expiredFundedTrack == TRACK_COIN_LOCK && availBal >= MINER_REGISTRATION_LOCK_AMOUNT + 1 * CENT) ? 2 : 1;
+        } else if (!fAnyPendingReg && nMyActivePoolCount == 0 && fHasUnspentExpiredCoinLock) {
+            pendingRenewTrack = (availBal >= MINER_REGISTRATION_LOCK_AMOUNT + 1 * CENT) ? 2 : 1;
             if (lblLockExpiryIcon) {
                 lblLockExpiryIcon->setPixmap(MakeMinerHubVectorPixmap(MinerHubGlyph::Unlock, QColor("#C94A3E"), 14));
             }
             lblLockExpiryWarning->setText(tr("Your validator lock has expired (coins unlocked in wallet) — renew to rejoin the ADAM committee."));
             updateRenewButtonAppearance(fLocked);
             lockExpiryBanner->setVisible(true);
-        } else if (!fAnyPendingReg && nMyActivePoolCount == 0 && fHasRecentExpiredZeroSeat &&
-                   (fZeroBootstrapOpen || availBal >= POW_LOCK_REGISTRATION_AMOUNT + 1 * CENT)) {
+        } else if (!fAnyPendingReg && nMyActivePoolCount == 0 && fHasRecentExpiredZeroSeat) {
             pendingRenewTrack = 1;
             if (lblLockExpiryIcon) {
                 lblLockExpiryIcon->setPixmap(MakeMinerHubVectorPixmap(MinerHubGlyph::Clock, QColor("#C94A3E"), 14));
@@ -2088,10 +1980,6 @@ void MinerHubWidget::refreshMinerHubStatus()
             trackStr = tr("Lock 250");
             trackGlyph = isExpiredRow ? MinerHubGlyph::Unlock : MinerHubGlyph::LockClosed;
             trackIconColor = isExpiredRow ? mutedRowColor : QColor(light ? "#D96558" : "#FFA296");
-        } else if (e.track == TRACK_POW_LOCK) {
-            trackStr = tr("PoW 10");
-            trackGlyph = MinerHubGlyph::CpuBolt;
-            trackIconColor = isExpiredRow ? mutedRowColor : QColor(light ? "#5B7BB8" : "#93C5FD");
         } else if (e.track == TRACK_MASTERNODE) {
             trackStr = e.mnAlias.isEmpty() ? tr("MN 4,200") : tr("%1 (4,200)").arg(e.mnAlias);
             trackGlyph = MinerHubGlyph::ServerNode;
@@ -2148,7 +2036,7 @@ void MinerHubWidget::refreshMinerHubStatus()
         QTableWidgetItem* itemTrack = new MinerTableItem(QIcon(MakeMinerHubVectorPixmap(trackGlyph, trackIconColor, 15)), trackStr + lockStatusStr);
         itemTrack->setData(Qt::UserRole + 10, trackSortKey);
         if (e.isUnregisteredExt) {
-            itemTrack->setToolTip(tr("<qt><b>External RPC Miner (Unregistered):</b> Actively polling <code>getblocktemplate</code> / <code>getadammininginfo</code> for this address.<br/>Register this address as <b>Zero-PoW</b> or <b>PoW-Lock</b> to enter the ADAM committee.</qt>"));
+            itemTrack->setToolTip(tr("<qt><b>External RPC Miner (Unregistered):</b> Actively polling <code>getblocktemplate</code> / <code>getadammininginfo</code> for this address.<br/>Register this address as <b>Free Entry (0 KRISTA)</b> or <b>Coin-Lock (250 KRISTA)</b> to enter the ADAM committee.</qt>"));
         } else {
             itemTrack->setToolTip(tr("<qt><b>Registration Height:</b> %1<br/><b>Unlock Height:</b> %2<br/><b>In Active Network Roster:</b> %3<br/><b>Execution Mode:</b> %4</qt>")
                 .arg(e.nRegHeight >= 0 ? QString("#%1").arg(loc.toString(e.nRegHeight)) : tr("Blocks #1–#%1 Coinbase Fallback").arg(loc.toString(nAdamStartHeight - 1)))
@@ -2317,7 +2205,7 @@ void MinerHubWidget::refreshMinerHubStatus()
                 hitsTooltip += tr("<b>Accruing (Reward Ledger):</b> %1<br/>")
                     .arg(BitcoinUnits::formatWithUnit(displayUnit, e.nAccrued, false, BitcoinUnits::separatorAlways));
             }
-            hitsTooltip += tr("Register this address as <b>Zero-PoW</b> or <b>PoW-Lock</b> to join the ADAM committee and earn puzzle rewards.</qt>");
+            hitsTooltip += tr("Register this address as <b>Free Entry (0 KRISTA)</b> or <b>Coin-Lock (250 KRISTA)</b> to join the ADAM committee and earn puzzle rewards.</qt>");
         } else {
             hitsTooltip = tr("<qt><b>Paid Rewards Won:</b> %1<br/>"
                              "<b>Total Earned by Miner:</b> %2<br/>")
@@ -2445,10 +2333,8 @@ void MinerHubWidget::refreshMinerHubStatus()
         bool trackCanRenew = false;
         if (e.track == TRACK_COIN_LOCK) {
             trackCanRenew = !fPendingCoinLock && nActiveCoinLockRem <= nFundedWarnThreshold;
-        } else if (e.track == TRACK_POW_LOCK) {
-            trackCanRenew = !fPendingPoW && nActiveFundedPoWRem <= nFundedWarnThreshold;
         } else if (e.track == TRACK_ZEROCOIN || e.track == TRACK_BOOTSTRAP) {
-            trackCanRenew = !fPendingPoW && nActiveFundedPoWRem <= nFundedWarnThreshold && nActiveZeroPoWRem <= nZeroWarnThreshold;
+            trackCanRenew = !fPendingPoW && nActiveZeroPoWRem <= nZeroWarnThreshold;
         }
         const bool canInlineRenew = !e.isUnregisteredExt && trackCanRenew &&
             (isExpiredRow || (e.nUnlockHeight > nTipHeight && (e.nUnlockHeight - nTipHeight) <= nRowWarnThreshold));
@@ -2492,13 +2378,13 @@ void MinerHubWidget::refreshMinerHubStatus()
                     "QMenu::item { padding: 6px 14px; border-radius: 4px; }"
                     "QMenu::item:selected { background-color: #5576B2; color: #FFFFFF; }"
                 ).arg(light ? "#FFFFFF" : "#111A2E", light ? "#0F172A" : "#E2E8F0", light ? "#CBD5E1" : "#263859"));
-                const QString powSuffix = (btnRegPoW && !btnRegPoW->isEnabled())
-                    ? QString(" (%1)").arg(btnRegPoW->text())
+                const QString powSuffix = (btnRegZeroPoW && !btnRegZeroPoW->isEnabled())
+                    ? QString(" (%1)").arg(btnRegZeroPoW->text())
                     : QString();
                 const QString lockSuffix = (btnRegCoinLock && !btnRegCoinLock->isEnabled())
                     ? QString(" (%1)").arg(btnRegCoinLock->text())
                     : QString();
-                QAction* actPow = menu.addAction(tr("Register PoW-Lock (10 KRISTA + PoW)%1").arg(powSuffix));
+                QAction* actPow = menu.addAction(tr("Register Free Entry (0 KRISTA + PoW)%1").arg(powSuffix));
                 QAction* actLock = menu.addAction(tr("Register Coin-Lock (250 KRISTA)%1").arg(lockSuffix));
                 QAction* chosen = menu.exec(btnRegRow->mapToGlobal(QPoint(0, btnRegRow->height() + 2)));
                 if (chosen == actPow) {
@@ -2683,29 +2569,24 @@ void MinerHubWidget::startPoWRegistration(const QString& targetAddress)
                 const uint64_t hashRate = uint64_t{2200} * static_cast<uint64_t>(nUiThreads);
                 return std::max(1, static_cast<int>((expectedHashes + hashRate - 1) / hashRate));
             };
-            const int powLockEstSec = estSolveSecs(powStats.nFundedPoWBits);
             const int zeroCoinEstSec = estSolveSecs(powStats.nZeroCoinBits);
 
             DefaultDialog* dialog = new DefaultDialog(host);
             QString targetLine = targetAddress.isEmpty()
                 ? QString()
                 : tr("<br/>• <b>Target Miner Address:</b> <code>%1</code>").arg(targetAddress.toHtmlEscaped());
-            QString summary = tr("<b>Register Open PoW Validator Seat</b>%1<br/><br/>"
-                                 "• <b>Block Share &amp; CPU Model:</b> Equal 1/15 validator share (4.00% Model D) per solved puzzle (up to 5 Open PoW seats/block). Validators <b>sleep idle</b> until VRF-elected — no 24/7 CPU burn.<br/>"
-                                 "• <b>Priority Mode (if 10+ mature KRISTA):</b> Refundable <b>10 KRISTA</b> CLTV lock (~2,900 blocks / ~24h) + <b>10</b> Coordinator VRF weight • Current PoW: <b>%2-bit (%3x)</b> (~%4s on %5t).<br/>"
-                                 "• <b>Free Entry Mode (if &lt; 10 mature KRISTA):</b> <b>0 KRISTA</b> collateral (240-block lease, %6-block challenge window, 0 VRF weight) • Current PoW: <b>%7-bit (%8x)</b> (~%9s on %5t).<br/>"
-                                 "• <b>Progression Ladder:</b> 0 KRISTA &rarr; 10 KRISTA PoW-Lock &rarr; PoS / 250 KRISTA Coin-Lock &rarr; 4,200 KRISTA MN • Fee &lt; 0.01 KRISTA.<br/><br/>"
+            QString summary = tr("<b>Register Free Entry Zero-Coin Seat (0 KRISTA)</b>%1<br/><br/>"
+                                 "• <b>Block Share &amp; CPU Model:</b> Equal 1/10 miner share (3.00% net Model D) per solved puzzle (4 permanent Free Entry seats/block). Validators <b>sleep idle</b> until VRF-elected — no 24/7 CPU burn.<br/>"
+                                 "• <b>Zero-Collateral Entry:</b> <b>0 KRISTA</b> collateral (240-block lease, %2-block challenge window) • Current PoW: <b>%3-bit (%4x)</b> (~%5s on %6t).<br/>"
+                                 "• <b>Progression Ladder:</b> 0 KRISTA (Free Entry) &rarr; PoS / 250 KRISTA (Coin-Lock, 6 seats) &rarr; 4,200 KRISTA (MN: LLMQ + Passive + Coord).<br/><br/>"
                                  "Solve registration puzzle and broadcast now?")
                 .arg(targetLine)
-                .arg(powStats.nFundedPoWBits)
-                .arg(QLocale().toString((qulonglong)powStats.nFundedPoWMultiplier))
-                .arg(powLockEstSec)
-                .arg(nUiThreads)
                 .arg(powStats.nZeroCoinChallengeWindow)
                 .arg(powStats.nZeroCoinBits)
                 .arg(QLocale().toString((qulonglong)powStats.nZeroCoinMultiplier))
-                .arg(zeroCoinEstSec);
-            dialog->setText(tr("Confirm Open PoW Registration"), summary, tr("REGISTER"), tr("CANCEL"), true);
+                .arg(zeroCoinEstSec)
+                .arg(nUiThreads);
+            dialog->setText(tr("Confirm Free Entry Registration"), summary, tr("REGISTER"), tr("CANCEL"), true);
             bool okConfirm = openDialogWithOpaqueBackgroundY(dialog, window, 3, 5);
             dialog->deleteLater();
             if (!okConfirm) return;
@@ -2722,10 +2603,6 @@ void MinerHubWidget::startPoWRegistration(const QString& targetAddress)
 
     walletModel->resetMinerPoWRegistrationCancel();
     isSolvingPoWReg.store(true);
-    if (btnRegPoW) {
-        btnRegPoW->setEnabled(false);
-        btnRegPoW->setText(tr("Solving PoW..."));
-    }
     if (btnRegZeroPoW) {
         btnRegZeroPoW->setEnabled(false);
         btnRegZeroPoW->setText(tr("Solving PoW..."));
@@ -2756,10 +2633,6 @@ void MinerHubWidget::onPoWRegistrationFinished(bool success, const QString& resu
     powRegUnlockGuard.reset();
     isSolvingPoWReg.store(false);
 
-    if (btnRegPoW) {
-        btnRegPoW->setEnabled(true);
-        btnRegPoW->setText(tr("Register PoW-Lock (10 KRISTA)"));
-    }
     if (btnRegZeroPoW) {
         btnRegZeroPoW->setEnabled(true);
         btnRegZeroPoW->setText(tr("Register Free Entry (0 KRISTA)"));
@@ -2806,8 +2679,8 @@ void MinerHubWidget::startCoinLockRegistration(const QString& targetAddress)
             : tr("<br/>• <b>Target Miner Address:</b> <code>%1</code>").arg(targetAddress.toHtmlEscaped());
         QString summary = tr("<b>Register Dedicated Coin-Lock Seat (250 KRISTA)</b>%1<br/><br/>"
                              "• <b>Refundable Self-Lock:</b> <b>250 KRISTA</b> (requires a 100+ conf UTXO) stays 100% inside your own wallet under a BIP-65 CLTV time-lock for ~2,900 blocks (~24 hours).<br/>"
-                             "• <b>Validator Share:</b> Competes for one of <b>2 dedicated Coin-Lock slots</b> (under Model D) earning equal 1/15 validator share (4.00% Model D / ~6.82% Pre-Model D) per solved puzzle.<br/>"
-                             "• <b>Coordinator Weight:</b> Grants <b>250</b> proportional Coordinator VRF weight (vs 4,200 Active MN / 10 PoW-Lock, with 55% Model D / 75% Pre-Model D MN floor).<br/>"
+                             "• <b>Miner Share:</b> Competes for one of <b>6 dedicated Coin-Lock slots</b> (under Model D) earning equal 1/10 miner share (3.00% net Model D / ~6.82% Pre-Model D) per solved puzzle.<br/>"
+                             "• <b>Role Separation:</b> Miners solve ADAM puzzles (30% total across 6 Coin-Lock + 4 Free Entry seats), while Masternodes handle LLMQ finality (40%), Passive MN (10%), and PoBLS Coordinator duties.<br/>"
                              "• <b>Network Fee:</b> Standard transaction fee (&lt; 0.01 KRISTA).<br/><br/>"
                              "Lock 250 KRISTA in your wallet and register now?").arg(targetLine);
         dialog->setText(tr("Confirm 250 KRISTA Coin-Lock"), summary, tr("LOCK && REGISTER"), tr("CANCEL"), true);
