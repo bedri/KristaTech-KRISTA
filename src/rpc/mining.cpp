@@ -2041,7 +2041,7 @@ UniValue registerminer(const JSONRPCRequest& request)
                                             IsModelDActive(nTipNow + 1)) ? 15 : 240;
             std::vector<CAdamValidatorPoolInfo> detailedPool = GetAdamMinerPoolDetailed(nTipNow);
             for (const auto& info : detailedPool) {
-                const bool isNowFunded = (info.track == "masternode" || info.track == "coin_lock" || info.track == "pow_lock");
+                const bool isNowFunded = (info.track == "masternode" || info.track == "coin_lock");
                 if (info.pubkey == pubkey && (nAmount == 0 || isNowFunded)) {
                     const int64_t nRem = (info.nUnlockHeight > nTipNow) ? (info.nUnlockHeight - nTipNow) : 2880;
                     if (!isNowFunded || info.track == "masternode" || nRem > nFundedRenewWindow) {

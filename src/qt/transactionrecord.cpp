@@ -123,7 +123,7 @@ static TransactionRecord::Type ClassifyRewardType(int nHeight, const CAmount& nV
         return TransactionRecord::MNReward;
     }
 
-    CAmount nLLMQSplitTotal = nBlockVal * 10 / 100;
+    CAmount nLLMQSplitTotal = nBlockVal * 40 / 100;
     for (int qSize = 3; qSize <= 15; ++qSize) {
         CAmount llmqBase = nLLMQSplitTotal / qSize;
         CAmount llmqRem = nLLMQSplitTotal % qSize;
@@ -489,7 +489,7 @@ QList<TransactionRecord> TransactionRecord::decomposeTransaction(const CWallet* 
         return parts;
     }
 
-    // Decompose miner registration if any output is a coin-lock or pow-lock registration
+    // Decompose miner registration if any output is a coin-lock or zero-coin pow registration
     if (decomposeMinerRegistrationTransaction(wallet, wtx, nDebit, parts)) {
         return parts;
     }

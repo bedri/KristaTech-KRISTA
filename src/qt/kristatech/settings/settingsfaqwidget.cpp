@@ -588,15 +588,15 @@ void SettingsFaqWidget::buildFaqContent()
         tr("Earn in Miner Hub (From 0)"),
         tr("How can I earn KRISTA? (Even starting with 0 coins)"),
         tr("Open the MINER HUB tab, choose the Zero-Coin tier (0 KRISTA needed) or a locked tier, register once, and click Start 1-Click Mining."),
-        QStringLiteral("miner hub zerocoin 0 krista pow-lock coin-lock open entry 250 10 track committee quota register earn mining"),
+        QStringLiteral("miner hub zerocoin 0 krista coin-lock free entry open entry 250 track committee quota register earn mining"),
         [=](bool isLight) -> QString {
             const FaqHtmlTheme t = makeHtmlTheme(isLight);
             const QString ways = tr(
                 "<p><b>Three ways to earn KRISTA inside this wallet:</b></p>"
                 "<ul>"
-                "<li><b>Miner Hub (0, 10, or 250 KRISTA):</b> Earn on your laptop or desktop CPU with one click — no special hardware needed.</li>"
+                "<li><b>Miner Hub (0 or 250 KRISTA):</b> Earn on your laptop or desktop CPU with one click — no special hardware needed.</li>"
                 "<li><b>Holding / Staking (Any Balance):</b> Keep mature coins unlocked for staking and earn automatically when your wallet mints a block.</li>"
-                "<li><b>Masternode (4,200 KRISTA):</b> Lock collateral in your wallet and connect a small 24/7 server for full validator + quorum rewards.</li>"
+                "<li><b>Masternode (4,200 KRISTA):</b> Lock collateral in your wallet and connect a small 24/7 server for LLMQ finality, passive MN, and Coordinator rewards.</li>"
                 "</ul>"
                 "<p><b>4 steps to start mining in Miner Hub right now:</b></p>"
                 "<ol>"
@@ -714,7 +714,7 @@ void SettingsFaqWidget::buildFaqContent()
         9, QStringLiteral("advanced"), tr("Advanced"),
         tr("What is a Masternode?"),
         tr("What is a Masternode and why run one?"),
-        tr("A Masternode locks 4,200 KRISTA safely in your desktop wallet while an online server helps finalize blocks quickly and earns rewards across 4 streams."),
+        tr("A Masternode locks 4,200 KRISTA safely in your desktop wallet while an online server helps finalize blocks quickly and earns rewards across 3 dedicated MN streams (LLMQ 40%, Passive 10%, PoBLS Coordinator 3% PoS)."),
         QStringLiteral("masternode ktdip3 protx llmq quorum pose operator bls 4200 finality passive active cold"),
         [=](bool isLight) -> QString {
             const FaqHtmlTheme t = makeHtmlTheme(isLight);
@@ -723,7 +723,7 @@ void SettingsFaqWidget::buildFaqContent()
                 "<ul>"
                 "<li><b>Coins Stay in Your Desktop Wallet:</b> Your VPS server never holds spending access to your 4,200 KRISTA — you can unlock and spend them anytime you retire the node.</li>"
                 "<li><b>Prevents Rollbacks:</b> Masternode groups sign each block together so confirmed transfers lock in permanently.</li>"
-                "<li><b>Four Income Streams:</b> Active Masternodes earn from the passive rotation queue, 8 of 15 puzzle validator slots, finality quorum signing bonuses, and stronger Coordinator VRF odds.</li>"
+                "<li><b>Three Dedicated Income Streams:</b> Active Masternodes earn from BLS LLMQ finality quorum signing (40%), the deterministic passive rotation queue (10%), and PoBLS block Coordinator duties (3% on PoS blocks) — cleanly separated from ADAM CPU mining seats.</li>"
                 "</ul>"
             );
             return wrapFaqHtml(t, body);
@@ -734,8 +734,8 @@ void SettingsFaqWidget::buildFaqContent()
                 "<p><b>KTDIP3 &amp; LLMQ Architecture:</b></p>"
                 "<ul>"
                 "<li><b>Deterministic On-Chain Registration:</b> <code>ProRegTx</code> metadata is stored in <code>evodb</code> with strict Hot/Cold BLS key separation (<code>blsPubKeyOperator</code> on VPS vs owner/payout keys in Cold Wallet).</li>"
-                "<li><b>Dynamic BFT Quorums:</b> Quorums scale from <b>4-of-5</b> up to <b>11-of-15</b> signers with 1-block lag (10% signer-only LLMQ payout and <code>-5 / +5</code> deterministic PoSe health scoring).</li>"
-                "<li><b>VRF Weight:</b> Holds <code>4,200</code> Coordinator VRF weight (55% active MN floor under Model D).</li>"
+                "<li><b>Dynamic BFT Quorums:</b> Quorums scale from <b>4-of-5</b> up to <b>11-of-15</b> signers with 1-block lag (40% signer-only LLMQ payout and deterministic PoSe health scoring (<code>-5</code> KTLQ signer / active Coordinator recovery, <code>+5</code> missed primary Coordinator, <code>0</code> LLMQ omission penalty)).</li>"
+                "<li><b>Coordinator Sovereignty:</b> Primary Coordinator is drawn uniformly across matured Active Masternodes (<code>ADAM_MN_COORD_V6</code>) with <code>45s</code> XOR-ranked MN fallback.</li>"
                 "</ul>"
             );
             return wrapFaqHtml(t, tech);

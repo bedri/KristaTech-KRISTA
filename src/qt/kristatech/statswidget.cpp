@@ -1475,7 +1475,7 @@ StatsWidget::LockedBreakdown StatsWidget::collectLockedBreakdown(CAmount expecte
         }
     }
 
-    // 3. Implicit consensus-locked ADAM Coin-Lock / PoW-Lock CLTV registrations
+    // 3. Implicit consensus-locked ADAM Coin-Lock CLTV registrations
     for (const auto& item : pwalletMain->mapWallet) {
         const CWalletTx& wtx = item.second;
         if (wtx.IsCoinBase() || wtx.IsCoinStake()) continue;
