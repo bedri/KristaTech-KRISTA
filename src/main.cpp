@@ -572,16 +572,8 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, const C
             if (!zPubKey.IsCompressed()) {
                 return state.DoS(100, false, REJECT_INVALID, "bad-zerocoin-pow-uncompressed-pubkey");
             }
-            std::string strBlsErr;
-            if (!CheckRegistrationBlsBinding(zPubKey, zBlsPk, zBlsPoP, nNextHeight, chainActive.Tip(), &view, true, strBlsErr)) {
-                return state.DoS(100, false, REJECT_INVALID, strBlsErr);
-            }
-            {
-                const std::vector<CPubKey> activePool = GetAdamMinerPool(chainHeight);
-                if (std::find(activePool.begin(), activePool.end(), zPubKey) != activePool.end()) {
-                    return state.Invalid(false, REJECT_NONSTANDARD, "bad-zerocoin-pow-already-active",
-                        "Public key is already active in the ADAM validator pool");
-                }
+            if (zNonce.size() != 4) {
+                return state.DoS(20, false, REJECT_INVALID, "bad-txns-zerocoin-pow-invalid");
             }
             const int nMinZeroPeriod = GetZeroCoinRegPeriod(nNextHeight);
             if (zLockTime >= LOCKTIME_THRESHOLD || zLockTime < nNextHeight + nMinZeroPeriod || zLockTime > nNextHeight + 5760) {
@@ -603,14 +595,22 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, const C
             if (!challengeValid) {
                 return state.DoS(20, false, REJECT_INVALID, "bad-zerocoin-pow-challenge");
             }
-            if (zNonce.size() != 4) {
-                return state.DoS(20, false, REJECT_INVALID, "bad-txns-zerocoin-pow-invalid");
-            }
             const uint32_t zNonceVal = (uint32_t)zNonce[0] | ((uint32_t)zNonce[1] << 8) |
                                        ((uint32_t)zNonce[2] << 16) | ((uint32_t)zNonce[3] << 24);
             const uint256 effectiveZeroTarget = GetAdaptiveZeroCoinPoWLimit(nNextHeight, pindexChallenge);
             if (ComputeZeroCoinRegistrationHash(zNonceVal, zChallenge, zPubKey, zBlsPk) > effectiveZeroTarget) {
                 return state.DoS(20, false, REJECT_INVALID, "bad-txns-zerocoin-pow-invalid");
+            }
+            {
+                const std::vector<CPubKey> activePool = GetAdamMinerPool(chainHeight);
+                if (std::find(activePool.begin(), activePool.end(), zPubKey) != activePool.end()) {
+                    return state.Invalid(false, REJECT_NONSTANDARD, "bad-zerocoin-pow-already-active",
+                        "Public key is already active in the ADAM validator pool");
+                }
+            }
+            std::string strBlsErr;
+            if (!CheckRegistrationBlsBinding(zPubKey, zBlsPk, zBlsPoP, nNextHeight, chainActive.Tip(), &view, true, strBlsErr)) {
+                return state.DoS(100, false, REJECT_INVALID, strBlsErr);
             }
         }
         for (const CTxIn& txin : tx.vin) {
@@ -652,8 +652,13 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, const C
 
         nValueIn = fZeroCoinPoW ? 0 : view.GetValueIn(tx);
 
-        // Enforce Coin-Lock locktime bounds, output limits, BLS+PoP pinning, 100-block input maturity, and deprecate non-zero PoW-Lock
+        // Enforce Coin-Lock locktime bounds, output limits, 100-block input maturity, and deprecate non-zero PoW-Lock.
+        // Defer expensive BLS PoP pairings and CheckSpecialTx until after fee and CheckInputs signature verification.
         std::vector<uint256> vProTxToEvict;
+        bool fHasPendingCoinLock = false;
+        CPubKey pendingCoinLockPubKey;
+        CBLSPubKey pendingCoinLockBlsPk;
+        CBLSSignature pendingCoinLockBlsPoP;
         if (!fZeroCoinPoW && chainActive.Tip() != nullptr) {
             const int nNextHeight = chainActive.Height() + 1;
             int nRegPeriod = 2880;
@@ -662,7 +667,6 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, const C
                 nRegPeriod = 100;
             }
             int nCoinLockOutputs = 0;
-            std::map<CBLSPubKey, CPubKey> seenTxRegBls;
             for (const CTxOut& txout : tx.vout) {
                 std::vector<unsigned char> vchNonce;
                 uint256 hashChallenge;
@@ -675,6 +679,10 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, const C
                     return state.Invalid(false, REJECT_INVALID, "bad-txns-powlock-deprecated",
                         "Funded PoW-Lock registration is removed; use 250 KRISTA Coin-Lock or 0 KRISTA Free Entry");
                 } else if (MatchCoinLockRegistration(txout.scriptPubKey, regPubKey, nRegLockTime, regKeyId, &regBlsPk, &regBlsPoP)) {
+                    nCoinLockOutputs++;
+                    if (nCoinLockOutputs > 1) {
+                        return state.DoS(100, false, REJECT_INVALID, "bad-txns-too-many-coinlock");
+                    }
                     if (nRegLockTime >= LOCKTIME_THRESHOLD || nRegLockTime < nNextHeight + nRegPeriod || nRegLockTime > nNextHeight + nRegPeriod + 2880) {
                         return state.DoS(20, false, REJECT_INVALID, "bad-txns-minerlock-locktime");
                     }
@@ -685,22 +693,11 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, const C
                     if (!regPubKey.IsValid() || !regPubKey.IsCompressed() || regPubKey.GetID() != regKeyId) {
                         return state.DoS(20, false, REJECT_INVALID, "bad-txns-coinlock-invalid-key");
                     }
-                    std::string strBlsErr;
-                    if (!CheckRegistrationBlsBinding(regPubKey, regBlsPk, regBlsPoP, nNextHeight, chainActive.Tip(), &view, true, strBlsErr)) {
-                        return state.DoS(100, false, REJECT_INVALID, strBlsErr);
-                    }
-                    if (regBlsPk.IsValid()) {
-                        auto itSeen = seenTxRegBls.find(regBlsPk);
-                        if (itSeen != seenTxRegBls.end() && itSeen->second != regPubKey) {
-                            return state.DoS(100, false, REJECT_INVALID, "bad-txns-minerreg-dup-bls");
-                        }
-                        seenTxRegBls.emplace(regBlsPk, regPubKey);
-                    }
-                    nCoinLockOutputs++;
+                    pendingCoinLockPubKey = regPubKey;
+                    pendingCoinLockBlsPk = regBlsPk;
+                    pendingCoinLockBlsPoP = regBlsPoP;
+                    fHasPendingCoinLock = true;
                 }
-            }
-            if (nCoinLockOutputs > 1) {
-                return state.DoS(100, false, REJECT_INVALID, "bad-txns-too-many-coinlock");
             }
             if (nCoinLockOutputs > 0) {
                 for (const CTxIn& txin : tx.vin) {
@@ -711,114 +708,6 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, const C
                     }
                 }
             }
-
-        if (deterministicMNManager) {
-            if (!deterministicMNManager->CheckSpecialTx(tx, chainActive.Tip(), state, view)) {
-                return false;
-            }
-            std::vector<unsigned char> vchProPayload;
-            bool fProMalformed = false;
-            const dip3::ProTxType proType = dip3::ExtractProTxPayload(tx, vchProPayload, fProMalformed);
-            if (fProMalformed) {
-                return state.DoS(100, false, REJECT_INVALID, "bad-protx-malformed");
-            }
-
-            if (proType != dip3::PROTX_NONE || !pool.setProTxIds.empty()) {
-                dip3::CProRegTx regPtx;
-                uint256 incomingTargetHash;
-                CBLSPubKey incomingUpRegBls;
-                const bool fNeedTipList = (proType == dip3::PROTX_UPSERV || proType == dip3::PROTX_UPREG ||
-                                           proType == dip3::PROTX_UPREV || !pool.mapProUpByTarget.empty());
-                dip3::CDeterministicMNListCPtr tipMnList;
-                if (fNeedTipList) {
-                    tipMnList = deterministicMNManager->GetListForBlockPtr(chainActive.Tip());
-                }
-
-                // Collect any unconfirmed ProRegTx or pending ProUp*Tx whose collateral is spent by this valid incoming tx
-                // so a rogue operator cannot censor the owner's collateral withdrawal.
-                for (const CTxIn& txin : tx.vin) {
-                    auto itRegCol = pool.mapProRegByCollateral.find(txin.prevout);
-                    if (itRegCol != pool.mapProRegByCollateral.end()) {
-                        for (const uint256& evictHash : itRegCol->second) {
-                            vProTxToEvict.push_back(evictHash);
-                        }
-                    }
-                    if (fNeedTipList && tipMnList) {
-                        const dip3::CDeterministicMN* pOtherMn = tipMnList->GetMNByCollateral(txin.prevout);
-                        if (pOtherMn) {
-                            auto itUp = pool.mapProUpByTarget.find(pOtherMn->proTxHash);
-                            if (itUp != pool.mapProUpByTarget.end()) {
-                                for (const uint256& evictHash : itUp->second) {
-                                    vProTxToEvict.push_back(evictHash);
-                                }
-                            }
-                        }
-                    }
-                }
-                if (!vProTxToEvict.empty()) {
-                    std::sort(vProTxToEvict.begin(), vProTxToEvict.end());
-                    vProTxToEvict.erase(std::unique(vProTxToEvict.begin(), vProTxToEvict.end()), vProTxToEvict.end());
-                }
-
-                if (proType == dip3::PROTX_REG) {
-                    try {
-                        CDataStream ds(vchProPayload, SER_NETWORK, PROTOCOL_VERSION);
-                        ds >> regPtx;
-                    } catch (...) {
-                        return state.DoS(100, false, REJECT_INVALID, "bad-protx-malformed");
-                    }
-                    if (!regPtx.collateralOutpoint.hash.IsNull() && pool.mapNextTx.count(regPtx.collateralOutpoint) > 0) {
-                        return state.DoS(0, error("%s: ProRegTx collateral already spent in mempool", __func__),
-                                         REJECT_DUPLICATE, "bad-protx-collateral-spent-mempool");
-                    }
-                    if (!regPtx.collateralOutpoint.hash.IsNull() && pool.mapProRegByCollateral.count(regPtx.collateralOutpoint) > 0) {
-                        return state.DoS(0, error("%s: conflicting ProRegTx already in mempool", __func__),
-                                         REJECT_DUPLICATE, "bad-protx-mempool-conflict");
-                    }
-                    const std::vector<unsigned char> ownerBytes(regPtx.pubKeyOwner.begin(), regPtx.pubKeyOwner.end());
-                    if (pool.mapProRegByOwner.count(ownerBytes) > 0) {
-                        return state.DoS(0, error("%s: conflicting ProRegTx owner already in mempool", __func__),
-                                         REJECT_DUPLICATE, "bad-protx-mempool-conflict");
-                    }
-                    const std::vector<unsigned char> opBytes(regPtx.blsPubKeyOperator.begin(), regPtx.blsPubKeyOperator.end());
-                    if (pool.mapProByOperator.count(opBytes) > 0) {
-                        return state.DoS(0, error("%s: ProRegTx operator BLS conflicts with ProTx in mempool", __func__),
-                                         REJECT_DUPLICATE, "bad-protx-mempool-conflict");
-                    }
-                } else if (proType == dip3::PROTX_UPSERV || proType == dip3::PROTX_UPREG || proType == dip3::PROTX_UPREV) {
-                    try {
-                        CDataStream ds(vchProPayload, SER_NETWORK, PROTOCOL_VERSION);
-                        if (proType == dip3::PROTX_UPREG) {
-                            dip3::CProUpRegTx upRegPtx;
-                            ds >> upRegPtx;
-                            incomingTargetHash = upRegPtx.proTxHash;
-                            incomingUpRegBls = upRegPtx.blsPubKeyOperator;
-                        } else {
-                            uint16_t nVer = 0;
-                            ds >> nVer >> incomingTargetHash;
-                        }
-                    } catch (...) {
-                        return state.DoS(100, false, REJECT_INVALID, "bad-protx-malformed");
-                    }
-                    const dip3::CDeterministicMN* pIncomingMn = tipMnList ? tipMnList->GetMN(incomingTargetHash) : nullptr;
-                    if (pIncomingMn && pool.mapNextTx.count(pIncomingMn->collateralOutpoint) > 0) {
-                        return state.DoS(0, error("%s: target MN collateral already spent in mempool", __func__),
-                                         REJECT_DUPLICATE, "bad-protx-collateral-spent-mempool");
-                    }
-                    if (pool.mapProUpByTarget.count(incomingTargetHash) > 0) {
-                        return state.DoS(0, error("%s: conflicting ProUp*Tx already in mempool", __func__),
-                                         REJECT_DUPLICATE, "bad-protx-mempool-conflict");
-                    }
-                    if (proType == dip3::PROTX_UPREG) {
-                        const std::vector<unsigned char> opBytes(incomingUpRegBls.begin(), incomingUpRegBls.end());
-                        if (pool.mapProByOperator.count(opBytes) > 0) {
-                            return state.DoS(0, error("%s: ProUpRegTx operator BLS conflicts with ProTx in mempool", __func__),
-                                             REJECT_DUPLICATE, "bad-protx-mempool-conflict");
-                        }
-                    }
-                }
-            }
-        }
         }
 
         // we have all inputs cached now, so switch back to dummy, so we don't need to keep lock on mempool
@@ -922,12 +811,6 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, const C
         if (!pool.CalculateMemPoolAncestors(entry, setAncestors, nLimitAncestors, nLimitAncestorSize, nLimitDescendants, nLimitDescendantSize, errString)) {
             return state.DoS(0, error("%s : %s", __func__, errString), REJECT_NONSTANDARD, "too-long-mempool-chain", false);
         }
-        for (const uint256& evictHash : vProTxToEvict) {
-            CTxMemPool::txiter itEvict = pool.mapTx.find(evictHash);
-            if (itEvict != pool.mapTx.end() && setAncestors.count(itEvict) > 0) {
-                return state.Invalid(false, REJECT_CONFLICT, "txn-mempool-protx-collateral-conflict");
-            }
-        }
 
         bool fCLTVIsActivated = consensus.NetworkUpgradeActive(chainHeight, Consensus::UPGRADE_MODELD);
 
@@ -961,6 +844,131 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, const C
         if (!CheckInputs(tx, state, view, true, flags, true, precomTxData)) {
             return error("%s: BUG! PLEASE REPORT THIS! ConnectInputs failed against MANDATORY but not STANDARD flags %s, %s",
                     __func__, hash.ToString(), FormatStateMessage(state));
+        }
+
+        // Run expensive BLS12-381 PoP pairings and DIP3 ProTx checks only after fee and input signature validation succeed
+        if (!fZeroCoinPoW && chainActive.Tip() != nullptr) {
+            if (fHasPendingCoinLock) {
+                std::string strBlsErr;
+                if (!CheckRegistrationBlsBinding(pendingCoinLockPubKey, pendingCoinLockBlsPk, pendingCoinLockBlsPoP, chainHeight + 1, chainActive.Tip(), pcoinsTip, true, strBlsErr)) {
+                    return state.DoS(100, false, REJECT_INVALID, strBlsErr);
+                }
+            }
+            if (deterministicMNManager) {
+                view.SetBackend(viewMemPool);
+                if (!deterministicMNManager->CheckSpecialTx(tx, chainActive.Tip(), state, view)) {
+                    return false;
+                }
+                std::vector<unsigned char> vchProPayload;
+                bool fProMalformed = false;
+                const dip3::ProTxType proType = dip3::ExtractProTxPayload(tx, vchProPayload, fProMalformed);
+                if (fProMalformed) {
+                    return state.DoS(100, false, REJECT_INVALID, "bad-protx-malformed");
+                }
+
+                if (proType != dip3::PROTX_NONE || !pool.setProTxIds.empty()) {
+                    dip3::CProRegTx regPtx;
+                    uint256 incomingTargetHash;
+                    CBLSPubKey incomingUpRegBls;
+                    const bool fNeedTipList = (proType == dip3::PROTX_UPSERV || proType == dip3::PROTX_UPREG ||
+                                               proType == dip3::PROTX_UPREV || !pool.mapProUpByTarget.empty());
+                    dip3::CDeterministicMNListCPtr tipMnList;
+                    if (fNeedTipList) {
+                        tipMnList = deterministicMNManager->GetListForBlockPtr(chainActive.Tip());
+                    }
+
+                    // Collect any unconfirmed ProRegTx or pending ProUp*Tx whose collateral is spent by this valid incoming tx
+                    // so a rogue operator cannot censor the owner's collateral withdrawal.
+                    for (const CTxIn& txin : tx.vin) {
+                        auto itRegCol = pool.mapProRegByCollateral.find(txin.prevout);
+                        if (itRegCol != pool.mapProRegByCollateral.end()) {
+                            for (const uint256& evictHash : itRegCol->second) {
+                                vProTxToEvict.push_back(evictHash);
+                            }
+                        }
+                        if (fNeedTipList && tipMnList) {
+                            const dip3::CDeterministicMN* pOtherMn = tipMnList->GetMNByCollateral(txin.prevout);
+                            if (pOtherMn) {
+                                auto itUp = pool.mapProUpByTarget.find(pOtherMn->proTxHash);
+                                if (itUp != pool.mapProUpByTarget.end()) {
+                                    for (const uint256& evictHash : itUp->second) {
+                                        vProTxToEvict.push_back(evictHash);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (!vProTxToEvict.empty()) {
+                        std::sort(vProTxToEvict.begin(), vProTxToEvict.end());
+                        vProTxToEvict.erase(std::unique(vProTxToEvict.begin(), vProTxToEvict.end()), vProTxToEvict.end());
+                    }
+
+                    for (const uint256& evictHash : vProTxToEvict) {
+                        CTxMemPool::txiter itEvict = pool.mapTx.find(evictHash);
+                        if (itEvict != pool.mapTx.end() && setAncestors.count(itEvict) > 0) {
+                            return state.Invalid(false, REJECT_CONFLICT, "txn-mempool-protx-collateral-conflict");
+                        }
+                    }
+
+                    if (proType == dip3::PROTX_REG) {
+                        try {
+                            CDataStream ds(vchProPayload, SER_NETWORK, PROTOCOL_VERSION);
+                            ds >> regPtx;
+                        } catch (...) {
+                            return state.DoS(100, false, REJECT_INVALID, "bad-protx-malformed");
+                        }
+                        if (!regPtx.collateralOutpoint.hash.IsNull() && pool.mapNextTx.count(regPtx.collateralOutpoint) > 0) {
+                            return state.DoS(0, error("%s: ProRegTx collateral already spent in mempool", __func__),
+                                             REJECT_DUPLICATE, "bad-protx-collateral-spent-mempool");
+                        }
+                        if (!regPtx.collateralOutpoint.hash.IsNull() && pool.mapProRegByCollateral.count(regPtx.collateralOutpoint) > 0) {
+                            return state.DoS(0, error("%s: conflicting ProRegTx already in mempool", __func__),
+                                             REJECT_DUPLICATE, "bad-protx-mempool-conflict");
+                        }
+                        const std::vector<unsigned char> ownerBytes(regPtx.pubKeyOwner.begin(), regPtx.pubKeyOwner.end());
+                        if (pool.mapProRegByOwner.count(ownerBytes) > 0) {
+                            return state.DoS(0, error("%s: conflicting ProRegTx owner already in mempool", __func__),
+                                             REJECT_DUPLICATE, "bad-protx-mempool-conflict");
+                        }
+                        const std::vector<unsigned char> opBytes(regPtx.blsPubKeyOperator.begin(), regPtx.blsPubKeyOperator.end());
+                        if (pool.mapProByOperator.count(opBytes) > 0) {
+                            return state.DoS(0, error("%s: ProRegTx operator BLS conflicts with ProTx in mempool", __func__),
+                                             REJECT_DUPLICATE, "bad-protx-mempool-conflict");
+                        }
+                    } else if (proType == dip3::PROTX_UPSERV || proType == dip3::PROTX_UPREG || proType == dip3::PROTX_UPREV) {
+                        try {
+                            CDataStream ds(vchProPayload, SER_NETWORK, PROTOCOL_VERSION);
+                            if (proType == dip3::PROTX_UPREG) {
+                                dip3::CProUpRegTx upRegPtx;
+                                ds >> upRegPtx;
+                                incomingTargetHash = upRegPtx.proTxHash;
+                                incomingUpRegBls = upRegPtx.blsPubKeyOperator;
+                            } else {
+                                uint16_t nVer = 0;
+                                ds >> nVer >> incomingTargetHash;
+                            }
+                        } catch (...) {
+                            return state.DoS(100, false, REJECT_INVALID, "bad-protx-malformed");
+                        }
+                        const dip3::CDeterministicMN* pIncomingMn = tipMnList ? tipMnList->GetMN(incomingTargetHash) : nullptr;
+                        if (pIncomingMn && pool.mapNextTx.count(pIncomingMn->collateralOutpoint) > 0) {
+                            return state.DoS(0, error("%s: target MN collateral already spent in mempool", __func__),
+                                             REJECT_DUPLICATE, "bad-protx-collateral-spent-mempool");
+                        }
+                        if (pool.mapProUpByTarget.count(incomingTargetHash) > 0) {
+                            return state.DoS(0, error("%s: conflicting ProUp*Tx already in mempool", __func__),
+                                             REJECT_DUPLICATE, "bad-protx-mempool-conflict");
+                        }
+                        if (proType == dip3::PROTX_UPREG) {
+                            const std::vector<unsigned char> opBytes(incomingUpRegBls.begin(), incomingUpRegBls.end());
+                            if (pool.mapProByOperator.count(opBytes) > 0) {
+                                return state.DoS(0, error("%s: ProUpRegTx operator BLS conflicts with ProTx in mempool", __func__),
+                                                 REJECT_DUPLICATE, "bad-protx-mempool-conflict");
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // Evict any conflicting mempool ProRegTx / ProUp*Tx after all signature and policy checks succeed
@@ -3841,6 +3849,10 @@ bool CheckBlock(const CBlock& block, CValidationState& state, bool fCheckPOW, bo
         }
 
         int nCoinLockOutputsInTx = 0;
+        bool fPendingCoinLock = false;
+        CPubKey pendingRegPubKey;
+        CBLSPubKey pendingRegBlsPk;
+        CBLSSignature pendingRegBlsPoP;
         const bool fZeroCoinTx = IsZeroCoinPoWTransaction(tx);
         for (const CTxOut& txout : tx.vout) {
             std::vector<unsigned char> vchNonce;
@@ -3854,10 +3866,14 @@ bool CheckBlock(const CBlock& block, CValidationState& state, bool fCheckPOW, bo
                 if (txout.nValue < MINER_REGISTRATION_LOCK_AMOUNT) {
                     return state.DoS(100, false, REJECT_INVALID, "bad-txns-coinlock-amount-too-small", false, "Coin-Lock registration output below minimum amount");
                 }
-                if (!checkRegBlsInBlock(regPubKey, regBlsPk, regBlsPoP)) {
-                    return false;
-                }
                 nCoinLockOutputsInTx++;
+                if (nCoinLockOutputsInTx > 1) {
+                    return state.DoS(100, false, REJECT_INVALID, "bad-txns-too-many-coinlock", false, "more than one Coin-Lock registration output in a transaction");
+                }
+                pendingRegPubKey = regPubKey;
+                pendingRegBlsPk = regBlsPk;
+                pendingRegBlsPoP = regBlsPoP;
+                fPendingCoinLock = true;
             } else if (MatchPoWLockRegistration(txout.scriptPubKey, vchNonce, hashChallenge, regPubKey, nRegLockTime, regKeyId, &regBlsPk, &regBlsPoP)) {
                 if (!fZeroCoinTx || txout.nValue > 0) {
                     return state.DoS(100, false, REJECT_INVALID, "bad-txns-powlock-deprecated", false, "non-zero PoW-Lock registration is deprecated under KTIP-0016");
@@ -3867,13 +3883,13 @@ bool CheckBlock(const CBlock& block, CValidationState& state, bool fCheckPOW, bo
                 }
             }
         }
-        if (nCoinLockOutputsInTx > 1) {
-            return state.DoS(100, false, REJECT_INVALID, "bad-txns-too-many-coinlock", false, "more than one Coin-Lock registration output in a transaction");
-        }
         if (nCoinLockOutputsInTx > 0) {
             nCoinLockTxCount++;
             if (nCoinLockTxCount > ADAM_MAX_COIN_LOCK_TX_PER_BLOCK) {
                 return state.DoS(100, false, REJECT_INVALID, "bad-blk-too-many-coinlock", false, "too many Coin-Lock registrations in a single block");
+            }
+            if (fPendingCoinLock && !checkRegBlsInBlock(pendingRegPubKey, pendingRegBlsPk, pendingRegBlsPoP)) {
+                return false;
             }
         }
     }

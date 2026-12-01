@@ -204,14 +204,20 @@ void CDeterministicMNList::UpdateMN(const uint256& proTxHash, const CDeterminist
     const CDeterministicMNState& oldState = it->second.state;
     if (oldState.blsPubKeyOperator != newState.blsPubKeyOperator) {
         if (oldState.blsPubKeyOperator.IsValid()) {
-            mapOperatorToProTx.erase(oldState.blsPubKeyOperator);
+            auto itOp = mapOperatorToProTx.find(oldState.blsPubKeyOperator);
+            if (itOp != mapOperatorToProTx.end() && itOp->second == proTxHash) {
+                mapOperatorToProTx.erase(itOp);
+            }
         }
         if (newState.blsPubKeyOperator.IsValid()) {
             mapOperatorToProTx[newState.blsPubKeyOperator] = proTxHash;
         }
     }
     if (oldState.pubKeyOwner != newState.pubKeyOwner) {
-        mapOwnerToProTx.erase(oldState.pubKeyOwner);
+        auto itOwner = mapOwnerToProTx.find(oldState.pubKeyOwner);
+        if (itOwner != mapOwnerToProTx.end() && itOwner->second == proTxHash) {
+            mapOwnerToProTx.erase(itOwner);
+        }
         mapOwnerToProTx[newState.pubKeyOwner] = proTxHash;
     }
     it->second.state = newState;
@@ -222,10 +228,19 @@ void CDeterministicMNList::RemoveMN(const uint256& proTxHash) {
     if (it == mapMNs.end()) {
         return;
     }
-    mapCollateralToProTx.erase(it->second.collateralOutpoint);
-    mapOwnerToProTx.erase(it->second.state.pubKeyOwner);
+    auto itCol = mapCollateralToProTx.find(it->second.collateralOutpoint);
+    if (itCol != mapCollateralToProTx.end() && itCol->second == proTxHash) {
+        mapCollateralToProTx.erase(itCol);
+    }
+    auto itOwner = mapOwnerToProTx.find(it->second.state.pubKeyOwner);
+    if (itOwner != mapOwnerToProTx.end() && itOwner->second == proTxHash) {
+        mapOwnerToProTx.erase(itOwner);
+    }
     if (it->second.state.blsPubKeyOperator.IsValid()) {
-        mapOperatorToProTx.erase(it->second.state.blsPubKeyOperator);
+        auto itOp = mapOperatorToProTx.find(it->second.state.blsPubKeyOperator);
+        if (itOp != mapOperatorToProTx.end() && itOp->second == proTxHash) {
+            mapOperatorToProTx.erase(itOp);
+        }
     }
     mapMNs.erase(it);
 }
@@ -364,6 +379,8 @@ static bool ApplyDiffToList(CDeterministicMNList& list, const CDeterministicMNLi
     }
     list.nTotalRegisteredCount = diff.nTotalRegisteredCount;
     ++list.nDiffChainLen;
+    // Rebuild secondary indices to eliminate intra-block key-transfer order sensitivity across diff replays.
+    list.RebuildIndices();
     return true;
 }
 
@@ -640,7 +657,7 @@ static bool CheckProRegTx(const CTransaction& tx,
     if (!ptxOut.blsPubKeyOperator.IsValid()) {
         return state.DoS(100, false, REJECT_INVALID, "bad-protx-operator-key");
     }
-    if (!ptxOut.blsPoP.IsValid() || !ptxOut.blsPoP.VerifyPoP(ptxOut.blsPubKeyOperator)) {
+    if (!ptxOut.blsPoP.IsValid()) {
         return state.DoS(100, false, REJECT_INVALID, "bad-protx-bls-pop");
     }
     if (ptxOut.nOperatorReward > 10000) {
@@ -648,9 +665,6 @@ static bool CheckProRegTx(const CTransaction& tx,
     }
     if (!IsCanonicalPayoutScript(ptxOut.scriptPayout)) {
         return state.DoS(10, false, REJECT_INVALID, "bad-protx-payout-script");
-    }
-    if (!ptxOut.pubKeyOwner.VerifyStrictDER(ptxOut.GetSignHash(), ptxOut.vchSig)) {
-        return state.DoS(100, false, REJECT_INVALID, "bad-protx-sig");
     }
 
     if (ptxOut.collateralOutpoint.hash.IsNull()) {
@@ -688,6 +702,12 @@ static bool CheckProRegTx(const CTransaction& tx,
     if (prevList.HasOperator(ptxOut.blsPubKeyOperator) ||
         IsBLSPubKeyPinnedToOther(ptxOut.pubKeyOwner, ptxOut.blsPubKeyOperator, MakeActiveChainPinPredicate(pindexPrev))) {
         return state.DoS(10, false, REJECT_INVALID, "bad-protx-dup-operator");
+    }
+    if (!ptxOut.pubKeyOwner.VerifyStrictDER(ptxOut.GetSignHash(), ptxOut.vchSig)) {
+        return state.DoS(100, false, REJECT_INVALID, "bad-protx-sig");
+    }
+    if (!ptxOut.blsPoP.VerifyPoP(ptxOut.blsPubKeyOperator)) {
+        return state.DoS(100, false, REJECT_INVALID, "bad-protx-bls-pop");
     }
     return true;
 }
@@ -777,7 +797,7 @@ static bool CheckProUpRegTx(const CTransaction& tx,
     if (!ptxOut.blsPubKeyOperator.IsValid()) {
         return state.DoS(100, false, REJECT_INVALID, "bad-proupreg-operator-key");
     }
-    if (!ptxOut.blsPoP.IsValid() || !ptxOut.blsPoP.VerifyPoP(ptxOut.blsPubKeyOperator)) {
+    if (!ptxOut.blsPoP.IsValid()) {
         return state.DoS(100, false, REJECT_INVALID, "bad-proupreg-bls-pop");
     }
     if (!IsCanonicalPayoutScript(ptxOut.scriptPayout)) {
@@ -800,6 +820,9 @@ static bool CheckProUpRegTx(const CTransaction& tx,
     }
     if (!pmn->state.pubKeyOwner.VerifyStrictDER(ptxOut.GetSignHash(), ptxOut.vchSig)) {
         return state.DoS(100, false, REJECT_INVALID, "bad-proupreg-sig");
+    }
+    if (!ptxOut.blsPoP.VerifyPoP(ptxOut.blsPubKeyOperator)) {
+        return state.DoS(100, false, REJECT_INVALID, "bad-proupreg-bls-pop");
     }
     return true;
 }

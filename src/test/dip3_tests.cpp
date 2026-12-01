@@ -1938,4 +1938,158 @@ BOOST_AUTO_TEST_CASE(dip3_evodb_diff_storage_and_snapshot_reload)
     BOOST_CHECK_EQUAL(l67PostPrune->GetMN(txReg1.GetHash())->state.nOperatorKeyHeight, 20);
 }
 
+BOOST_AUTO_TEST_CASE(dip3_diff_replay_same_block_operator_transfer)
+{
+    dip3::CDeterministicMNManager mgr(1 << 20, /*fMemory=*/true, /*fWipe=*/true);
+    CCoinsView coinsDummy;
+    CCoinsViewCache view(&coinsDummy);
+
+    CKey ownerA, ownerB, ownerC;
+    ownerA.MakeNewKey(true);
+    ownerB.MakeNewKey(true);
+    ownerC.MakeNewKey(true);
+
+    CBLSSecretKey opSkA, opSkB, opSk3;
+    opSkA.MakeNewKey();
+    opSkB.MakeNewKey();
+    opSk3.MakeNewKey();
+
+    const CAmount colAmt = CMasternode::GetMasternodeNodeCollateral(20);
+    const COutPoint colA(GetRandHash(), 0);
+    const COutPoint colB(GetRandHash(), 0);
+    const COutPoint colC(GetRandHash(), 0);
+    const COutPoint feeA1(GetRandHash(), 1);
+    const COutPoint feeB1(GetRandHash(), 1);
+    const COutPoint feeUp1(GetRandHash(), 1);
+    const COutPoint feeUp2(GetRandHash(), 1);
+    const COutPoint feeRev(GetRandHash(), 1);
+    const COutPoint feeC1(GetRandHash(), 1);
+
+    const CScript spkA = GetScriptForDestination(ownerA.GetPubKey().GetID());
+    const CScript spkB = GetScriptForDestination(ownerB.GetPubKey().GetID());
+    const CScript spkC = GetScriptForDestination(ownerC.GetPubKey().GetID());
+
+    view.AddCoin(colA, Coin(CTxOut(colAmt, spkA), 1, false, false), false);
+    view.AddCoin(colB, Coin(CTxOut(colAmt, spkB), 1, false, false), false);
+    view.AddCoin(colC, Coin(CTxOut(colAmt, spkC), 1, false, false), false);
+    view.AddCoin(feeA1, Coin(CTxOut(1 * COIN, spkA), 1, false, false), false);
+    view.AddCoin(feeB1, Coin(CTxOut(1 * COIN, spkB), 1, false, false), false);
+    view.AddCoin(feeUp1, Coin(CTxOut(1 * COIN, spkA), 1, false, false), false);
+    view.AddCoin(feeUp2, Coin(CTxOut(1 * COIN, spkB), 1, false, false), false);
+    view.AddCoin(feeRev, Coin(CTxOut(1 * COIN, spkA), 1, false, false), false);
+    view.AddCoin(feeC1, Coin(CTxOut(1 * COIN, spkC), 1, false, false), false);
+
+    const int nStartH = 19;
+    const int nEndH = 205;
+    std::vector<uint256> vHashes(nEndH + 1);
+    std::vector<CBlockIndex> vIndices(nEndH + 1);
+    for (int h = nStartH; h <= nEndH; ++h) {
+        vHashes[h] = GetRandHash();
+        vIndices[h].nHeight = h;
+        vIndices[h].pprev = (h > nStartH) ? &vIndices[h - 1] : nullptr;
+        vIndices[h].phashBlock = &vHashes[h];
+    }
+
+    const CTransaction txRegA = BuildProRegTransaction(colA, LookupNumeric("198.51.100.60", 27999), ownerA, opSkA, spkA, feeA1);
+    const CTransaction txRegB = BuildProRegTransaction(colB, LookupNumeric("198.51.100.61", 27999), ownerB, opSkB, spkB, feeB1);
+    const uint256 hashA = txRegA.GetHash();
+    const uint256 hashB = txRegB.GetHash();
+    BOOST_REQUIRE(hashA != hashB);
+
+    const bool aIsLarger = (hashB < hashA);
+    const uint256 largerHash = aIsLarger ? hashA : hashB;
+    const uint256 smallerHash = aIsLarger ? hashB : hashA;
+    const CKey& largerOwner = aIsLarger ? ownerA : ownerB;
+    const CKey& smallerOwner = aIsLarger ? ownerB : ownerA;
+    const CScript& largerSpk = aIsLarger ? spkA : spkB;
+    const CScript& smallerSpk = aIsLarger ? spkB : spkA;
+    const CBLSSecretKey& opSkLarger = aIsLarger ? opSkA : opSkB;
+
+    // Scenario B (h = 131, non-snapshot diff): largerHash rotates opSkLarger -> opSk3,
+    // and in the SAME block smallerHash rotates to opSkLarger (proTxHash ordering triggers inverse UpdateMN order on replay).
+    CMutableTransaction mtxUpLarger;
+    mtxUpLarger.vin.push_back(CTxIn(feeUp1));
+    dip3::CProUpRegTx upLarger;
+    upLarger.nVersion = 2;
+    upLarger.proTxHash = largerHash;
+    upLarger.blsPubKeyOperator = CBLSPubKey(opSk3);
+    BOOST_REQUIRE(upLarger.blsPoP.SignPoP(opSk3));
+    upLarger.keyIDVoting = largerOwner.GetPubKey().GetID();
+    upLarger.scriptPayout = largerSpk;
+    upLarger.inputsHash = dip3::CalcProTxInputsHash(CTransaction(mtxUpLarger));
+    BOOST_REQUIRE(largerOwner.Sign(upLarger.GetSignHash(), upLarger.vchSig));
+    mtxUpLarger.vout.push_back(CTxOut(0, dip3::BuildProTxScript(dip3::PROTX_UPREG, upLarger)));
+    const CTransaction txUpLarger(mtxUpLarger);
+
+    CMutableTransaction mtxUpSmaller;
+    mtxUpSmaller.vin.push_back(CTxIn(feeUp2));
+    dip3::CProUpRegTx upSmaller;
+    upSmaller.nVersion = 2;
+    upSmaller.proTxHash = smallerHash;
+    upSmaller.blsPubKeyOperator = CBLSPubKey(opSkLarger);
+    BOOST_REQUIRE(upSmaller.blsPoP.SignPoP(opSkLarger));
+    upSmaller.keyIDVoting = smallerOwner.GetPubKey().GetID();
+    upSmaller.scriptPayout = smallerSpk;
+    upSmaller.inputsHash = dip3::CalcProTxInputsHash(CTransaction(mtxUpSmaller));
+    BOOST_REQUIRE(smallerOwner.Sign(upSmaller.GetSignHash(), upSmaller.vchSig));
+    mtxUpSmaller.vout.push_back(CTxOut(0, dip3::BuildProTxScript(dip3::PROTX_UPREG, upSmaller)));
+    const CTransaction txUpSmaller(mtxUpSmaller);
+
+    // Scenario A (h = 133, non-snapshot diff): largerHash revokes opSk3,
+    // and in the SAME block a brand new MN C registers with opSk3 (addedMNs applied before updatedMNs on replay).
+    CMutableTransaction mtxRevLarger;
+    mtxRevLarger.vin.push_back(CTxIn(feeRev));
+    dip3::CProUpRevTx revLarger;
+    revLarger.nVersion = 1;
+    revLarger.proTxHash = largerHash;
+    revLarger.nReason = 1;
+    revLarger.inputsHash = dip3::CalcProTxInputsHash(CTransaction(mtxRevLarger));
+    BOOST_REQUIRE(revLarger.blsSig.Sign(opSk3, revLarger.GetSignHash(), GetBLSDomainTag(BLSDomain::PROTX_UPREV)));
+    mtxRevLarger.vout.push_back(CTxOut(0, dip3::BuildProTxScript(dip3::PROTX_UPREV, revLarger)));
+    const CTransaction txRevLarger(mtxRevLarger);
+
+    const CTransaction txRegC = BuildProRegTransaction(colC, LookupNumeric("198.51.100.62", 27999), ownerC, opSk3, spkC, feeC1);
+
+    for (int h = nStartH; h <= nEndH; ++h) {
+        CBlock blk;
+        if (h == 20) {
+            blk.vtx.push_back(txRegA);
+            blk.vtx.push_back(txRegB);
+        } else if (h == 131) {
+            blk.vtx.push_back(txUpLarger);
+            blk.vtx.push_back(txUpSmaller);
+        } else if (h == 133) {
+            blk.vtx.push_back(txRevLarger);
+            blk.vtx.push_back(txRegC);
+        }
+        CValidationState st;
+        BOOST_REQUIRE(mgr.ProcessBlock(blk, &vIndices[h], st, view, false));
+    }
+
+    BOOST_REQUIRE(mgr.HasDiffForBlock(vHashes[131]));
+    BOOST_REQUIRE(mgr.HasDiffForBlock(vHashes[133]));
+
+    // Force LRU eviction of blocks 131 and 133 so subsequent lookups replay diffs from disk
+    for (int h = 64; h <= 130; ++h) {
+        BOOST_REQUIRE(mgr.GetListForBlockPtr(&vIndices[h]) != nullptr);
+    }
+
+    dip3::CDeterministicMNListCPtr l131 = mgr.GetListForBlockPtr(&vIndices[131]);
+    BOOST_REQUIRE(l131 != nullptr);
+    BOOST_CHECK(l131->HasOperator(CBLSPubKey(opSkLarger)));
+    BOOST_REQUIRE(l131->GetMNByOperator(CBLSPubKey(opSkLarger)) != nullptr);
+    BOOST_CHECK(l131->GetMNByOperator(CBLSPubKey(opSkLarger))->proTxHash == smallerHash);
+    BOOST_CHECK(l131->HasOperator(CBLSPubKey(opSk3)));
+    BOOST_REQUIRE(l131->GetMNByOperator(CBLSPubKey(opSk3)) != nullptr);
+    BOOST_CHECK(l131->GetMNByOperator(CBLSPubKey(opSk3))->proTxHash == largerHash);
+
+    dip3::CDeterministicMNListCPtr l133 = mgr.GetListForBlockPtr(&vIndices[133]);
+    BOOST_REQUIRE(l133 != nullptr);
+    BOOST_CHECK(l133->HasOperator(CBLSPubKey(opSk3)));
+    BOOST_REQUIRE(l133->GetMNByOperator(CBLSPubKey(opSk3)) != nullptr);
+    BOOST_CHECK(l133->GetMNByOperator(CBLSPubKey(opSk3))->proTxHash == txRegC.GetHash());
+    BOOST_REQUIRE(l133->GetMN(largerHash) != nullptr);
+    BOOST_CHECK(l133->GetMN(largerHash)->state.IsRevoked());
+}
+
 BOOST_AUTO_TEST_SUITE_END()

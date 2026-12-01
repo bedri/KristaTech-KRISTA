@@ -190,6 +190,7 @@ static boost::scoped_ptr<ECCVerifyHandle> globalVerifyHandle;
 static std::unique_ptr<boost::interprocess::file_lock> g_datadir_lock;
 
 static boost::thread_group threadGroup;
+static boost::thread_group scriptCheckThreadGroup;
 static CScheduler scheduler;
 void Interrupt()
 {
@@ -229,6 +230,13 @@ void PrepareShutdown()
     GenerateBitcoins(false, NULL, 0);
 #endif
     MapPort(false);
+    if (g_connman)
+        g_connman->Interrupt();
+
+    // Stop worker threads (ThreadStakeMinter, ThreadCheckMasternodes, scheduler, etc.) before destroying g_connman
+    threadGroup.interrupt_all();
+    threadGroup.join_all();
+
     g_connman.reset();
 #ifdef ENABLE_WALLET
     GenerateBitcoins(false, NULL, 0);
@@ -236,10 +244,9 @@ void PrepareShutdown()
 
     UnregisterNodeSignals(GetNodeSignals());
 
-    // After everything has been shut down, but before things get flushed, stop the
-    // CScheduler/checkqueue threadGroup
-    threadGroup.interrupt_all();
-    threadGroup.join_all();
+    // Stop script check threads after all producers (RPC, HTTP, P2P, miners) have stopped
+    scriptCheckThreadGroup.interrupt_all();
+    scriptCheckThreadGroup.join_all();
 
     if (fFeeEstimatesInitialized) {
         fs::path est_path = GetDataDir() / FEE_ESTIMATES_FILENAME;
@@ -1252,7 +1259,7 @@ bool AppInit2()
     LogPrintf("Using %u threads for script verification\n", nScriptCheckThreads);
     if (nScriptCheckThreads) {
         for (int i = 0; i < nScriptCheckThreads - 1; i++)
-            threadGroup.create_thread(&ThreadScriptCheck);
+            scriptCheckThreadGroup.create_thread(&ThreadScriptCheck);
     }
 
     // Start the lightweight task scheduler thread

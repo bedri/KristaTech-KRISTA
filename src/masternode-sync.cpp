@@ -14,6 +14,9 @@
 #include "util.h"
 // clang-format on
 
+#include <algorithm>
+#include <vector>
+
 CMasternodeSync masternodeSync;
 
 CMasternodeSync::CMasternodeSync()
@@ -54,6 +57,8 @@ bool CMasternodeSync::IsBlockchainSynced()
 
     int64_t blockTime = 0;
     int tipHeight = 0;
+    CBlockIndex* pindexHeaderTip = nullptr;
+    bool fHeaderAhead = false;
     {
         LOCK(cs_main);
         CBlockIndex *pindex = chainActive.Tip();
@@ -63,39 +68,48 @@ bool CMasternodeSync::IsBlockchainSynced()
         }
         blockTime = pindex->nTime;
         tipHeight = pindex->nHeight;
+        if (pindexBestHeader && pindexBestHeader->IsValid(BLOCK_VALID_TREE) && !(pindexBestHeader->nStatus & BLOCK_FAILED_MASK)) {
+            pindexHeaderTip = pindexBestHeader;
+            if (pindexBestHeader->nHeight > tipHeight) {
+                fHeaderAhead = true;
+            }
+        }
     }
 
-    int maxPeerHeight = 0;
-    if (g_connman) {
-        g_connman->ForEachNode([&maxPeerHeight](CNode* pnode) {
-            if (pnode->nStartingHeight > maxPeerHeight)
-                maxPeerHeight = pnode->nStartingHeight;
-        });
-    }
-
-    if (maxPeerHeight > 0 && tipHeight < maxPeerHeight) {
+    // Check if the best valid header is beyond our tip
+    if (fHeaderAhead) {
         fBlockchainSynced = false;
         return false;
     }
 
-    // Check if the best valid header is beyond our tip
-    {
-        LOCK(cs_main);
-        if (pindexBestHeader && pindexBestHeader->IsValid(BLOCK_VALID_TREE) && !(pindexBestHeader->nStatus & BLOCK_FAILED_MASK) && pindexBestHeader->nHeight > tipHeight) {
-            fBlockchainSynced = false;
-            return false;
+    // Only consult completed outbound non-feeler peers and take their median height so a single
+    // unauthenticated inbound peer advertising an inflated nStartingHeight cannot stall sync.
+    int nRefPeerHeight = 0;
+    if (g_connman) {
+        std::vector<int> vOutboundHeights;
+        g_connman->ForEachNode([&vOutboundHeights](CNode* pnode) {
+            if (!pnode->fInbound && pnode->fSuccessfullyConnected && !pnode->fFeeler && !pnode->fDisconnect && pnode->nStartingHeight > 0) {
+                vOutboundHeights.push_back(pnode->nStartingHeight);
+            }
+        });
+        if (!vOutboundHeights.empty()) {
+            std::sort(vOutboundHeights.begin(), vOutboundHeights.end());
+            nRefPeerHeight = vOutboundHeights[vOutboundHeights.size() / 2];
         }
+    }
+
+    const bool fRecentSyncedTip = (tipHeight > 0 && blockTime >= now - 30 * 60);
+    if (!fRecentSyncedTip && nRefPeerHeight > 0 && tipHeight < nRefPeerHeight) {
+        fBlockchainSynced = false;
+        return false;
     }
 
     if (fBlockchainSynced) return true;
 
     if (blockTime + 60 * 60 < lastProcess) {
         LOCK(cs_main);
-        CBlockIndex* pindexHeader = pindexBestHeader;
-        if (pindexHeader && (!pindexHeader->IsValid(BLOCK_VALID_TREE) || (pindexHeader->nStatus & BLOCK_FAILED_MASK))) {
-            pindexHeader = chainActive.Tip();
-        }
-        if (!(pindexHeader && chainActive.Tip() == pindexHeader && tipHeight >= maxPeerHeight && tipHeight > 0)) {
+        CBlockIndex* pindexHeader = pindexHeaderTip ? pindexHeaderTip : chainActive.Tip();
+        if (!(pindexHeader && chainActive.Tip() == pindexHeader && tipHeight >= nRefPeerHeight && tipHeight > 0)) {
             return false;
         }
     }

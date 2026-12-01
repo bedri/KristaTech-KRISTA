@@ -1293,4 +1293,69 @@ BOOST_AUTO_TEST_CASE(base_checksig_nullfail_and_mescal_extract_destinations)
     BOOST_CHECK(addrs.empty());
 }
 
+BOOST_AUTO_TEST_CASE(tapscript_no_quadratic_dos)
+{
+    ScriptError serror = SCRIPT_ERR_UNKNOWN_ERROR;
+    const unsigned int tapFlags = STANDARD_SCRIPT_VERIFY_FLAGS;
+
+    // 1. Deep nested OP_IF/OP_ELSE/OP_ENDIF (40,000 nesting depth) in Tapscript must execute in linear O(N) time
+    {
+        CScript deepTrue;
+        for (int i = 0; i < 40000; ++i) {
+            deepTrue << OP_1 << OP_IF;
+        }
+        deepTrue << OP_1;
+        for (int i = 0; i < 40000; ++i) {
+            deepTrue << OP_ENDIF;
+        }
+        std::vector<std::vector<unsigned char> > stack;
+        BOOST_CHECK(EvalScript(stack, deepTrue, tapFlags, BaseSignatureChecker(), SIGVERSION_TAPSCRIPT, &serror));
+        BOOST_CHECK_EQUAL(serror, SCRIPT_ERR_OK);
+        BOOST_REQUIRE_EQUAL(stack.size(), 1U);
+        BOOST_CHECK(stack.back() == std::vector<unsigned char>{1});
+    }
+    {
+        CScript deepFalseBranch;
+        deepFalseBranch << OP_0 << OP_IF;
+        for (int i = 0; i < 40000; ++i) {
+            deepFalseBranch << OP_IF;
+        }
+        deepFalseBranch << OP_RETURN;
+        for (int i = 0; i < 40000; ++i) {
+            deepFalseBranch << OP_ENDIF;
+        }
+        deepFalseBranch << OP_ELSE << OP_1 << OP_ENDIF;
+        std::vector<std::vector<unsigned char> > stack;
+        BOOST_CHECK(EvalScript(stack, deepFalseBranch, tapFlags, BaseSignatureChecker(), SIGVERSION_TAPSCRIPT, &serror));
+        BOOST_CHECK_EQUAL(serror, SCRIPT_ERR_OK);
+        BOOST_REQUIRE_EQUAL(stack.size(), 1U);
+        BOOST_CHECK(stack.back() == std::vector<unsigned char>{1});
+    }
+    {
+        CScript unbalanced;
+        unbalanced << OP_1 << OP_IF << OP_1 << OP_IF << OP_1 << OP_ENDIF;
+        std::vector<std::vector<unsigned char> > stack;
+        BOOST_CHECK(!EvalScript(stack, unbalanced, tapFlags, BaseSignatureChecker(), SIGVERSION_TAPSCRIPT, &serror));
+        BOOST_CHECK_EQUAL(serror, SCRIPT_ERR_UNBALANCED_CONDITIONAL);
+    }
+
+    // 2. Thousands of empty-sig OP_CHECKSIG / OP_CHECKSIGADD in a >150KB Tapscript must not perform O(N^2) scriptCode copies
+    {
+        std::vector<unsigned char> xonlyPk(32, 0x02);
+        CScript bigTapscript;
+        for (int i = 0; i < 2500; ++i) {
+            bigTapscript << OP_0 << xonlyPk << OP_CHECKSIG << OP_DROP;
+            bigTapscript << OP_0 << OP_0 << xonlyPk << OP_CHECKSIGADD << OP_DROP;
+        }
+        bigTapscript << OP_1;
+        BOOST_CHECK_GT(bigTapscript.size(), 150000U);
+
+        std::vector<std::vector<unsigned char> > stack;
+        BOOST_CHECK(EvalScript(stack, bigTapscript, tapFlags, BaseSignatureChecker(), SIGVERSION_TAPSCRIPT, &serror));
+        BOOST_CHECK_EQUAL(serror, SCRIPT_ERR_OK);
+        BOOST_REQUIRE_EQUAL(stack.size(), 1U);
+        BOOST_CHECK(stack.back() == std::vector<unsigned char>{1});
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()

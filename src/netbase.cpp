@@ -363,8 +363,10 @@ bool static Socks5(std::string strDest, int port, const ProxyCredentials *auth, 
         // Perform username/password authentication (as described in RFC1929)
         std::vector<uint8_t> vAuth;
         vAuth.push_back(0x01);
-        if (auth->username.size() > 255 || auth->password.size() > 255)
+        if (auth->username.size() > 255 || auth->password.size() > 255) {
+            CloseSocket(hSocket);
             return error("Proxy username or password too long");
+        }
         vAuth.push_back(auth->username.size());
         vAuth.insert(vAuth.end(), auth->username.begin(), auth->username.end());
         vAuth.push_back(auth->password.size());
@@ -447,22 +449,22 @@ bool static Socks5(std::string strDest, int port, const ProxyCredentials *auth, 
         CloseSocket(hSocket);
         return error("Error: malformed proxy response");
     }
-    char pchRet3[256];
+    unsigned char pchRet3[256];
     switch (pchRet2[3]) {
     case 0x01:
-        recvr = InterruptibleRecv(pchRet3, 4, SOCKS5_RECV_TIMEOUT, hSocket);
+        recvr = InterruptibleRecv(reinterpret_cast<char*>(pchRet3), 4, SOCKS5_RECV_TIMEOUT, hSocket);
         break;
     case 0x04:
-        recvr = InterruptibleRecv(pchRet3, 16, SOCKS5_RECV_TIMEOUT, hSocket);
+        recvr = InterruptibleRecv(reinterpret_cast<char*>(pchRet3), 16, SOCKS5_RECV_TIMEOUT, hSocket);
         break;
     case 0x03: {
-        recvr = InterruptibleRecv(pchRet3, 1, SOCKS5_RECV_TIMEOUT, hSocket);
+        recvr = InterruptibleRecv(reinterpret_cast<char*>(pchRet3), 1, SOCKS5_RECV_TIMEOUT, hSocket);
         if (recvr != IntrRecvError::OK) {
             CloseSocket(hSocket);
             return error("Error reading from proxy");
         }
-        int nRecv = pchRet3[0];
-        recvr = InterruptibleRecv(pchRet3, nRecv, SOCKS5_RECV_TIMEOUT, hSocket);
+        const size_t nRecv = pchRet3[0];
+        recvr = InterruptibleRecv(reinterpret_cast<char*>(pchRet3), nRecv, SOCKS5_RECV_TIMEOUT, hSocket);
         break;
     }
     default:
@@ -473,7 +475,7 @@ bool static Socks5(std::string strDest, int port, const ProxyCredentials *auth, 
         CloseSocket(hSocket);
         return error("Error reading from proxy");
     }
-    if ((recvr = InterruptibleRecv(pchRet3, 2, SOCKS5_RECV_TIMEOUT, hSocket)) != IntrRecvError::OK) {
+    if ((recvr = InterruptibleRecv(reinterpret_cast<char*>(pchRet3), 2, SOCKS5_RECV_TIMEOUT, hSocket)) != IntrRecvError::OK) {
         CloseSocket(hSocket);
         return error("Error reading from proxy");
     }

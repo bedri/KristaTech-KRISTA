@@ -18,6 +18,7 @@
 #include "uint256.h"
 
 #include <cstring>
+#include <limits>
 
 
 typedef std::vector<unsigned char> valtype;
@@ -37,6 +38,36 @@ inline bool set_error(ScriptError* ret, const ScriptError serror)
         *ret = serror;
     return false;
 }
+
+class ConditionStack {
+private:
+    static constexpr uint32_t NO_FALSE = std::numeric_limits<uint32_t>::max();
+    uint32_t m_stack_size = 0;
+    uint32_t m_first_false_pos = NO_FALSE;
+
+public:
+    bool empty() const { return m_stack_size == 0; }
+    bool all_true() const { return m_first_false_pos == NO_FALSE; }
+    void push_back(bool f) {
+        if (m_first_false_pos == NO_FALSE && !f) {
+            m_first_false_pos = m_stack_size;
+        }
+        ++m_stack_size;
+    }
+    void pop_back() {
+        --m_stack_size;
+        if (m_first_false_pos == m_stack_size) {
+            m_first_false_pos = NO_FALSE;
+        }
+    }
+    void toggle_top() {
+        if (m_first_false_pos == NO_FALSE) {
+            m_first_false_pos = m_stack_size - 1;
+        } else if (m_first_false_pos == m_stack_size - 1) {
+            m_first_false_pos = NO_FALSE;
+        }
+    }
+};
 
 } // anon namespace
 
@@ -327,7 +358,7 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
     CScript::const_iterator pbegincodehash = script.begin();
     opcodetype opcode;
     valtype vchPushValue;
-    std::vector<bool> vfExec;
+    ConditionStack vfExec;
     std::vector<valtype> altstack;
     set_error(serror, SCRIPT_ERR_UNKNOWN_ERROR);
     if (sigversion != SIGVERSION_TAPSCRIPT && script.size() > MAX_SCRIPT_SIZE)
@@ -340,7 +371,7 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
     {
         while (pc < pend)
         {
-            bool fExec = !count(vfExec.begin(), vfExec.end(), false);
+            bool fExec = vfExec.all_true();
 
             //
             // Read instruction
@@ -543,7 +574,7 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                 {
                     if (vfExec.empty())
                         return set_error(serror, SCRIPT_ERR_UNBALANCED_CONDITIONAL);
-                    vfExec.back() = !vfExec.back();
+                    vfExec.toggle_top();
                 }
                 break;
 
@@ -973,15 +1004,16 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                     valtype& vchSig    = stacktop(-2);
                     valtype& vchPubKey = stacktop(-1);
 
-                    // Subset of script starting at the most recent codeseparator
-                    CScript scriptCode(pbegincodehash, pend);
-
                     bool fSuccess = false;
                     if (sigversion == SIGVERSION_TAPSCRIPT) {
-                        if (!EvalChecksigTapscript(checker, vchSig, vchPubKey, scriptCode, flags, nValidationWeightBudget, fSuccess, serror)) {
+                        static const CScript emptyScriptCode;
+                        if (!EvalChecksigTapscript(checker, vchSig, vchPubKey, emptyScriptCode, flags, nValidationWeightBudget, fSuccess, serror)) {
                             return false;
                         }
                     } else {
+                        // Subset of script starting at the most recent codeseparator
+                        CScript scriptCode(pbegincodehash, pend);
+
                         // Drop the signature, since there's no way for a signature to sign itself
                         if (sigversion == SIGVERSION_BASE) {
                             int nFound = scriptCode.FindAndDelete(CScript(vchSig));
@@ -1024,9 +1056,9 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                     CScriptNum nNum(stacktop(-2), fRequireMinimal);
                     valtype& vchPubKey = stacktop(-1);
 
-                    CScript scriptCode(pbegincodehash, pend);
+                    static const CScript emptyScriptCode;
                     bool fSuccess = false;
-                    if (!EvalChecksigTapscript(checker, vchSig, vchPubKey, scriptCode, flags, nValidationWeightBudget, fSuccess, serror)) {
+                    if (!EvalChecksigTapscript(checker, vchSig, vchPubKey, emptyScriptCode, flags, nValidationWeightBudget, fSuccess, serror)) {
                         return false;
                     }
 
