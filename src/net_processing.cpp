@@ -2521,7 +2521,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         }
 
         if (isNew) {
-            LogPrintf("ProcessMessage: Received and cached new adamsol for miner key %s and tip %s\n",
+            LogPrint(BCLog::MASTERNODE, "ProcessMessage: Received and cached new adamsol for miner key %s and tip %s\n",
                 msg.minerKey.GetID().ToString(), prevBlockHash.ToString());
             
             if (g_connman) {
@@ -3144,7 +3144,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         }
 
         if (isNewSignature) {
-            LogPrintf("ProcessMessage: qsigshare: Valid %s signature share accepted from %s for block %s. Total signatures for this block: %d\n",
+            LogPrint(BCLog::MASTERNODE, "ProcessMessage: qsigshare: Valid %s signature share accepted from %s for block %s. Total signatures for this block: %d\n",
                 fIsLateTipShare ? "late-tip" : "proposal", msg.collateralOutpoint.ToString(), msg.blockHash.ToString(), totalSigs);
 
             // Relay the QUORUMSIGSHARE message to all other peers

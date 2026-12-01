@@ -42,8 +42,8 @@ void CActiveMasternode::ManageStatus()
     if (status == ACTIVE_MASTERNODE_SYNC_IN_PROCESS) status = ACTIVE_MASTERNODE_INITIAL;
 
     if (deterministicMNManager) {
-        const dip3::CDeterministicMNList mnList = deterministicMNManager->GetListAtChainTip();
-        ManageStatusDip3(mnList);
+        const dip3::CDeterministicMNListCPtr mnList = deterministicMNManager->GetListAtChainTipPtr();
+        ManageStatusDip3(*mnList);
     }
 }
 

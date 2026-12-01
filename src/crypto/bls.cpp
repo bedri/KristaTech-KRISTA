@@ -3,6 +3,9 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include "crypto/bls.h"
+#include "crypto/common.h"
+#include "crypto/sha256.h"
+#include "cuckoocache.h"
 #include "random.h"
 #include "blst.hpp"
 #include "util.h"
@@ -10,6 +13,7 @@
 #include "streams.h"
 #include "support/cleanse.h"
 #include "utilstrencodings.h"
+#include <cstring>
 #include <map>
 #include <mutex>
 
@@ -24,6 +28,98 @@ struct PinnedBLSEntry {
 };
 std::mutex g_pinned_bls_mutex;
 std::map<CPubKey, PinnedBLSEntry> g_mapPinnedBLSPubKeys;
+
+struct BlsCacheHasher {
+    template <uint8_t hash_select>
+    uint32_t operator()(const uint256& key) const {
+        static_assert(hash_select < 8, "BlsCacheHasher supports 8 hashes");
+        uint32_t u;
+        std::memcpy(&u, key.begin() + 4 * hash_select, 4);
+        return u;
+    }
+};
+
+class CBLSVerifyCache {
+private:
+    static const size_t CACHE_SIZE_BYTES = (4 << 20); // 4 MiB (~131k uint256 entries)
+    uint256 nonce;
+    CuckooCache::cache<uint256, BlsCacheHasher> setValid;
+    std::mutex cs;
+    std::once_flag initOnce;
+
+    void EnsureInit() {
+        std::call_once(initOnce, [this]() {
+            GetRandBytes(nonce.begin(), 32);
+            setValid.setup_bytes(CACHE_SIZE_BYTES);
+        });
+    }
+
+public:
+    void ComputeVerifyEntry(uint256& out, const CBLSPubKey& pk, const CBLSSignature& sig, const uint256& hash, const std::string& dst) {
+        EnsureInit();
+        static const unsigned char tag = 'V';
+        unsigned char dstLenBuf[4];
+        WriteLE32(dstLenBuf, static_cast<uint32_t>(dst.size()));
+        CSHA256 hasher;
+        hasher.Write(nonce.begin(), 32)
+              .Write(&tag, 1)
+              .Write(dstLenBuf, 4);
+        if (!dst.empty()) {
+            hasher.Write(reinterpret_cast<const unsigned char*>(dst.data()), dst.size());
+        }
+        hasher.Write(hash.begin(), 32)
+              .Write(pk.begin(), 48)
+              .Write(sig.begin(), 96)
+              .Finalize(out.begin());
+    }
+
+    void ComputePoPEntry(uint256& out, const CBLSPubKey& pk, const CBLSSignature& sig) {
+        EnsureInit();
+        static const unsigned char tag = 'P';
+        CSHA256()
+            .Write(nonce.begin(), 32)
+            .Write(&tag, 1)
+            .Write(pk.begin(), 48)
+            .Write(sig.begin(), 96)
+            .Finalize(out.begin());
+    }
+
+    void ComputeEcdsaAuthEntry(uint256& out, const CPubKey& pk, const uint256& hashPubKey, const std::vector<unsigned char>& ecdsaSig) {
+        EnsureInit();
+        static const unsigned char tag = 'E';
+        unsigned char pkLenBuf[4];
+        unsigned char sigLenBuf[4];
+        WriteLE32(pkLenBuf, static_cast<uint32_t>(pk.size()));
+        WriteLE32(sigLenBuf, static_cast<uint32_t>(ecdsaSig.size()));
+        CSHA256 hasher;
+        hasher.Write(nonce.begin(), 32)
+              .Write(&tag, 1)
+              .Write(hashPubKey.begin(), 32)
+              .Write(pkLenBuf, 4);
+        if (pk.size() > 0) {
+            hasher.Write(pk.begin(), pk.size());
+        }
+        hasher.Write(sigLenBuf, 4);
+        if (!ecdsaSig.empty()) {
+            hasher.Write(ecdsaSig.data(), ecdsaSig.size());
+        }
+        hasher.Finalize(out.begin());
+    }
+
+    bool Contains(const uint256& entry) {
+        EnsureInit();
+        std::lock_guard<std::mutex> lock(cs);
+        return setValid.contains(entry, false);
+    }
+
+    void Insert(uint256& entry) {
+        EnsureInit();
+        std::lock_guard<std::mutex> lock(cs);
+        setValid.insert(entry);
+    }
+};
+
+CBLSVerifyCache g_blsVerifyCache;
 } // namespace
 
 const std::string BLS_DST = "BLS_SIG_BLS12381G2_XMD:SHA-256_SSWU_RO_NUL_";
@@ -203,13 +299,23 @@ bool CBLSSignature::Sign(const CBLSSecretKey& sk, const uint256& hash, const std
 
 bool CBLSSignature::Verify(const CBLSPubKey& pk, const uint256& hash, const std::string& dst) const {
     if (!fValid || !pk.IsValid()) return false;
-    
+
+    uint256 cacheEntry;
+    g_blsVerifyCache.ComputeVerifyEntry(cacheEntry, pk, *this, hash, dst);
+    if (g_blsVerifyCache.Contains(cacheEntry)) {
+        return true;
+    }
+
     try {
         blst::P2_Affine sig_affine(data, 96);
         blst::P1_Affine pk_affine(pk.begin(), 48);
-        
+
         blst::BLST_ERROR err = sig_affine.core_verify(pk_affine, true, (const unsigned char*)hash.begin(), 32, dst);
-        return err == blst::BLST_SUCCESS;
+        if (err == blst::BLST_SUCCESS) {
+            g_blsVerifyCache.Insert(cacheEntry);
+            return true;
+        }
+        return false;
     } catch (...) {
         return false;
     }
@@ -238,12 +344,23 @@ bool CBLSSignature::SignPoP(const CBLSSecretKey& sk) {
 
 bool CBLSSignature::VerifyPoP(const CBLSPubKey& pk) const {
     if (!fValid || !pk.IsValid()) return false;
+
+    uint256 cacheEntry;
+    g_blsVerifyCache.ComputePoPEntry(cacheEntry, pk, *this);
+    if (g_blsVerifyCache.Contains(cacheEntry)) {
+        return true;
+    }
+
     try {
         blst::P2_Affine sig_affine(data, 96);
         blst::P1_Affine pk_affine(pk.begin(), 48);
 
         blst::BLST_ERROR err = sig_affine.core_verify(pk_affine, true, pk.begin(), 48, GetBLSDomainTag(BLSDomain::PROTX_POP));
-        return err == blst::BLST_SUCCESS;
+        if (err == blst::BLST_SUCCESS) {
+            g_blsVerifyCache.Insert(cacheEntry);
+            return true;
+        }
+        return false;
     } catch (...) {
         return false;
     }
@@ -646,9 +763,17 @@ bool VerifyBLSWithECDSAFallback(const uint256& hash, const CPubKey& ecdsaPubKey,
 
         // Verify BLS12-381 signature with secp256k1 ownership authorization and on-chain BLS key pinning
         if (signedData.blsPubKey.IsValid() && signedData.blsSig.IsValid()) {
-            uint256 hashPubKey = Hash(signedData.blsPubKey.begin(), signedData.blsPubKey.end());
-            if (!ecdsaPubKey.VerifyStrictDER(hashPubKey, signedData.ecdsaSig)) {
+            if (signedData.ecdsaSig.empty()) {
                 return false;
+            }
+            uint256 hashPubKey = Hash(signedData.blsPubKey.begin(), signedData.blsPubKey.end());
+            uint256 ecdsaCacheEntry;
+            g_blsVerifyCache.ComputeEcdsaAuthEntry(ecdsaCacheEntry, ecdsaPubKey, hashPubKey, signedData.ecdsaSig);
+            if (!g_blsVerifyCache.Contains(ecdsaCacheEntry)) {
+                if (!ecdsaPubKey.VerifyStrictDER(hashPubKey, signedData.ecdsaSig)) {
+                    return false;
+                }
+                g_blsVerifyCache.Insert(ecdsaCacheEntry);
             }
             CBLSPubKey pinnedBlsPubKey;
             if (GetPinnedBLSPubKey(ecdsaPubKey, pinnedBlsPubKey, fnIsPinActive)) {

@@ -696,10 +696,14 @@ std::vector<CPubKey> GetAdamMinerPool(int nHeight, const CCoinsViewCache* pView,
     const size_t maxZeroCoinCap = MAX_ZEROCOIN_BOOTSTRAP_MINERS_FAIRNESS;
 
     if (deterministicMNManager) {
-        const dip3::CDeterministicMNList mnList = pindexTip
-            ? deterministicMNManager->GetListForBlock(pindexTip)
-            : deterministicMNManager->GetListAtChainTip();
-        for (const auto& dmn : mnList.GetValidMNs()) {
+        const dip3::CDeterministicMNListCPtr mnList = pindexTip
+            ? deterministicMNManager->GetListForBlockPtr(pindexTip)
+            : deterministicMNManager->GetListAtChainTipPtr();
+        for (const auto& kv : mnList->mapMNs) {
+            const auto& dmn = kv.second;
+            if (!dmn.state.IsValid()) {
+                continue;
+            }
             uniqueKeys.insert(dmn.state.pubKeyOwner);
             masternodeKeys.insert(dmn.state.pubKeyOwner);
             fundedValidatorKeys.insert(dmn.state.pubKeyOwner);

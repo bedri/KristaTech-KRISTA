@@ -1611,4 +1611,133 @@ BOOST_AUTO_TEST_CASE(dip3_phase2_hardening_regression_test)
     }
 }
 
+BOOST_AUTO_TEST_CASE(bls_verify_cache_isolation_and_pinning)
+{
+    struct PinCleanup {
+        ~PinCleanup() { ClearPinnedBLSPubKeys(); }
+    } cleanup;
+    ClearPinnedBLSPubKeys();
+
+    CBLSSecretKey sk1, sk2;
+    sk1.MakeNewKey();
+    sk2.MakeNewKey();
+    const CBLSPubKey pk1(sk1);
+    const CBLSPubKey pk2(sk2);
+    BOOST_REQUIRE(pk1.IsValid() && pk2.IsValid() && pk1 != pk2);
+
+    const uint256 msg = GetRandHash();
+    const uint256 badMsg = GetRandHash();
+    const std::string dstCoord = GetBLSDomainTag(BLSDomain::ADAM_COORD);
+    const std::string dstSol = GetBLSDomainTag(BLSDomain::ADAM_SOL);
+
+    CBLSSignature sig;
+    BOOST_REQUIRE(sig.Sign(sk1, msg, dstCoord));
+    BOOST_CHECK(sig.Verify(pk1, msg, dstCoord));
+    // Repeat call hits CBLSVerifyCache and must still succeed
+    BOOST_CHECK(sig.Verify(pk1, msg, dstCoord));
+
+    // Cache isolation: mismatched hash, DST, pubkey, or signature must fail
+    BOOST_CHECK(!sig.Verify(pk1, badMsg, dstCoord));
+    BOOST_CHECK(!sig.Verify(pk1, msg, dstSol));
+    BOOST_CHECK(!sig.Verify(pk2, msg, dstCoord));
+
+    CBLSSignature otherSig;
+    BOOST_REQUIRE(otherSig.Sign(sk1, badMsg, dstCoord));
+    BOOST_CHECK(!otherSig.Verify(pk1, msg, dstCoord));
+
+    // PoP verify cache & mismatch rejection
+    CBLSSignature pop1, pop2;
+    BOOST_REQUIRE(pop1.SignPoP(sk1));
+    BOOST_REQUIRE(pop2.SignPoP(sk2));
+    BOOST_CHECK(pop1.VerifyPoP(pk1));
+    BOOST_CHECK(pop1.VerifyPoP(pk1));
+    BOOST_CHECK(!pop1.VerifyPoP(pk2));
+    BOOST_CHECK(!pop2.VerifyPoP(pk1));
+
+    // ECDSA fallback auth caching MUST NEVER bypass stateful BLS key pinning
+    CKey ecdsaKey;
+    ecdsaKey.MakeNewKey(true);
+    std::vector<unsigned char> vchFallbackSig;
+    BOOST_REQUIRE(SignBLSWithECDSAFallback(msg, ecdsaKey, sk1, vchFallbackSig, dstCoord));
+    BOOST_CHECK(VerifyBLSWithECDSAFallback(msg, ecdsaKey.GetPubKey(), vchFallbackSig, dstCoord));
+    BOOST_CHECK(VerifyBLSWithECDSAFallback(msg, ecdsaKey.GetPubKey(), vchFallbackSig, dstCoord));
+
+    BOOST_REQUIRE(PinBLSPubKey(ecdsaKey.GetPubKey(), pk2, 100));
+    BOOST_CHECK(!VerifyBLSWithECDSAFallback(msg, ecdsaKey.GetPubKey(), vchFallbackSig, dstCoord));
+}
+
+BOOST_AUTO_TEST_CASE(dip3_lru_and_ptr_zero_copy)
+{
+    dip3::CDeterministicMNManager mgr(1 << 20, /*fMemory=*/true, /*fWipe=*/true);
+
+    dip3::CDeterministicMNListCPtr nullList = mgr.GetListForBlockPtr(nullptr);
+    BOOST_REQUIRE(nullList != nullptr);
+    BOOST_CHECK_EQUAL(nullList->GetAllMNsCount(), 0U);
+
+    CCoinsView coinsDummy;
+    CCoinsViewCache view(&coinsDummy);
+
+    CKey owner;
+    owner.MakeNewKey(true);
+    CBLSSecretKey opSk;
+    opSk.MakeNewKey();
+
+    CAmount colAmt = CMasternode::GetMasternodeNodeCollateral(20);
+    COutPoint col(GetRandHash(), 0);
+    COutPoint fee(GetRandHash(), 1);
+    view.AddCoin(col, Coin(CTxOut(colAmt, GetScriptForDestination(owner.GetPubKey().GetID())), 1, false, false), false);
+    view.AddCoin(fee, Coin(CTxOut(1 * COIN, GetScriptForDestination(owner.GetPubKey().GetID())), 1, false, false), false);
+
+    CBlockIndex idxPrev;
+    idxPrev.nHeight = 19;
+    uint256 prevHash = GetRandHash();
+    idxPrev.phashBlock = &prevHash;
+    CValidationState stPrev;
+    BOOST_REQUIRE(mgr.ProcessBlock(CBlock(), &idxPrev, stPrev, view, false));
+
+    CTransaction txReg = BuildProRegTransaction(col, LookupNumeric("10.0.0.10", 27999), owner, opSk, GetScriptForDestination(owner.GetPubKey().GetID()), fee);
+    CBlock blk1;
+    blk1.vtx.push_back(txReg);
+    CBlockIndex idx1;
+    idx1.nHeight = 20;
+    idx1.pprev = &idxPrev;
+    uint256 h1 = GetRandHash();
+    idx1.phashBlock = &h1;
+    CValidationState st1;
+    BOOST_REQUIRE(mgr.ProcessBlock(blk1, &idx1, st1, view, false));
+
+    // Zero-copy shared_ptr cache hit: consecutive calls return the exact same object pointer
+    dip3::CDeterministicMNListCPtr p1a = mgr.GetListForBlockPtr(&idx1);
+    dip3::CDeterministicMNListCPtr p1b = mgr.GetListForBlockPtr(&idx1);
+    BOOST_REQUIRE(p1a != nullptr);
+    BOOST_CHECK_EQUAL(p1a.get(), p1b.get());
+    BOOST_CHECK_EQUAL(p1a->GetValidMNsCount(), 1U);
+    BOOST_CHECK_EQUAL(p1a.get(), mgr.GetListAtChainTipPtr().get());
+
+    // Push > 64 blocks to evict idx1 from the in-memory LRU cache, then verify DB reload + re-cache
+    const size_t nChainLen = 70;
+    std::vector<uint256> vHashes(nChainLen);
+    std::vector<CBlockIndex> vIndices(nChainLen);
+    for (size_t i = 0; i < nChainLen; ++i) {
+        vHashes[i] = GetRandHash();
+        vIndices[i].nHeight = 21 + static_cast<int>(i);
+        vIndices[i].pprev = (i == 0) ? &idx1 : &vIndices[i - 1];
+        vIndices[i].phashBlock = &vHashes[i];
+        CValidationState st;
+        BOOST_REQUIRE(mgr.ProcessBlock(CBlock(), &vIndices[i], st, view, false));
+    }
+
+    dip3::CDeterministicMNListCPtr pTipLatest = mgr.GetListForBlockPtr(&vIndices.back());
+    BOOST_REQUIRE(pTipLatest != nullptr);
+    BOOST_CHECK_EQUAL(pTipLatest->GetValidMNsCount(), 1U);
+    BOOST_CHECK_EQUAL(pTipLatest.get(), mgr.GetListAtChainTipPtr().get());
+
+    dip3::CDeterministicMNListCPtr pReload1 = mgr.GetListForBlockPtr(&idx1);
+    dip3::CDeterministicMNListCPtr pReload2 = mgr.GetListForBlockPtr(&idx1);
+    BOOST_REQUIRE(pReload1 != nullptr);
+    BOOST_CHECK_EQUAL(pReload1.get(), pReload2.get());
+    BOOST_CHECK_EQUAL(pReload1->GetValidMNsCount(), 1U);
+    BOOST_CHECK(pReload1->GetMN(txReg.GetHash()) != nullptr);
+}
+
 BOOST_AUTO_TEST_SUITE_END()

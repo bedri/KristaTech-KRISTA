@@ -56,10 +56,10 @@ bool ResolveDip3OperatorBlsPubKey(const CPubKey& ownerPubKey, int nHeight, CBLSP
             pListIndex = chainActive[effHeight - 1];
         }
     }
-    const dip3::CDeterministicMNList mnList = pListIndex
-        ? deterministicMNManager->GetListForBlock(pListIndex)
-        : deterministicMNManager->GetListAtChainTip();
-    const dip3::CDeterministicMN* pmn = mnList.GetMNByOwner(ownerPubKey);
+    const dip3::CDeterministicMNListCPtr mnList = pListIndex
+        ? deterministicMNManager->GetListForBlockPtr(pListIndex)
+        : deterministicMNManager->GetListAtChainTipPtr();
+    const dip3::CDeterministicMN* pmn = mnList->GetMNByOwner(ownerPubKey);
     if (!pmn || !pmn->state.IsValid() || !pmn->state.blsPubKeyOperator.IsValid()) {
         return false;
     }
@@ -86,10 +86,10 @@ bool ResolveDip3OwnerByOperatorBls(const CBLSPubKey& operatorBlsPubKey, int nHei
             pListIndex = chainActive[effHeight - 1];
         }
     }
-    const dip3::CDeterministicMNList mnList = pListIndex
-        ? deterministicMNManager->GetListForBlock(pListIndex)
-        : deterministicMNManager->GetListAtChainTip();
-    const dip3::CDeterministicMN* pmn = mnList.GetMNByOperator(operatorBlsPubKey);
+    const dip3::CDeterministicMNListCPtr mnList = pListIndex
+        ? deterministicMNManager->GetListForBlockPtr(pListIndex)
+        : deterministicMNManager->GetListAtChainTipPtr();
+    const dip3::CDeterministicMN* pmn = mnList->GetMNByOperator(operatorBlsPubKey);
     if (!pmn || !pmn->state.IsValid() || !pmn->state.pubKeyOwner.IsValid()) {
         return false;
     }
@@ -113,7 +113,7 @@ bool VerifyAdamOrDip3Signature(const uint256& hash, const CPubKey& ownerPubKey, 
     const std::string& dst = GetBLSDomainTag(domain);
 
     bool fUseDip3 = false;
-    dip3::CDeterministicMNList mnList;
+    dip3::CDeterministicMNListCPtr mnList;
     if (deterministicMNManager) {
         fUseDip3 = true;
         const CBlockIndex* pListIndex = pindexRef;
@@ -124,9 +124,9 @@ bool VerifyAdamOrDip3Signature(const uint256& hash, const CPubKey& ownerPubKey, 
             }
         }
         mnList = pListIndex
-            ? deterministicMNManager->GetListForBlock(pListIndex)
-            : deterministicMNManager->GetListAtChainTip();
-        const dip3::CDeterministicMN* pmn = mnList.GetMNByOwner(ownerPubKey);
+            ? deterministicMNManager->GetListForBlockPtr(pListIndex)
+            : deterministicMNManager->GetListAtChainTipPtr();
+        const dip3::CDeterministicMN* pmn = mnList->GetMNByOwner(ownerPubKey);
         if (pmn) {
             if (pmn->state.IsValid() && pmn->state.blsPubKeyOperator.IsValid()) {
                 return VerifyDip3OperatorBLS(hash, pmn->state.blsPubKeyOperator, vchSig, pBlsPubKeyOut, pBlsSigOut, dst);
@@ -143,7 +143,7 @@ bool VerifyAdamOrDip3Signature(const uint256& hash, const CPubKey& ownerPubKey, 
     if (IsBLSPubKeyPinnedToOther(ownerPubKey, extractedBlsPk, pinPred)) {
         return false;
     }
-    if (fUseDip3 && mnList.HasOperator(extractedBlsPk)) {
+    if (fUseDip3 && mnList && mnList->HasOperator(extractedBlsPk)) {
         return false;
     }
     const int nPoolH = pindexRef ? pindexRef->nHeight : (effHeight > 0 ? (effHeight - 1) : -1);

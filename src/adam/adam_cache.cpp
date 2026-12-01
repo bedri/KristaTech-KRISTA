@@ -141,10 +141,10 @@ bool CheckRegistrationBlsBinding(
                 pListIdx = chainActive[nHeight - 1];
             }
         }
-        const dip3::CDeterministicMNList mnList = pListIdx
-            ? deterministicMNManager->GetListForBlock(pListIdx)
-            : deterministicMNManager->GetListAtChainTip();
-        const dip3::CDeterministicMN* opMn = mnList.GetMNByOperator(blsPk);
+        const dip3::CDeterministicMNListCPtr mnList = pListIdx
+            ? deterministicMNManager->GetListForBlockPtr(pListIdx)
+            : deterministicMNManager->GetListAtChainTipPtr();
+        const dip3::CDeterministicMN* opMn = mnList->GetMNByOperator(blsPk);
         if (opMn && opMn->state.pubKeyOwner != minerPubKey) {
             strRejectReasonOut = "bad-txns-minerreg-dup-bls";
             return false;

@@ -16,10 +16,12 @@
 #include "sync.h"
 #include "uint256.h"
 
+#include <list>
 #include <map>
 #include <memory>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 class CBlock;
@@ -295,13 +297,21 @@ public:
     std::vector<CDeterministicMN> GetValidMNs() const;
 };
 
+using CDeterministicMNListCPtr = std::shared_ptr<const CDeterministicMNList>;
+
 class CDeterministicMNManager {
 private:
+    static const size_t MAX_LIST_CACHE_ENTRIES = 64;
     mutable RecursiveMutex cs;
     std::unique_ptr<CDBWrapper> db;
-    mutable std::map<uint256, CDeterministicMNList> mapListCache;
+    mutable std::list<uint256> listCacheOrder; // front = MRU, back = LRU
+    mutable std::map<uint256, std::pair<CDeterministicMNListCPtr, std::list<uint256>::iterator> > mapListCache;
     uint256 tipBlockHash;
 
+    static CDeterministicMNListCPtr GetEmptyListPtr();
+    void TouchCacheLocked(const uint256& blockHash, const CDeterministicMNListCPtr& listPtr) const;
+    void EraseCacheLocked(const uint256& blockHash) const;
+    CDeterministicMNListCPtr ReadListPtrFromDB(const uint256& blockHash) const;
     bool ReadListFromDB(const uint256& blockHash, CDeterministicMNList& listOut) const;
     bool WriteListToDB(const uint256& blockHash, const CDeterministicMNList& list, bool fSync, const uint256& pruneBlockHash = uint256());
 
@@ -318,6 +328,8 @@ public:
     bool PruneLists(const std::vector<uint256>& pruneHashes);
     bool UndoBlock(const CBlock& block, const CBlockIndex* pindex);
 
+    CDeterministicMNListCPtr GetListForBlockPtr(const CBlockIndex* pindex) const;
+    CDeterministicMNListCPtr GetListAtChainTipPtr() const;
     CDeterministicMNList GetListForBlock(const CBlockIndex* pindex) const;
     CDeterministicMNList GetListAtChainTip() const;
 

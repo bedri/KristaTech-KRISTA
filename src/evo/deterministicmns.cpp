@@ -256,26 +256,63 @@ CDeterministicMNManager::CDeterministicMNManager(size_t nCacheSize, bool fMemory
     db->Read('T', tipBlockHash);
 }
 
-bool CDeterministicMNManager::ReadListFromDB(const uint256& blockHash, CDeterministicMNList& listOut) const {
+CDeterministicMNListCPtr CDeterministicMNManager::GetEmptyListPtr() {
+    static const CDeterministicMNListCPtr emptyList(new CDeterministicMNList());
+    return emptyList;
+}
+
+void CDeterministicMNManager::TouchCacheLocked(const uint256& blockHash, const CDeterministicMNListCPtr& listPtr) const {
+    auto it = mapListCache.find(blockHash);
+    if (it != mapListCache.end()) {
+        it->second.first = listPtr;
+        listCacheOrder.splice(listCacheOrder.begin(), listCacheOrder, it->second.second);
+        return;
+    }
+    listCacheOrder.push_front(blockHash);
+    mapListCache.emplace(blockHash, std::make_pair(listPtr, listCacheOrder.begin()));
+    while (mapListCache.size() > MAX_LIST_CACHE_ENTRIES && !listCacheOrder.empty()) {
+        const uint256 oldest = listCacheOrder.back();
+        listCacheOrder.pop_back();
+        mapListCache.erase(oldest);
+    }
+}
+
+void CDeterministicMNManager::EraseCacheLocked(const uint256& blockHash) const {
+    auto it = mapListCache.find(blockHash);
+    if (it != mapListCache.end()) {
+        listCacheOrder.erase(it->second.second);
+        mapListCache.erase(it);
+    }
+}
+
+CDeterministicMNListCPtr CDeterministicMNManager::ReadListPtrFromDB(const uint256& blockHash) const {
     if (blockHash.IsNull()) {
-        return false;
+        return CDeterministicMNListCPtr();
     }
     auto it = mapListCache.find(blockHash);
     if (it != mapListCache.end()) {
-        listOut = it->second;
-        return true;
+        listCacheOrder.splice(listCacheOrder.begin(), listCacheOrder, it->second.second);
+        return it->second.first;
     }
     if (!db) {
+        return CDeterministicMNListCPtr();
+    }
+    std::shared_ptr<CDeterministicMNList> loaded(new CDeterministicMNList());
+    if (db->Read(std::make_pair('L', blockHash), *loaded)) {
+        CDeterministicMNListCPtr constPtr(loaded);
+        TouchCacheLocked(blockHash, constPtr);
+        return constPtr;
+    }
+    return CDeterministicMNListCPtr();
+}
+
+bool CDeterministicMNManager::ReadListFromDB(const uint256& blockHash, CDeterministicMNList& listOut) const {
+    CDeterministicMNListCPtr ptr = ReadListPtrFromDB(blockHash);
+    if (!ptr) {
         return false;
     }
-    if (db->Read(std::make_pair('L', blockHash), listOut)) {
-        if (mapListCache.size() > 64) {
-            mapListCache.clear();
-        }
-        mapListCache[blockHash] = listOut;
-        return true;
-    }
-    return false;
+    listOut = *ptr;
+    return true;
 }
 
 bool CDeterministicMNManager::HasListForBlock(const uint256& blockHash) const {
@@ -313,43 +350,48 @@ bool CDeterministicMNManager::SetTipBlockHash(const uint256& blockHash) {
 }
 
 bool CDeterministicMNManager::WriteListToDB(const uint256& blockHash, const CDeterministicMNList& list, bool fSync, const uint256& pruneBlockHash) {
-    if (mapListCache.size() > 64) {
-        mapListCache.clear();
-    }
-    mapListCache[blockHash] = list;
+    CDeterministicMNListCPtr listPtr(new CDeterministicMNList(list));
+    TouchCacheLocked(blockHash, listPtr);
     tipBlockHash = blockHash;
     if (!db) {
         return true;
     }
     CDBBatch batch;
-    batch.Write(std::make_pair('L', blockHash), list);
+    batch.Write(std::make_pair('L', blockHash), *listPtr);
     batch.Write('T', blockHash);
     if (!pruneBlockHash.IsNull() && pruneBlockHash != blockHash) {
-        mapListCache.erase(pruneBlockHash);
+        EraseCacheLocked(pruneBlockHash);
         batch.Erase(std::make_pair('L', pruneBlockHash));
     }
     return db->WriteBatch(batch, fSync);
 }
 
-CDeterministicMNList CDeterministicMNManager::GetListForBlock(const CBlockIndex* pindex) const {
+CDeterministicMNListCPtr CDeterministicMNManager::GetListForBlockPtr(const CBlockIndex* pindex) const {
     LOCK(cs);
-    CDeterministicMNList list;
     if (!pindex || !pindex->phashBlock) {
-        return list;
+        return GetEmptyListPtr();
     }
-    if (ReadListFromDB(pindex->GetBlockHash(), list)) {
-        return list;
+    CDeterministicMNListCPtr ptr = ReadListPtrFromDB(pindex->GetBlockHash());
+    return ptr ? ptr : GetEmptyListPtr();
+}
+
+CDeterministicMNListCPtr CDeterministicMNManager::GetListAtChainTipPtr() const {
+    LOCK(cs);
+    if (!tipBlockHash.IsNull()) {
+        CDeterministicMNListCPtr ptr = ReadListPtrFromDB(tipBlockHash);
+        if (ptr) {
+            return ptr;
+        }
     }
-    return list;
+    return GetEmptyListPtr();
+}
+
+CDeterministicMNList CDeterministicMNManager::GetListForBlock(const CBlockIndex* pindex) const {
+    return *GetListForBlockPtr(pindex);
 }
 
 CDeterministicMNList CDeterministicMNManager::GetListAtChainTip() const {
-    LOCK(cs);
-    CDeterministicMNList list;
-    if (!tipBlockHash.IsNull() && ReadListFromDB(tipBlockHash, list)) {
-        return list;
-    }
-    return list;
+    return *GetListAtChainTipPtr();
 }
 
 void CDeterministicMNManager::ApplyPoSePunishment(CDeterministicMNList& list, const uint256& proTxHash, int nPenalty, int nHeight) const {
@@ -854,9 +896,14 @@ bool CDeterministicMNManager::ProcessBlock(const CBlock& block,
     CDeterministicMNList newList;
     if (pindex->pprev && pindex->pprev->phashBlock) {
         const bool fParentHadDip3 = (pindex->pprev->nHeight > 0);
-        if (!ReadListFromDB(pindex->pprev->GetBlockHash(), newList) && fParentHadDip3) {
-            return state.Error(strprintf("evodb missing deterministic MN list for parent block %s (height %d); restart with -reindex",
-                pindex->pprev->GetBlockHash().ToString(), pindex->pprev->nHeight));
+        CDeterministicMNListCPtr parentPtr = ReadListPtrFromDB(pindex->pprev->GetBlockHash());
+        if (!parentPtr) {
+            if (fParentHadDip3) {
+                return state.Error(strprintf("evodb missing deterministic MN list for parent block %s (height %d); restart with -reindex",
+                    pindex->pprev->GetBlockHash().ToString(), pindex->pprev->nHeight));
+            }
+        } else {
+            newList = *parentPtr;
         }
     }
     const uint256 blockHash = pindex->phashBlock ? pindex->GetBlockHash() : block.GetHash();
@@ -1015,7 +1062,7 @@ bool CDeterministicMNManager::PruneLists(const std::vector<uint256>& pruneHashes
     if (!db) {
         for (const uint256& h : pruneHashes) {
             if (!h.IsNull() && h != tipBlockHash) {
-                mapListCache.erase(h);
+                EraseCacheLocked(h);
             }
         }
         return true;
@@ -1024,7 +1071,7 @@ bool CDeterministicMNManager::PruneLists(const std::vector<uint256>& pruneHashes
     bool fAny = false;
     for (const uint256& h : pruneHashes) {
         if (!h.IsNull() && h != tipBlockHash) {
-            mapListCache.erase(h);
+            EraseCacheLocked(h);
             batch.Erase(std::make_pair('L', h));
             fAny = true;
         }
@@ -1039,7 +1086,7 @@ bool CDeterministicMNManager::UndoBlock(const CBlock& block, const CBlockIndex* 
     const bool fSync = !IsInitialBlockDownload();
     LOCK(cs);
     const uint256 blockHash = pindex->phashBlock ? pindex->GetBlockHash() : block.GetHash();
-    mapListCache.erase(blockHash);
+    EraseCacheLocked(blockHash);
     if (pindex->pprev && pindex->pprev->phashBlock) {
         tipBlockHash = pindex->pprev->GetBlockHash();
     } else {

@@ -652,7 +652,7 @@ std::vector<CQuorumMember> ElectQuorumMembers(int nHeight, int nQuorumSize, cons
 
     // Get active masternodes with strict on-chain 4,200 KRISTA collateral + authorization verification
     std::vector<QuorumCandidate> enabledMns;
-    dip3::CDeterministicMNList mnList;
+    dip3::CDeterministicMNListCPtr mnList;
     const bool fUseDip3 = (deterministicMNManager != nullptr);
     {
         LOCK(cs_main);
@@ -664,20 +664,24 @@ std::vector<CQuorumMember> ElectQuorumMembers(int nHeight, int nQuorumSize, cons
                 pListIdx = chainActive[refHeight];
             }
             mnList = pListIdx
-                ? deterministicMNManager->GetListForBlock(pListIdx)
-                : deterministicMNManager->GetListAtChainTip();
+                ? deterministicMNManager->GetListForBlockPtr(pListIdx)
+                : deterministicMNManager->GetListAtChainTipPtr();
 
             bool fHasSnapshot = false;
-            dip3::CDeterministicMNList snapshotList;
+            dip3::CDeterministicMNListCPtr snapshotList;
             if (pSnapshotIdx && pSnapshotIdx->nHeight > 0 &&
                 deterministicMNManager->HasListForBlock(pSnapshotIdx->GetBlockHash())) {
-                snapshotList = deterministicMNManager->GetListForBlock(pSnapshotIdx);
+                snapshotList = deterministicMNManager->GetListForBlockPtr(pSnapshotIdx);
                 fHasSnapshot = true;
             }
 
-            for (const auto& dmn : mnList.GetValidMNs()) {
-                if (fHasSnapshot) {
-                    const dip3::CDeterministicMN* snapDmn = snapshotList.GetMN(dmn.proTxHash);
+            for (const auto& kv : mnList->mapMNs) {
+                const dip3::CDeterministicMN& dmn = kv.second;
+                if (!dmn.state.IsValid()) {
+                    continue;
+                }
+                if (fHasSnapshot && snapshotList) {
+                    const dip3::CDeterministicMN* snapDmn = snapshotList->GetMN(dmn.proTxHash);
                     if (!snapDmn || !snapDmn->state.IsValid()) {
                         continue;
                     }
@@ -727,8 +731,8 @@ std::vector<CQuorumMember> ElectQuorumMembers(int nHeight, int nQuorumSize, cons
         for (size_t i = 0; i < sortedMns.size() && members.size() < (size_t)nEffectiveQuorumSize; ++i) {
             const QuorumCandidate& mn = sortedMns[i].second;
             CBLSPubKey onChainBls;
-            if (fUseDip3) {
-                const dip3::CDeterministicMN* dmn = mnList.GetMNByOwner(mn.pubKeyMasternode);
+            if (fUseDip3 && mnList) {
+                const dip3::CDeterministicMN* dmn = mnList->GetMNByOwner(mn.pubKeyMasternode);
                 if (dmn && dmn->state.blsPubKeyOperator.IsValid()) {
                     onChainBls = dmn->state.blsPubKeyOperator;
                 }

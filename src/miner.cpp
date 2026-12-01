@@ -906,8 +906,8 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
         (effectiveScriptPubKey.empty() || effectiveScriptPubKey == (CScript() << OP_TRUE))) {
         bool resolvedMnCollateralScript = false;
         if (deterministicMNManager) {
-            const dip3::CDeterministicMNList mnList = deterministicMNManager->GetListForBlock(pindexPrev);
-            const dip3::CDeterministicMN* dmn = mnList.GetMNByOwner(expectedCoordinator);
+            const dip3::CDeterministicMNListCPtr mnList = deterministicMNManager->GetListForBlockPtr(pindexPrev);
+            const dip3::CDeterministicMN* dmn = mnList->GetMNByOwner(expectedCoordinator);
             if (dmn && !dmn->state.scriptPayout.empty()) {
                 effectiveScriptPubKey = dmn->state.scriptPayout;
                 resolvedMnCollateralScript = true;
@@ -928,7 +928,7 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
         UpdateTime(pblock, pindexPrev);
 
     if (pblock->nVersion >= 12) {
-        LogPrintf("CreateNewBlock: SelectAdamNodes succeeded. elected %d miners. seed:%s\n", vExpectedMiners.size(), adamSeed.ToString());
+        LogPrint(BCLog::MASTERNODE, "CreateNewBlock: SelectAdamNodes succeeded. elected %d miners. seed:%s\n", vExpectedMiners.size(), adamSeed.ToString());
         pblock->vAdamMiners = vExpectedMiners;
     }
 
@@ -972,10 +972,11 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
             UpdateCoins(txCoinStake, view, nHeight);
         }
 
-        dip3::CDeterministicMNList blockMNList;
+        dip3::CDeterministicMNListCPtr baseBlockMNList;
+        std::unique_ptr<dip3::CDeterministicMNList> mutableBlockMNList;
         const bool fTrackBlockMNList = (deterministicMNManager != nullptr);
         if (fTrackBlockMNList) {
-            blockMNList = deterministicMNManager->GetListForBlock(pindexPrev);
+            baseBlockMNList = deterministicMNManager->GetListForBlockPtr(pindexPrev);
         }
         std::set<COutPoint> protectedNewProTxCollaterals;
         std::set<COutPoint> seenProRegCollaterals;
@@ -1286,16 +1287,18 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
                 }
             }
 
+            dip3::ProTxType proType = dip3::PROTX_NONE;
             if (fTrackBlockMNList) {
                 std::vector<unsigned char> vchProPayload;
                 bool fProMalformed = false;
-                const dip3::ProTxType proType = dip3::ExtractProTxPayload(tx, vchProPayload, fProMalformed);
+                proType = dip3::ExtractProTxPayload(tx, vchProPayload, fProMalformed);
                 if (fProMalformed) {
                     continue;
                 }
                 if (proType != dip3::PROTX_NONE) {
                     CValidationState proState;
-                    if (!deterministicMNManager->CheckSpecialTx(tx, pindexPrev, proState, view, &blockMNList)) {
+                    const dip3::CDeterministicMNList* pCurBlockMNList = mutableBlockMNList ? mutableBlockMNList.get() : baseBlockMNList.get();
+                    if (!deterministicMNManager->CheckSpecialTx(tx, pindexPrev, proState, view, pCurBlockMNList)) {
                         continue;
                     }
                     bool proConflict = false;
@@ -1334,7 +1337,26 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
 
             UpdateCoins(tx, view, nHeight);
             if (fTrackBlockMNList) {
-                deterministicMNManager->ApplySpecialTxToList(tx, nHeight, blockMNList, &protectedNewProTxCollaterals);
+                bool fMayMutateMNList = (proType != dip3::PROTX_NONE);
+                if (!fMayMutateMNList && !tx.IsCoinBase()) {
+                    const dip3::CDeterministicMNList* pCurBlockMNList = mutableBlockMNList ? mutableBlockMNList.get() : baseBlockMNList.get();
+                    if (pCurBlockMNList) {
+                        for (const CTxIn& txin : tx.vin) {
+                            if (pCurBlockMNList->HasCollateral(txin.prevout)) {
+                                fMayMutateMNList = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (fMayMutateMNList) {
+                    if (!mutableBlockMNList && baseBlockMNList) {
+                        mutableBlockMNList.reset(new dip3::CDeterministicMNList(*baseBlockMNList));
+                    }
+                    if (mutableBlockMNList) {
+                        deterministicMNManager->ApplySpecialTxToList(tx, nHeight, *mutableBlockMNList, &protectedNewProTxCollaterals);
+                    }
+                }
             }
             if (fZeroCoinPoW)
                 nZeroCoinTxInBlock++;
@@ -1432,12 +1454,12 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
             bool gotKey = ResolveLocalSigningKey(expectedCoordinator, pwallet, nHeight, coordKey, blsKey, fOpOnly, pindexPrev);
             if (gotKey && blsKey.IsValid()) {
                 if (SignAdamOrDip3(adamSeed, coordKey, blsKey, fOpOnly, pblock->vAdamVRFProof, GetBLSDomainTag(BLSDomain::ADAM_VRF))) {
-                    LogPrintf("CreateNewBlock: Signed block VRF proof for TestBlockValidity, seed: %s, size=%d\n", adamSeed.ToString(), pblock->vAdamVRFProof.size());
+                    LogPrint(BCLog::MASTERNODE, "CreateNewBlock: Signed block VRF proof for TestBlockValidity, seed: %s, size=%d\n", adamSeed.ToString(), pblock->vAdamVRFProof.size());
                 } else {
                     LogPrintf("CreateNewBlock ERROR: Failed to sign block VRF proof!\n");
                 }
                 if (SignAdamOrDip3(pblock->GetHash(), coordKey, blsKey, fOpOnly, pblock->vAdamCoordinatorSig, GetBLSDomainTag(BLSDomain::ADAM_COORD))) {
-                    LogPrintf("CreateNewBlock: Signed block header for TestBlockValidity, hash: %s, size=%d\n", pblock->GetHash().ToString(), pblock->vAdamCoordinatorSig.size());
+                    LogPrint(BCLog::MASTERNODE, "CreateNewBlock: Signed block header for TestBlockValidity, hash: %s, size=%d\n", pblock->GetHash().ToString(), pblock->vAdamCoordinatorSig.size());
                     fSignedLocally = !pblock->vAdamVRFProof.empty();
                 } else {
                     LogPrintf("CreateNewBlock ERROR: Failed to sign block header!\n");
@@ -1868,16 +1890,17 @@ CBlockTemplate* CreateNewBlockWithKey(CReserveKey& reservekey, CWallet* pwallet)
     }
 
     if (!gotKey && (fMasterNode || !amnodeman.GetActiveMasternodesCopy().empty())) {
-        const dip3::CDeterministicMNList mnList = deterministicMNManager
-            ? deterministicMNManager->GetListAtChainTip()
-            : dip3::CDeterministicMNList();
+        dip3::CDeterministicMNListCPtr mnList;
+        if (deterministicMNManager) {
+            mnList = deterministicMNManager->GetListAtChainTipPtr();
+        }
         for (const auto& activeMasternode : amnodeman.GetActiveMasternodesCopy()) {
             if (activeMasternode.pubKeyMasternode.IsValid()) {
-                const dip3::CDeterministicMN* dmn = activeMasternode.blsKeyMasternode.IsValid()
-                    ? mnList.GetMNByOperator(CBLSPubKey(activeMasternode.blsKeyMasternode))
+                const dip3::CDeterministicMN* dmn = (mnList && activeMasternode.blsKeyMasternode.IsValid())
+                    ? mnList->GetMNByOperator(CBLSPubKey(activeMasternode.blsKeyMasternode))
                     : nullptr;
-                if (!dmn && activeMasternode.vin != nullopt) {
-                    dmn = mnList.GetMNByCollateral(activeMasternode.vin->prevout);
+                if (!dmn && mnList && activeMasternode.vin != nullopt) {
+                    dmn = mnList->GetMNByCollateral(activeMasternode.vin->prevout);
                 }
                 if (dmn && dmn->state.pubKeyOwner.IsValid()) {
                     pubkey = dmn->state.pubKeyOwner;
@@ -1900,7 +1923,10 @@ CBlockTemplate* CreateNewBlockWithKey(CReserveKey& reservekey, CWallet* pwallet)
 
 bool ProcessBlockFound(CBlock* pblock, CWallet& wallet, Optional<CReserveKey>& reservekey)
 {
-    LogPrintf("%s\n", pblock->ToString());
+    LogPrintf("ProcessBlockFound: block %s (ver=%d, tx=%u, size=%u)\n",
+              pblock->GetHash().ToString(), pblock->nVersion,
+              (unsigned int)pblock->vtx.size(),
+              (unsigned int)::GetSerializeSize(*pblock, SER_NETWORK, PROTOCOL_VERSION));
     LogPrintf("generated %s\n", FormatMoney(pblock->vtx[0].vout[0].nValue));
 
     // Found a solution
@@ -2126,35 +2152,83 @@ void BitcoinMiner(CWallet* pwallet, bool fProofOfStake)
                     uint32_t startNonce;
                 };
                 std::vector<AdamMinerSolveTask> vTasks;
+                const uint256 tipHash = pindexPrev->GetBlockHash();
+                const int nNextHeight = pindexPrev->nHeight + 1;
+                const int nVersion = 12;
+                CBlockHeader dummyHeader;
+                dummyHeader.nVersion = nVersion;
+                const unsigned int nBits = GetNextWorkRequired(pindexPrev, &dummyHeader);
+
                 static uint256 hashLastResumeTip;
                 static std::map<CPubKey, uint32_t> mapResumeNonce;
+                static uint256 hashLastSolverCacheTip;
+                static unsigned int nLastSolverCacheBits = 0;
+                static std::set<std::pair<CPubKey, size_t> > setVerifiedSolvedKeys;
+                static std::map<CPubKey, int64_t> mapNotOwnedUntilMs;
+                static bool fLastWalletLocked = true;
+                static size_t nLastActiveMnCount = 0;
+
+                if (tipHash != hashLastSolverCacheTip || nBits != nLastSolverCacheBits) {
+                    setVerifiedSolvedKeys.clear();
+                    mapNotOwnedUntilMs.clear();
+                    hashLastSolverCacheTip = tipHash;
+                    nLastSolverCacheBits = nBits;
+                }
+                const bool curWalletLocked = pwallet ? pwallet->IsLocked() : false;
+                const size_t curActiveMnCount = amnodeman.GetActiveMasternodesCopy().size();
+                if (curWalletLocked != fLastWalletLocked || curActiveMnCount != nLastActiveMnCount) {
+                    mapNotOwnedUntilMs.clear();
+                    fLastWalletLocked = curWalletLocked;
+                    nLastActiveMnCount = curActiveMnCount;
+                }
                 {
                     LOCK(cs_adam_solutions);
-                    if (hashLastResumeTip != pindexPrev->GetBlockHash()) {
-                        hashLastResumeTip = pindexPrev->GetBlockHash();
+                    if (hashLastResumeTip != tipHash) {
+                        hashLastResumeTip = tipHash;
                         mapResumeNonce.clear();
                     }
                 }
 
+                const int64_t nNowSolveCheckMs = GetTimeMillis();
                 for (size_t i = 0; i < vSolverKeys.size(); ++i) {
                     if (i >= vExpectedMiners.size() && !vStandbyUnlocked[i - vExpectedMiners.size()]) {
                         continue;
                     }
                     const auto& myMinerKey = vSolverKeys[i];
 
+                    bool fCachedVerified = false;
+                    if (setVerifiedSolvedKeys.count(std::make_pair(myMinerKey, i)) > 0) {
+                        LOCK(cs_adam_solutions);
+                        auto itTipSol = mapAdamSolutionsCache.find(tipHash);
+                        if (itTipSol != mapAdamSolutionsCache.end() && itTipSol->second.count(myMinerKey) > 0) {
+                            fCachedVerified = true;
+                        } else {
+                            setVerifiedSolvedKeys.erase(std::make_pair(myMinerKey, i));
+                        }
+                    }
+                    if (fCachedVerified) {
+                        continue;
+                    }
+
+                    auto itNotOwned = mapNotOwnedUntilMs.find(myMinerKey);
+                    if (itNotOwned != mapNotOwnedUntilMs.end() && itNotOwned->second > nNowSolveCheckMs) {
+                        continue;
+                    }
+
                     // Check if we own this key (DIP3 operator BLS on hot node, or local ECDSA key)
                     CKey privKey;
                     CBLSSecretKey blsKey;
                     bool fOpOnly = false;
-                    if (!ResolveLocalSigningKey(myMinerKey, pwallet, pindexPrev->nHeight + 1, privKey, blsKey, fOpOnly, pindexPrev) ||
+                    if (!ResolveLocalSigningKey(myMinerKey, pwallet, nNextHeight, privKey, blsKey, fOpOnly, pindexPrev) ||
                         !blsKey.IsValid()) {
+                        mapNotOwnedUntilMs[myMinerKey] = nNowSolveCheckMs + 5000;
 #ifdef ENABLE_WALLET
                         static uint256 hashLastLockedMinerWarn;
                         if (pwallet && pwallet->IsLocked() && pwallet->HaveKey(myMinerKey.GetID()) &&
-                            hashLastLockedMinerWarn != pindexPrev->GetBlockHash()) {
-                            hashLastLockedMinerWarn = pindexPrev->GetBlockHash();
+                            hashLastLockedMinerWarn != tipHash) {
+                            hashLastLockedMinerWarn = tipHash;
                             LogPrintf("KristaTechMiner: WARNING: wallet is locked — skipping ADAM validator puzzle signing for local key %s at height %d (unlock wallet to mine)\n",
-                                      EncodeDestination(myMinerKey.GetID()), pindexPrev->nHeight + 1);
+                                      EncodeDestination(myMinerKey.GetID()), nNextHeight);
                         }
 #endif
                         continue;
@@ -2165,28 +2239,25 @@ void BitcoinMiner(CWallet* pwallet, bool fProofOfStake)
                     std::vector<unsigned char> vchSol;
                     {
                         LOCK(cs_adam_solutions);
-                        auto it = mapAdamSolutionsCache.find(pindexPrev->GetBlockHash());
+                        auto it = mapAdamSolutionsCache.find(tipHash);
                         if (it != mapAdamSolutionsCache.end() && it->second.count(myMinerKey)) {
                             vchSol = it->second.at(myMinerKey);
                             hasSol = true;
                         }
                     }
                     if (hasSol) {
-                        const int nVersion = 12;
-                        CBlockHeader dummyHeader;
-                        dummyHeader.nVersion = nVersion;
-                        unsigned int nBits = GetNextWorkRequired(pindexPrev, &dummyHeader);
-                        if (VerifyAdamSolution(pindexPrev->GetBlockHash(), adamSeed, myMinerKey, vchSol, nBits, nVersion, pindexPrev->nHeight + 1, (int)i)) {
+                        if (VerifyAdamSolution(tipHash, adamSeed, myMinerKey, vchSol, nBits, nVersion, nNextHeight, (int)i)) {
                             alreadySolved = true;
+                            setVerifiedSolvedKeys.insert(std::make_pair(myMinerKey, i));
                         } else {
                             LogPrintf("BitcoinMiner: Cached solution for %s is invalid for version %d, erasing from cache to re-solve\n",
                                 myMinerKey.GetID().ToString(), nVersion);
                             LOCK(cs_adam_solutions);
-                            auto it = mapAdamSolutionsCache.find(pindexPrev->GetBlockHash());
+                            auto it = mapAdamSolutionsCache.find(tipHash);
                             if (it != mapAdamSolutionsCache.end()) {
                                 it->second.erase(myMinerKey);
                             }
-                            auto itFirst = mapAdamSolutionFirstSeen.find(pindexPrev->GetBlockHash());
+                            auto itFirst = mapAdamSolutionFirstSeen.find(tipHash);
                             if (itFirst != mapAdamSolutionFirstSeen.end()) {
                                 itFirst->second.erase(myMinerKey);
                             }
@@ -2196,12 +2267,8 @@ void BitcoinMiner(CWallet* pwallet, bool fProofOfStake)
 
                     {
                         int algo1 = -1, algo2 = -1, algo3 = -1;
-                        GetAdam3PermutationAlgos(pindexPrev->GetBlockHash(), myMinerKey, algo1, algo2, algo3);
+                        GetAdam3PermutationAlgos(tipHash, myMinerKey, algo1, algo2, algo3);
 
-                        CBlockHeader dummyHeader;
-                        int nNextHeight = pindexPrev->nHeight + 1;
-                        dummyHeader.nVersion = 12;
-                        unsigned int nBits = GetNextWorkRequired(pindexPrev, &dummyHeader);
                         uint256 bnTarget = uint256().SetCompact(nBits);
                         uint256 scaledTarget = bnTarget;
                         if (!Params().IsRegTestNet()) {
@@ -2233,14 +2300,16 @@ void BitcoinMiner(CWallet* pwallet, bool fProofOfStake)
                 }
 
                 if (!vTasks.empty()) {
-                    uint256 tipHash = pindexPrev->GetBlockHash();
                     const size_t nTotalBudget = std::max<size_t>(1, (size_t)std::max<int>(1, GetConfiguredMinerThreads()));
                     const size_t nWorkersPerTask = std::min<size_t>(16, std::max<size_t>(1, nTotalBudget / vTasks.size()));
                     auto pAdamHashes = std::make_shared<std::atomic<uint64_t>>(0);
                     const int64_t nAdamBatchStartMs = GetTimeMillis();
+                    std::vector<std::shared_ptr<std::atomic<bool> > > vTaskSolvedFlags;
+                    vTaskSolvedFlags.reserve(vTasks.size());
                     boost::thread_group solverThreads;
                     for (const auto& task : vTasks) {
                         auto pTaskSolved = std::make_shared<std::atomic<bool>>(false);
+                        vTaskSolvedFlags.push_back(pTaskSolved);
                         for (size_t w = 0; w < nWorkersPerTask; ++w) {
                             solverThreads.create_thread([task, w, nWorkersPerTask, pTaskSolved, pAdamHashes, adamSeed, tipHash, pindexPrev, &fHasUnsolvedLocalTasks]() {
                                 SetThreadPriority(THREAD_PRIORITY_LOWEST);
@@ -2354,6 +2423,18 @@ void BitcoinMiner(CWallet* pwallet, bool fProofOfStake)
                         solverThreads.interrupt_all();
                         solverThreads.join_all();
                         throw;
+                    }
+                    {
+                        LOCK(cs_adam_solutions);
+                        auto itTipSol = mapAdamSolutionsCache.find(tipHash);
+                        if (itTipSol != mapAdamSolutionsCache.end()) {
+                            for (size_t t = 0; t < vTasks.size(); ++t) {
+                                if (vTaskSolvedFlags[t]->load(std::memory_order_relaxed) &&
+                                    itTipSol->second.count(vTasks[t].myMinerKey) > 0) {
+                                    setVerifiedSolvedKeys.insert(std::make_pair(vTasks[t].myMinerKey, vTasks[t].i));
+                                }
+                            }
+                        }
                     }
                     const int64_t nAdamElapsedMs = std::max<int64_t>(1, GetTimeMillis() - nAdamBatchStartMs);
                     const uint64_t nDoneHashes = pAdamHashes->load(std::memory_order_relaxed);

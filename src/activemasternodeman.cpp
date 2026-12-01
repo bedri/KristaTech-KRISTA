@@ -26,10 +26,10 @@ CActiveMasternodeMan amnodeman;
 void CActiveMasternodeMan::ManageStatus() {
     if (!fMasterNode) return;
     if (deterministicMNManager) {
-        const dip3::CDeterministicMNList mnList = deterministicMNManager->GetListAtChainTip();
+        const dip3::CDeterministicMNListCPtr mnList = deterministicMNManager->GetListAtChainTipPtr();
         LOCK(cs);
         for (auto& amn : vActiveMasternodes) {
-            amn.ManageStatusDip3(mnList);
+            amn.ManageStatusDip3(*mnList);
         }
         return;
     }

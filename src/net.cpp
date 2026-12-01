@@ -1959,10 +1959,16 @@ void CConnman::ThreadOpenConnections()
 
     // Minimum time before next feeler connection (in microseconds).
     int64_t nNextFeeler = PoissonNextSend(nStart * 1000 * 1000, FEELER_INTERVAL);
+    int nNoCandidateStreak = 0;
+    size_t nLastAddrManSize = 0;
+    int nLastOutbound = -1;
     while (!interruptNet) {
         ProcessOneShot();
 
-        if (!interruptNet.sleep_for(std::chrono::milliseconds(500)))
+        const int64_t nSleepMs = (nNoCandidateStreak <= 0)
+            ? 500
+            : std::min<int64_t>(5000, 500LL << std::min(nNoCandidateStreak, 4));
+        if (!interruptNet.sleep_for(std::chrono::milliseconds(nSleepMs)))
             return;
 
         CSemaphoreGrant grant(*semOutbound);
@@ -2000,6 +2006,13 @@ void CConnman::ThreadOpenConnections()
             }
         }
 
+        const size_t nCurAddrManSize = addrman.size();
+        if (nCurAddrManSize != nLastAddrManSize || nOutbound != nLastOutbound) {
+            nNoCandidateStreak = 0;
+            nLastAddrManSize = nCurAddrManSize;
+            nLastOutbound = nOutbound;
+        }
+
         // Feeler Connections
         //
         // Design goals:
@@ -2014,6 +2027,7 @@ void CConnman::ThreadOpenConnections()
         //
         bool fFeeler = false;
         if (nOutbound >= nMaxOutbound) {
+            nNoCandidateStreak = 0;
             int64_t nTime = GetTimeMicros(); // The current time right now (in microseconds).
             if (nTime > nNextFeeler) {
                 nNextFeeler = PoissonNextSend(nTime, FEELER_INTERVAL);
@@ -2066,6 +2080,7 @@ void CConnman::ThreadOpenConnections()
         }
 
         if (addrConnect.IsValid()) {
+            nNoCandidateStreak = 0;
             if (fFeeler) {
                 // Add small amount of random noise before connection to avoid synchronization.
                 int randsleep = GetRandInt(FEELER_SLEEP_WINDOW * 1000);
@@ -2075,6 +2090,10 @@ void CConnman::ThreadOpenConnections()
             }
 
             OpenNetworkConnection(addrConnect, (int)setConnected.size() >= std::min(nMaxConnections - 1, 2), &grant, nullptr, false, fFeeler);
+        } else if (!fFeeler) {
+            if (nNoCandidateStreak < 4) {
+                ++nNoCandidateStreak;
+            }
         }
     }
 }

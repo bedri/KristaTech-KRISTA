@@ -166,15 +166,16 @@ static bool GetModelDPassiveMasternodePayee(int nBlockHeight, const CBlockIndex*
     const CCoinsViewCache* coinsView = pView ? pView : pcoinsTip;
 
     std::vector<std::pair<COutPoint, CPubKey>> vActiveMns;
-    dip3::CDeterministicMNList mnList;
+    dip3::CDeterministicMNListCPtr mnList;
     const bool fUseDip3 = (deterministicMNManager != nullptr);
     {
         LOCK(cs_main);
         std::set<COutPoint> seenOutpoints;
         if (fUseDip3) {
-            mnList = deterministicMNManager->GetListForBlock(pindexPrev);
-            for (const auto& dmn : mnList.GetValidMNs()) {
-                if (dmn.state.pubKeyOwner.IsValid() && seenOutpoints.insert(dmn.collateralOutpoint).second) {
+            mnList = deterministicMNManager->GetListForBlockPtr(pindexPrev);
+            for (const auto& kv : mnList->mapMNs) {
+                const dip3::CDeterministicMN& dmn = kv.second;
+                if (dmn.state.IsValid() && dmn.state.pubKeyOwner.IsValid() && seenOutpoints.insert(dmn.collateralOutpoint).second) {
                     vActiveMns.push_back(std::make_pair(dmn.collateralOutpoint, dmn.state.pubKeyOwner));
                 }
             }
@@ -186,8 +187,8 @@ static bool GetModelDPassiveMasternodePayee(int nBlockHeight, const CBlockIndex*
             const COutPoint& winOutpoint = vActiveMns[winIdx].first;
             const CPubKey& winOwner = vActiveMns[winIdx].second;
             if (pWinnerOwnerOut) *pWinnerOwnerOut = winOwner;
-            if (fUseDip3) {
-                const dip3::CDeterministicMN* dmn = mnList.GetMNByCollateral(winOutpoint);
+            if (fUseDip3 && mnList) {
+                const dip3::CDeterministicMN* dmn = mnList->GetMNByCollateral(winOutpoint);
                 if (dmn && !dmn->state.scriptPayout.empty()) {
                     payeeOut = dmn->state.scriptPayout;
                     return true;
@@ -210,8 +211,8 @@ static bool GetModelDPassiveMasternodePayee(int nBlockHeight, const CBlockIndex*
     size_t winIdx = seed.GetUint64(0) % vOnChainPool.size();
     const CPubKey& winKey = vOnChainPool[winIdx];
     if (pWinnerOwnerOut) *pWinnerOwnerOut = winKey;
-    if (fUseDip3) {
-        const dip3::CDeterministicMN* dmn = mnList.GetMNByOwner(winKey);
+    if (fUseDip3 && mnList) {
+        const dip3::CDeterministicMN* dmn = mnList->GetMNByOwner(winKey);
         if (dmn && !dmn->state.scriptPayout.empty()) {
             payeeOut = dmn->state.scriptPayout;
             return true;
@@ -279,7 +280,7 @@ static CScript ResolveCollateralOrPubKeyScript(
     return CScript();
 }
 
-bool IsLlmqReceiptRequired(int nBlockHeight, const CBlockIndex* pindexPrev, dip3::CDeterministicMNList* pPrevDip3Out)
+static bool IsLlmqReceiptRequiredPtr(int nBlockHeight, const CBlockIndex* pindexPrev, dip3::CDeterministicMNListCPtr* pPrevDip3Out = nullptr)
 {
     const Consensus::Params& consensus = Params().GetConsensus();
     if (!pindexPrev || !pindexPrev->pprev) {
@@ -296,12 +297,24 @@ bool IsLlmqReceiptRequired(int nBlockHeight, const CBlockIndex* pindexPrev, dip3
         !deterministicMNManager->HasListForBlock(pindexPrev->pprev->GetBlockHash())) {
         return false;
     }
-    dip3::CDeterministicMNList prevList = deterministicMNManager->GetListForBlock(pindexPrev->pprev);
-    if (prevList.GetValidMNs().size() < 5) {
+    dip3::CDeterministicMNListCPtr prevList = deterministicMNManager->GetListForBlockPtr(pindexPrev->pprev);
+    if (prevList->GetValidMNsCount() < 5) {
         return false;
     }
     if (pPrevDip3Out) {
-        *pPrevDip3Out = std::move(prevList);
+        *pPrevDip3Out = prevList;
+    }
+    return true;
+}
+
+bool IsLlmqReceiptRequired(int nBlockHeight, const CBlockIndex* pindexPrev, dip3::CDeterministicMNList* pPrevDip3Out)
+{
+    dip3::CDeterministicMNListCPtr prevPtr;
+    if (!IsLlmqReceiptRequiredPtr(nBlockHeight, pindexPrev, pPrevDip3Out ? &prevPtr : nullptr)) {
+        return false;
+    }
+    if (pPrevDip3Out && prevPtr) {
+        *pPrevDip3Out = *prevPtr;
     }
     return true;
 }
@@ -480,19 +493,19 @@ bool EvaluateBlockModelDSplits(
         out.pindexPrev &&
         GetModelDPassiveMasternodePayee(nBlockHeight, out.pindexPrev, expectedMnPayee, coinsView, &passiveWinnerOwner);
 
-    dip3::CDeterministicMNList dip3List;
+    dip3::CDeterministicMNListCPtr dip3ListPtr;
     const dip3::CDeterministicMNList* pDip3List = nullptr;
     if (deterministicMNManager && out.pindexPrev) {
-        dip3List = deterministicMNManager->GetListForBlock(out.pindexPrev);
-        pDip3List = &dip3List;
+        dip3ListPtr = deterministicMNManager->GetListForBlockPtr(out.pindexPrev);
+        pDip3List = dip3ListPtr.get();
     }
 
     if (out.hasModelDPayment) {
         CAmount nPaidLlmqTotal = 0;
         AppendDip3OrDirectPayment(pDip3List, passiveWinnerOwner, expectedMnPayee, out.nMNSplit, out.vPassiveMnPayments);
 
-        dip3::CDeterministicMNList prevDip3List;
-        out.fRequireLlmqReceipt = IsLlmqReceiptRequired(nBlockHeight, out.pindexPrev, &prevDip3List);
+        dip3::CDeterministicMNListCPtr prevDip3ListPtr;
+        out.fRequireLlmqReceipt = IsLlmqReceiptRequiredPtr(nBlockHeight, out.pindexPrev, &prevDip3ListPtr);
         if (out.fRequireLlmqReceipt) {
             if (!out.pTxNew) {
                 if (pStrErrOut) *pStrErrOut = "missing-txnew-for-ktlq";
@@ -520,7 +533,7 @@ bool EvaluateBlockModelDSplits(
             }
             ComputeModelDLlmqPayments(
                 nBlockHeight, out.pindexPrev, coinsView, pDip3List, out.nLLMQSplitTotal,
-                out.vLlmqPayments, nPaidLlmqTotal, &quorumPrev, &prevDip3List, &qsigReceipt);
+                out.vLlmqPayments, nPaidLlmqTotal, &quorumPrev, prevDip3ListPtr.get(), &qsigReceipt);
         } else {
             ComputeModelDLlmqPayments(nBlockHeight, out.pindexPrev, coinsView, pDip3List, out.nLLMQSplitTotal, out.vLlmqPayments, nPaidLlmqTotal);
         }
@@ -538,6 +551,7 @@ bool EvaluateBlockModelDSplits(
             block.vAdamSolutions.begin() + std::min(block.vAdamSolutions.size(), vBlockCommittee.size()));
 
         const int64_t nBlockTimeDiff = std::max<int64_t>(0, block.GetBlockTime() - out.pindexPrev->GetBlockTime());
+        bool fStandbyCommitteeValidated = false;
         if (!vBlockCommittee.empty() && vBlockCommittee != vMiners) {
             if (!ValidateAdamCommitteeForTime(
                     block.hashPrevBlock, hashAdamSeed, nBlockHeight, nBlockTimeDiff,
@@ -549,12 +563,17 @@ bool EvaluateBlockModelDSplits(
                 if (pStrErrOut) *pStrErrOut = "invalid-standby-substitution";
                 return false;
             }
+            fStandbyCommitteeValidated = true;
         }
 
         std::vector<CPubKey> vActivePartMiners;
         for (size_t i = 0; i < vMiners.size(); ++i) {
             const CPubKey& seatMiner = (i < vBlockCommittee.size() && vBlockCommittee[i].IsValid()) ? vBlockCommittee[i] : vMiners[i];
             if (i < vBlockCommitteeSols.size() && !vBlockCommitteeSols[i].empty()) {
+                if (fStandbyCommitteeValidated && seatMiner != vMiners[i]) {
+                    vActivePartMiners.push_back(seatMiner);
+                    continue;
+                }
                 int standbyPoolIdx = -1;
                 if (seatMiner != vMiners[i]) {
                     for (size_t s = 0; s < vStandbyMiners.size(); ++s) {
@@ -924,11 +943,11 @@ void FillBlockPayee(CMutableTransaction& txNew, const CBlockIndex* pindexPrev, b
             CAmount nPartSplitTotal = nBlockVal * 30 / 100; // ADAM miner participants share 30% (3.00% equal share across 10 seats: 6 Coin-Lock + 4 Free)
             CAmount totalMasternodePayments = nMNSplit;
 
-            dip3::CDeterministicMNList dip3List;
+            dip3::CDeterministicMNListCPtr dip3ListPtr;
             const dip3::CDeterministicMNList* pDip3List = nullptr;
             if (deterministicMNManager && pindexPrev) {
-                dip3List = deterministicMNManager->GetListForBlock(pindexPrev);
-                pDip3List = &dip3List;
+                dip3ListPtr = deterministicMNManager->GetListForBlockPtr(pindexPrev);
+                pDip3List = dip3ListPtr.get();
             }
 
             std::vector<std::pair<CScript, CAmount>> vAllModelDPayments;
@@ -939,8 +958,8 @@ void FillBlockPayee(CMutableTransaction& txNew, const CBlockIndex* pindexPrev, b
             // 1. LLMQ Quorum Split (40% total; signer-only from prev block when KTLQ receipt is active)
             std::vector<std::pair<CScript, CAmount>> vLlmqPayments;
             CAmount nPaidLlmqTotal = 0;
-            dip3::CDeterministicMNList prevDip3List;
-            const bool fRequireLlmqReceipt = IsLlmqReceiptRequired(nHeight, pindexPrev, &prevDip3List);
+            dip3::CDeterministicMNListCPtr prevDip3ListPtr;
+            const bool fRequireLlmqReceipt = IsLlmqReceiptRequiredPtr(nHeight, pindexPrev, &prevDip3ListPtr);
             if (fRequireLlmqReceipt) {
                 const llmq::CQuorum quorumPrev = llmq::GetActiveQuorum(nHeight - 1, pindexPrev->pprev, nullptr);
                 if (!quorumPrev.members.empty()) {
@@ -956,7 +975,7 @@ void FillBlockPayee(CMutableTransaction& txNew, const CBlockIndex* pindexPrev, b
                 if (fHaveLlmqReceipt) {
                     ComputeModelDLlmqPayments(
                         nHeight, pindexPrev, pcoinsTip, pDip3List, nLLMQSplitTotal,
-                        vLlmqPayments, nPaidLlmqTotal, &quorumPrev, &prevDip3List, &qsigLlmqReceipt);
+                        vLlmqPayments, nPaidLlmqTotal, &quorumPrev, prevDip3ListPtr.get(), &qsigLlmqReceipt);
                 } else {
                     LogPrintf("FillBlockPayee: Failed to assemble verified lag-1 KTLQ receipt at height %d\n", nHeight);
                 }

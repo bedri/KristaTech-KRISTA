@@ -683,9 +683,9 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, const C
                 CBLSPubKey incomingUpRegBls;
                 const bool fNeedTipList = (proType == dip3::PROTX_UPSERV || proType == dip3::PROTX_UPREG ||
                                            proType == dip3::PROTX_UPREV || !pool.mapProUpByTarget.empty());
-                dip3::CDeterministicMNList tipMnList;
+                dip3::CDeterministicMNListCPtr tipMnList;
                 if (fNeedTipList) {
-                    tipMnList = deterministicMNManager->GetListForBlock(chainActive.Tip());
+                    tipMnList = deterministicMNManager->GetListForBlockPtr(chainActive.Tip());
                 }
 
                 // Collect any unconfirmed ProRegTx or pending ProUp*Tx whose collateral is spent by this valid incoming tx
@@ -697,8 +697,8 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, const C
                             vProTxToEvict.push_back(evictHash);
                         }
                     }
-                    if (fNeedTipList) {
-                        const dip3::CDeterministicMN* pOtherMn = tipMnList.GetMNByCollateral(txin.prevout);
+                    if (fNeedTipList && tipMnList) {
+                        const dip3::CDeterministicMN* pOtherMn = tipMnList->GetMNByCollateral(txin.prevout);
                         if (pOtherMn) {
                             auto itUp = pool.mapProUpByTarget.find(pOtherMn->proTxHash);
                             if (itUp != pool.mapProUpByTarget.end()) {
@@ -754,7 +754,7 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, const C
                     } catch (...) {
                         return state.DoS(100, false, REJECT_INVALID, "bad-protx-malformed");
                     }
-                    const dip3::CDeterministicMN* pIncomingMn = tipMnList.GetMN(incomingTargetHash);
+                    const dip3::CDeterministicMN* pIncomingMn = tipMnList ? tipMnList->GetMN(incomingTargetHash) : nullptr;
                     if (pIncomingMn && pool.mapNextTx.count(pIncomingMn->collateralOutpoint) > 0) {
                         return state.DoS(0, error("%s: target MN collateral already spent in mempool", __func__),
                                          REJECT_DUPLICATE, "bad-protx-collateral-spent-mempool");
@@ -4212,7 +4212,7 @@ bool AcceptBlock(const CBlock& block, CValidationState& state, CBlockIndex** ppi
     if (pindex->nStatus & BLOCK_HAVE_DATA) {
         // TODO: deal better with duplicate blocks.
         // return state.DoS(20, error("AcceptBlock() : already have block %d %s", pindex->nHeight, pindex->GetBlockHash().ToString()), REJECT_DUPLICATE, "duplicate");
-        LogPrintf("AcceptBlock() : already have block %d %s", pindex->nHeight, pindex->GetBlockHash().ToString());
+        LogPrintf("AcceptBlock() : already have block %d %s\n", pindex->nHeight, pindex->GetBlockHash().ToString());
         return true;
     }
 
