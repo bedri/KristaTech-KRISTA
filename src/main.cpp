@@ -2453,7 +2453,7 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
     LogPrint(BCLog::BENCH, "      - Connect %u transactions: %.2fms (%.3fms/tx, %.3fms/txin) [%.2fs]\n", (unsigned)block.vtx.size(), 0.001 * (nTime1 - nTimeStart), 0.001 * (nTime1 - nTimeStart) / block.vtx.size(), nInputs <= 1 ? 0 : 0.001 * (nTime1 - nTimeStart) / (nInputs - 1), nTimeConnect * 0.000001);
 
     // Fee redistribution applies symmetrically to PoW and PoS producers.
-    CAmount nExpectedMint = CMasternode::GetBlockValue(pindex->pprev->nHeight + 1);
+    CAmount nExpectedMint = GetExpectedBlockMintLimit(pindex->pprev->nHeight + 1);
     nExpectedMint += nFees;
 
     //Check that the block does not overmint

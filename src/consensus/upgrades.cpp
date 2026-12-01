@@ -89,6 +89,10 @@ const struct NUInfo NetworkUpgradeInfo[Consensus::MAX_NETWORK_UPGRADES] = {
                 /*.strInfo =*/ "Hash-committed 99-byte lag-1 KTLQ quorum receipt for signer-only LLMQ payouts",
         },
         {
+                /*.strName =*/ "UTXO_Hygiene",
+                /*.strInfo =*/ "OP_RETURN zero-UTXO protocol burn, intra-block recipient coalescing, and height-pure 24h epoch base treasury payout",
+        },
+        {
                 /*.strName =*/ "Test_dummy",
                 /*.strInfo =*/ "Test dummy info",
         },

@@ -15,6 +15,7 @@
 #include "kernel.h"
 #include "llmq.h"
 #include "main.h"
+#include "masternode-payments.h"
 #include "policy/policy.h"
 #include "rpc/server.h"
 #include "sync.h"
@@ -307,6 +308,19 @@ UniValue blockToJSON(const CBlock& block, const CBlockIndex* blockindex, bool tx
                         receiptObj.pushKV("signers", creditedArr);
                     }
                     result.push_back(Pair("llmqReceipt", receiptObj));
+                }
+            }
+
+            if (block.vtx.size() >= (block.IsProofOfStake() ? 2 : 1)) {
+                const CTransaction& txPayee = block.IsProofOfStake() ? block.vtx[1] : block.vtx[0];
+                CAmount nProtocolBurn = 0;
+                for (const CTxOut& out : txPayee.vout) {
+                    if (IsProtocolBurnScript(out.scriptPubKey) && out.nValue > 0) {
+                        nProtocolBurn += out.nValue;
+                    }
+                }
+                if (nProtocolBurn > 0) {
+                    result.push_back(Pair("protocolBurn", ValueFromAmount(nProtocolBurn)));
                 }
             }
         }

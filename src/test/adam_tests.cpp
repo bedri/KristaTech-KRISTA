@@ -3563,20 +3563,23 @@ BOOST_AUTO_TEST_CASE(mainnet_unified_200_boundary_transition_test)
     BOOST_CHECK_EQUAL(consensus.vUpgrades[Consensus::UPGRADE_ADAM_V2].nActivationHeight, 200);
     BOOST_CHECK_EQUAL(consensus.vUpgrades[Consensus::UPGRADE_POMBL].nActivationHeight, 200);
     BOOST_CHECK_EQUAL(consensus.vUpgrades[Consensus::UPGRADE_MODELD].nActivationHeight, 200);
-    BOOST_CHECK_EQUAL(consensus.vUpgrades[Consensus::UPGRADE_LLMQ_RECEIPT].nActivationHeight, 202);
+    BOOST_CHECK_EQUAL(consensus.vUpgrades[Consensus::UPGRADE_LLMQ_RECEIPT].nActivationHeight, 201);
+    BOOST_CHECK_EQUAL(consensus.vUpgrades[Consensus::UPGRADE_UTXO_HYGIENE].nActivationHeight, 1);
+    BOOST_CHECK_EQUAL(consensus.nTreasuryPayoutInterval, 2880);
     BOOST_CHECK_EQUAL(consensus.nTreasuryGovernanceStartHeight, 200);
     BOOST_CHECK_EQUAL(consensus.nAdamQuorumEnforcementHeight, 200);
     BOOST_CHECK_EQUAL(consensus.nAdamOpenEntryHeight, 1);
     BOOST_CHECK_EQUAL(consensus.nAdamBootstrapLimit, 2500);
     BOOST_CHECK_EQUAL(consensus.nAdamThresholdBootstrapLimit, 50000);
+    BOOST_CHECK_EQUAL(CurrentEpoch(1, consensus), (int)Consensus::UPGRADE_UTXO_HYGIENE);
     BOOST_CHECK(NextEpoch(199, consensus) == Optional<int>(Consensus::UPGRADE_POS));
     BOOST_CHECK(NextActivationHeight(199, consensus) == Optional<int>(200));
     BOOST_CHECK_EQUAL(CurrentEpoch(200, consensus), (int)Consensus::UPGRADE_MODELD);
     BOOST_CHECK(NextEpoch(200, consensus) == Optional<int>(Consensus::UPGRADE_LLMQ_RECEIPT));
-    BOOST_CHECK(NextActivationHeight(200, consensus) == Optional<int>(202));
-    BOOST_CHECK_EQUAL(CurrentEpoch(202, consensus), (int)Consensus::UPGRADE_LLMQ_RECEIPT);
-    BOOST_CHECK(NextEpoch(202, consensus) == nullopt);
-    BOOST_CHECK(NextActivationHeight(202, consensus) == nullopt);
+    BOOST_CHECK(NextActivationHeight(200, consensus) == Optional<int>(201));
+    BOOST_CHECK_EQUAL(CurrentEpoch(201, consensus), (int)Consensus::UPGRADE_LLMQ_RECEIPT);
+    BOOST_CHECK(NextEpoch(201, consensus) == nullopt);
+    BOOST_CHECK(NextActivationHeight(201, consensus) == nullopt);
 
     BOOST_CHECK(!consensus.HasStakeMinAgeOrDepth(199, 5000, 99, 5000 - 3599));
     BOOST_CHECK(consensus.HasStakeMinAgeOrDepth(199, 5000, 99, 5000 - 3600));
@@ -3778,7 +3781,7 @@ BOOST_AUTO_TEST_CASE(mainnet_unified_200_boundary_transition_test)
     };
 
     const CScript treasuryScript = GetScriptForDestination(DecodeDestination(Params().DeveloperFundAddress()));
-    const CScript burnScript = GetScriptForDestination(DecodeDestination(consensus.mBurnAddresses.begin()->first));
+    const CScript burnScript = BuildProtocolBurnScript();
     std::map<int, std::vector<CPubKey>> mapBlockLlmqSigners;
 
     // 4. Exercise unified #200 -> #201 -> #202 Mainnet transition with 0 Masternodes

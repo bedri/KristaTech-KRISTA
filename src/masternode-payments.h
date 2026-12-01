@@ -13,12 +13,22 @@
 #include "primitives/transaction.h"
 #include "pubkey.h"
 
+#include <cstdint>
 #include <vector>
 
 class CBlockIndex;
 class CCoinsViewCache;
 namespace dip3 { class CDeterministicMNList; }
 namespace llmq { class CQuorumSignature; }
+
+static constexpr uint8_t PROTOCOL_BURN_TAG[5] = {'K', 'T', 'B', 'R', 'N'};
+
+CScript BuildProtocolBurnScript();
+bool IsProtocolBurnScript(const CScript& script);
+bool IsUtxoHygieneActive(int nHeight);
+CAmount GetBlockBaseTreasurySplit(int nHeight);
+CAmount GetEpochBaseTreasuryPayout(int nHeight);
+CAmount GetExpectedBlockMintLimit(int nHeight);
 
 bool IsLlmqReceiptRequired(int nBlockHeight, const CBlockIndex* pindexPrev, dip3::CDeterministicMNList* pPrevDip3Out = nullptr);
 bool IsBlockPayeeValid(const CBlock& block, int nBlockHeight, const CCoinsViewCache* pView = nullptr);

@@ -18,12 +18,106 @@
 #include "utilmoneystr.h"
 #include "core_io.h"
 
-
+#include <limits>
+#include <map>
 
 bool IsBlockValueValid(int nHeight, CAmount nExpectedValue, CAmount nMinted)
 {
     // No superblock, regular check
     return nMinted <= nExpectedValue;
+}
+
+CScript BuildProtocolBurnScript()
+{
+    return CScript() << OP_RETURN << std::vector<unsigned char>(PROTOCOL_BURN_TAG, PROTOCOL_BURN_TAG + sizeof(PROTOCOL_BURN_TAG));
+}
+
+bool IsProtocolBurnScript(const CScript& script)
+{
+    static const CScript burnScript = BuildProtocolBurnScript();
+    return script == burnScript;
+}
+
+bool IsUtxoHygieneActive(int nHeight)
+{
+    return Params().GetConsensus().NetworkUpgradeActive(nHeight, Consensus::UPGRADE_UTXO_HYGIENE);
+}
+
+CAmount GetBlockBaseTreasurySplit(int nHeight)
+{
+    return (nHeight > 1) ? (CMasternode::GetBlockValue(nHeight) * 7 / 100) : 0;
+}
+
+CAmount GetEpochBaseTreasuryPayout(int nHeight)
+{
+    const Consensus::Params& consensus = Params().GetConsensus();
+    if (!consensus.NetworkUpgradeActive(nHeight, Consensus::UPGRADE_UTXO_HYGIENE)) {
+        return GetBlockBaseTreasurySplit(nHeight);
+    }
+    const int nInterval = consensus.nTreasuryPayoutInterval;
+    if (nHeight <= 1 || nInterval <= 0 || (nHeight % nInterval) != 0) {
+        return 0;
+    }
+    const int nActHeight = consensus.vUpgrades[Consensus::UPGRADE_UTXO_HYGIENE].nActivationHeight;
+    const int64_t nStart64 = std::max<int64_t>(std::max<int64_t>(nActHeight, 2), (int64_t)nHeight - (int64_t)nInterval + 1);
+    if (nStart64 > nHeight) {
+        return 0;
+    }
+    unsigned __int128 sum128 = 0;
+    int64_t h = nStart64;
+    while (h <= nHeight) {
+        const int64_t period = (h - 2) / 259200;
+        const int64_t periodEnd = std::min<int64_t>(nHeight, 2 + (period + 1) * 259200 - 1);
+        const CAmount valStart = CMasternode::GetBlockValue((int)h);
+        const CAmount valEnd = CMasternode::GetBlockValue((int)periodEnd);
+        if (valStart == valEnd) {
+            const CAmount perBlockSplit = (valStart * 7) / 100;
+            sum128 += (unsigned __int128)perBlockSplit * (unsigned __int128)(periodEnd - h + 1);
+        } else {
+            for (int64_t subH = h; subH <= periodEnd; ++subH) {
+                sum128 += (unsigned __int128)GetBlockBaseTreasurySplit((int)subH);
+            }
+        }
+        h = periodEnd + 1;
+    }
+    if (sum128 > (unsigned __int128)consensus.nMaxMoneyOut) {
+        return consensus.nMaxMoneyOut;
+    }
+    return (CAmount)sum128;
+}
+
+CAmount GetExpectedBlockMintLimit(int nHeight)
+{
+    const CAmount nBlockValActual = CMasternode::GetBlockValue(nHeight);
+    if (!IsUtxoHygieneActive(nHeight)) {
+        return nBlockValActual;
+    }
+    const CAmount nBaseTreasury = GetBlockBaseTreasurySplit(nHeight);
+    const CAmount nEpochTreasury = GetEpochBaseTreasuryPayout(nHeight);
+    const __int128 limit128 = (__int128)nBlockValActual - (__int128)nBaseTreasury + (__int128)nEpochTreasury;
+    return (limit128 > 0) ? (CAmount)limit128 : 0;
+}
+
+static void CoalescePayments(
+    const std::vector<std::pair<CScript, CAmount>>& vIn,
+    std::vector<std::pair<CScript, CAmount>>& vOut)
+{
+    vOut.clear();
+    std::map<CScript, size_t> scriptToIdx;
+    for (const auto& entry : vIn) {
+        if (entry.first.empty() || entry.second <= 0) {
+            continue;
+        }
+        auto it = scriptToIdx.find(entry.first);
+        if (it == scriptToIdx.end()) {
+            scriptToIdx.emplace(entry.first, vOut.size());
+            vOut.push_back(entry);
+        } else {
+            const __int128 combined = (__int128)vOut[it->second].second + (__int128)entry.second;
+            assert(combined <= (__int128)std::numeric_limits<CAmount>::max());
+            vOut[it->second].second = (CAmount)combined;
+        }
+    }
 }
 
 static void AppendDip3OrDirectPayment(
@@ -511,39 +605,62 @@ bool IsBlockPayeeValid(const CBlock& block, int nBlockHeight, const CCoinsViewCa
         }
     }
 
+    const bool fUtxoHygiene = IsUtxoHygieneActive(nBlockHeight);
     std::vector<bool> vOutUsed(pTxNew ? pTxNew->vout.size() : 0, false);
     if (fRequireLlmqReceipt && nReceiptOutIdx < vOutUsed.size()) {
         vOutUsed[nReceiptOutIdx] = true;
+    }
+    if (fUtxoHygiene && pTxNew && pTxNew->vout.size() > (fPoS ? 1U : 0U)) {
+        const size_t nProducerOutIdx = fPoS ? 1 : 0;
+        vOutUsed[nProducerOutIdx] = true;
+        if (fPoS) {
+            for (size_t splitIdx = 2; splitIdx < pTxNew->vout.size(); ++splitIdx) {
+                if (pTxNew->vout[splitIdx].scriptPubKey == pTxNew->vout[1].scriptPubKey &&
+                    pTxNew->vout[splitIdx].nValue > nBlockValActual) {
+                    vOutUsed[splitIdx] = true;
+                } else {
+                    break;
+                }
+            }
+        }
     }
 
     // Validate Developer Treasury and Protocol Burn splits for all blocks starting after block 1
     if (nBlockHeight > 1 && pTxNew) {
         const CTransaction& txNew = *pTxNew;
-        const bool hasBurnAddr = !Params().GetConsensus().mBurnAddresses.empty();
-        const CAmount nExpectedBurn = hasBurnAddr ? (nUnclaimedPartSplit / 2) : 0;
-        CAmount nExpectedTreasury = nTreasurySplit + (nUnclaimedPartSplit - nExpectedBurn);
+        const bool hasBurn = fUtxoHygiene || !Params().GetConsensus().mBurnAddresses.empty();
+        const CAmount nExpectedBurn = hasBurn ? (nUnclaimedPartSplit / 2) : 0;
+        const CAmount nExpectedTreasury = (fUtxoHygiene ? GetEpochBaseTreasuryPayout(nBlockHeight) : nTreasurySplit) + (nUnclaimedPartSplit - nExpectedBurn);
 
         // Validate Treasury output
-        bool foundTreasury = false;
-        CScript treasuryScript = GetScriptForDestination(DecodeDestination(Params().DeveloperFundAddress()));
-        for (size_t outIdx = 0; outIdx < txNew.vout.size(); ++outIdx) {
-            if (!vOutUsed[outIdx] && txNew.vout[outIdx].scriptPubKey == treasuryScript && txNew.vout[outIdx].nValue == nExpectedTreasury) {
-                vOutUsed[outIdx] = true;
-                foundTreasury = true;
-                break;
+        if (nExpectedTreasury > 0) {
+            bool foundTreasury = false;
+            CScript treasuryScript = GetScriptForDestination(DecodeDestination(Params().DeveloperFundAddress()));
+            for (size_t outIdx = 0; outIdx < txNew.vout.size(); ++outIdx) {
+                if (!vOutUsed[outIdx] && txNew.vout[outIdx].scriptPubKey == treasuryScript && txNew.vout[outIdx].nValue == nExpectedTreasury) {
+                    vOutUsed[outIdx] = true;
+                    foundTreasury = true;
+                    break;
+                }
             }
-        }
-        if (!foundTreasury) {
-            LogPrintf("%s : Missing or invalid Developer Treasury payment of %s to address %s\n",
-                      __func__, FormatMoney(nExpectedTreasury).c_str(), Params().DeveloperFundAddress().c_str());
-            return false;
+            if (!foundTreasury) {
+                LogPrintf("%s : Missing or invalid Developer Treasury payment of %s to address %s\n",
+                          __func__, FormatMoney(nExpectedTreasury).c_str(), Params().DeveloperFundAddress().c_str());
+                return false;
+            }
         }
 
         // Validate automatic Protocol Burn output (50% of nUnclaimedPartSplit)
         if (nExpectedBurn > 0) {
             bool foundBurn = false;
-            const std::string& strBurnAddr = Params().GetConsensus().mBurnAddresses.begin()->first;
-            CScript burnScript = GetScriptForDestination(DecodeDestination(strBurnAddr));
+            CScript burnScript;
+            std::string strBurnLabel = "OP_RETURN:KTBRN";
+            if (fUtxoHygiene) {
+                burnScript = BuildProtocolBurnScript();
+            } else {
+                strBurnLabel = Params().GetConsensus().mBurnAddresses.begin()->first;
+                burnScript = GetScriptForDestination(DecodeDestination(strBurnLabel));
+            }
             for (size_t outIdx = 0; outIdx < txNew.vout.size(); ++outIdx) {
                 if (!vOutUsed[outIdx] && txNew.vout[outIdx].scriptPubKey == burnScript && txNew.vout[outIdx].nValue == nExpectedBurn) {
                     vOutUsed[outIdx] = true;
@@ -552,8 +669,8 @@ bool IsBlockPayeeValid(const CBlock& block, int nBlockHeight, const CCoinsViewCa
                 }
             }
             if (!foundBurn) {
-                LogPrintf("%s : Missing or invalid Protocol Burn payment of %s to address %s\n",
-                          __func__, FormatMoney(nExpectedBurn).c_str(), strBurnAddr.c_str());
+                LogPrintf("%s : Missing or invalid Protocol Burn payment of %s to %s\n",
+                          __func__, FormatMoney(nExpectedBurn).c_str(), strBurnLabel.c_str());
                 return false;
             }
         }
@@ -589,37 +706,92 @@ bool IsBlockPayeeValid(const CBlock& block, int nBlockHeight, const CCoinsViewCa
                 }
             }
 
-            if (hasModelDPayment) {
-                // 0. Validate Passive Masternode Split (exact 10% of net block value, split if operator reward configured)
-                if (!MatchExpectedPayees(txNew, vOutUsed, vPassiveMnPayments, "passive masternode", true)) {
-                    return false;
+            if (fUtxoHygiene) {
+                auto matchCoalesced = [&](const std::vector<std::pair<CScript, CAmount>>& vRaw, std::vector<bool>& vUsed, bool fLogMissing) -> bool {
+                    std::vector<std::pair<CScript, CAmount>> vCoalesced;
+                    CoalescePayments(vRaw, vCoalesced);
+                    if (!fPoS && !txNew.vout.empty()) {
+                        const CAmount nBaseProducer = hasModelDPayment
+                            ? (nBlockVal - (nMNSplit + nLLMQSplitTotal + nPartSplitTotal))
+                            : 0;
+                        for (auto it = vCoalesced.begin(); it != vCoalesced.end(); ++it) {
+                            if (it->first == txNew.vout[0].scriptPubKey) {
+                                if (txNew.vout[0].nValue < nBaseProducer + it->second) {
+                                    if (fLogMissing) {
+                                        LogPrintf("%s : Underpaid coalesced PoW producer coinbase output (actual=%s vs min=%s)\n",
+                                                  __func__, FormatMoney(txNew.vout[0].nValue).c_str(), FormatMoney(nBaseProducer + it->second).c_str());
+                                    }
+                                    return false;
+                                }
+                                vCoalesced.erase(it);
+                                break;
+                            }
+                        }
+                    }
+                    return MatchExpectedPayees(txNew, vUsed, vCoalesced, "coalesced Model D", fLogMissing);
+                };
+
+                std::vector<std::pair<CScript, CAmount>> vBaseRaw;
+                if (hasModelDPayment) {
+                    vBaseRaw.insert(vBaseRaw.end(), vPassiveMnPayments.begin(), vPassiveMnPayments.end());
+                    vBaseRaw.insert(vBaseRaw.end(), vLlmqPayments.begin(), vLlmqPayments.end());
                 }
+                vBaseRaw.insert(vBaseRaw.end(), vExpectedPartPayments.begin(), vExpectedPartPayments.end());
 
-                // 1. Validate LLMQ Quorum Split (signer-only, or full quorum before first LLMQ-signed block)
-                if (!MatchExpectedPayees(txNew, vOutUsed, vLlmqPayments, "LLMQ", true)) {
-                    return false;
-                }
-            }
-
-            // 2. Validate Participant Validators Split (60% Model D / 75% Pre-Model D)
-            if (!MatchExpectedPayees(txNew, vOutUsed, vExpectedPartPayments, "validator participant", true)) {
-                return false;
-            }
-
-            // 3. Validate PoS Signing Coordinator Split (3% Model D / 5% Pre-Model D)
-            if (fRequireCoordPosPayment) {
-                bool foundCoord = false;
-                for (const auto& coordOpt : vEligibleCoordPayOptions) {
-                    std::vector<bool> vTryUsed = vOutUsed;
-                    if (MatchExpectedPayees(txNew, vTryUsed, coordOpt, "PoS coordinator", false)) {
-                        vOutUsed = std::move(vTryUsed);
-                        foundCoord = true;
-                        break;
+                if (!fRequireCoordPosPayment) {
+                    if (!matchCoalesced(vBaseRaw, vOutUsed, true)) {
+                        return false;
+                    }
+                } else {
+                    bool foundCoord = false;
+                    for (const auto& coordOpt : vEligibleCoordPayOptions) {
+                        std::vector<std::pair<CScript, CAmount>> vCombined = vBaseRaw;
+                        vCombined.insert(vCombined.end(), coordOpt.begin(), coordOpt.end());
+                        std::vector<bool> vTryUsed = vOutUsed;
+                        if (matchCoalesced(vCombined, vTryUsed, false)) {
+                            vOutUsed = std::move(vTryUsed);
+                            foundCoord = true;
+                            break;
+                        }
+                    }
+                    if (!foundCoord) {
+                        LogPrintf("%s : Missing coalesced PoS coordinator / Model D payment in block %s\n", __func__, block.GetHash().ToString().c_str());
+                        return false;
                     }
                 }
-                if (!foundCoord) {
-                    LogPrintf("%s : Missing PoS coordinator payment in block %s\n", __func__, block.GetHash().ToString().c_str());
+            } else {
+                if (hasModelDPayment) {
+                    // 0. Validate Passive Masternode Split (exact 10% of net block value, split if operator reward configured)
+                    if (!MatchExpectedPayees(txNew, vOutUsed, vPassiveMnPayments, "passive masternode", true)) {
+                        return false;
+                    }
+
+                    // 1. Validate LLMQ Quorum Split (signer-only, or full quorum before first LLMQ-signed block)
+                    if (!MatchExpectedPayees(txNew, vOutUsed, vLlmqPayments, "LLMQ", true)) {
+                        return false;
+                    }
+                }
+
+                // 2. Validate Participant Validators Split (60% Model D / 75% Pre-Model D)
+                if (!MatchExpectedPayees(txNew, vOutUsed, vExpectedPartPayments, "validator participant", true)) {
                     return false;
+                }
+
+                // 3. Validate PoS Signing Coordinator Split (3% Model D / 5% Pre-Model D)
+                if (fRequireCoordPosPayment) {
+                    bool foundCoord = false;
+                    for (const auto& coordOpt : vEligibleCoordPayOptions) {
+                        std::vector<bool> vTryUsed = vOutUsed;
+                        if (MatchExpectedPayees(txNew, vTryUsed, coordOpt, "PoS coordinator", false)) {
+                            vOutUsed = std::move(vTryUsed);
+                            foundCoord = true;
+                            break;
+                        }
+                    }
+                    if (!foundCoord) {
+                        LogPrintf("%s : Missing PoS coordinator payment in block %s\n", __func__, block.GetHash().ToString().c_str());
+                        return false;
+                    }
                 }
             }
         }
@@ -634,10 +806,11 @@ void FillBlockPayee(CMutableTransaction& txNew, const CBlockIndex* pindexPrev, b
     if (!pindexPrev) return;
 
     int nHeight = pindexPrev->nHeight + 1;
-    
+    const bool fUtxoHygiene = IsUtxoHygieneActive(nHeight);
+
     // Calculate Developer Treasury split
     CAmount nBlockValActual = CMasternode::GetBlockValue(nHeight);
-    CAmount nTreasurySplit = (nHeight > 1) ? (nBlockValActual * 7 / 100) : 0;
+    CAmount nTreasurySplit = GetBlockBaseTreasurySplit(nHeight);
     CAmount nUnclaimedPartSplit = 0;
 
     bool hasPayment = true;
@@ -735,14 +908,21 @@ void FillBlockPayee(CMutableTransaction& txNew, const CBlockIndex* pindexPrev, b
             const CAmount totalModelDSplits = nMNSplit + nLLMQSplitTotal + nPartSplitTotal;
             totalMasternodePayments = nMNSplit + nPaidLlmqTotal + nPaidPartTotal + nCoordPoSShare;
 
+            std::vector<std::pair<CScript, CAmount>> vPayOutputs = vAllModelDPayments;
+            if (fUtxoHygiene) {
+                std::vector<std::pair<CScript, CAmount>> vCoalesced;
+                CoalescePayments(vAllModelDPayments, vCoalesced);
+                vPayOutputs = std::move(vCoalesced);
+            }
+
             if (fProofOfStake) {
                 // 4. Create outputs and subtract from staker
                 unsigned int i = txNew.vout.size();
-                size_t nExtraCount = vAllModelDPayments.size();
+                size_t nExtraCount = vPayOutputs.size();
                 txNew.vout.resize(i + nExtraCount);
-                for (size_t idx = 0; idx < vAllModelDPayments.size(); ++idx) {
-                    txNew.vout[i + idx].scriptPubKey = vAllModelDPayments[idx].first;
-                    txNew.vout[i + idx].nValue = vAllModelDPayments[idx].second;
+                for (size_t idx = 0; idx < vPayOutputs.size(); ++idx) {
+                    txNew.vout[i + idx].scriptPubKey = vPayOutputs[idx].first;
+                    txNew.vout[i + idx].nValue = vPayOutputs[idx].second;
                 }
 
                 CAmount totalAmountToSubtract = totalModelDSplits + nCoordPoSShare + nTreasurySplit;
@@ -754,13 +934,23 @@ void FillBlockPayee(CMutableTransaction& txNew, const CBlockIndex* pindexPrev, b
                 }
                 txNew.vout[outputs].nValue -= remainderToSubtract;
             } else {
-                size_t nSize = 1 + vAllModelDPayments.size();
-                txNew.vout.resize(nSize);
-                for (size_t idx = 0; idx < vAllModelDPayments.size(); ++idx) {
-                    txNew.vout[1 + idx].scriptPubKey = vAllModelDPayments[idx].first;
-                    txNew.vout[1 + idx].nValue = vAllModelDPayments[idx].second;
+                CAmount nProducerAmt = nBlockVal - totalModelDSplits; // Exactly 20% (nCoordSplit)
+                if (fUtxoHygiene && !txNew.vout.empty()) {
+                    for (auto it = vPayOutputs.begin(); it != vPayOutputs.end(); ++it) {
+                        if (it->first == txNew.vout[0].scriptPubKey) {
+                            nProducerAmt += it->second;
+                            vPayOutputs.erase(it);
+                            break;
+                        }
+                    }
                 }
-                txNew.vout[0].nValue = nBlockVal - totalModelDSplits; // Exactly 20% (nCoordSplit)
+                size_t nSize = 1 + vPayOutputs.size();
+                txNew.vout.resize(nSize);
+                for (size_t idx = 0; idx < vPayOutputs.size(); ++idx) {
+                    txNew.vout[1 + idx].scriptPubKey = vPayOutputs[idx].first;
+                    txNew.vout[1 + idx].nValue = vPayOutputs[idx].second;
+                }
+                txNew.vout[0].nValue = nProducerAmt;
             }
 
             CTxDestination address1;
@@ -787,19 +977,26 @@ void FillBlockPayee(CMutableTransaction& txNew, const CBlockIndex* pindexPrev, b
 
     // Append Developer Treasury and Protocol Burn outputs
     if (nHeight > 1) {
-        const bool hasBurnAddr = !Params().GetConsensus().mBurnAddresses.empty();
-        const CAmount nProtocolBurnSplit = hasBurnAddr ? (nUnclaimedPartSplit / 2) : 0;
+        const bool hasBurn = fUtxoHygiene || !Params().GetConsensus().mBurnAddresses.empty();
+        const CAmount nProtocolBurnSplit = hasBurn ? (nUnclaimedPartSplit / 2) : 0;
         const CAmount nUnclaimedTreasurySplit = nUnclaimedPartSplit - nProtocolBurnSplit;
+        const CAmount nTreasuryOutVal = (fUtxoHygiene ? GetEpochBaseTreasuryPayout(nHeight) : nTreasurySplit) + nUnclaimedTreasurySplit;
 
-        CTxOut outTreasury;
-        outTreasury.scriptPubKey = GetScriptForDestination(DecodeDestination(Params().DeveloperFundAddress()));
-        outTreasury.nValue = nTreasurySplit + nUnclaimedTreasurySplit;
-        txNew.vout.push_back(outTreasury);
+        if (nTreasuryOutVal > 0) {
+            CTxOut outTreasury;
+            outTreasury.scriptPubKey = GetScriptForDestination(DecodeDestination(Params().DeveloperFundAddress()));
+            outTreasury.nValue = nTreasuryOutVal;
+            txNew.vout.push_back(outTreasury);
+        }
 
         if (nProtocolBurnSplit > 0) {
-            const std::string& strBurnAddr = Params().GetConsensus().mBurnAddresses.begin()->first;
             CTxOut outBurn;
-            outBurn.scriptPubKey = GetScriptForDestination(DecodeDestination(strBurnAddr));
+            if (fUtxoHygiene) {
+                outBurn.scriptPubKey = BuildProtocolBurnScript();
+            } else {
+                const std::string& strBurnAddr = Params().GetConsensus().mBurnAddresses.begin()->first;
+                outBurn.scriptPubKey = GetScriptForDestination(DecodeDestination(strBurnAddr));
+            }
             outBurn.nValue = nProtocolBurnSplit;
             txNew.vout.push_back(outBurn);
         }

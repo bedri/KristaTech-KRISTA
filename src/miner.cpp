@@ -179,9 +179,9 @@ bool CreateCoinbaseTx(CBlock* pblock, const CScript& scriptPubKeyIn, CBlockIndex
     }
 
     txNew.vin[0].scriptSig = CScript() << pindexPrev->nHeight + 1 << OP_0;
-    // If no payee was detected, then the whole block value goes to the first output.
-    if (txNew.vout.size() == 1) {
-        txNew.vout[0].nValue = CMasternode::GetBlockValue(pindexPrev->nHeight + 1);
+    // If no payee was detected (and nothing withheld for epoch treasury), pay whole block value to first output.
+    if (txNew.vout.size() == 1 && txNew.vout[0].nValue == 0) {
+        txNew.vout[0].nValue = GetExpectedBlockMintLimit(pindexPrev->nHeight + 1);
     }
 
     pblock->vtx.emplace_back(txNew);

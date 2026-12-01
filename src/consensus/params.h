@@ -46,6 +46,7 @@ enum UpgradeIndex : uint32_t {
     UPGRADE_HARDENING_V4,
     UPGRADE_SEGWIT,
     UPGRADE_LLMQ_RECEIPT,
+    UPGRADE_UTXO_HYGIENE,
     // NOTE: Also add new upgrades to NetworkUpgradeInfo in upgrades.cpp
     UPGRADE_TESTDUMMY,
     MAX_NETWORK_UPGRADES,
@@ -181,6 +182,7 @@ struct Params {
 
     // Treasury governance parameters
     int nTreasuryGovernanceStartHeight;
+    int nTreasuryPayoutInterval{2880};
 
     // burn addresses
     std::map<std::string, int> mBurnAddresses = {};
