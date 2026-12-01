@@ -242,12 +242,12 @@ bu işlem, girdiyi `kUniformAlgos` içindeki `17` tek-geçişli algoritma indeks
 
 ---
 
-## 16. `v2.1.2.0` UTXO Hijyeni: `OP_RETURN <"KTBRN">` Yakımı, Blok İçi Birleştirme ve 24 Saatlik Epok Hazinesi (`PROTOCOL_VERSION = 71004`)
+## 16. `v2.1.2.0`–`v2.1.3.1` UTXO Hijyeni, `UPGRADE_ADAPTIVE_POW` ve Reorg-Güvenli Önbellek (`PROTOCOL_VERSION = 71006`)
 
-1. **`UPGRADE_UTXO_HYGIENE` (`"UTXO_Hygiene"`, Mainnet & Testnet `1` / Regtest `777`) ve Protokol `71004` (`src/consensus/params.h`, `src/chainparams.cpp`, `src/version.h`):**
-   - Genesis, `pchMessageStart` ve `CBlockHeader` korunarak `PROTOCOL_VERSION` ve `MIN_PEER_PROTO_VERSION` **`71004`** (`2.1.2.0`) değerine yükseltildi; `nTreasuryPayoutInterval = 2880` (`24 saat` Mainnet, `20` Testnet, `10` Regtest) eklendi ve Mainnet `UPGRADE_LLMQ_RECEIPT` **`201`**'e birleştirildi.
+1. **`UPGRADE_UTXO_HYGIENE`, `UPGRADE_ADAPTIVE_POW` (`1` MN/TN, `800` RT) ve Protokol `71006` (`src/consensus/params.h`, `src/chainparams.cpp`, `src/version.h`):**
+   - Başlangıçta `71004` (`2.1.2.0`) ile `2880` (`24 saat`) olarak çıkarılan epok aralığı **`v2.1.3.1` (`71006`)** ile `nTreasuryPayoutInterval = 240` (`2 saat` Mainnet, `20` Testnet, `10` Regtest) ve `UPGRADE_ADAPTIVE_POW = 1` (Mainnet/Testnet, `800` Regtest) olarak güncellendi; genesis, `pchMessageStart` ve `CBlockHeader` korundu ve `adamregcache_v4` ile reorg kaynaklı önbellek zehirlenmesi giderildi.
 2. **Sıfır-UTXO `OP_RETURN <"KTBRN">` Protokol Yakımı (`src/masternode-payments.cpp`, `src/coins.cpp`, `src/main.cpp`, `src/rpc/blockchain.cpp`):**
    - Sonsuza dek silinemeyen P2PKH yakım UTXO'ları yerine `OP_RETURN <"KTBRN">` (`BuildProtocolBurnScript`) çıktısı getirildi; `CCoinsViewCache::AddCoin` bunu `chainstate` dışında (`0` UTXO) bırakırken `ConnectBlock` / `DisconnectBlock` `IsUnspendable()` üzerinden `nMoneySupply`'dan tek seferde (çifte düşüm olmadan) düşer. `getblock` `protocolBurn` alanını raporlar.
 3. **Blok İçi Alıcı Birleştirme ve Durumsuz Epok Hazinesi (`src/masternode-payments.cpp`, `src/main.cpp`, `src/miner.cpp`):**
    - `CoalescePayments`, Model D payları (`%10` Pasif MN + `%10` LLMQ + `%60` Doğrulayıcı + `%3` PoS Koordinatör) arasında aynı `scriptPubKey`'leri tek `CTxOut`'ta toplar ve PoW üretici payını `txNew.vout[0]` ile birleştirir (PoS `vout[1..k]` CLTV kuralı için ayrı kalır); birleştirilmemiş kopyalar veya eksik ödenen `vout[0]` reddedilir.
-   - `GetEpochBaseTreasuryPayout` ve `GetExpectedBlockMintLimit`, yüksekliğe-saf `%7` temel Hazine payını epok dışı bloklarda tutarak `2880` blokta bir ek DB/undo durumu olmadan topluca öder (yıllık temel Hazine UTXO'su `1.051.200 -> 365`); `nUnclaimedTreasurySplit > 0` olduğunda ise anında ödenir.
+   - `GetEpochBaseTreasuryPayout` ve `GetExpectedBlockMintLimit`, yüksekliğe-saf `%7` temel Hazine payını epok dışı bloklarda tutarak `240` blokta (`2 saat` Mainnet) bir ek DB/undo durumu olmadan topluca öder (yıllık temel Hazine UTXO'su `1.051.200 -> 4.380`); `nUnclaimedTreasurySplit > 0` olduğunda ise anında ödenir.

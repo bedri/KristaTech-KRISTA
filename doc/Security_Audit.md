@@ -242,12 +242,12 @@ which deterministically maps the input to 3 distinct algorithm indices in the `k
 
 ---
 
-## 16. `v2.1.2.0` UTXO Hygiene: `OP_RETURN <"KTBRN">` Burn, Intra-Block Coalescing & 24h Epoch Treasury (`PROTOCOL_VERSION = 71004`)
+## 16. `v2.1.2.0`–`v2.1.3.1` UTXO Hygiene, `UPGRADE_ADAPTIVE_POW` & Reorg-Safe Cache (`PROTOCOL_VERSION = 71006`)
 
-1. **`UPGRADE_UTXO_HYGIENE` (`"UTXO_Hygiene"`, Mainnet & Testnet `1` / Regtest `777`) & Protocol `71004` (`src/consensus/params.h`, `src/chainparams.cpp`, `src/version.h`):**
-   - Bumped `PROTOCOL_VERSION` and `MIN_PEER_PROTO_VERSION` to **`71004`** (`2.1.2.0`) with `nTreasuryPayoutInterval = 2880` (`24h` Mainnet, `20` Testnet, `10` Regtest) and unified Mainnet `UPGRADE_LLMQ_RECEIPT` to **`201`**, preserving genesis, `pchMessageStart`, and `CBlockHeader`.
+1. **`UPGRADE_UTXO_HYGIENE` (`"UTXO_Hygiene"`), `UPGRADE_ADAPTIVE_POW` (`"Adaptive_PoW"` at `1` MN/TN, `800` RT) & Protocol `71006` (`src/consensus/params.h`, `src/chainparams.cpp`, `src/version.h`):**
+   - Initially bumped to `71004` (`2.1.2.0`) with `2880` (`24h`), then updated in **`v2.1.3.1` (`71006`)** to `nTreasuryPayoutInterval = 240` (`2h` Mainnet, `20` Testnet, `10` Regtest) and `UPGRADE_ADAPTIVE_POW = 1` on Mainnet/Testnet (`800` Regtest), preserving genesis, `pchMessageStart`, and `CBlockHeader`. Reorg-safe block-hash-keyed `adamregcache_v4` prevents orphan bootstrap poisoning across `1..199`.
 2. **Zero-UTXO `OP_RETURN <"KTBRN">` Protocol Burn (`src/masternode-payments.cpp`, `src/coins.cpp`, `src/main.cpp`, `src/rpc/blockchain.cpp`):**
    - Replaces forever-unspendable P2PKH burn UTXOs with `OP_RETURN <"KTBRN">` (`BuildProtocolBurnScript`). `CCoinsViewCache::AddCoin` excludes it from `chainstate` (`0` UTXOs), while `ConnectBlock` / `DisconnectBlock` deduct it identically once from `nMoneySupply` via `IsUnspendable()` without double-counting in `GetTransactionBurnAmount`. `getblock` exposes `protocolBurn`.
 3. **Intra-Block Recipient Coalescing & Stateless Epoch Treasury (`src/masternode-payments.cpp`, `src/main.cpp`, `src/miner.cpp`):**
    - `CoalescePayments` merges identical `scriptPubKey` outputs across Model D payouts (`10%` Passive MN + `10%` LLMQ + `60%` Validators + `3%` PoS Coordinator) and folds matching PoW producer payouts into `txNew.vout[0]` (leaving PoS staker `vout[1..k]` separate to preserve `IsValidPoLSelfRenewal`), rejecting uncoalesced duplicates and underpaid `vout[0]`.
-   - `GetEpochBaseTreasuryPayout` & `GetExpectedBlockMintLimit` withhold the height-pure `7%` base Treasury per block and settle accumulated epoch totals deterministically every `2880` blocks (`1,051,200 -> 365` base Treasury UTXOs/year on Mainnet) with zero additional DB or reorg-undo state while still settling `nUnclaimedTreasurySplit > 0` per block.
+   - `GetEpochBaseTreasuryPayout` & `GetExpectedBlockMintLimit` withhold the height-pure `7%` base Treasury per block and settle accumulated epoch totals deterministically every `240` blocks (`2h` Mainnet: `1,051,200 -> 4,380` base Treasury UTXOs/year) with zero additional DB or reorg-undo state while still settling `nUnclaimedTreasurySplit > 0` per block.

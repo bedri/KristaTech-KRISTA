@@ -159,7 +159,7 @@ public:
         };
 
         consensus.nTreasuryGovernanceStartHeight = 200;
-        consensus.nTreasuryPayoutInterval = 2880;
+        consensus.nTreasuryPayoutInterval = 240;
         consensus.nAdamCoordWeightV2Height = 1;
         consensus.nAdamOpenEntryHeight = 1;
         consensus.nLlmqWitnessIsolationHeight = 1;
@@ -186,7 +186,7 @@ public:
         consensus.vUpgrades[Consensus::UPGRADE_SEGWIT].nActivationHeight                 = 1;
         consensus.vUpgrades[Consensus::UPGRADE_LLMQ_RECEIPT].nActivationHeight           = 201;
         consensus.vUpgrades[Consensus::UPGRADE_UTXO_HYGIENE].nActivationHeight           = 1;
-        consensus.vUpgrades[Consensus::UPGRADE_ADAPTIVE_POW].nActivationHeight           = 300;
+        consensus.vUpgrades[Consensus::UPGRADE_ADAPTIVE_POW].nActivationHeight           = 1;
 
         /**
          * The message start string is designed to be unlikely to occur in normal data.
@@ -307,7 +307,7 @@ public:
         consensus.vUpgrades[Consensus::UPGRADE_SEGWIT].nActivationHeight                    = 1;
         consensus.vUpgrades[Consensus::UPGRADE_LLMQ_RECEIPT].nActivationHeight              = 201;
         consensus.vUpgrades[Consensus::UPGRADE_UTXO_HYGIENE].nActivationHeight              = 1;
-        consensus.vUpgrades[Consensus::UPGRADE_ADAPTIVE_POW].nActivationHeight              = 300;
+        consensus.vUpgrades[Consensus::UPGRADE_ADAPTIVE_POW].nActivationHeight              = 1;
 
         /**
          * The message start string is designed to be unlikely to occur in normal data.

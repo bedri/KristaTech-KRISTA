@@ -3397,7 +3397,7 @@ BOOST_AUTO_TEST_CASE(llmq_livelock_recovery_and_slot_sync_test)
 
 BOOST_AUTO_TEST_CASE(utxo_hygiene_burn_coalesce_epoch_treasury_test)
 {
-    // 1. Height-pure O(1) Epoch Treasury & Mint Limit math on Mainnet (1, 2880-block interval)
+    // 1. Height-pure O(1) Epoch Treasury & Mint Limit math on Mainnet (1, 240-block / 2h interval)
     {
         ScopedMpaChainParams mainParams(CBaseChainParams::MAIN);
         BOOST_CHECK(!IsUtxoHygieneActive(0));
@@ -3409,22 +3409,22 @@ BOOST_AUTO_TEST_CASE(utxo_hygiene_burn_coalesce_epoch_treasury_test)
         const CAmount nBase2 = GetBlockBaseTreasurySplit(2);
         BOOST_CHECK_EQUAL(nBase2, CMasternode::GetBlockValue(2) * 7 / 100);
         BOOST_CHECK_EQUAL(GetEpochBaseTreasuryPayout(2), 0);
-        BOOST_CHECK_EQUAL(GetEpochBaseTreasuryPayout(2879), 0);
+        BOOST_CHECK_EQUAL(GetEpochBaseTreasuryPayout(239), 0);
         BOOST_CHECK_EQUAL(GetExpectedBlockMintLimit(2), CMasternode::GetBlockValue(2) - nBase2);
 
-        // First Mainnet epoch [2..2880] = 2879 blocks (Block 1 has 0 subsidy)
-        BOOST_CHECK_EQUAL(GetEpochBaseTreasuryPayout(2880), 2879LL * nBase2);
-        BOOST_CHECK_EQUAL(GetExpectedBlockMintLimit(2880), (CMasternode::GetBlockValue(2880) - nBase2) + 2879LL * nBase2);
+        // First Mainnet epoch [2..240] = 239 blocks (Block 1 has 0 subsidy)
+        BOOST_CHECK_EQUAL(GetEpochBaseTreasuryPayout(240), 239LL * nBase2);
+        BOOST_CHECK_EQUAL(GetExpectedBlockMintLimit(240), (CMasternode::GetBlockValue(240) - nBase2) + 239LL * nBase2);
 
-        // Full 24h epoch [2881..5760] = 2880 blocks
-        BOOST_CHECK_EQUAL(GetEpochBaseTreasuryPayout(5760), 2880LL * nBase2);
+        // Full 2h epoch [241..480] = 240 blocks
+        BOOST_CHECK_EQUAL(GetEpochBaseTreasuryPayout(480), 240LL * nBase2);
 
-        // Epoch crossing the 259,200-block decay boundary (259201 in Period 0, 259202..262080 in Period 1)
+        // Epoch crossing the 259,200-block decay boundary (259201 in Period 0, 259202..259440 in Period 1)
         CAmount nNaiveCrossSum = 0;
-        for (int h = 259201; h <= 262080; ++h) {
+        for (int h = 259201; h <= 259440; ++h) {
             nNaiveCrossSum += GetBlockBaseTreasurySplit(h);
         }
-        BOOST_CHECK_EQUAL(GetEpochBaseTreasuryPayout(262080), nNaiveCrossSum);
+        BOOST_CHECK_EQUAL(GetEpochBaseTreasuryPayout(259440), nNaiveCrossSum);
         BOOST_CHECK_NE(GetBlockBaseTreasurySplit(259201), GetBlockBaseTreasurySplit(259202));
     }
 
@@ -3739,7 +3739,24 @@ BOOST_AUTO_TEST_CASE(utxo_hygiene_burn_coalesce_epoch_treasury_test)
         BOOST_CHECK_EQUAL(treasAmt, nExpUnclaimedTreas777); // Base 1.19 KRISTA withheld for epoch 780!
         const CAmount nBaseProd20 = nNet777 - (nNet777 * 10 / 100) - (nNet777 * 10 / 100) - (nNet777 * 60 / 100);
         const bool fProdSolved = std::find(vSolved777.begin(), vSolved777.end(), producerPk) != vSolved777.end();
-        const CAmount nExpectedVout0 = nBaseProd20 + nLlmqPerMember + (fProdSolved ? nSeatBase : 0);
+        CScript passiveScr777;
+        {
+            const dip3::CDeterministicMNList mnList777 = deterministicMNManager->GetListForBlock(pPrev);
+            std::vector<std::pair<COutPoint, CScript>> vActiveMns777;
+            for (const auto& dmn : mnList777.GetValidMNs()) {
+                if (dmn.state.pubKeyOwner.IsValid()) {
+                    vActiveMns777.emplace_back(dmn.collateralOutpoint, dmn.state.scriptPayout);
+                }
+            }
+            BOOST_REQUIRE(!vActiveMns777.empty());
+            std::sort(vActiveMns777.begin(), vActiveMns777.end(), [](const std::pair<COutPoint, CScript>& a, const std::pair<COutPoint, CScript>& b) {
+                return a.first < b.first;
+            });
+            const uint64_t winIdx777 = seed777.GetUint64(0) % vActiveMns777.size();
+            passiveScr777 = vActiveMns777[winIdx777].second;
+        }
+        const bool fProdPassive = (passiveScr777 == producerScript);
+        const CAmount nExpectedVout0 = nBaseProd20 + nLlmqPerMember + (fProdSolved ? nSeatBase : 0) + (fProdPassive ? (nNet777 * 10 / 100) : 0);
         BOOST_CHECK_EQUAL(blk777.vtx[0].vout[0].nValue, nExpectedVout0);
 
         // Negative: legacy P2PKH burn rejected under UPGRADE_UTXO_HYGIENE

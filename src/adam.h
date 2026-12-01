@@ -71,8 +71,7 @@ struct CCachedBlockRegEntry {
 struct CAdamBlockRegStateCache {
     uint256 hashBestBlock;
     uint256 cachedGenesisHash;
-    int cachedBootstrapScannedUpTo{0};
-    std::set<CPubKey> cachedBootstrapKeys;
+    std::vector<std::pair<uint256, CPubKey>> vBootstrapBlockKeys;
     std::vector<std::pair<uint256, std::vector<CCachedBlockRegEntry>>> vRecentBlockRegs;
 
     ADD_SERIALIZE_METHODS;
@@ -81,8 +80,7 @@ struct CAdamBlockRegStateCache {
     inline void SerializationOp(Stream& s, Operation ser_action) {
         READWRITE(hashBestBlock);
         READWRITE(cachedGenesisHash);
-        READWRITE(cachedBootstrapScannedUpTo);
-        READWRITE(cachedBootstrapKeys);
+        READWRITE(vBootstrapBlockKeys);
         READWRITE(vRecentBlockRegs);
     }
 };

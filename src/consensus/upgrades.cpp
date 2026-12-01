@@ -90,7 +90,7 @@ const struct NUInfo NetworkUpgradeInfo[Consensus::MAX_NETWORK_UPGRADES] = {
         },
         {
                 /*.strName =*/ "UTXO_Hygiene",
-                /*.strInfo =*/ "OP_RETURN zero-UTXO protocol burn, intra-block recipient coalescing, and height-pure 24h epoch base treasury payout",
+                /*.strInfo =*/ "OP_RETURN zero-UTXO protocol burn, intra-block recipient coalescing, and height-pure 2h epoch base treasury payout",
         },
         {
                 /*.strName =*/ "Adaptive_PoW",

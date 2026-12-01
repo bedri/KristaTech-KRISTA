@@ -183,7 +183,7 @@ struct Params {
 
     // Treasury governance parameters
     int nTreasuryGovernanceStartHeight;
-    int nTreasuryPayoutInterval{2880};
+    int nTreasuryPayoutInterval{240};
 
     // burn addresses
     std::map<std::string, int> mBurnAddresses = {};

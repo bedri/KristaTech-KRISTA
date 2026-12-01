@@ -391,8 +391,7 @@ static std::map<uint256, size_t> mapExplicitPoolCountCache;
 static std::map<uint256, size_t> mapFundedPoolCountCache;
 static std::map<uint256, size_t> mapZeroCoinPoolCountCache;
 static std::map<uint256, std::vector<CCachedBlockRegEntry>> mapBlockRegCache;
-static std::set<CPubKey> cachedBootstrapKeys;
-static int cachedBootstrapScannedUpTo = 0;
+static std::map<uint256, CPubKey> mapBootstrapBlockKeyCache;
 static uint256 cachedGenesisHash;
 static uint64_t cachedPoolStateGen = 0;
 
@@ -507,8 +506,9 @@ static void ExtractBlockMinerRegEntries(const CBlock& block, int nBlockHeight, s
     }
 }
 
-static void ExtractBootstrapCoinbaseKey(const CBlock& block, std::set<CPubKey>& keysOut) {
-    if (block.vtx.empty() || block.vtx[0].vout.empty()) return;
+static bool ExtractBootstrapCoinbaseKey(const CBlock& block, CPubKey& keyOut) {
+    keyOut = CPubKey();
+    if (block.vtx.empty() || block.vtx[0].vout.empty()) return false;
     const CTxOut& vout = block.vtx[0].vout[0];
     CScript::const_iterator pc = vout.scriptPubKey.begin();
     opcodetype opcode;
@@ -517,10 +517,12 @@ static void ExtractBootstrapCoinbaseKey(const CBlock& block, std::set<CPubKey>& 
         if (vout.scriptPubKey.GetOp(pc, opcode) && opcode == OP_CHECKSIG) {
             CPubKey pubkey(vchPubKey);
             if (pubkey.IsValid()) {
-                keysOut.insert(pubkey);
+                keyOut = pubkey;
+                return true;
             }
         }
     }
+    return false;
 }
 
 namespace AdamInternal {
@@ -528,22 +530,25 @@ namespace AdamInternal {
 void CacheConnectedBlockMinerRegs(const CBlock& block, int nHeight) {
     if (nHeight <= 0) return;
     LOCK(cs_miner_pool_cache);
+    const uint256 blockHash = block.GetHash();
     if (nHeight <= 199 && nHeight < Params().GetConsensus().nAdamBootstrapLimit) {
         const uint256 genesisHash = chainActive.Genesis() ? chainActive.Genesis()->GetBlockHash() : UINT256_ZERO;
         if (!genesisHash.IsNull() && genesisHash != cachedGenesisHash) {
-            cachedBootstrapKeys.clear();
-            cachedBootstrapScannedUpTo = 0;
+            mapBootstrapBlockKeyCache.clear();
             cachedGenesisHash = genesisHash;
         }
-        ExtractBootstrapCoinbaseKey(block, cachedBootstrapKeys);
-        if (nHeight == cachedBootstrapScannedUpTo + 1) {
-            cachedBootstrapScannedUpTo = nHeight;
+        if (mapBootstrapBlockKeyCache.size() > 2000) {
+            mapBootstrapBlockKeyCache.clear();
+        }
+        if (!mapBootstrapBlockKeyCache.count(blockHash)) {
+            CPubKey bootPk;
+            ExtractBootstrapCoinbaseKey(block, bootPk);
+            mapBootstrapBlockKeyCache.emplace(blockHash, bootPk);
         }
     }
     if (mapBlockRegCache.size() > 5000) {
         mapBlockRegCache.clear();
     }
-    const uint256 blockHash = block.GetHash();
     if (!mapBlockRegCache.count(blockHash)) {
         std::vector<CCachedBlockRegEntry> vecEntries;
         ExtractBlockMinerRegEntries(block, nHeight, vecEntries);
@@ -563,8 +568,6 @@ bool FlushAdamMinerRegCacheToDisk(const uint256& hashBestBlock) {
         LOCK(cs_miner_pool_cache);
         state.hashBestBlock = hashBestBlock;
         state.cachedGenesisHash = chainActive.Genesis() ? chainActive.Genesis()->GetBlockHash() : cachedGenesisHash;
-        state.cachedBootstrapScannedUpTo = cachedBootstrapScannedUpTo;
-        state.cachedBootstrapKeys = cachedBootstrapKeys;
 
         CBlockIndex* pindexBest = nullptr;
         auto mi = mapBlockIndex.find(hashBestBlock);
@@ -572,6 +575,22 @@ bool FlushAdamMinerRegCacheToDisk(const uint256& hashBestBlock) {
             pindexBest = mi->second;
         } else if (chainActive.Tip() && chainActive.Tip()->GetBlockHash() == hashBestBlock) {
             pindexBest = chainActive.Tip();
+        }
+
+        if (pindexBest && pindexBest->nHeight > 0 && pindexBest->nHeight < Params().GetConsensus().nAdamBootstrapLimit) {
+            const int nBootLimit = std::min(199, pindexBest->nHeight);
+            CBlockIndex* pBoot = pindexBest->GetAncestor(nBootLimit);
+            state.vBootstrapBlockKeys.reserve((size_t)nBootLimit);
+            while (pBoot && pBoot->nHeight >= 1) {
+                const uint256 blkHash = pBoot->GetBlockHash();
+                auto itBoot = mapBootstrapBlockKeyCache.find(blkHash);
+                if (itBoot != mapBootstrapBlockKeyCache.end()) {
+                    state.vBootstrapBlockKeys.emplace_back(blkHash, itBoot->second);
+                }
+                pBoot = pBoot->pprev
+                    ? pBoot->pprev
+                    : (pBoot->nHeight > 1 && (pBoot->nHeight - 1) <= chainActive.Height() ? chainActive[pBoot->nHeight - 1] : nullptr);
+            }
         }
 
         state.vRecentBlockRegs.reserve(2880);
@@ -591,8 +610,7 @@ void InitializeAdamMinerRegCache(bool fForceRescan) {
     LOCK(cs_miner_pool_cache);
     ClearMinerPoolMemoryCaches();
     mapBlockRegCache.clear();
-    cachedBootstrapKeys.clear();
-    cachedBootstrapScannedUpTo = 0;
+    mapBootstrapBlockKeyCache.clear();
     cachedGenesisHash = chainActive.Genesis() ? chainActive.Genesis()->GetBlockHash() : UINT256_ZERO;
 
     const CBlockIndex* pindexTip = chainActive.Tip();
@@ -614,35 +632,47 @@ void InitializeAdamMinerRegCache(bool fForceRescan) {
             for (auto& pair : cachedState.vRecentBlockRegs) {
                 mapBlockRegCache.emplace(pair.first, std::move(pair.second));
             }
-            if (cachedState.cachedBootstrapScannedUpTo <= nCachedHeight) {
-                cachedBootstrapKeys = std::move(cachedState.cachedBootstrapKeys);
-                cachedBootstrapScannedUpTo = cachedState.cachedBootstrapScannedUpTo;
+            for (const auto& pair : cachedState.vBootstrapBlockKeys) {
+                if (mapBootstrapBlockKeyCache.size() > 2000) {
+                    mapBootstrapBlockKeyCache.clear();
+                }
+                mapBootstrapBlockKeyCache.emplace(pair.first, pair.second);
             }
             nDeltaStart = std::max(nWindowStart, nCachedHeight + 1);
             fLoadedFromDB = true;
-            LogPrintf("InitializeAdamMinerRegCache: Loaded LevelDB ADAM reg cache at height %d (%u recent blocks, bootstrap up to %d), scanning %d delta blocks...\n",
+            LogPrintf("InitializeAdamMinerRegCache: Loaded LevelDB ADAM reg cache at height %d (%u recent blocks, %u bootstrap blocks), scanning %d delta blocks...\n",
                 nCachedHeight,
                 (unsigned int)mapBlockRegCache.size(),
-                cachedBootstrapScannedUpTo,
+                (unsigned int)mapBootstrapBlockKeyCache.size(),
                 std::max(0, nTipHeight - nDeltaStart + 1));
         }
     }
 
+    bool fScannedMissingBootstrap = false;
     const int nBootstrapLimit = Params().GetConsensus().nAdamBootstrapLimit;
     if (nTipHeight < nBootstrapLimit) {
         const int nScanLimit = std::min(199, nTipHeight);
-        for (int h = cachedBootstrapScannedUpTo + 1; h <= nScanLimit; ++h) {
+        for (int h = 1; h <= nScanLimit; ++h) {
             CBlockIndex* pindex = chainActive[h];
             if (!pindex) break;
+            const uint256 blockHash = pindex->GetBlockHash();
+            if (mapBootstrapBlockKeyCache.count(blockHash)) {
+                continue;
+            }
             CBlock block;
             if (ReadBlockFromDisk(block, pindex)) {
-                ExtractBootstrapCoinbaseKey(block, cachedBootstrapKeys);
-                if (h >= nWindowStart && !mapBlockRegCache.count(pindex->GetBlockHash())) {
+                CPubKey bootPk;
+                ExtractBootstrapCoinbaseKey(block, bootPk);
+                if (mapBootstrapBlockKeyCache.size() > 2000) {
+                    mapBootstrapBlockKeyCache.clear();
+                }
+                mapBootstrapBlockKeyCache.emplace(blockHash, bootPk);
+                if (h >= nWindowStart && !mapBlockRegCache.count(blockHash)) {
                     std::vector<CCachedBlockRegEntry> vecEntries;
                     ExtractBlockMinerRegEntries(block, h, vecEntries);
-                    mapBlockRegCache.emplace(pindex->GetBlockHash(), std::move(vecEntries));
+                    mapBlockRegCache.emplace(blockHash, std::move(vecEntries));
                 }
-                cachedBootstrapScannedUpTo = h;
+                fScannedMissingBootstrap = true;
             }
         }
     }
@@ -659,7 +689,7 @@ void InitializeAdamMinerRegCache(bool fForceRescan) {
         mapBlockRegCache.emplace(blockHash, std::move(vecEntries));
     }
 
-    if (!fLoadedFromDB || nDeltaStart <= nTipHeight) {
+    if (!fLoadedFromDB || nDeltaStart <= nTipHeight || fScannedMissingBootstrap) {
         FlushAdamMinerRegCacheToDisk(pindexTip->GetBlockHash());
     }
 }
@@ -997,24 +1027,40 @@ std::vector<CPubKey> GetAdamMinerPool(int nHeight, const CCoinsViewCache* pView,
     auto populateBootstrapCoinbaseKeys = [&]() {
         if (uniqueKeys.size() < maxBootstrapPoolSize) {
             int nBootstrapLimit = Params().GetConsensus().nAdamBootstrapLimit;
-            if ((Params().NetworkIDString() == "main" || Params().NetworkIDString() == "test" || Params().NetworkIDString() == "regtest") && (!pindexTip || pindexTip->nHeight < nBootstrapLimit)) {
-                uint256 genesisHash = chainActive.Genesis() ? chainActive.Genesis()->GetBlockHash() : UINT256_ZERO;
-                if (genesisHash != cachedGenesisHash) {
-                    cachedBootstrapKeys.clear();
-                    cachedBootstrapScannedUpTo = 0;
+            if ((Params().NetworkIDString() == "main" || Params().NetworkIDString() == "test" || Params().NetworkIDString() == "regtest") &&
+                pindexTip && pindexTip->nHeight > 0 && pindexTip->nHeight < nBootstrapLimit) {
+                const uint256 genesisHash = chainActive.Genesis() ? chainActive.Genesis()->GetBlockHash() : UINT256_ZERO;
+                if (!genesisHash.IsNull() && genesisHash != cachedGenesisHash) {
+                    mapBootstrapBlockKeyCache.clear();
                     cachedGenesisHash = genesisHash;
                 }
-                int nScanLimit = std::min(199, pindexTip ? pindexTip->nHeight : 0);
-                for (int h = cachedBootstrapScannedUpTo + 1; h <= nScanLimit; ++h) {
-                    CBlockIndex* pindex = chainActive[h];
-                    if (!pindex) break;
-                    CBlock block;
-                    if (ReadBlockFromDisk(block, pindex)) {
-                        ExtractBootstrapCoinbaseKey(block, cachedBootstrapKeys);
-                        cachedBootstrapScannedUpTo = h;
+                const int nScanLimit = std::min(199, pindexTip->nHeight);
+                CBlockIndex* pcur = (pindexTip->pprev || nScanLimit == pindexTip->nHeight)
+                    ? pindexTip->GetAncestor(nScanLimit)
+                    : (nScanLimit <= chainActive.Height() ? chainActive[nScanLimit] : nullptr);
+                std::set<CPubKey> activeBootstrapKeys;
+                while (pcur && pcur->nHeight >= 1) {
+                    const uint256 blockHash = pcur->GetBlockHash();
+                    auto itBoot = mapBootstrapBlockKeyCache.find(blockHash);
+                    if (itBoot == mapBootstrapBlockKeyCache.end()) {
+                        CBlock block;
+                        if (ReadBlockFromDisk(block, pcur)) {
+                            CPubKey bootPk;
+                            ExtractBootstrapCoinbaseKey(block, bootPk);
+                            if (mapBootstrapBlockKeyCache.size() > 2000) {
+                                mapBootstrapBlockKeyCache.clear();
+                            }
+                            itBoot = mapBootstrapBlockKeyCache.emplace(blockHash, bootPk).first;
+                        }
                     }
+                    if (itBoot != mapBootstrapBlockKeyCache.end() && itBoot->second.IsValid()) {
+                        activeBootstrapKeys.insert(itBoot->second);
+                    }
+                    pcur = pcur->pprev
+                        ? pcur->pprev
+                        : (pcur->nHeight > 1 && (pcur->nHeight - 1) <= chainActive.Height() ? chainActive[pcur->nHeight - 1] : nullptr);
                 }
-                for (const auto& k : cachedBootstrapKeys) {
+                for (const auto& k : activeBootstrapKeys) {
                     if (uniqueKeys.size() >= maxBootstrapPoolSize) break;
                     if (uniqueKeys.insert(k).second) {
                         bootstrapKeys.insert(k);

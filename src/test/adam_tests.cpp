@@ -932,8 +932,7 @@ BOOST_AUTO_TEST_CASE(rev44_hardening_llmq_regcache_zerocoin_and_ping_test)
         CAdamBlockRegStateCache cacheIn;
         cacheIn.hashBestBlock = uint256S("1111111111111111111111111111111111111111111111111111111111111111");
         cacheIn.cachedGenesisHash = uint256S("0000050d4a94e97a9491c2ddde1251ff040772fee943e653fe583d5737e4d5e3");
-        cacheIn.cachedBootstrapScannedUpTo = 199;
-        cacheIn.cachedBootstrapKeys.insert(k1.GetPubKey());
+        cacheIn.vBootstrapBlockKeys.push_back(std::make_pair(cacheIn.hashBestBlock, k1.GetPubKey()));
 
         CCachedBlockRegEntry regEntry;
         regEntry.isCoinLock = false;
@@ -951,8 +950,9 @@ BOOST_AUTO_TEST_CASE(rev44_hardening_llmq_regcache_zerocoin_and_ping_test)
         ss >> cacheOut;
         BOOST_CHECK_EQUAL(cacheOut.hashBestBlock.GetHex(), cacheIn.hashBestBlock.GetHex());
         BOOST_CHECK_EQUAL(cacheOut.cachedGenesisHash.GetHex(), cacheIn.cachedGenesisHash.GetHex());
-        BOOST_CHECK_EQUAL(cacheOut.cachedBootstrapScannedUpTo, 199);
-        BOOST_CHECK_EQUAL(cacheOut.cachedBootstrapKeys.size(), 1U);
+        BOOST_REQUIRE_EQUAL(cacheOut.vBootstrapBlockKeys.size(), 1U);
+        BOOST_CHECK_EQUAL(cacheOut.vBootstrapBlockKeys[0].first.GetHex(), cacheIn.hashBestBlock.GetHex());
+        BOOST_CHECK(cacheOut.vBootstrapBlockKeys[0].second == k1.GetPubKey());
         BOOST_CHECK_EQUAL(cacheOut.vRecentBlockRegs.size(), 1U);
         BOOST_REQUIRE_EQUAL(cacheOut.vRecentBlockRegs[0].second.size(), 1U);
         BOOST_CHECK_EQUAL(cacheOut.vRecentBlockRegs[0].second[0].nValue, 10 * COIN);
@@ -3565,25 +3565,22 @@ BOOST_AUTO_TEST_CASE(mainnet_unified_200_boundary_transition_test)
     BOOST_CHECK_EQUAL(consensus.vUpgrades[Consensus::UPGRADE_MODELD].nActivationHeight, 200);
     BOOST_CHECK_EQUAL(consensus.vUpgrades[Consensus::UPGRADE_LLMQ_RECEIPT].nActivationHeight, 201);
     BOOST_CHECK_EQUAL(consensus.vUpgrades[Consensus::UPGRADE_UTXO_HYGIENE].nActivationHeight, 1);
-    BOOST_CHECK_EQUAL(consensus.vUpgrades[Consensus::UPGRADE_ADAPTIVE_POW].nActivationHeight, 300);
-    BOOST_CHECK_EQUAL(consensus.nTreasuryPayoutInterval, 2880);
+    BOOST_CHECK_EQUAL(consensus.vUpgrades[Consensus::UPGRADE_ADAPTIVE_POW].nActivationHeight, 1);
+    BOOST_CHECK_EQUAL(consensus.nTreasuryPayoutInterval, 240);
     BOOST_CHECK_EQUAL(consensus.nTreasuryGovernanceStartHeight, 200);
     BOOST_CHECK_EQUAL(consensus.nAdamQuorumEnforcementHeight, 200);
     BOOST_CHECK_EQUAL(consensus.nAdamOpenEntryHeight, 1);
     BOOST_CHECK_EQUAL(consensus.nAdamBootstrapLimit, 2500);
     BOOST_CHECK_EQUAL(consensus.nAdamThresholdBootstrapLimit, 50000);
-    BOOST_CHECK_EQUAL(CurrentEpoch(1, consensus), (int)Consensus::UPGRADE_UTXO_HYGIENE);
+    BOOST_CHECK_EQUAL(CurrentEpoch(1, consensus), (int)Consensus::UPGRADE_ADAPTIVE_POW);
     BOOST_CHECK(NextEpoch(199, consensus) == Optional<int>(Consensus::UPGRADE_POS));
     BOOST_CHECK(NextActivationHeight(199, consensus) == Optional<int>(200));
     BOOST_CHECK_EQUAL(CurrentEpoch(200, consensus), (int)Consensus::UPGRADE_MODELD);
     BOOST_CHECK(NextEpoch(200, consensus) == Optional<int>(Consensus::UPGRADE_LLMQ_RECEIPT));
     BOOST_CHECK(NextActivationHeight(200, consensus) == Optional<int>(201));
     BOOST_CHECK_EQUAL(CurrentEpoch(201, consensus), (int)Consensus::UPGRADE_LLMQ_RECEIPT);
-    BOOST_CHECK(NextEpoch(201, consensus) == Optional<int>(Consensus::UPGRADE_ADAPTIVE_POW));
-    BOOST_CHECK(NextActivationHeight(201, consensus) == Optional<int>(300));
-    BOOST_CHECK_EQUAL(CurrentEpoch(300, consensus), (int)Consensus::UPGRADE_ADAPTIVE_POW);
-    BOOST_CHECK(NextEpoch(300, consensus) == nullopt);
-    BOOST_CHECK(NextActivationHeight(300, consensus) == nullopt);
+    BOOST_CHECK(NextEpoch(201, consensus) == nullopt);
+    BOOST_CHECK(NextActivationHeight(201, consensus) == nullopt);
 
     BOOST_CHECK(!consensus.HasStakeMinAgeOrDepth(199, 5000, 99, 5000 - 3599));
     BOOST_CHECK(consensus.HasStakeMinAgeOrDepth(199, 5000, 99, 5000 - 3600));
@@ -3998,8 +3995,8 @@ BOOST_AUTO_TEST_CASE(adaptive_pow_curve_and_consensus_test)
     // 3. Challenge window and Model D track economy math
     {
         ScopedChainParams mainCheck(CBaseChainParams::MAIN);
-        BOOST_CHECK_EQUAL(GetZeroCoinChallengeWindow(299), 10);
-        BOOST_CHECK_EQUAL(GetZeroCoinChallengeWindow(300), 20);
+        BOOST_CHECK_EQUAL(GetZeroCoinChallengeWindow(0), 10);
+        BOOST_CHECK_EQUAL(GetZeroCoinChallengeWindow(1), 20);
         BOOST_CHECK_EQUAL(GetModelDValidatorSeatPayout(200), 63240000);
         const CAdamTrackEstimate floorEst = EstimateAdamTrackEconomy(240, 2, 200, 30);
         BOOST_CHECK_EQUAL(floorEst.nSeatPayout, 63240000);
@@ -4193,6 +4190,141 @@ BOOST_AUTO_TEST_CASE(adaptive_pow_curve_and_consensus_test)
     }
     BumpAdamStateGen();
     InitializeAdamMinerRegCache(true);
+}
+
+BOOST_AUTO_TEST_CASE(bootstrap_cache_reorg_determinism_test)
+{
+    ScopedChainParams mainParams(CBaseChainParams::MAIN);
+    LOCK(cs_main);
+
+    CBlockIndex* const pOrigTip = chainActive.Tip();
+    BOOST_REQUIRE(pOrigTip != nullptr);
+    BOOST_REQUIRE_EQUAL(pOrigTip->nHeight, 0);
+
+    std::unique_ptr<dip3::CDeterministicMNManager> origMgr = std::move(deterministicMNManager);
+    const bool fOrigPingInit = g_fAdamStateInitialized;
+    std::vector<uint256> vCreatedHashes;
+    std::vector<CBlockIndex*> vCreatedIndices;
+
+    struct Cleanup {
+        CBlockIndex* origTip;
+        std::unique_ptr<dip3::CDeterministicMNManager> origM;
+        bool origPingInit;
+        std::vector<uint256>& hashes;
+        std::vector<CBlockIndex*>& indices;
+        ~Cleanup() {
+            g_fAdamStateInitialized = origPingInit;
+            for (const uint256& h : hashes) {
+                mapBlockIndex.erase(h);
+            }
+            chainActive.SetTip(origTip);
+            for (CBlockIndex* p : indices) delete p;
+            deterministicMNManager = std::move(origM);
+            BumpAdamStateGen();
+            InitializeAdamMinerRegCache(true);
+            llmq::ClearQuorumCache();
+        }
+    } cleanup{pOrigTip, std::move(origMgr), fOrigPingInit, vCreatedHashes, vCreatedIndices};
+
+    deterministicMNManager.reset(new dip3::CDeterministicMNManager(1 << 20, true, true));
+    BumpAdamStateGen();
+    InitializeAdamMinerRegCache(true);
+    llmq::ClearQuorumCache();
+    g_fAdamStateInitialized = true;
+
+    CCoinsView dummyView;
+    CCoinsViewCache testCoins(&dummyView);
+    testCoins.SetBestBlock(pOrigTip->GetBlockHash());
+
+    // Generate 19 distinct compressed keys; sortedPks[0] will go ONLY in an orphaned block at height 10
+    // so if orphan poisoning occurred, it would always sort first and displace canonical key sortedPks[17].
+    std::vector<CPubKey> sortedPks;
+    sortedPks.reserve(19);
+    for (int i = 0; i < 19; ++i) {
+        CKey k;
+        k.MakeNewKey(true);
+        sortedPks.push_back(k.GetPubKey());
+    }
+    std::sort(sortedPks.begin(), sortedPks.end());
+    const CPubKey orphanPk = sortedPks[0];
+
+    auto appendP2PKBlock = [&](CBlockIndex* pPrevIdx, int h, const CPubKey& pk, uint32_t extraNonce) -> CBlockIndex* {
+        CBlock blk;
+        blk.nVersion = 7;
+        blk.hashPrevBlock = pPrevIdx->GetBlockHash();
+        blk.nTime = pPrevIdx->nTime + 30;
+        blk.nNonce = extraNonce;
+        CMutableTransaction cb;
+        cb.vin.push_back(CTxIn(COutPoint(), CScript() << h << OP_0));
+        cb.vout.push_back(CTxOut(0, CScript() << ToByteVector(pk) << OP_CHECKSIG));
+        blk.vtx.push_back(cb);
+        blk.hashMerkleRoot = BlockMerkleRoot(blk);
+
+        const uint256 bh = blk.GetHash();
+        vCreatedHashes.push_back(bh);
+        CBlockIndex* pIdx = new CBlockIndex(blk);
+        pIdx->nHeight = h;
+        pIdx->pprev = pPrevIdx;
+        auto ins = mapBlockIndex.insert(std::make_pair(bh, pIdx));
+        pIdx->phashBlock = &(ins.first->first);
+        pIdx->BuildSkip();
+        vCreatedIndices.push_back(pIdx);
+        chainActive.SetTip(pIdx);
+        testCoins.SetBestBlock(bh);
+        RegisterBlockAdamActivity(blk, h, &testCoins);
+        return pIdx;
+    };
+
+    CBlockIndex* pPrev = pOrigTip;
+    for (int h = 1; h <= 9; ++h) {
+        pPrev = appendP2PKBlock(pPrev, h, sortedPks[h], static_cast<uint32_t>(h));
+    }
+    CBlockIndex* pIdx9 = pPrev;
+
+    // Connect competing orphan block at height 10 with lexicographically smallest pubkey, then reorg away
+    appendP2PKBlock(pIdx9, 10, orphanPk, 9999U);
+
+    // Reorg to canonical branch from block 9 -> blocks 10..18
+    pPrev = pIdx9;
+    CBlockIndex* pCanon18 = nullptr;
+    for (int h = 10; h <= 18; ++h) {
+        pPrev = appendP2PKBlock(pPrev, h, sortedPks[h], static_cast<uint32_t>(h));
+        if (h == 18) pCanon18 = pPrev;
+    }
+    BOOST_REQUIRE(pCanon18 != nullptr);
+    BumpAdamStateGen();
+
+    auto verifyCanonicalPools = [&]() {
+        std::set<CPubKey> bootSet18;
+        GetAdamMinerPool(18, &testCoins, nullptr, nullptr, nullptr, nullptr, nullptr, &bootSet18);
+        BOOST_CHECK(!bootSet18.count(orphanPk));
+        const size_t expectedMax18 = (size_t)(Params().GetConsensus().GetAdamMinersCount(19) + 2);
+        BOOST_REQUIRE_EQUAL(expectedMax18, 17U);
+        BOOST_CHECK_EQUAL(bootSet18.size(), 17U);
+        for (int i = 1; i <= 17; ++i) {
+            BOOST_CHECK(bootSet18.count(sortedPks[i]));
+        }
+
+        // Historical height lookback at height 5 must include ONLY blocks 1..5 (not 6..18 or orphanPk)
+        std::set<CPubKey> bootSet5;
+        GetAdamMinerPool(5, &testCoins, nullptr, nullptr, nullptr, nullptr, nullptr, &bootSet5);
+        BOOST_CHECK(!bootSet5.count(orphanPk));
+        BOOST_CHECK_EQUAL(bootSet5.size(), 5U);
+        for (int i = 1; i <= 5; ++i) {
+            BOOST_CHECK(bootSet5.count(sortedPks[i]));
+        }
+        for (int i = 6; i <= 18; ++i) {
+            BOOST_CHECK(!bootSet5.count(sortedPks[i]));
+        }
+    };
+
+    // Check immediately in memory after reorg
+    verifyCanonicalPools();
+
+    // Flush to LevelDB ("adamregcache_v4"), wipe in-memory caches via InitializeAdamMinerRegCache(false), and verify again!
+    BOOST_CHECK(FlushAdamMinerRegCacheToDisk(pCanon18->GetBlockHash()));
+    InitializeAdamMinerRegCache(false);
+    verifyCanonicalPools();
 }
 
 BOOST_AUTO_TEST_SUITE_END()
