@@ -28,6 +28,8 @@
 #endif
 #include "test_kristatech.h"
 #include <boost/test/unit_test.hpp>
+#include <chrono>
+#include <thread>
 
 namespace {
 struct ScopedMpaChainParams {
@@ -4124,6 +4126,109 @@ BOOST_AUTO_TEST_CASE(utxo_hygiene_burn_coalesce_epoch_treasury_test)
         BOOST_REQUIRE(ComputeBlockRewardLedgerAccounting(blkPos780, h, pPrev, pcoinsTip, acctPos780, rewardLedgerManager.get(), true));
         BOOST_CHECK_EQUAL(blkPos780.vtx[1].GetValueOut() - 1000 * COIN, GetExpectedBlockMintLimit(h, &acctPos780));
         BOOST_CHECK_GT(nVal780, nBaseTreas780);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(llmq_block_qsig_ram_cache_and_cv_wakeup_test)
+{
+    llmq::ClearQuorumCache();
+    llmq::ClearBlockQuorumSigCache();
+
+    llmq::CQuorum quorumPrev;
+    quorumPrev.nHeight = 500;
+    quorumPrev.quorumHash = uint256S("3333333333333333333333333333333333333333333333333333333333333333");
+
+    std::vector<CKey> memberKeys(5);
+    for (int i = 0; i < 5; ++i) {
+        memberKeys[i].MakeNewKey(true);
+        COutPoint out(uint256S("4444444444444444444444444444444444444444444444444444444444444445"), i);
+        quorumPrev.members.emplace_back(out, memberKeys[i].GetPubKey());
+    }
+
+    const uint256 prevHash = uint256S("5555555555555555555555555555555555555555555555555555555555555556");
+    const std::string& llmqDst = GetBLSDomainTag(BLSDomain::LLMQ_BLOCK);
+
+    std::vector<std::pair<COutPoint, std::vector<unsigned char>>> vShares;
+    for (int i = 0; i < 4; ++i) {
+        std::vector<unsigned char> sig;
+        CBLSSecretKey blsSk = DeriveEphemeralBLSFromCKey(memberKeys[i], prevHash);
+        BOOST_REQUIRE(SignBLSWithECDSAFallback(prevHash, memberKeys[i], blsSk, sig, llmqDst));
+        vShares.emplace_back(quorumPrev.members[i].collateralOutpoint, sig);
+    }
+
+    llmq::CQuorumSignature qsig;
+    BOOST_REQUIRE(llmq::BuildCompactQuorumSignature(prevHash, quorumPrev, vShares, qsig));
+    BOOST_REQUIRE_EQUAL(qsig.GetSignerCount(), 4U);
+
+    CDataStream ssQsig(SER_NETWORK, PROTOCOL_VERSION);
+    ssQsig << qsig;
+    const std::vector<unsigned char> vDiskSig(ssQsig.begin(), ssQsig.end());
+
+    CBlockIndex idxPrev;
+    idxPrev.phashBlock = &prevHash;
+    idxPrev.nHeight = 500;
+    idxPrev.pprev = nullptr;
+    idxPrev.nStatus = 0; // BLOCK_HAVE_DATA intentionally unset to prove RAM LRU avoids disk I/O
+
+    // 1. Before caching, no RAM shares and no disk block exist -> must fail
+    llmq::CQuorumSignature qsigMiss;
+    BOOST_CHECK(!llmq::BuildBestPrevBlockQuorumSignature(&idxPrev, quorumPrev, qsigMiss));
+
+    // 2. Cache serialized vQuorumSig in RAM LRU -> BuildBestPrevBlockQuorumSignature must hit without disk read
+    llmq::CacheBlockQuorumSig(prevHash, vDiskSig);
+    llmq::CQuorumSignature qsigHit;
+    BOOST_REQUIRE(llmq::BuildBestPrevBlockQuorumSignature(&idxPrev, quorumPrev, qsigHit));
+    BOOST_CHECK_EQUAL(qsigHit.GetSignerCount(), qsig.GetSignerCount());
+    BOOST_CHECK_EQUAL(qsigHit.nFormat, qsig.nFormat);
+    BOOST_CHECK(qsigHit.Verify(prevHash, quorumPrev));
+
+    // 3. Clearing cache must evict the RAM entry cleanly
+    llmq::ClearBlockQuorumSigCache();
+    llmq::CQuorumSignature qsigCleared;
+    BOOST_CHECK(!llmq::BuildBestPrevBlockQuorumSignature(&idxPrev, quorumPrev, qsigCleared));
+
+    // 4. Event-driven SeqNotifier tests: missed-wakeup immunity & background thread wakeup (Quorum)
+    {
+        const uint64_t seqBefore = GetQuorumSigShareSeq();
+        NotifyQuorumSigShareArrived();
+        BOOST_CHECK_GT(GetQuorumSigShareSeq(), seqBefore);
+        const auto t0 = std::chrono::steady_clock::now();
+        WaitQuorumSigShareSince(seqBefore, 500);
+        const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+        BOOST_CHECK_LT(elapsedMs, 150);
+
+        const uint64_t seqCur = GetQuorumSigShareSeq();
+        std::thread tWake([&]() {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            NotifyQuorumSigShareArrived();
+        });
+        const auto t1 = std::chrono::steady_clock::now();
+        WaitQuorumSigShareSince(seqCur, 1000);
+        const auto wakeMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t1).count();
+        tWake.join();
+        BOOST_CHECK_LT(wakeMs, 400);
+    }
+
+    // 5. Event-driven SeqNotifier tests: missed-wakeup immunity & background thread wakeup (PoS Coordinator)
+    {
+        const uint64_t seqBefore = GetPoSCoordSigSeq();
+        NotifyPoSCoordSigArrived();
+        BOOST_CHECK_GT(GetPoSCoordSigSeq(), seqBefore);
+        const auto t0 = std::chrono::steady_clock::now();
+        WaitPoSCoordSigSince(seqBefore, 500);
+        const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+        BOOST_CHECK_LT(elapsedMs, 150);
+
+        const uint64_t seqCur = GetPoSCoordSigSeq();
+        std::thread tWake([&]() {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            NotifyPoSCoordSigArrived();
+        });
+        const auto t1 = std::chrono::steady_clock::now();
+        WaitPoSCoordSigSince(seqCur, 1000);
+        const auto wakeMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t1).count();
+        tWake.join();
+        BOOST_CHECK_LT(wakeMs, 400);
     }
 }
 

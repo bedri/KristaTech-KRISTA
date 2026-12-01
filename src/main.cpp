@@ -11,8 +11,11 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include "main.h"
+#include <chrono>
+#include <condition_variable>
 #include <fstream>
 #include <limits>
+#include <mutex>
 #include <unistd.h>
 #include "adam.h"
 #include "validation_adam.h"
@@ -191,6 +194,49 @@ std::set<uint256> setSeenProposedBlocks;
 std::map<uint256, uint256> mapProposedBlockPrev;
 std::map<uint256, std::pair<std::shared_ptr<CBlock>, int64_t>> mapProposedBlocks;
 RecursiveMutex cs_seen_prop;
+
+namespace {
+struct SeqNotifier {
+    std::mutex mtx;
+    std::condition_variable cv;
+    uint64_t seq{0};
+
+    uint64_t GetSeq() {
+        std::lock_guard<std::mutex> lock(mtx);
+        return seq;
+    }
+
+    void Notify() {
+        {
+            std::lock_guard<std::mutex> lock(mtx);
+            ++seq;
+        }
+        cv.notify_all();
+    }
+
+    void WaitSince(uint64_t lastSeq, int64_t nTimeoutMs) {
+        if (nTimeoutMs <= 0) {
+            return;
+        }
+        std::unique_lock<std::mutex> lock(mtx);
+        if (seq != lastSeq) {
+            return;
+        }
+        cv.wait_for(lock, std::chrono::milliseconds(nTimeoutMs), [this, lastSeq]() { return seq != lastSeq; });
+    }
+};
+
+SeqNotifier g_quorumSigNotifier;
+SeqNotifier g_posCoordSigNotifier;
+} // namespace
+
+uint64_t GetQuorumSigShareSeq() { return g_quorumSigNotifier.GetSeq(); }
+void NotifyQuorumSigShareArrived() { g_quorumSigNotifier.Notify(); }
+void WaitQuorumSigShareSince(uint64_t lastSeq, int64_t nTimeoutMs) { g_quorumSigNotifier.WaitSince(lastSeq, nTimeoutMs); }
+
+uint64_t GetPoSCoordSigSeq() { return g_posCoordSigNotifier.GetSeq(); }
+void NotifyPoSCoordSigArrived() { g_posCoordSigNotifier.Notify(); }
+void WaitPoSCoordSigSince(uint64_t lastSeq, int64_t nTimeoutMs) { g_posCoordSigNotifier.WaitSince(lastSeq, nTimeoutMs); }
 
 /** Constant stuff for coinbase transactions we create: */
 CScript COINBASE_FLAGS;
@@ -2521,6 +2567,9 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
     }
 
     if (!fJustCheck && !fVerifyingBlocks) {
+        if (!block.vQuorumSig.empty()) {
+            llmq::CacheBlockQuorumSig(pindex->GetBlockHash(), block.vQuorumSig);
+        }
         RegisterBlockAdamActivity(block, pindex->nHeight, &view);
     }
 
@@ -2694,6 +2743,9 @@ void static UpdateTip(CBlockIndex* pindexNew)
             fWarned = true;
         }
     }
+
+    NotifyQuorumSigShareArrived();
+    NotifyPoSCoordSigArrived();
 }
 
 /** Disconnect chainActive's tip. You probably want to call mempool.removeForReorg and manually re-limit mempool size after this, with cs_main held. */

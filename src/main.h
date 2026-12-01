@@ -177,6 +177,14 @@ extern std::set<uint256> setSeenProposedBlocks;
 extern std::map<uint256, uint256> mapProposedBlockPrev;
 extern std::map<uint256, std::pair<std::shared_ptr<CBlock>, int64_t>> mapProposedBlocks;
 
+uint64_t GetQuorumSigShareSeq();
+void NotifyQuorumSigShareArrived();
+void WaitQuorumSigShareSince(uint64_t lastSeq, int64_t nTimeoutMs);
+
+uint64_t GetPoSCoordSigSeq();
+void NotifyPoSCoordSigArrived();
+void WaitPoSCoordSigSince(uint64_t lastSeq, int64_t nTimeoutMs);
+
 /** Best header we've seen so far (used for getheaders queries' starting points). */
 extern CBlockIndex* pindexBestHeader;
 

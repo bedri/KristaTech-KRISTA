@@ -204,6 +204,8 @@ size_t GetQuorumThreshold(size_t nQuorumSize);
 // Get the active quorum for a given block height
 CQuorum GetActiveQuorum(int nHeight, const CBlockIndex* pindexPrev = nullptr, const CCoinsViewCache* pView = nullptr);
 void ClearQuorumCache();
+void CacheBlockQuorumSig(const uint256& blockHash, const std::vector<unsigned char>& vQuorumSig);
+void ClearBlockQuorumSigCache();
 
 // Retrieve private key for a masternode (local or deterministic regtest)
 bool GetMasternodePrivKey(const CPubKey& pubKey, CKey& key);

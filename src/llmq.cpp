@@ -20,7 +20,10 @@
 #endif
 
 #include <algorithm>
+#include <deque>
+#include <list>
 #include <set>
+#include <utility>
 
 namespace llmq {
 
@@ -32,10 +35,61 @@ static RecursiveMutex cs_quorum_cache;
 static std::map<std::pair<int, uint256>, CQuorum> mapQuorumCache;
 static uint64_t cachedQuorumPingGen = 0;
 
+static const size_t MAX_BLOCK_QSIG_CACHE_ENTRIES = 32;
+static RecursiveMutex cs_block_qsig_cache;
+static std::list<uint256> listBlockQsigOrder;
+static std::map<uint256, std::pair<std::vector<unsigned char>, std::list<uint256>::iterator> > mapBlockQsigCache;
+
+void CacheBlockQuorumSig(const uint256& blockHash, const std::vector<unsigned char>& vQuorumSig)
+{
+    if (blockHash.IsNull() || vQuorumSig.empty()) {
+        return;
+    }
+    LOCK(cs_block_qsig_cache);
+    auto it = mapBlockQsigCache.find(blockHash);
+    if (it != mapBlockQsigCache.end()) {
+        it->second.first = vQuorumSig;
+        listBlockQsigOrder.splice(listBlockQsigOrder.begin(), listBlockQsigOrder, it->second.second);
+        return;
+    }
+    listBlockQsigOrder.push_front(blockHash);
+    mapBlockQsigCache.emplace(blockHash, std::make_pair(vQuorumSig, listBlockQsigOrder.begin()));
+    while (mapBlockQsigCache.size() > MAX_BLOCK_QSIG_CACHE_ENTRIES && !listBlockQsigOrder.empty()) {
+        const uint256 oldest = listBlockQsigOrder.back();
+        listBlockQsigOrder.pop_back();
+        mapBlockQsigCache.erase(oldest);
+    }
+}
+
+void ClearBlockQuorumSigCache()
+{
+    LOCK(cs_block_qsig_cache);
+    mapBlockQsigCache.clear();
+    listBlockQsigOrder.clear();
+}
+
+static bool LookupBlockQuorumSig(const uint256& blockHash, std::vector<unsigned char>& vOut)
+{
+    if (blockHash.IsNull()) {
+        return false;
+    }
+    LOCK(cs_block_qsig_cache);
+    auto it = mapBlockQsigCache.find(blockHash);
+    if (it == mapBlockQsigCache.end()) {
+        return false;
+    }
+    listBlockQsigOrder.splice(listBlockQsigOrder.begin(), listBlockQsigOrder, it->second.second);
+    vOut = it->second.first;
+    return true;
+}
+
 void ClearQuorumCache()
 {
-    LOCK(cs_quorum_cache);
-    mapQuorumCache.clear();
+    {
+        LOCK(cs_quorum_cache);
+        mapQuorumCache.clear();
+    }
+    ClearBlockQuorumSigCache();
 }
 
 size_t GetQuorumThreshold(size_t nQuorumSize)
@@ -487,20 +541,34 @@ bool BuildBestPrevBlockQuorumSignature(const CBlockIndex* pindexPrev, const CQuo
         fRamOk = BuildCompactQuorumSignature(hashPrev, quorumPrev, vRamShares, qsigRam, pPrevPrev, BLSDomain::LLMQ_BLOCK, nVerifyHeight);
     }
 
-    CQuorumSignature qsigDisk;
-    bool fDiskOk = false;
-    if ((pindexPrev->nStatus & BLOCK_HAVE_DATA) != 0) {
+    if (fRamOk && qsigRam.nFormat == CQuorumSignature::FORMAT_COMPACT_AGG_BLS &&
+        qsigRam.GetSignerCount() >= quorumPrev.members.size()) {
+        qsigOut = qsigRam;
+        return true;
+    }
+
+    std::vector<unsigned char> vDiskQsigBytes;
+    bool fHaveDiskQsigBytes = LookupBlockQuorumSig(hashPrev, vDiskQsigBytes);
+    if (!fHaveDiskQsigBytes && (pindexPrev->nStatus & BLOCK_HAVE_DATA) != 0) {
         CBlock prevBlock;
         if (ReadBlockFromDisk(prevBlock, pindexPrev) && !prevBlock.vQuorumSig.empty()) {
-            try {
-                CDataStream ssDisk(prevBlock.vQuorumSig, SER_NETWORK, PROTOCOL_VERSION);
-                ssDisk >> qsigDisk;
-                if (ssDisk.empty() && qsigDisk.Verify(hashPrev, quorumPrev, pPrevPrev, BLSDomain::LLMQ_BLOCK, nVerifyHeight)) {
-                    fDiskOk = true;
-                }
-            } catch (...) {
-                fDiskOk = false;
+            vDiskQsigBytes = std::move(prevBlock.vQuorumSig);
+            CacheBlockQuorumSig(hashPrev, vDiskQsigBytes);
+            fHaveDiskQsigBytes = true;
+        }
+    }
+
+    CQuorumSignature qsigDisk;
+    bool fDiskOk = false;
+    if (fHaveDiskQsigBytes && !vDiskQsigBytes.empty()) {
+        try {
+            CDataStream ssDisk(vDiskQsigBytes, SER_NETWORK, PROTOCOL_VERSION);
+            ssDisk >> qsigDisk;
+            if (ssDisk.empty() && qsigDisk.Verify(hashPrev, quorumPrev, pPrevPrev, BLSDomain::LLMQ_BLOCK, nVerifyHeight)) {
+                fDiskOk = true;
             }
+        } catch (...) {
+            fDiskOk = false;
         }
     }
 
@@ -1007,6 +1075,48 @@ struct SignedProposal {
 };
 RecursiveMutex cs_signed_proposals;
 std::map<uint256, SignedProposal> mapSignedProposalByPrev;
+std::deque<uint256> dequeSignedProposalOrder;
+
+void EvictOldSignedProposalsLocked(int64_t now)
+{
+    if (mapSignedProposalByPrev.size() > 1000) {
+        size_t nChecks = 0;
+        const size_t nMaxChecks = dequeSignedProposalOrder.size();
+        while (!dequeSignedProposalOrder.empty() && nChecks < nMaxChecks && mapSignedProposalByPrev.size() > 1000) {
+            ++nChecks;
+            const uint256 frontHash = dequeSignedProposalOrder.front();
+            auto itMap = mapSignedProposalByPrev.find(frontHash);
+            if (itMap == mapSignedProposalByPrev.end()) {
+                dequeSignedProposalOrder.pop_front();
+                continue;
+            }
+            if (now - itMap->second.nTime > 3600) {
+                mapSignedProposalByPrev.erase(itMap);
+                dequeSignedProposalOrder.pop_front();
+            } else {
+                break;
+            }
+        }
+        if (mapSignedProposalByPrev.size() > 1500) {
+            for (auto it = mapSignedProposalByPrev.begin(); it != mapSignedProposalByPrev.end();) {
+                if (now - it->second.nTime > 3600) it = mapSignedProposalByPrev.erase(it);
+                else ++it;
+            }
+        }
+    }
+    while (mapSignedProposalByPrev.size() >= 2000) {
+        while (!dequeSignedProposalOrder.empty()) {
+            const uint256 frontHash = dequeSignedProposalOrder.front();
+            dequeSignedProposalOrder.pop_front();
+            if (mapSignedProposalByPrev.erase(frontHash) > 0) {
+                break;
+            }
+        }
+        if (dequeSignedProposalOrder.empty() && mapSignedProposalByPrev.size() >= 2000) {
+            mapSignedProposalByPrev.erase(mapSignedProposalByPrev.begin());
+        }
+    }
+}
 
 bool IsAnyProposalLocked(const uint256& prevHash, const std::vector<uint256>& vCandidates, bool fAllowShareOnlyLock)
 {
@@ -1116,27 +1226,14 @@ bool AllowQuorumSignature(const uint256& prevHash, const CPubKey& coordinator, c
     {
         LOCK(cs_signed_proposals);
 
-        if (mapSignedProposalByPrev.size() > 1000) {
-            for (auto it = mapSignedProposalByPrev.begin(); it != mapSignedProposalByPrev.end();) {
-                if (now - it->second.nTime > 3600) it = mapSignedProposalByPrev.erase(it);
-                else ++it;
-            }
-        }
-        while (mapSignedProposalByPrev.size() >= 2000) {
-            auto itOldest = mapSignedProposalByPrev.begin();
-            for (auto it = mapSignedProposalByPrev.begin(); it != mapSignedProposalByPrev.end(); ++it) {
-                if (it->second.nTime < itOldest->second.nTime) {
-                    itOldest = it;
-                }
-            }
-            mapSignedProposalByPrev.erase(itOldest);
-        }
+        EvictOldSignedProposalsLocked(now);
 
         auto it = mapSignedProposalByPrev.find(prevHash);
         if (it == mapSignedProposalByPrev.end()) {
             SignedProposal sp;
             RecordAcceptedProposal(sp, blockHash, coordinator, nProposalSlot, now, false);
             mapSignedProposalByPrev.emplace(prevHash, std::move(sp));
+            dequeSignedProposalOrder.push_back(prevHash);
             return true;
         }
         SignedProposal& prev = it->second;
@@ -1184,6 +1281,7 @@ bool AllowQuorumSignature(const uint256& prevHash, const CPubKey& coordinator, c
         SignedProposal sp;
         RecordAcceptedProposal(sp, blockHash, coordinator, nProposalSlot, now, false);
         mapSignedProposalByPrev.emplace(prevHash, std::move(sp));
+        dequeSignedProposalOrder.push_back(prevHash);
         return true;
     }
     SignedProposal& prev = it->second;
@@ -1213,21 +1311,7 @@ bool CanSignConnectedTipBlock(const uint256& prevHash, const uint256& blockHash)
     }
     const int64_t now = GetTime();
     LOCK(cs_signed_proposals);
-    if (mapSignedProposalByPrev.size() > 1000) {
-        for (auto it = mapSignedProposalByPrev.begin(); it != mapSignedProposalByPrev.end();) {
-            if (now - it->second.nTime > 3600) it = mapSignedProposalByPrev.erase(it);
-            else ++it;
-        }
-    }
-    while (mapSignedProposalByPrev.size() >= 2000) {
-        auto itOldest = mapSignedProposalByPrev.begin();
-        for (auto it = mapSignedProposalByPrev.begin(); it != mapSignedProposalByPrev.end(); ++it) {
-            if (it->second.nTime < itOldest->second.nTime) {
-                itOldest = it;
-            }
-        }
-        mapSignedProposalByPrev.erase(itOldest);
-    }
+    EvictOldSignedProposalsLocked(now);
     auto it = mapSignedProposalByPrev.find(prevHash);
     if (it == mapSignedProposalByPrev.end()) {
         SignedProposal sp;
@@ -1235,6 +1319,7 @@ bool CanSignConnectedTipBlock(const uint256& prevHash, const uint256& blockHash)
         sp.nTime = now;
         sp.nSlot = -1;
         mapSignedProposalByPrev.emplace(prevHash, std::move(sp));
+        dequeSignedProposalOrder.push_back(prevHash);
         return true;
     }
     if (it->second.blockHash == blockHash) {

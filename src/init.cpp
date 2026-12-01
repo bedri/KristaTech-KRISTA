@@ -154,6 +154,8 @@ volatile bool fRequestShutdown = false;
 void StartShutdown()
 {
     fRequestShutdown = true;
+    NotifyQuorumSigShareArrived();
+    NotifyPoSCoordSigArrived();
 }
 bool ShutdownRequested()
 {

@@ -17,9 +17,10 @@
 #include "script/standard.h"
 #include <atomic>
 #include <functional>
-#include <vector>
 #include <map>
+#include <memory>
 #include <set>
+#include <vector>
 
 class CBlockIndex;
 class CCoinsViewCache;
@@ -155,6 +156,28 @@ CKey GetAdamDeterministicKey(int index);
  * Generate a deterministic public key from an index.
  */
 CPubKey GetAdamDeterministicPubKey(int index);
+
+struct CAdamMinerPoolSnapshot {
+    uint256 blockHash;
+    int nHeight{-1};
+    uint64_t nStateGen{0};
+    std::vector<CPubKey> vPool;
+    std::set<CPubKey> setMasternodeKeys;
+    std::set<CPubKey> setCoinLockKeys;
+    std::set<CPubKey> setBootstrapKeys;
+    std::set<CPubKey> setMaturedKeys;
+    std::map<CPubKey, CBLSPubKey> mapPoolBlsKeys;
+    std::map<CBLSPubKey, CPubKey> mapBlsToOwner;
+    size_t nExplicitValidatorCount{0};
+    size_t nFundedValidatorCount{0};
+    size_t nZeroCoinCount{0};
+};
+using CAdamMinerPoolSnapshotCPtr = std::shared_ptr<const CAdamMinerPoolSnapshot>;
+
+/**
+ * Get a shared immutable snapshot of the ADAM validator pool at nHeight.
+ */
+CAdamMinerPoolSnapshotCPtr GetAdamMinerPoolSnapshot(int nHeight = -1, const CCoinsViewCache* pView = nullptr);
 
 /**
  * Get the pool of potential miners/coordinators, optionally outputting the sets of

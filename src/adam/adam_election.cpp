@@ -14,8 +14,11 @@
 #include "util.h"
 
 #include <algorithm>
+#include <list>
 #include <map>
 #include <set>
+#include <tuple>
+#include <utility>
 
 using AdamInternal::MinerRank;
 
@@ -146,11 +149,12 @@ bool SelectAdamNodes(
             }
         }
     }
-    std::set<CPubKey> masternodeKeys;
-    std::set<CPubKey> coinLockKeys;
-    std::set<CPubKey> bootstrapKeys;
-    std::set<CPubKey> vrfMaturedKeys;
-    std::vector<CPubKey> pool = GetAdamMinerPool(nHeight, pView, &masternodeKeys, &coinLockKeys, nullptr, nullptr, &bootstrapKeys, &vrfMaturedKeys);
+    const CAdamMinerPoolSnapshotCPtr snap = GetAdamMinerPoolSnapshot(nHeight, pView);
+    const std::vector<CPubKey>& pool = snap->vPool;
+    const std::set<CPubKey>& masternodeKeys = snap->setMasternodeKeys;
+    const std::set<CPubKey>& coinLockKeys = snap->setCoinLockKeys;
+    const std::set<CPubKey>& bootstrapKeys = snap->setBootstrapKeys;
+    const std::set<CPubKey>& vrfMaturedKeys = snap->setMaturedKeys;
     CBlockIndex* pindexTip = nullptr;
     {
         LOCK(cs_main);
@@ -165,46 +169,79 @@ bool SelectAdamNodes(
     const int threshold = params.GetAdamThreshold(nHeight >= 0 ? nHeight : (pindexTip ? pindexTip->nHeight : 0));
 
     // Role separation: Masternodes participate in LLMQ/Passive/Coordinator ONLY; ADAM miner committee is strictly non-MN miners.
-    std::vector<CPubKey> minerPool;
-    minerPool.reserve(pool.size());
+    size_t nMinerPoolCount = 0;
     for (const auto& k : pool) {
         if (!masternodeKeys.count(k)) {
-            minerPool.push_back(k);
+            ++nMinerPoolCount;
         }
     }
-    if (minerPool.size() < (size_t)threshold) {
+    if (nMinerPoolCount < (size_t)threshold) {
         return false;
     }
 
+    struct SelectAdamCacheKey {
+        uint256 seed;
+        const CAdamMinerPoolSnapshot* snapPtr;
+        uint256 blockHash;
+        uint64_t stateGen;
+        int minCount;
+        int threshold;
+        int nQuotaCoinLock;
+        int nQuotaFree;
+
+        bool operator<(const SelectAdamCacheKey& rhs) const {
+            return std::tie(seed, snapPtr, blockHash, stateGen, minCount, threshold, nQuotaCoinLock, nQuotaFree) <
+                   std::tie(rhs.seed, rhs.snapPtr, rhs.blockHash, rhs.stateGen, rhs.minCount, rhs.threshold, rhs.nQuotaCoinLock, rhs.nQuotaFree);
+        }
+    };
+    struct SelectAdamCacheValue {
+        CAdamMinerPoolSnapshotCPtr snapKeepAlive;
+        std::vector<CPubKey> selectedMiners;
+        std::vector<CPubKey> standbyMiners;
+        CPubKey coordinator;
+    };
+
+    static const size_t MAX_SELECT_CACHE_ENTRIES = 32;
     static RecursiveMutex cs_select_cache;
-    static uint256 cachedSeed;
-    static int cachedMinCount = -1;
-    static int cachedThreshold = -1;
-    static std::vector<CPubKey> cachedPool;
-    static std::set<CPubKey> cachedMasternodes;
-    static std::set<CPubKey> cachedCoinLocks;
-    static std::set<CPubKey> cachedBootstrap;
-    static std::set<CPubKey> cachedVrfMatured;
-    static std::vector<CPubKey> cachedSelectedMiners;
-    static std::vector<CPubKey> cachedStandbyMiners;
-    static CPubKey cachedCoordinator;
-    {
+    static uint64_t cachedSelectStateGen = 0;
+    static std::list<SelectAdamCacheKey> listSelectCacheOrder;
+    static std::map<SelectAdamCacheKey, std::pair<SelectAdamCacheValue, std::list<SelectAdamCacheKey>::iterator> > mapSelectCache;
+
+    const uint64_t curGlobalStateGen = g_nAdamStateGen.load();
+    const SelectAdamCacheKey cacheKey{
+        hashAdamSeed,
+        snap.get(),
+        snap->blockHash,
+        snap->nStateGen,
+        minCount,
+        threshold,
+        nQuotaCoinLock,
+        nQuotaFree
+    };
+    if (!hashAdamSeed.IsNull()) {
         LOCK(cs_select_cache);
-        if (!cachedSeed.IsNull() &&
-            cachedSeed == hashAdamSeed &&
-            cachedMinCount == minCount &&
-            cachedThreshold == threshold &&
-            cachedPool == pool &&
-            cachedMasternodes == masternodeKeys &&
-            cachedCoinLocks == coinLockKeys &&
-            cachedBootstrap == bootstrapKeys &&
-            cachedVrfMatured == vrfMaturedKeys) {
-            vSelectedMinersOut = cachedSelectedMiners;
-            coordinatorOut = cachedCoordinator;
+        if (cachedSelectStateGen != curGlobalStateGen) {
+            mapSelectCache.clear();
+            listSelectCacheOrder.clear();
+            cachedSelectStateGen = curGlobalStateGen;
+        }
+        auto it = mapSelectCache.find(cacheKey);
+        if (it != mapSelectCache.end()) {
+            listSelectCacheOrder.splice(listSelectCacheOrder.begin(), listSelectCacheOrder, it->second.second);
+            vSelectedMinersOut = it->second.first.selectedMiners;
+            coordinatorOut = it->second.first.coordinator;
             if (pvStandbyMinersOut) {
-                *pvStandbyMinersOut = cachedStandbyMiners;
+                *pvStandbyMinersOut = it->second.first.standbyMiners;
             }
             return true;
+        }
+    }
+
+    std::vector<CPubKey> minerPool;
+    minerPool.reserve(nMinerPoolCount);
+    for (const auto& k : pool) {
+        if (!masternodeKeys.count(k)) {
+            minerPool.push_back(k);
         }
     }
 
@@ -282,19 +319,31 @@ bool SelectAdamNodes(
         *pvStandbyMinersOut = vStandbyMiners;
     }
 
-    {
+    if (!hashAdamSeed.IsNull()) {
         LOCK(cs_select_cache);
-        cachedSeed = hashAdamSeed;
-        cachedMinCount = minCount;
-        cachedThreshold = threshold;
-        cachedPool = std::move(pool);
-        cachedMasternodes = std::move(masternodeKeys);
-        cachedCoinLocks = std::move(coinLockKeys);
-        cachedBootstrap = std::move(bootstrapKeys);
-        cachedVrfMatured = std::move(vrfMaturedKeys);
-        cachedSelectedMiners = vSelectedMinersOut;
-        cachedStandbyMiners = std::move(vStandbyMiners);
-        cachedCoordinator = coordinatorOut;
+        if (cachedSelectStateGen != curGlobalStateGen) {
+            mapSelectCache.clear();
+            listSelectCacheOrder.clear();
+            cachedSelectStateGen = curGlobalStateGen;
+        }
+        SelectAdamCacheValue val;
+        val.snapKeepAlive = snap;
+        val.selectedMiners = vSelectedMinersOut;
+        val.standbyMiners = std::move(vStandbyMiners);
+        val.coordinator = coordinatorOut;
+        auto it = mapSelectCache.find(cacheKey);
+        if (it != mapSelectCache.end()) {
+            it->second.first = std::move(val);
+            listSelectCacheOrder.splice(listSelectCacheOrder.begin(), listSelectCacheOrder, it->second.second);
+        } else {
+            listSelectCacheOrder.push_front(cacheKey);
+            mapSelectCache.emplace(cacheKey, std::make_pair(std::move(val), listSelectCacheOrder.begin()));
+            while (mapSelectCache.size() > MAX_SELECT_CACHE_ENTRIES && !listSelectCacheOrder.empty()) {
+                const SelectAdamCacheKey oldest = listSelectCacheOrder.back();
+                listSelectCacheOrder.pop_back();
+                mapSelectCache.erase(oldest);
+            }
+        }
     }
 
     return true;

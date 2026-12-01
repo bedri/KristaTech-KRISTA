@@ -22,10 +22,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <list>
 #include <map>
 #include <mutex>
 #include <set>
 #include <thread>
+#include <utility>
 
 bool IsModelDActive(int nHeight) {
     return Params().GetConsensus().NetworkUpgradeActive(nHeight, Consensus::UPGRADE_MODELD);
@@ -311,30 +313,68 @@ uint256 ComputeZeroCoinRegistrationHash(uint32_t nNonce, const uint256& challeng
 }
 
 static RecursiveMutex cs_miner_pool_cache;
-static std::map<uint256, std::vector<CPubKey>> mapMinerPoolCache;
-static std::map<uint256, std::set<CPubKey>> mapMasternodePoolCache;
-static std::map<uint256, std::set<CPubKey>> mapCoinLockPoolCache;
-static std::map<uint256, std::set<CPubKey>> mapBootstrapPoolCache;
-static std::map<uint256, std::set<CPubKey>> mapMaturedPoolCache;
-static std::map<uint256, std::map<CPubKey, CBLSPubKey>> mapPoolBlsCache;
-static std::map<uint256, size_t> mapExplicitPoolCountCache;
-static std::map<uint256, size_t> mapFundedPoolCountCache;
-static std::map<uint256, size_t> mapZeroCoinPoolCountCache;
-static std::map<uint256, std::vector<CCachedBlockRegEntry>> mapBlockRegCache;
+static const size_t MAX_MINER_POOL_CACHE_ENTRIES = 64;
+static std::list<uint256> listMinerPoolCacheOrder; // front = MRU, back = LRU
+static std::map<uint256, std::pair<CAdamMinerPoolSnapshotCPtr, std::list<uint256>::iterator> > mapMinerPoolSnapshotCache;
+static const size_t MAX_BLOCK_REG_CACHE_ENTRIES = 5000;
+static std::list<uint256> listBlockRegCacheOrder; // front = MRU, back = LRU
+static std::map<uint256, std::pair<std::vector<CCachedBlockRegEntry>, std::list<uint256>::iterator> > mapBlockRegCache;
 static std::map<uint256, CPubKey> mapBootstrapBlockKeyCache;
 static uint256 cachedGenesisHash;
 static uint64_t cachedPoolStateGen = 0;
 
 static void ClearMinerPoolMemoryCaches() {
-    mapMinerPoolCache.clear();
-    mapMasternodePoolCache.clear();
-    mapCoinLockPoolCache.clear();
-    mapBootstrapPoolCache.clear();
-    mapMaturedPoolCache.clear();
-    mapPoolBlsCache.clear();
-    mapExplicitPoolCountCache.clear();
-    mapFundedPoolCountCache.clear();
-    mapZeroCoinPoolCountCache.clear();
+    mapMinerPoolSnapshotCache.clear();
+    listMinerPoolCacheOrder.clear();
+}
+
+static void TouchMinerPoolSnapshotLocked(const uint256& blockHash, const CAdamMinerPoolSnapshotCPtr& snap) {
+    if (blockHash.IsNull() || !snap) {
+        return;
+    }
+    auto it = mapMinerPoolSnapshotCache.find(blockHash);
+    if (it != mapMinerPoolSnapshotCache.end()) {
+        it->second.first = snap;
+        listMinerPoolCacheOrder.splice(listMinerPoolCacheOrder.begin(), listMinerPoolCacheOrder, it->second.second);
+        return;
+    }
+    listMinerPoolCacheOrder.push_front(blockHash);
+    mapMinerPoolSnapshotCache.emplace(blockHash, std::make_pair(snap, listMinerPoolCacheOrder.begin()));
+    while (mapMinerPoolSnapshotCache.size() > MAX_MINER_POOL_CACHE_ENTRIES && !listMinerPoolCacheOrder.empty()) {
+        const uint256 oldest = listMinerPoolCacheOrder.back();
+        listMinerPoolCacheOrder.pop_back();
+        mapMinerPoolSnapshotCache.erase(oldest);
+    }
+}
+
+static void ClearBlockRegCacheLocked() {
+    mapBlockRegCache.clear();
+    listBlockRegCacheOrder.clear();
+}
+
+static const std::vector<CCachedBlockRegEntry>* FindBlockRegCacheLocked(const uint256& blockHash) {
+    auto it = mapBlockRegCache.find(blockHash);
+    if (it == mapBlockRegCache.end()) {
+        return nullptr;
+    }
+    listBlockRegCacheOrder.splice(listBlockRegCacheOrder.begin(), listBlockRegCacheOrder, it->second.second);
+    return &it->second.first;
+}
+
+static const std::vector<CCachedBlockRegEntry>& InsertBlockRegCacheLocked(const uint256& blockHash, std::vector<CCachedBlockRegEntry>&& vecEntries) {
+    auto it = mapBlockRegCache.find(blockHash);
+    if (it != mapBlockRegCache.end()) {
+        listBlockRegCacheOrder.splice(listBlockRegCacheOrder.begin(), listBlockRegCacheOrder, it->second.second);
+        return it->second.first;
+    }
+    listBlockRegCacheOrder.push_front(blockHash);
+    auto inserted = mapBlockRegCache.emplace(blockHash, std::make_pair(std::move(vecEntries), listBlockRegCacheOrder.begin())).first;
+    while (mapBlockRegCache.size() > MAX_BLOCK_REG_CACHE_ENTRIES && !listBlockRegCacheOrder.empty()) {
+        const uint256 oldest = listBlockRegCacheOrder.back();
+        listBlockRegCacheOrder.pop_back();
+        mapBlockRegCache.erase(oldest);
+    }
+    return inserted->second.first;
 }
 
 static void ExtractBlockMinerRegEntries(const CBlock& block, int /*nBlockHeight*/, std::vector<CCachedBlockRegEntry>& vecEntriesOut) {
@@ -451,13 +491,10 @@ void CacheConnectedBlockMinerRegs(const CBlock& block, int nHeight) {
             mapBootstrapBlockKeyCache.emplace(blockHash, bootPk);
         }
     }
-    if (mapBlockRegCache.size() > 5000) {
-        mapBlockRegCache.clear();
-    }
-    if (!mapBlockRegCache.count(blockHash)) {
+    if (!FindBlockRegCacheLocked(blockHash)) {
         std::vector<CCachedBlockRegEntry> vecEntries;
         ExtractBlockMinerRegEntries(block, nHeight, vecEntries);
-        mapBlockRegCache.emplace(blockHash, std::move(vecEntries));
+        InsertBlockRegCacheLocked(blockHash, std::move(vecEntries));
     }
 }
 
@@ -503,7 +540,7 @@ bool FlushAdamMinerRegCacheToDisk(const uint256& hashBestBlock) {
             const uint256 blkHash = pindexBest->GetBlockHash();
             auto it = mapBlockRegCache.find(blkHash);
             if (it != mapBlockRegCache.end()) {
-                state.vRecentBlockRegs.emplace_back(blkHash, it->second);
+                state.vRecentBlockRegs.emplace_back(blkHash, it->second.first);
             }
         }
     }
@@ -514,7 +551,7 @@ void InitializeAdamMinerRegCache(bool fForceRescan) {
     LOCK(cs_main);
     LOCK(cs_miner_pool_cache);
     ClearMinerPoolMemoryCaches();
-    mapBlockRegCache.clear();
+    ClearBlockRegCacheLocked();
     mapBootstrapBlockKeyCache.clear();
     cachedGenesisHash = chainActive.Genesis() ? chainActive.Genesis()->GetBlockHash() : UINT256_ZERO;
 
@@ -535,7 +572,7 @@ void InitializeAdamMinerRegCache(bool fForceRescan) {
             (cachedGenesisHash.IsNull() || cachedState.cachedGenesisHash.IsNull() || cachedState.cachedGenesisHash == cachedGenesisHash)) {
             int nCachedHeight = mi->second->nHeight;
             for (auto& pair : cachedState.vRecentBlockRegs) {
-                mapBlockRegCache.emplace(pair.first, std::move(pair.second));
+                InsertBlockRegCacheLocked(pair.first, std::move(pair.second));
             }
             for (const auto& pair : cachedState.vBootstrapBlockKeys) {
                 if (mapBootstrapBlockKeyCache.size() > 2000) {
@@ -572,10 +609,10 @@ void InitializeAdamMinerRegCache(bool fForceRescan) {
                     mapBootstrapBlockKeyCache.clear();
                 }
                 mapBootstrapBlockKeyCache.emplace(blockHash, bootPk);
-                if (h >= nWindowStart && !mapBlockRegCache.count(blockHash)) {
+                if (h >= nWindowStart && !FindBlockRegCacheLocked(blockHash)) {
                     std::vector<CCachedBlockRegEntry> vecEntries;
                     ExtractBlockMinerRegEntries(block, h, vecEntries);
-                    mapBlockRegCache.emplace(blockHash, std::move(vecEntries));
+                    InsertBlockRegCacheLocked(blockHash, std::move(vecEntries));
                 }
                 fScannedMissingBootstrap = true;
             }
@@ -586,12 +623,12 @@ void InitializeAdamMinerRegCache(bool fForceRescan) {
         CBlockIndex* pindex = chainActive[h];
         if (!pindex) continue;
         const uint256 blockHash = pindex->GetBlockHash();
-        if (mapBlockRegCache.count(blockHash)) continue;
+        if (FindBlockRegCacheLocked(blockHash)) continue;
         CBlock block;
         if (!ReadBlockFromDisk(block, pindex)) continue;
         std::vector<CCachedBlockRegEntry> vecEntries;
         ExtractBlockMinerRegEntries(block, h, vecEntries);
-        mapBlockRegCache.emplace(blockHash, std::move(vecEntries));
+        InsertBlockRegCacheLocked(blockHash, std::move(vecEntries));
     }
 
     if (!fLoadedFromDB || nDeltaStart <= nTipHeight || fScannedMissingBootstrap) {
@@ -599,7 +636,7 @@ void InitializeAdamMinerRegCache(bool fForceRescan) {
     }
 }
 
-std::vector<CPubKey> GetAdamMinerPool(int nHeight, const CCoinsViewCache* pView, std::set<CPubKey>* pMasternodeKeysOut, std::set<CPubKey>* pCoinLockKeysOut, size_t* pExplicitCountOut, size_t* pFundedCountOut, std::set<CPubKey>* pBootstrapKeysOut, std::set<CPubKey>* pMaturedKeysOut, std::map<CPubKey, CBLSPubKey>* pPoolBlsKeysOut, size_t* pZeroCoinCountOut) {
+CAdamMinerPoolSnapshotCPtr GetAdamMinerPoolSnapshot(int nHeight, const CCoinsViewCache* pView) {
     LOCK(cs_main);
     LOCK(cs_miner_pool_cache);
     const CCoinsViewCache* coinsView = pView ? pView : pcoinsTip;
@@ -607,12 +644,6 @@ std::vector<CPubKey> GetAdamMinerPool(int nHeight, const CCoinsViewCache* pView,
     if (cachedPoolStateGen != curStateGen) {
         ClearMinerPoolMemoryCaches();
         cachedPoolStateGen = curStateGen;
-    }
-    if (mapMinerPoolCache.size() > 500) {
-        ClearMinerPoolMemoryCaches();
-    }
-    if (mapBlockRegCache.size() > 5000) {
-        mapBlockRegCache.clear();
     }
     CBlockIndex* pindexTip = nullptr;
     if (pView && !pView->GetBestBlock().IsNull()) {
@@ -646,33 +677,13 @@ std::vector<CPubKey> GetAdamMinerPool(int nHeight, const CCoinsViewCache* pView,
     const bool fCanLookupPoolCache = pindexTip && fOnActiveChain && fDip3Ready && fViewMatchesPrev && fRealCoinsTip;
     const bool fCanPopulatePoolCache = fCanLookupPoolCache && (!pView || pView == pcoinsTip) && pcoinsTip->GetBestBlock() == pindexTip->GetBlockHash();
 
-    if (fCanLookupPoolCache && mapMinerPoolCache.count(pindexTip->GetBlockHash())) {
+    if (fCanLookupPoolCache) {
         const uint256& cacheHash = pindexTip->GetBlockHash();
-        if (pMasternodeKeysOut) {
-            *pMasternodeKeysOut = mapMasternodePoolCache[cacheHash];
+        auto itSnap = mapMinerPoolSnapshotCache.find(cacheHash);
+        if (itSnap != mapMinerPoolSnapshotCache.end()) {
+            listMinerPoolCacheOrder.splice(listMinerPoolCacheOrder.begin(), listMinerPoolCacheOrder, itSnap->second.second);
+            return itSnap->second.first;
         }
-        if (pCoinLockKeysOut) {
-            *pCoinLockKeysOut = mapCoinLockPoolCache[cacheHash];
-        }
-        if (pBootstrapKeysOut) {
-            *pBootstrapKeysOut = mapBootstrapPoolCache[cacheHash];
-        }
-        if (pMaturedKeysOut) {
-            *pMaturedKeysOut = mapMaturedPoolCache[cacheHash];
-        }
-        if (pPoolBlsKeysOut) {
-            *pPoolBlsKeysOut = mapPoolBlsCache[cacheHash];
-        }
-        if (pExplicitCountOut) {
-            *pExplicitCountOut = mapExplicitPoolCountCache[cacheHash];
-        }
-        if (pFundedCountOut) {
-            *pFundedCountOut = mapFundedPoolCountCache[cacheHash];
-        }
-        if (pZeroCoinCountOut) {
-            *pZeroCoinCountOut = mapZeroCoinPoolCountCache[cacheHash];
-        }
-        return mapMinerPoolCache[cacheHash];
     }
 
     std::set<CPubKey> uniqueKeys;
@@ -753,24 +764,20 @@ std::vector<CPubKey> GetAdamMinerPool(int nHeight, const CCoinsViewCache* pView,
             return false;
         };
 
-        for (int h = nTipHeight; h > nLimit; --h) {
-            CBlockIndex* pindex = (pindexTip && (pindexTip->pprev || h == nTipHeight))
-                                      ? pindexTip->GetAncestor(h)
-                                      : (h <= chainActive.Height() ? chainActive[h] : nullptr);
-            if (!pindex) continue;
-
+        CBlockIndex* pindex = pindexTip;
+        for (int h = nTipHeight; h > nLimit && pindex; --h) {
             const uint256 blockHash = pindex->GetBlockHash();
-            auto cacheIt = mapBlockRegCache.find(blockHash);
-            if (cacheIt == mapBlockRegCache.end()) {
+            const std::vector<CCachedBlockRegEntry>* pEntries = FindBlockRegCacheLocked(blockHash);
+            if (!pEntries) {
                 std::vector<CCachedBlockRegEntry> vecEntries;
                 CBlock block;
                 if (ReadBlockFromDisk(block, pindex)) {
                     ExtractBlockMinerRegEntries(block, pindex->nHeight, vecEntries);
                 }
-                cacheIt = mapBlockRegCache.emplace(blockHash, std::move(vecEntries)).first;
+                pEntries = &InsertBlockRegCacheLocked(blockHash, std::move(vecEntries));
             }
 
-            for (const auto& entry : cacheIt->second) {
+            for (const auto& entry : *pEntries) {
                 if (entry.lockTime >= LOCKTIME_THRESHOLD) continue;
                 if (!entry.blsPubKey.IsValid()) continue;
                 if (entry.isCoinLock) {
@@ -859,6 +866,9 @@ std::vector<CPubKey> GetAdamMinerPool(int nHeight, const CCoinsViewCache* pView,
                     }
                 }
             }
+            pindex = pindex->pprev
+                ? pindex->pprev
+                : ((h > 1 && (h - 1) <= chainActive.Height()) ? chainActive[h - 1] : nullptr);
         }
     }
 
@@ -940,58 +950,71 @@ std::vector<CPubKey> GetAdamMinerPool(int nHeight, const CCoinsViewCache* pView,
     }
     const size_t nExplicitValidatorCount = uniqueKeys.size() - bootstrapKeys.size();
 
+    std::shared_ptr<CAdamMinerPoolSnapshot> snap(new CAdamMinerPoolSnapshot());
+    snap->blockHash = pindexTip ? pindexTip->GetBlockHash() : uint256();
+    snap->nHeight = currentRefHeight;
+    snap->nStateGen = curStateGen;
+    snap->vPool.reserve(uniqueKeys.size());
+    for (const auto& key : uniqueKeys) {
+        snap->vPool.push_back(key);
+    }
+    snap->setMasternodeKeys = std::move(masternodeKeys);
+    snap->setCoinLockKeys = std::move(coinLockKeys);
+    snap->setBootstrapKeys = std::move(bootstrapKeys);
+    snap->setMaturedKeys = std::move(maturedKeys);
+    for (const auto& kv : poolBlsKeys) {
+        if (kv.second.IsValid()) {
+            snap->mapBlsToOwner.emplace(kv.second, kv.first);
+        }
+    }
+    snap->mapPoolBlsKeys = std::move(poolBlsKeys);
+    snap->nExplicitValidatorCount = nExplicitValidatorCount;
+    snap->nFundedValidatorCount = nFundedValidatorCount;
+    snap->nZeroCoinCount = nAdmittedZeroCoin;
+
+    const size_t nNonMnMiners = (snap->vPool.size() >= snap->setMasternodeKeys.size())
+        ? (snap->vPool.size() - snap->setMasternodeKeys.size())
+        : 0;
+    CAdamMinerPoolSnapshotCPtr resultSnap(snap);
+    if (fCanPopulatePoolCache && nNonMnMiners >= (size_t)Params().GetConsensus().GetAdamThreshold(pindexTip->nHeight)) {
+        TouchMinerPoolSnapshotLocked(pindexTip->GetBlockHash(), resultSnap);
+    }
+    return resultSnap;
+}
+
+std::vector<CPubKey> GetAdamMinerPool(int nHeight, const CCoinsViewCache* pView, std::set<CPubKey>* pMasternodeKeysOut, std::set<CPubKey>* pCoinLockKeysOut, size_t* pExplicitCountOut, size_t* pFundedCountOut, std::set<CPubKey>* pBootstrapKeysOut, std::set<CPubKey>* pMaturedKeysOut, std::map<CPubKey, CBLSPubKey>* pPoolBlsKeysOut, size_t* pZeroCoinCountOut) {
+    CAdamMinerPoolSnapshotCPtr snap = GetAdamMinerPoolSnapshot(nHeight, pView);
     if (pMasternodeKeysOut) {
-        *pMasternodeKeysOut = masternodeKeys;
+        *pMasternodeKeysOut = snap->setMasternodeKeys;
     }
     if (pCoinLockKeysOut) {
-        *pCoinLockKeysOut = coinLockKeys;
+        *pCoinLockKeysOut = snap->setCoinLockKeys;
     }
     if (pBootstrapKeysOut) {
-        *pBootstrapKeysOut = bootstrapKeys;
+        *pBootstrapKeysOut = snap->setBootstrapKeys;
     }
     if (pMaturedKeysOut) {
-        *pMaturedKeysOut = maturedKeys;
+        *pMaturedKeysOut = snap->setMaturedKeys;
     }
     if (pPoolBlsKeysOut) {
-        *pPoolBlsKeysOut = poolBlsKeys;
+        *pPoolBlsKeysOut = snap->mapPoolBlsKeys;
     }
     if (pExplicitCountOut) {
-        *pExplicitCountOut = nExplicitValidatorCount;
+        *pExplicitCountOut = snap->nExplicitValidatorCount;
     }
     if (pFundedCountOut) {
-        *pFundedCountOut = nFundedValidatorCount;
+        *pFundedCountOut = snap->nFundedValidatorCount;
     }
     if (pZeroCoinCountOut) {
-        *pZeroCoinCountOut = nAdmittedZeroCoin;
+        *pZeroCoinCountOut = snap->nZeroCoinCount;
     }
-
-    std::vector<CPubKey> resultPool;
-    for (const auto& key : uniqueKeys) {
-        resultPool.push_back(key);
-    }
-    const size_t nNonMnMiners = (resultPool.size() >= masternodeKeys.size()) ? (resultPool.size() - masternodeKeys.size()) : 0;
-    if (fCanPopulatePoolCache && nNonMnMiners >= (size_t)Params().GetConsensus().GetAdamThreshold(pindexTip->nHeight)) {
-        const uint256& cacheHash = pindexTip->GetBlockHash();
-        mapMinerPoolCache[cacheHash] = resultPool;
-        mapMasternodePoolCache[cacheHash] = masternodeKeys;
-        mapCoinLockPoolCache[cacheHash] = coinLockKeys;
-        mapBootstrapPoolCache[cacheHash] = bootstrapKeys;
-        mapMaturedPoolCache[cacheHash] = maturedKeys;
-        mapPoolBlsCache[cacheHash] = poolBlsKeys;
-        mapExplicitPoolCountCache[cacheHash] = nExplicitValidatorCount;
-        mapFundedPoolCountCache[cacheHash] = nFundedValidatorCount;
-        mapZeroCoinPoolCountCache[cacheHash] = nAdmittedZeroCoin;
-    }
-    return resultPool;
+    return snap->vPool;
 }
 
 std::vector<CAdamValidatorPoolInfo> GetAdamMinerPoolDetailed(int nHeight) {
     LOCK(cs_main);
     LOCK(cs_miner_pool_cache);
-    std::set<CPubKey> mnKeys;
-    std::set<CPubKey> coinLockKeys;
-    std::set<CPubKey> bootstrapKeys;
-    std::vector<CPubKey> pool = GetAdamMinerPool(nHeight, nullptr, &mnKeys, &coinLockKeys, nullptr, nullptr, &bootstrapKeys);
+    const CAdamMinerPoolSnapshotCPtr snap = GetAdamMinerPoolSnapshot(nHeight, nullptr);
 
     CBlockIndex* pindexTip = (nHeight == -1)
         ? chainActive.Tip()
@@ -1008,40 +1031,43 @@ std::vector<CAdamValidatorPoolInfo> GetAdamMinerPoolDetailed(int nHeight) {
         }
         const int nZeroActivePeriod = GetZeroCoinRegPeriod(nTipHeight);
         const int nLimit = std::max(0, nTipHeight - nRegPeriod);
-        for (int h = nTipHeight; h > nLimit; --h) {
-            CBlockIndex* pindex = pindexTip->GetAncestor(h);
-            if (!pindex) continue;
-            auto cacheIt = mapBlockRegCache.find(pindex->GetBlockHash());
-            if (cacheIt == mapBlockRegCache.end()) continue;
-            for (const auto& entry : cacheIt->second) {
-                if (entry.lockTime >= LOCKTIME_THRESHOLD) continue;
-                if (entry.isCoinLock) {
-                    if (entry.lockTime < pindex->nHeight + nRegPeriod) continue;
-                    if (!pcoinsTip || !pcoinsTip->HaveCoin(entry.outpoint)) continue;
-                    mapBestFundedUnlock[entry.pubkey] = std::max(mapBestFundedUnlock[entry.pubkey], entry.lockTime);
-                } else if (entry.nValue == 0) {
-                    const int nRequiredPeriod = GetZeroCoinRegPeriod(pindex->nHeight);
-                    if (entry.lockTime < pindex->nHeight + nRequiredPeriod) continue;
-                    const int64_t nEffectiveExpiry = std::min<int64_t>(entry.lockTime, (int64_t)pindex->nHeight + nZeroActivePeriod);
-                    if (nTipHeight >= nEffectiveExpiry) continue;
-                    mapBestZeroCoinUnlock[entry.pubkey] = std::max(mapBestZeroCoinUnlock[entry.pubkey], nEffectiveExpiry);
+        CBlockIndex* pindex = pindexTip;
+        for (int h = nTipHeight; h > nLimit && pindex; --h) {
+            const std::vector<CCachedBlockRegEntry>* pEntries = FindBlockRegCacheLocked(pindex->GetBlockHash());
+            if (pEntries) {
+                for (const auto& entry : *pEntries) {
+                    if (entry.lockTime >= LOCKTIME_THRESHOLD) continue;
+                    if (entry.isCoinLock) {
+                        if (entry.lockTime < pindex->nHeight + nRegPeriod) continue;
+                        if (!pcoinsTip || !pcoinsTip->HaveCoin(entry.outpoint)) continue;
+                        mapBestFundedUnlock[entry.pubkey] = std::max(mapBestFundedUnlock[entry.pubkey], entry.lockTime);
+                    } else if (entry.nValue == 0) {
+                        const int nRequiredPeriod = GetZeroCoinRegPeriod(pindex->nHeight);
+                        if (entry.lockTime < pindex->nHeight + nRequiredPeriod) continue;
+                        const int64_t nEffectiveExpiry = std::min<int64_t>(entry.lockTime, (int64_t)pindex->nHeight + nZeroActivePeriod);
+                        if (nTipHeight >= nEffectiveExpiry) continue;
+                        mapBestZeroCoinUnlock[entry.pubkey] = std::max(mapBestZeroCoinUnlock[entry.pubkey], nEffectiveExpiry);
+                    }
                 }
             }
+            pindex = pindex->pprev
+                ? pindex->pprev
+                : ((h > 1 && (h - 1) <= chainActive.Height()) ? chainActive[h - 1] : nullptr);
         }
     }
 
     std::vector<CAdamValidatorPoolInfo> result;
-    result.reserve(pool.size());
-    for (const CPubKey& pk : pool) {
+    result.reserve(snap->vPool.size());
+    for (const CPubKey& pk : snap->vPool) {
         CAdamValidatorPoolInfo info;
         info.pubkey = pk;
-        if (mnKeys.count(pk)) {
+        if (snap->setMasternodeKeys.count(pk)) {
             info.track = "masternode";
             info.nUnlockHeight = 0;
-        } else if (coinLockKeys.count(pk)) {
+        } else if (snap->setCoinLockKeys.count(pk)) {
             info.track = "coin_lock";
             info.nUnlockHeight = mapBestFundedUnlock[pk];
-        } else if (bootstrapKeys.count(pk)) {
+        } else if (snap->setBootstrapKeys.count(pk)) {
             info.track = "bootstrap";
             info.nUnlockHeight = 0;
         } else if (mapBestZeroCoinUnlock.count(pk)) {

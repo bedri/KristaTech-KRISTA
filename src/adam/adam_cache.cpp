@@ -152,13 +152,11 @@ bool CheckRegistrationBlsBinding(
     }
     const int nPoolHeight = pindexPrev ? pindexPrev->nHeight : (nHeight > 0 ? (nHeight - 1) : -1);
     if (nPoolHeight >= 0) {
-        std::map<CPubKey, CBLSPubKey> poolBlsKeys;
-        GetAdamMinerPool(nPoolHeight, pView, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &poolBlsKeys);
-        for (const auto& kv : poolBlsKeys) {
-            if (kv.second == blsPk && kv.first != minerPubKey) {
-                strRejectReasonOut = "bad-txns-minerreg-dup-bls";
-                return false;
-            }
+        const CAdamMinerPoolSnapshotCPtr poolSnap = GetAdamMinerPoolSnapshot(nPoolHeight, pView);
+        auto itOwner = poolSnap->mapBlsToOwner.find(blsPk);
+        if (itOwner != poolSnap->mapBlsToOwner.end() && itOwner->second != minerPubKey) {
+            strRejectReasonOut = "bad-txns-minerreg-dup-bls";
+            return false;
         }
     }
     return true;

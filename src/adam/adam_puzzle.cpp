@@ -148,16 +148,14 @@ bool VerifyAdamOrDip3Signature(const uint256& hash, const CPubKey& ownerPubKey, 
     }
     const int nPoolH = pindexRef ? pindexRef->nHeight : (effHeight > 0 ? (effHeight - 1) : -1);
     if (nPoolH >= 0) {
-        std::map<CPubKey, CBLSPubKey> poolBlsKeys;
-        GetAdamMinerPool(nPoolH, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &poolBlsKeys);
-        auto itPin = poolBlsKeys.find(ownerPubKey);
-        if (itPin != poolBlsKeys.end() && itPin->second.IsValid() && extractedBlsPk != itPin->second) {
+        const CAdamMinerPoolSnapshotCPtr poolSnap = GetAdamMinerPoolSnapshot(nPoolH);
+        auto itPin = poolSnap->mapPoolBlsKeys.find(ownerPubKey);
+        if (itPin != poolSnap->mapPoolBlsKeys.end() && itPin->second.IsValid() && extractedBlsPk != itPin->second) {
             return false;
         }
-        for (const auto& kv : poolBlsKeys) {
-            if (kv.second == extractedBlsPk && kv.first != ownerPubKey) {
-                return false;
-            }
+        auto itOwner = poolSnap->mapBlsToOwner.find(extractedBlsPk);
+        if (itOwner != poolSnap->mapBlsToOwner.end() && itOwner->second != ownerPubKey) {
+            return false;
         }
     }
     if (!VerifyBLSWithECDSAFallback(hash, ownerPubKey, vchSig, dst, pinPred)) {

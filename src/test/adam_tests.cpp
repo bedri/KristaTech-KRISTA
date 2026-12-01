@@ -4329,4 +4329,237 @@ BOOST_AUTO_TEST_CASE(bootstrap_cache_reorg_determinism_test)
     verifyCanonicalPools();
 }
 
+BOOST_AUTO_TEST_CASE(adam_pool_snapshot_and_select_lru_test)
+{
+    ScopedChainParams testParams(CBaseChainParams::TESTNET);
+    LOCK(cs_main);
+
+    CBlockIndex* const pOrigTip = chainActive.Tip();
+    BOOST_REQUIRE(pOrigTip != nullptr);
+    const uint256 origBestBlock = pcoinsTip->GetBestBlock();
+
+    std::unique_ptr<dip3::CDeterministicMNManager> origMgr = std::move(deterministicMNManager);
+    const bool fOrigPingInit = g_fAdamStateInitialized;
+    std::vector<uint256> vHashes;
+    std::vector<CBlockIndex*> vIndices;
+    std::vector<COutPoint> vAddedCoins;
+
+    struct Cleanup {
+        CBlockIndex* origTip;
+        uint256 origBest;
+        std::unique_ptr<dip3::CDeterministicMNManager> origM;
+        bool origPingInit;
+        std::vector<uint256>& hashes;
+        std::vector<CBlockIndex*>& indices;
+        std::vector<COutPoint>& coins;
+        ~Cleanup() {
+            g_fAdamStateInitialized = origPingInit;
+            BumpAdamStateGen();
+            for (const COutPoint& outp : coins) {
+                if (pcoinsTip->HaveCoin(outp)) pcoinsTip->SpendCoin(outp);
+            }
+            pcoinsTip->SetBestBlock(origBest);
+            for (const uint256& h : hashes) {
+                mapBlockIndex.erase(h);
+            }
+            chainActive.SetTip(origTip);
+            for (CBlockIndex* p : indices) delete p;
+            deterministicMNManager = std::move(origM);
+            InitializeAdamMinerRegCache(true);
+            llmq::ClearQuorumCache();
+        }
+    } cleanup{pOrigTip, origBestBlock, std::move(origMgr), fOrigPingInit, vHashes, vIndices, vAddedCoins};
+
+    deterministicMNManager.reset(new dip3::CDeterministicMNManager(1 << 20, true, true));
+    BumpAdamStateGen();
+    InitializeAdamMinerRegCache(true);
+    llmq::ClearQuorumCache();
+    g_fAdamStateInitialized = true;
+
+    CBlockIndex* pPrev = pOrigTip;
+    auto appendBlock = [&](const std::vector<CTransaction>& extraTxs) -> CBlockIndex* {
+        const int h = pPrev->nHeight + 1;
+        CBlock blk;
+        blk.nVersion = 12;
+        blk.hashPrevBlock = pPrev->GetBlockHash();
+        blk.nTime = pPrev->nTime + 30;
+        blk.nNonce = static_cast<uint32_t>(h);
+        CMutableTransaction cb;
+        cb.vin.push_back(CTxIn(COutPoint(), CScript() << h << OP_0));
+        cb.vout.push_back(CTxOut(0, CScript()));
+        blk.vtx.push_back(cb);
+        for (const auto& tx : extraTxs) blk.vtx.push_back(tx);
+        blk.hashMerkleRoot = BlockMerkleRoot(blk);
+        const uint256 bh = blk.GetHash();
+        vHashes.push_back(bh);
+        CBlockIndex* pIdx = new CBlockIndex(blk);
+        pIdx->nHeight = h;
+        pIdx->pprev = pPrev;
+        auto ins = mapBlockIndex.insert(std::make_pair(vHashes.back(), pIdx));
+        pIdx->phashBlock = &(ins.first->first);
+        pIdx->BuildSkip();
+        vIndices.push_back(pIdx);
+        chainActive.SetTip(pIdx);
+        pcoinsTip->SetBestBlock(bh);
+        CValidationState stDip3;
+        BOOST_REQUIRE(deterministicMNManager->ProcessBlock(blk, pIdx, stDip3, *pcoinsTip, false));
+        RegisterBlockAdamActivity(blk, h, pcoinsTip);
+        pPrev = pIdx;
+        return pIdx;
+    };
+
+    while (pPrev->nHeight < 204) {
+        appendBlock({});
+    }
+
+    // Register 5 Active DIP3 Masternodes at height 205
+    std::set<CPubKey> mnKeysSet;
+    std::vector<CTransaction> vProRegTxs;
+    for (int i = 0; i < 5; ++i) {
+        CKey k;
+        k.MakeNewKey(true);
+        const CPubKey pk = k.GetPubKey();
+        const CScript spk = GetScriptForDestination(pk.GetID());
+        mnKeysSet.insert(pk);
+
+        COutPoint colOut(uint256S("8100000000000000000000000000000000000000000000000000000000000000"), static_cast<uint32_t>(i));
+        COutPoint feeOut(uint256S("8150000000000000000000000000000000000000000000000000000000000000"), static_cast<uint32_t>(i));
+        pcoinsTip->AddCoin(colOut, Coin(CTxOut(4200 * COIN, spk), 185, false, false), true);
+        pcoinsTip->AddCoin(feeOut, Coin(CTxOut(1 * COIN, spk), 185, false, false), true);
+        vAddedCoins.push_back(colOut);
+        vAddedCoins.push_back(feeOut);
+
+        CBLSSecretKey opSk;
+        opSk.MakeNewKey();
+        CMutableTransaction mtx;
+        mtx.vin.push_back(CTxIn(feeOut));
+        dip3::CProRegTx ptx;
+        ptx.nVersion = 2;
+        ptx.collateralOutpoint = colOut;
+        ptx.addr = LookupNumeric("198.51.100.60", 27900 + i);
+        ptx.pubKeyOwner = pk;
+        ptx.blsPubKeyOperator = CBLSPubKey(opSk);
+        BOOST_REQUIRE(ptx.blsPoP.SignPoP(opSk));
+        ptx.keyIDVoting = pk.GetID();
+        ptx.nOperatorReward = 0;
+        ptx.scriptPayout = spk;
+        ptx.inputsHash = dip3::CalcProTxInputsHash(CTransaction(mtx));
+        BOOST_REQUIRE(k.Sign(ptx.GetSignHash(), ptx.vchSig));
+        mtx.vout.push_back(CTxOut(0, dip3::BuildProTxScript(dip3::PROTX_REG, ptx)));
+        vProRegTxs.push_back(CTransaction(mtx));
+    }
+    appendBlock(vProRegTxs);
+
+    // Register 12 Coin-Lock miners with distinct V4 BLS keys
+    std::map<CPubKey, CBLSPubKey> expectedNonMnBls;
+    for (int i = 0; i < 12; ++i) {
+        const int hCl = pPrev->nHeight + 1;
+        CKey k;
+        k.MakeNewKey(true);
+        const CPubKey pk = k.GetPubKey();
+        expectedNonMnBls[pk] = DeriveTestBlsPubKey(k);
+        CMutableTransaction mtx;
+        mtx.vin.push_back(CTxIn(COutPoint(uint256S("8200000000000000000000000000000000000000000000000000000000000000"), static_cast<uint32_t>(i))));
+        mtx.vout.push_back(CTxOut(MINER_REGISTRATION_LOCK_AMOUNT, BuildTestCoinLockScript(k, hCl + 2900)));
+        CTransaction ctx(mtx);
+        COutPoint outp(ctx.GetHash(), 0);
+        pcoinsTip->AddCoin(outp, Coin(ctx.vout[0], hCl, false, false), true);
+        vAddedCoins.push_back(outp);
+        appendBlock({ctx});
+    }
+
+    // Register 6 Free Entry Zero-Coin PoW miners with distinct V4 BLS keys
+    const uint256 targetZeroTest = GetZeroCoinPoWLimit(Params().NetworkIDString());
+    static const COutPoint zcSentinelCoordSnapTest(uint256S("0000000000000000000000000000000000000000000000000000000000000001"), 0);
+    for (int j = 0; j < 6; ++j) {
+        const int hZc = pPrev->nHeight + 1;
+        const uint256 chZc = pPrev->GetBlockHash();
+        CKey k;
+        k.MakeNewKey(true);
+        const CPubKey pk = k.GetPubKey();
+        const CBLSPubKey blsZc = DeriveTestBlsPubKey(k);
+        expectedNonMnBls[pk] = blsZc;
+        const uint32_t nonceZc = SolveZeroCoinPoWForTest(pk, chZc, targetZeroTest, blsZc);
+        CMutableTransaction mtx;
+        mtx.vin.push_back(CTxIn(zcSentinelCoordSnapTest));
+        mtx.vout.push_back(CTxOut(0, BuildTestPoWLockScript(k, chZc, nonceZc, hZc + 260)));
+        appendBlock({CTransaction(mtx)});
+    }
+
+    const int tipHeight = pPrev->nHeight;
+    BOOST_REQUIRE(deterministicMNManager->HasListForBlock(pPrev->GetBlockHash()));
+
+    // 1. Consecutive GetAdamMinerPoolSnapshot calls at active cacheable tip must hit snapshot LRU (pointer identity)
+    CAdamMinerPoolSnapshotCPtr snap1 = GetAdamMinerPoolSnapshot(tipHeight, nullptr);
+    CAdamMinerPoolSnapshotCPtr snap2 = GetAdamMinerPoolSnapshot(tipHeight, pcoinsTip);
+    BOOST_REQUIRE(snap1 != nullptr);
+    BOOST_REQUIRE(snap2 != nullptr);
+    BOOST_CHECK(snap1.get() == snap2.get());
+    BOOST_CHECK_EQUAL(snap1->nHeight, tipHeight);
+    BOOST_CHECK(snap1->blockHash == pPrev->GetBlockHash());
+
+    // 2. Legacy GetAdamMinerPool wrapper outputs must match immutable snapshot fields identically
+    std::set<CPubKey> mnSet, clSet, bootSet, maturedSet;
+    size_t nExplicit = 0, nFunded = 0, nZero = 0;
+    std::map<CPubKey, CBLSPubKey> blsMap;
+    std::vector<CPubKey> vPool = GetAdamMinerPool(tipHeight, pcoinsTip, &mnSet, &clSet, &nExplicit, &nFunded, &bootSet, &maturedSet, &blsMap, &nZero);
+    BOOST_CHECK(vPool == snap1->vPool);
+    BOOST_CHECK(mnSet == snap1->setMasternodeKeys);
+    BOOST_CHECK(clSet == snap1->setCoinLockKeys);
+    BOOST_CHECK(bootSet == snap1->setBootstrapKeys);
+    BOOST_CHECK(maturedSet == snap1->setMaturedKeys);
+    BOOST_CHECK(blsMap == snap1->mapPoolBlsKeys);
+    BOOST_CHECK_EQUAL(nExplicit, snap1->nExplicitValidatorCount);
+    BOOST_CHECK_EQUAL(nFunded, snap1->nFundedValidatorCount);
+    BOOST_CHECK_EQUAL(nZero, snap1->nZeroCoinCount);
+    BOOST_CHECK_EQUAL(mnSet.size(), 5U);
+    BOOST_CHECK_EQUAL(clSet.size(), 12U);
+    BOOST_CHECK_EQUAL(nZero, 6U);
+
+    // 3. mapBlsToOwner must provide exact O(log N) reverse lookup for every pool BLS key
+    BOOST_REQUIRE(!snap1->mapPoolBlsKeys.empty());
+    for (const auto& kv : snap1->mapPoolBlsKeys) {
+        if (kv.second.IsValid()) {
+            auto itRev = snap1->mapBlsToOwner.find(kv.second);
+            BOOST_REQUIRE(itRev != snap1->mapBlsToOwner.end());
+            BOOST_CHECK(itRev->second == kv.first);
+        }
+    }
+    for (const auto& kv : expectedNonMnBls) {
+        auto itRev = snap1->mapBlsToOwner.find(kv.second);
+        BOOST_REQUIRE(itRev != snap1->mapBlsToOwner.end());
+        BOOST_CHECK(itRev->second == kv.first);
+    }
+
+    // 4. SelectAdamNodes LRU hit and BumpAdamStateGen() cache invalidation + rebuild equivalence
+    const uint256 seed = GetAdamSeed(pPrev);
+    std::vector<CPubKey> vMiners1, vStandby1;
+    CPubKey coord1;
+    BOOST_REQUIRE(SelectAdamNodes(seed, Params().GetConsensus(), vMiners1, coord1, tipHeight + 1, pcoinsTip, &vStandby1));
+    BOOST_CHECK(!vMiners1.empty());
+    BOOST_CHECK(coord1.IsValid());
+
+    std::vector<CPubKey> vMiners2, vStandby2;
+    CPubKey coord2;
+    BOOST_REQUIRE(SelectAdamNodes(seed, Params().GetConsensus(), vMiners2, coord2, tipHeight + 1, pcoinsTip, &vStandby2));
+    BOOST_CHECK(vMiners2 == vMiners1);
+    BOOST_CHECK(coord2 == coord1);
+    BOOST_CHECK(vStandby2 == vStandby1);
+
+    // State generation bump must allocate a fresh snapshot and recompute identical committee
+    BumpAdamStateGen();
+    CAdamMinerPoolSnapshotCPtr snap3 = GetAdamMinerPoolSnapshot(tipHeight, pcoinsTip);
+    BOOST_REQUIRE(snap3 != nullptr);
+    BOOST_CHECK(snap3.get() != snap1.get());
+    BOOST_CHECK(snap3->nStateGen != snap1->nStateGen);
+    BOOST_CHECK(snap3->vPool == snap1->vPool);
+
+    std::vector<CPubKey> vMiners3, vStandby3;
+    CPubKey coord3;
+    BOOST_REQUIRE(SelectAdamNodes(seed, Params().GetConsensus(), vMiners3, coord3, tipHeight + 1, pcoinsTip, &vStandby3));
+    BOOST_CHECK(vMiners3 == vMiners1);
+    BOOST_CHECK(coord3 == coord1);
+    BOOST_CHECK(vStandby3 == vStandby1);
+}
+
 BOOST_AUTO_TEST_SUITE_END()

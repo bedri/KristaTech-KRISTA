@@ -861,8 +861,14 @@ void MinerHubWidget::refreshMinerHubStatus()
         TRY_LOCK(cs_main, lockMain);
         if (lockMain && chainActive.Tip()) {
             nTipHeight = chainActive.Height();
-            nPoolSize = GetAdamMinerPool(nTipHeight).size();
-            lblMinerStatusBadge->setProperty("lastPoolSize", (int)nPoolSize);
+            const int nLastBadgeHeight = lblMinerStatusBadge->property("lastPoolHeight").isValid()
+                ? lblMinerStatusBadge->property("lastPoolHeight").toInt()
+                : -1;
+            if (nTipHeight != nLastBadgeHeight || nPoolSize == 0) {
+                nPoolSize = GetAdamMinerPoolSnapshot(nTipHeight)->vPool.size();
+                lblMinerStatusBadge->setProperty("lastPoolSize", (int)nPoolSize);
+                lblMinerStatusBadge->setProperty("lastPoolHeight", nTipHeight);
+            }
         }
     }
 
@@ -999,7 +1005,7 @@ void MinerHubWidget::refreshMinerHubStatus()
 
     size_t nCurrentWalletSize = pwalletMain->mapWallet.size();
     const int64_t nNowSec = GetTime();
-    const bool fExtAgeTick = fAnyExtActive && (nNowSec - cachedExtRefreshTime >= 6);
+    const bool fExtAgeTick = fAnyExtActive && (nNowSec - cachedExtRefreshTime >= 15);
     if (!fForceMinerTableRefresh &&
         !fExtAgeTick &&
         nTipHeight == cachedMinerStatsHeight &&
@@ -1059,10 +1065,13 @@ void MinerHubWidget::refreshMinerHubStatus()
     }
 
     // 1. Inspect active network pool at current tip (including Masternodes owned by this wallet / mnmeta / KTDIP3)
-    std::set<CPubKey> setMNKeys, setCoinLockKeys;
-    std::vector<CPubKey> vPool = GetAdamMinerPool(nTipHeight, nullptr, &setMNKeys, &setCoinLockKeys);
-    const dip3::CDeterministicMNList dip3List = deterministicMNManager ? deterministicMNManager->GetListAtChainTip() : dip3::CDeterministicMNList();
-    for (const CPubKey& pk : vPool) {
+    const CAdamMinerPoolSnapshotCPtr poolSnap = GetAdamMinerPoolSnapshot(nTipHeight);
+    const std::set<CPubKey>& setMNKeys = poolSnap->setMasternodeKeys;
+    const std::set<CPubKey>& setCoinLockKeys = poolSnap->setCoinLockKeys;
+    const dip3::CDeterministicMNListCPtr dip3List = deterministicMNManager
+        ? deterministicMNManager->GetListAtChainTipPtr()
+        : dip3::CDeterministicMNListCPtr();
+    for (const CPubKey& pk : poolSnap->vPool) {
         if (!pk.IsValid()) continue;
         CKeyID kid = pk.GetID();
         bool isMyKey = pwalletMain->HaveKey(kid);
@@ -1075,7 +1084,7 @@ void MinerHubWidget::refreshMinerHubStatus()
         std::string mnAlias;
         COutPoint colOut;
         bool hasColOut = false;
-        const dip3::CDeterministicMN* dmn = dip3List.GetMNByOwner(pk);
+        const dip3::CDeterministicMN* dmn = dip3List ? dip3List->GetMNByOwner(pk) : nullptr;
         if (dmn && !dmn->state.IsRevoked()) {
             if (!dmn->collateralOutpoint.IsNull()) {
                 colOut = dmn->collateralOutpoint;
@@ -1142,7 +1151,28 @@ void MinerHubWidget::refreshMinerHubStatus()
     const int nAdamStartHeight = Params().GetConsensus().vUpgrades[Consensus::UPGRADE_MODELD].nActivationHeight;
     const int nModelDStartHeight = Params().GetConsensus().vUpgrades[Consensus::UPGRADE_MODELD].nActivationHeight;
 
-    // 2a. First pass: discover all explicit Coin-Lock / Zero-Coin registrations in wallet
+    // 2a+2b+immature+ext-miner single-pass wallet scan over pwalletMain->mapWallet
+    const std::vector<ExternalAdamMinerInfo> vActiveExtMiners = GetActiveExternalAdamMiners(65);
+    std::set<CKeyID> setActiveExtKeyIds;
+    for (const ExternalAdamMinerInfo& extInfo : vActiveExtMiners) {
+        setActiveExtKeyIds.insert(extInfo.keyId);
+    }
+
+    struct DirectPayoutAgg {
+        CAmount nEarned;
+        int nPaidHits;
+        int nLastHitHeight;
+        DirectPayoutAgg() : nEarned(0), nPaidHits(0), nLastHitHeight(-1) {}
+    };
+    std::map<CKeyID, DirectPayoutAgg> mapDirectPayoutByKey;
+    std::map<CKeyID, std::pair<int, CAmount> > mapExtCoinbaseByKey;
+
+    int nMinerValidatorHits = 0;
+    CAmount nMinerValidatorEarned = 0;
+    int nPosStakeHits = 0;
+    CAmount nPosStakeEarned = 0;
+    CAmount nImmatureBalance = 0;
+
     for (const auto& pair : pwalletMain->mapWallet) {
         const uint256& txid = pair.first;
         const CWalletTx& wtx = pair.second;
@@ -1155,112 +1185,93 @@ void MinerHubWidget::refreshMinerHubStatus()
             }
         }
 
+        // Explicit Coin-Lock / Zero-Coin registration discovery
         bool fTxConflicted = false;
         int nTxDepth = wtx.GetDepthAndMempool(fTxConflicted);
         bool fTxValidForReg = !wtx.isAbandoned() && !fTxConflicted && (nTxDepth > 0 || (nTxDepth == 0 && wtx.InMempool()));
-        if (!fTxValidForReg) continue;
+        if (fTxValidForReg) {
+            for (size_t i = 0; i < wtx.vout.size(); ++i) {
+                const CTxOut& vout = wtx.vout[i];
+                if (vout.scriptPubKey.size() < 60) continue;
 
-        for (size_t i = 0; i < wtx.vout.size(); ++i) {
-            const CTxOut& vout = wtx.vout[i];
-            if (vout.scriptPubKey.size() < 60) continue;
+                CPubKey regPubKey;
+                int64_t lockTime = 0;
+                CKeyID pubkeyHash;
+                std::vector<unsigned char> nonce;
+                uint256 challenge;
 
-            CPubKey regPubKey;
-            int64_t lockTime = 0;
-            CKeyID pubkeyHash;
-            std::vector<unsigned char> nonce;
-            uint256 challenge;
+                bool isCoinLock = MatchCoinLockRegistration(vout.scriptPubKey, regPubKey, lockTime, pubkeyHash);
+                bool isPoWLock = !isCoinLock && MatchPoWLockRegistration(vout.scriptPubKey, nonce, challenge, regPubKey, lockTime, pubkeyHash);
 
-            bool isCoinLock = MatchCoinLockRegistration(vout.scriptPubKey, regPubKey, lockTime, pubkeyHash);
-            bool isPoWLock = !isCoinLock && MatchPoWLockRegistration(vout.scriptPubKey, nonce, challenge, regPubKey, lockTime, pubkeyHash);
-
-            if ((isCoinLock || isPoWLock) && regPubKey.IsValid()) {
-                CKeyID kid = regPubKey.GetID();
-                if (pwalletMain->HaveKey(kid) || (pwalletMain->IsMine(vout) & ISMINE_ALL)) {
-                    MyMinerEntry& e = mapMyMiners[kid];
-                    e.keyId = kid;
-                    e.pubKey = regPubKey;
-                    e.hasExplicitReg = true;
-                    if (nTxHeight >= e.nRegHeight) {
-                        e.nRegHeight = nTxHeight;
-                        const bool fZeroCoinReg = !isCoinLock && vout.nValue == 0;
-                        if (fZeroCoinReg) {
-                            const int nBaseH = (nTxDepth == 0) ? (nTipHeight + 1) : nTxHeight;
-                            e.nUnlockHeight = (int)std::min<int64_t>(lockTime, (int64_t)nBaseH + GetZeroCoinRegPeriod(nBaseH));
-                        } else {
-                            e.nUnlockHeight = (int)lockTime;
-                        }
-                        e.fLockSpent = pwalletMain->IsSpent(txid, i);
-                        e.fRegPending = (nTxDepth == 0);
-                        if (e.track != TRACK_MASTERNODE) {
-                            if (isCoinLock || vout.nValue == MINER_REGISTRATION_LOCK_AMOUNT) {
-                                e.track = TRACK_COIN_LOCK;
-                            } else if (vout.nValue == 0) {
-                                e.track = TRACK_ZEROCOIN;
+                if ((isCoinLock || isPoWLock) && regPubKey.IsValid()) {
+                    CKeyID kid = regPubKey.GetID();
+                    if (pwalletMain->HaveKey(kid) || (pwalletMain->IsMine(vout) & ISMINE_ALL)) {
+                        MyMinerEntry& e = mapMyMiners[kid];
+                        e.keyId = kid;
+                        e.pubKey = regPubKey;
+                        e.hasExplicitReg = true;
+                        if (nTxHeight >= e.nRegHeight) {
+                            e.nRegHeight = nTxHeight;
+                            const bool fZeroCoinReg = !isCoinLock && vout.nValue == 0;
+                            if (fZeroCoinReg) {
+                                const int nBaseH = (nTxDepth == 0) ? (nTipHeight + 1) : nTxHeight;
+                                e.nUnlockHeight = (int)std::min<int64_t>(lockTime, (int64_t)nBaseH + GetZeroCoinRegPeriod(nBaseH));
+                            } else {
+                                e.nUnlockHeight = (int)lockTime;
+                            }
+                            e.fLockSpent = pwalletMain->IsSpent(txid, i);
+                            e.fRegPending = (nTxDepth == 0);
+                            if (e.track != TRACK_MASTERNODE) {
+                                if (isCoinLock || vout.nValue == MINER_REGISTRATION_LOCK_AMOUNT) {
+                                    e.track = TRACK_COIN_LOCK;
+                                } else if (vout.nValue == 0) {
+                                    e.track = TRACK_ZEROCOIN;
+                                }
                             }
                         }
                     }
                 }
             }
         }
-    }
 
-    // 2b. Second pass: accumulate Miner/Validator rewards (matching Miner Hub table), PoS Staking separately, and per-miner payouts
-    int nMinerValidatorHits = 0;
-    CAmount nMinerValidatorEarned = 0;
-    int nPosStakeHits = 0;
-    CAmount nPosStakeEarned = 0;
-    CAmount nImmatureBalance = pwalletMain->GetImmatureBalance();
-    std::set<std::pair<int, CKeyID>> setCreditedMinerBlocks;
+        // Accumulate immature coinbase/coinstake credits identically to CWallet::GetImmatureBalance()
+        if ((wtx.IsCoinBase() || wtx.IsCoinStake()) && wtx.GetBlocksToMaturity() > 0) {
+            nImmatureBalance += wtx.GetImmatureCredit(true);
+        }
 
-    for (const auto& pair : pwalletMain->mapWallet) {
-        const CWalletTx& wtx = pair.second;
+        // Accumulate Miner/Validator rewards, PoS Staking separately, and per-miner / external coinbase payouts
         if (!wtx.IsCoinBase() && !wtx.IsCoinStake()) continue;
         if (wtx.GetDepthInMainChain() <= 0) continue;
 
-        int nTxHeight = nTipHeight;
-        if (!wtx.hashBlock.IsNull()) {
-            auto itBlk = mapBlockIndex.find(wtx.hashBlock);
-            if (itBlk != mapBlockIndex.end() && itBlk->second) {
-                nTxHeight = itBlk->second->nHeight;
+        auto recordDirectPayout = [&](const CKeyID& destKeyId, CAmount amount) {
+            DirectPayoutAgg& agg = mapDirectPayoutByKey[destKeyId];
+            agg.nEarned += amount;
+            agg.nPaidHits++;
+            if (nTxHeight > agg.nLastHitHeight) {
+                agg.nLastHitHeight = nTxHeight;
             }
-        }
-
-        const bool fIsAdamBlock = (nTxHeight >= nAdamStartHeight);
-
-        auto creditDirectPayout = [&](const CKeyID& destKeyId, CAmount amount) -> bool {
-            CKeyID targetKid = destKeyId;
-            auto itMap = mapPayoutToMinerKey.find(destKeyId);
-            if (itMap != mapPayoutToMinerKey.end()) {
-                targetKid = itMap->second;
-            }
-            auto itMiner = mapMyMiners.find(targetKid);
-            if (itMiner != mapMyMiners.end()) {
-                itMiner->second.nEarned += amount;
-                itMiner->second.nPaidHits++;
-                if (nTxHeight > itMiner->second.nLastHitHeight) {
-                    itMiner->second.nLastHitHeight = nTxHeight;
-                }
-                if (fIsAdamBlock) {
-                    setCreditedMinerBlocks.insert(std::make_pair(nTxHeight, targetKid));
-                }
-                return true;
-            }
-            return false;
         };
 
         if (wtx.IsCoinBase()) {
             for (size_t vIdx = 0; vIdx < wtx.vout.size(); ++vIdx) {
                 const CTxOut& vout = wtx.vout[vIdx];
                 if (vout.nValue <= 0) continue;
-                if (pwalletMain->IsMine(vout) & ISMINE_SPENDABLE) {
+                const bool fSpendableMine = (pwalletMain->IsMine(vout) & ISMINE_SPENDABLE) != 0;
+                const bool fHaveExt = !setActiveExtKeyIds.empty();
+                if (!fSpendableMine && !fHaveExt) continue;
+                CTxDestination dest;
+                const CKeyID* pKeyID = ExtractDestination(vout.scriptPubKey, dest) ? boost::get<CKeyID>(&dest) : nullptr;
+                if (fSpendableMine) {
                     nMinerValidatorHits++;
                     nMinerValidatorEarned += vout.nValue;
-                    CTxDestination dest;
-                    if (ExtractDestination(vout.scriptPubKey, dest)) {
-                        if (const CKeyID* pKeyID = boost::get<CKeyID>(&dest)) {
-                            creditDirectPayout(*pKeyID, vout.nValue);
-                        }
+                    if (pKeyID) {
+                        recordDirectPayout(*pKeyID, vout.nValue);
                     }
+                }
+                if (pKeyID && setActiveExtKeyIds.count(*pKeyID) > 0) {
+                    auto& extAgg = mapExtCoinbaseByKey[*pKeyID];
+                    extAgg.first++;
+                    extAgg.second += vout.nValue;
                 }
             }
         } else if (wtx.IsCoinStake()) {
@@ -1285,7 +1296,7 @@ void MinerHubWidget::refreshMinerHubStatus()
                     CTxDestination stakeDest;
                     if (ExtractDestination(wtx.vout[1].scriptPubKey, stakeDest)) {
                         if (const CKeyID* pKeyID = boost::get<CKeyID>(&stakeDest)) {
-                            creditDirectPayout(*pKeyID, nNetStakeReward);
+                            recordDirectPayout(*pKeyID, nNetStakeReward);
                         }
                     }
                 }
@@ -1300,7 +1311,7 @@ void MinerHubWidget::refreshMinerHubStatus()
                     CTxDestination dest;
                     if (ExtractDestination(vout.scriptPubKey, dest)) {
                         if (const CKeyID* pKeyID = boost::get<CKeyID>(&dest)) {
-                            creditDirectPayout(*pKeyID, vout.nValue);
+                            recordDirectPayout(*pKeyID, vout.nValue);
                         }
                     }
                 }
@@ -1308,7 +1319,23 @@ void MinerHubWidget::refreshMinerHubStatus()
         }
     }
 
-    // 2c. Bounded & chunked ADAM block scan across all ADAM heights (nAdamStartHeight .. nTipHeight, max 200 blocks/tick)
+    for (const auto& kvPay : mapDirectPayoutByKey) {
+        CKeyID targetKid = kvPay.first;
+        auto itMap = mapPayoutToMinerKey.find(kvPay.first);
+        if (itMap != mapPayoutToMinerKey.end()) {
+            targetKid = itMap->second;
+        }
+        auto itMiner = mapMyMiners.find(targetKid);
+        if (itMiner != mapMyMiners.end()) {
+            itMiner->second.nEarned += kvPay.second.nEarned;
+            itMiner->second.nPaidHits += kvPay.second.nPaidHits;
+            if (kvPay.second.nLastHitHeight > itMiner->second.nLastHitHeight) {
+                itMiner->second.nLastHitHeight = kvPay.second.nLastHitHeight;
+            }
+        }
+    }
+
+    // 2c. Bounded & chunked ADAM block scan across all ADAM heights (nAdamStartHeight .. nTipHeight, max 50 blocks/tick)
     struct AdamMinerBlockStats {
         int nPuzzlesSolved = 0;
         int nLastPuzzleHeight = -1;
@@ -1330,7 +1357,7 @@ void MinerHubWidget::refreshMinerHubStatus()
     }
 
     if (nTipHeight >= nAdamStartHeight && s_nLastScannedHeight < nTipHeight) {
-        const int MAX_SCAN_BLOCKS_PER_TICK = 200;
+        const int MAX_SCAN_BLOCKS_PER_TICK = 50;
         const int nStartScan = (s_nLastScannedHeight < nAdamStartHeight) ? nAdamStartHeight : (s_nLastScannedHeight + 1);
         const int nEndScan = std::min(nTipHeight, nStartScan + MAX_SCAN_BLOCKS_PER_TICK - 1);
 
@@ -1416,7 +1443,7 @@ void MinerHubWidget::refreshMinerHubStatus()
     }
 
     // Also include active external RPC miners (cpuminer/ccminer) polling for addresses not yet registered in ADAM
-    for (const ExternalAdamMinerInfo& extInfo : GetActiveExternalAdamMiners(65)) {
+    for (const ExternalAdamMinerInfo& extInfo : vActiveExtMiners) {
         if (seenDisplayKeys.count(extInfo.keyId)) continue;
         MyMinerEntry extEntry;
         extEntry.keyId = extInfo.keyId;
@@ -1426,20 +1453,10 @@ void MinerHubWidget::refreshMinerHubStatus()
         if (itExtAcc != mapAccruedByKey.end()) {
             extEntry.nAccrued = itExtAcc->second;
         }
-        for (const auto& pair : pwalletMain->mapWallet) {
-            const CWalletTx& wtx = pair.second;
-            if (!wtx.IsCoinBase() || wtx.GetDepthInMainChain() <= 0) continue;
-            for (const CTxOut& vout : wtx.vout) {
-                if (vout.nValue <= 0) continue;
-                CTxDestination dest;
-                if (ExtractDestination(vout.scriptPubKey, dest)) {
-                    const CKeyID* kid = boost::get<CKeyID>(&dest);
-                    if (kid && *kid == extInfo.keyId) {
-                        extEntry.nPaidHits++;
-                        extEntry.nEarned += vout.nValue;
-                    }
-                }
-            }
+        auto itExtCb = mapExtCoinbaseByKey.find(extInfo.keyId);
+        if (itExtCb != mapExtCoinbaseByKey.end()) {
+            extEntry.nPaidHits = itExtCb->second.first;
+            extEntry.nEarned = itExtCb->second.second;
         }
         vDisplayMiners.push_back(extEntry);
         seenDisplayKeys.insert(extInfo.keyId);
@@ -1472,7 +1489,7 @@ void MinerHubWidget::refreshMinerHubStatus()
         if (!pk.IsValid() || activeMns.empty()) {
             return false;
         }
-        const dip3::CDeterministicMN* dmn = dip3List.GetMNByOwner(pk);
+        const dip3::CDeterministicMN* dmn = dip3List ? dip3List->GetMNByOwner(pk) : nullptr;
         const bool hasValidDip3Bls = dmn && !dmn->state.IsRevoked() && dmn->state.blsPubKeyOperator.IsValid();
         for (const auto& activeMn : activeMns) {
             if (activeMn.pubKeyMasternode.IsValid() &&

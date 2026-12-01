@@ -3144,6 +3144,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         }
 
         if (isNewSignature) {
+            NotifyQuorumSigShareArrived();
             LogPrint(BCLog::MASTERNODE, "ProcessMessage: qsigshare: Valid %s signature share accepted from %s for block %s. Total signatures for this block: %d\n",
                 fIsLateTipShare ? "late-tip" : "proposal", msg.collateralOutpoint.ToString(), msg.blockHash.ToString(), totalSigs);
 
@@ -3547,6 +3548,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         }
 
         if (fInserted) {
+            NotifyPoSCoordSigArrived();
             connman.ForEachNode([&msg, pfrom, &connman](CNode* pnode) {
                 if (pnode != pfrom) {
                     connman.PushMessage(pnode, CNetMsgMaker(pnode->GetSendVersion()).Make(NetMsgType::POSCOORDSIG, msg));

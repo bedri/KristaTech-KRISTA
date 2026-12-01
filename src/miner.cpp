@@ -12,6 +12,10 @@
 
 #include "miner.h"
 #include "miner_autoreg.h"
+#include <chrono>
+#include <condition_variable>
+#include <deque>
+#include <functional>
 #include <thread>
 #include "adam.h"
 #include "crypto/bls.h"
@@ -1537,14 +1541,19 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
             expectedCoordinator.GetID().ToString(), reqHash.ToString(), nHeight);
 
         g_connman->ForEachNode([&reqMsg](CNode* pnode) {
+            if (pnode->fFeeler || !pnode->fSuccessfullyConnected) {
+                return;
+            }
             g_connman->PushMessage(pnode, CNetMsgMaker(pnode->GetSendVersion()).Make(NetMsgType::POSCOORDREQ, reqMsg));
         });
 
-        int nWaitCount = 0;
-        const int nMaxWaitCount = 240; // 6.0s max (240 * 25ms) so PROPOSEBLOCK still fits cleanly inside the 15s slot
+        const int64_t nCoordWaitStartMs = GetTimeMillis();
+        static constexpr int64_t nCoordMaxWaitMs = 6000; // 6.0s max so PROPOSEBLOCK still fits cleanly inside the 15s slot
+        bool fCoordRebroadcastSent = false;
         bool fGotCoordSig = false;
-        while (nWaitCount < nMaxWaitCount) {
+        while (true) {
             boost::this_thread::interruption_point();
+            const uint64_t nPoSSeqBefore = GetPoSCoordSigSeq();
             if (ShutdownRequested() || GetChainTip() != pindexPrev) {
                 LogPrintf("CreateNewBlock: Aborting PoS coordinator co-sign wait (shutdown or chain tip updated)\n");
                 return nullptr;
@@ -1566,8 +1575,8 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
                 if (VerifyAdamVRFProof(adamSeed, pblock->vAdamVRFProof, expectedCoordinator, nHeight, pindexPrev) &&
                     VerifyAdamCoordinatorSig(*pblock, expectedCoordinator, &blockHashSigned, nHeight, pindexPrev)) {
                     fGotCoordSig = true;
-                    LogPrintf("CreateNewBlock: Received valid cooperative PoS coordinator co-signature from %s after %d ms\n",
-                        expectedCoordinator.GetID().ToString(), nWaitCount * 25);
+                    LogPrintf("CreateNewBlock: Received valid cooperative PoS coordinator co-signature from %s after %lld ms\n",
+                        expectedCoordinator.GetID().ToString(), (long long)(GetTimeMillis() - nCoordWaitStartMs));
                     break;
                 } else {
                     pblock->vAdamVRFProof.clear();
@@ -1579,13 +1588,20 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
                     }
                 }
             }
-            if (nWaitCount == 100 && g_connman) {
+            const int64_t nElapsedCoordWaitMs = GetTimeMillis() - nCoordWaitStartMs;
+            if (nElapsedCoordWaitMs >= nCoordMaxWaitMs) {
+                break;
+            }
+            if (!fCoordRebroadcastSent && nElapsedCoordWaitMs >= 2500 && g_connman) {
+                fCoordRebroadcastSent = true;
                 g_connman->ForEachNode([&reqMsg](CNode* pnode) {
+                    if (pnode->fFeeler || !pnode->fSuccessfullyConnected) {
+                        return;
+                    }
                     g_connman->PushMessage(pnode, CNetMsgMaker(pnode->GetSendVersion()).Make(NetMsgType::POSCOORDREQ, reqMsg));
                 });
             }
-            MilliSleep(25);
-            nWaitCount++;
+            WaitPoSCoordSigSince(nPoSSeqBefore, std::min<int64_t>(25, nCoordMaxWaitMs - nElapsedCoordWaitMs));
         }
 
         if (!fGotCoordSig) {
@@ -1718,16 +1734,21 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
 
                 if (g_connman) {
                     g_connman->ForEachNode([&propMsg](CNode* pnode) {
+                        if (pnode->fFeeler || !pnode->fSuccessfullyConnected) {
+                            return;
+                        }
                         g_connman->PushMessage(pnode, CNetMsgMaker(pnode->GetSendVersion()).Make(NetMsgType::PROPOSEBLOCK, propMsg));
                     });
                 }
 
-                // Poll mapQuorumBlockSigs for incoming signatures (wait up to 12 seconds, within one 15s TimeProtocolV2 slot)
-                int nWaitCount = 0;
-                const int nMaxWaitCount = 480;
-                int nThresholdMetWaitCount = -1;
-                while (nWaitCount < nMaxWaitCount) {
+                // Wait on incoming QUORUMSIGSHARE notifications (up to 12 seconds, within one 15s TimeProtocolV2 slot)
+                const int64_t nQuorumWaitStartMs = GetTimeMillis();
+                static constexpr int64_t nQuorumMaxWaitMs = 12000;
+                int64_t nThresholdMetMs = -1;
+                bool fPropRebroadcastSent = false;
+                while (true) {
                     boost::this_thread::interruption_point();
+                    const uint64_t nQuorumSeqBefore = GetQuorumSigShareSeq();
                     if (ShutdownRequested() || GetChainTip() != pindexPrev) {
                         LogPrintf("CreateNewBlock: Aborting quorum signature wait (shutdown or chain tip updated)\n");
                         return nullptr;
@@ -1749,32 +1770,48 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
                         }
                     }
 
+                    const int64_t nNowWaitMs = GetTimeMillis();
+                    const int64_t nElapsedQuorumMs = nNowWaitMs - nQuorumWaitStartMs;
                     if (vCollectedShares.size() >= nThreshold) {
                         const bool fUseLlmqGrace = !Params().IsRegTestNet();
                         if (!fUseLlmqGrace || vCollectedShares.size() >= quorum.members.size()) {
-                            LogPrintf("CreateNewBlock: Quorum threshold met! Collected %u/%u signatures after waiting %d ms\n",
-                                      vCollectedShares.size(), (unsigned)quorum.members.size(), nWaitCount * 25);
+                            LogPrintf("CreateNewBlock: Quorum threshold met! Collected %u/%u signatures after waiting %lld ms\n",
+                                      vCollectedShares.size(), (unsigned)quorum.members.size(), (long long)nElapsedQuorumMs);
                             break;
                         }
-                        if (nThresholdMetWaitCount < 0) {
-                            nThresholdMetWaitCount = nWaitCount;
+                        if (nThresholdMetMs < 0) {
+                            nThresholdMetMs = nNowWaitMs;
                         }
-                        if ((nWaitCount - nThresholdMetWaitCount) >= 40) {
-                            LogPrintf("CreateNewBlock: Quorum grace window elapsed (%u/%u signatures collected after %d ms)\n",
-                                      vCollectedShares.size(), (unsigned)quorum.members.size(), nWaitCount * 25);
+                        if ((nNowWaitMs - nThresholdMetMs) >= 1000) {
+                            LogPrintf("CreateNewBlock: Quorum grace window elapsed (%u/%u signatures collected after %lld ms)\n",
+                                      vCollectedShares.size(), (unsigned)quorum.members.size(), (long long)nElapsedQuorumMs);
                             break;
                         }
                     }
 
+                    if (nElapsedQuorumMs >= nQuorumMaxWaitMs) {
+                        break;
+                    }
+
                     // Re-broadcast PROPOSEBLOCK once at 4 seconds in case a peer missed the initial P2P packet
-                    if (nWaitCount == 160 && g_connman) {
+                    if (!fPropRebroadcastSent && nElapsedQuorumMs >= 4000 && g_connman) {
+                        fPropRebroadcastSent = true;
                         g_connman->ForEachNode([&propMsg](CNode* pnode) {
+                            if (pnode->fFeeler || !pnode->fSuccessfullyConnected) {
+                                return;
+                            }
                             g_connman->PushMessage(pnode, CNetMsgMaker(pnode->GetSendVersion()).Make(NetMsgType::PROPOSEBLOCK, propMsg));
                         });
                     }
 
-                    MilliSleep(25);
-                    nWaitCount++;
+                    int64_t nSleepSliceMs = std::min<int64_t>(25, nQuorumMaxWaitMs - nElapsedQuorumMs);
+                    if (nThresholdMetMs >= 0) {
+                        const int64_t nGraceRem = 1000 - (nNowWaitMs - nThresholdMetMs);
+                        if (nGraceRem > 0) {
+                            nSleepSliceMs = std::min(nSleepSliceMs, nGraceRem);
+                        }
+                    }
+                    WaitQuorumSigShareSince(nQuorumSeqBefore, nSleepSliceMs);
                 }
             }
 
@@ -1991,6 +2028,124 @@ void CheckForCoins(CWallet* pwallet, const int minutes, std::vector<COutput>* av
 static std::mutex cs_auto_register_thread;
 static std::thread autoRegisterThread;
 static std::atomic<bool> g_fAutoRegisterThreadRunning{false};
+
+class CAdamSolverPool {
+private:
+    std::mutex mtx;
+    std::condition_variable cvWork;
+    std::condition_variable cvDone;
+    std::vector<std::thread> workers;
+    std::deque<std::function<void()> > queue;
+    size_t nPending{0};
+    bool fStopping{false};
+
+    void EnsureWorkersLocked(size_t nTarget) {
+        const size_t nCapped = std::min<size_t>(16, std::max<size_t>(1, nTarget));
+        while (workers.size() < nCapped) {
+            workers.emplace_back([this]() {
+                util::ThreadRename("kristatech-adamw");
+                SetThreadPriority(THREAD_PRIORITY_LOWEST);
+                while (true) {
+                    std::function<void()> job;
+                    {
+                        std::unique_lock<std::mutex> lock(mtx);
+                        cvWork.wait(lock, [this]() { return fStopping || !queue.empty(); });
+                        if (fStopping && queue.empty()) {
+                            return;
+                        }
+                        job = std::move(queue.front());
+                        queue.pop_front();
+                    }
+                    try {
+                        if (job) {
+                            job();
+                        }
+                    } catch (...) {
+                    }
+                    {
+                        std::lock_guard<std::mutex> lock(mtx);
+                        if (nPending > 0) {
+                            --nPending;
+                            if (nPending == 0) {
+                                cvDone.notify_all();
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    }
+
+public:
+    ~CAdamSolverPool() {
+        Stop();
+    }
+
+    void RunBatch(const std::vector<std::function<void()> >& jobs, std::atomic<bool>& fCancelOut) {
+        if (jobs.empty()) {
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lock(mtx);
+            fStopping = false;
+            EnsureWorkersLocked(jobs.size());
+            for (size_t i = 0; i < jobs.size(); ++i) {
+                queue.push_back(jobs[i]);
+            }
+            nPending += jobs.size();
+        }
+        cvWork.notify_all();
+
+        std::unique_lock<std::mutex> lock(mtx);
+        while (nPending > 0) {
+            cvDone.wait_for(lock, std::chrono::milliseconds(50), [this]() { return nPending == 0; });
+            if (nPending == 0) {
+                break;
+            }
+            lock.unlock();
+            try {
+                boost::this_thread::interruption_point();
+            } catch (const boost::thread_interrupted&) {
+                fCancelOut.store(true, std::memory_order_release);
+                std::unique_lock<std::mutex> drainLock(mtx);
+                if (!queue.empty()) {
+                    const size_t nDropped = queue.size();
+                    queue.clear();
+                    nPending = (nPending > nDropped) ? (nPending - nDropped) : 0;
+                }
+                cvDone.wait(drainLock, [this]() { return nPending == 0; });
+                throw;
+            }
+            lock.lock();
+        }
+    }
+
+    void Stop() {
+        std::vector<std::thread> toJoin;
+        {
+            std::lock_guard<std::mutex> lock(mtx);
+            if (workers.empty()) {
+                queue.clear();
+                fStopping = false;
+                return;
+            }
+            fStopping = true;
+            queue.clear();
+            toJoin.swap(workers);
+        }
+        cvWork.notify_all();
+        for (size_t i = 0; i < toJoin.size(); ++i) {
+            if (toJoin[i].joinable()) {
+                toJoin[i].join();
+            }
+        }
+        std::lock_guard<std::mutex> lock(mtx);
+        fStopping = false;
+        nPending = 0;
+    }
+};
+
+static CAdamSolverPool g_adamSolverPool;
 #endif
 
 void BitcoinMiner(CWallet* pwallet, bool fProofOfStake)
@@ -2034,7 +2189,7 @@ void BitcoinMiner(CWallet* pwallet, bool fProofOfStake)
         std::unique_lock<std::mutex> solverDispatchLock(cs_adam_solver_dispatch, std::defer_lock);
         if (!fProofOfStake && IsAdamActive(pindexPrev->nHeight + 1, consensus)) {
             if (!solverDispatchLock.try_lock()) {
-                MilliSleep(500);
+                MilliSleep(2000);
                 continue;
             }
 #ifdef ENABLE_WALLET
@@ -2306,13 +2461,19 @@ void BitcoinMiner(CWallet* pwallet, bool fProofOfStake)
                     const int64_t nAdamBatchStartMs = GetTimeMillis();
                     std::vector<std::shared_ptr<std::atomic<bool> > > vTaskSolvedFlags;
                     vTaskSolvedFlags.reserve(vTasks.size());
-                    boost::thread_group solverThreads;
+                    std::atomic<bool> fBatchCancel{false};
+                    std::vector<std::function<void()> > vSolverJobs;
+                    vSolverJobs.reserve(vTasks.size() * nWorkersPerTask);
                     for (const auto& task : vTasks) {
                         auto pTaskSolved = std::make_shared<std::atomic<bool>>(false);
                         vTaskSolvedFlags.push_back(pTaskSolved);
                         for (size_t w = 0; w < nWorkersPerTask; ++w) {
-                            solverThreads.create_thread([task, w, nWorkersPerTask, pTaskSolved, pAdamHashes, adamSeed, tipHash, pindexPrev, &fHasUnsolvedLocalTasks]() {
-                                SetThreadPriority(THREAD_PRIORITY_LOWEST);
+                            vSolverJobs.emplace_back([task, w, nWorkersPerTask, pTaskSolved, pAdamHashes, adamSeed, tipHash, pindexPrev, &fHasUnsolvedLocalTasks, &fBatchCancel]() {
+                                if (fBatchCancel.load(std::memory_order_acquire) ||
+                                    pTaskSolved->load(std::memory_order_relaxed) ||
+                                    ShutdownRequested() || !fGenerateBitcoins || GetChainTip() != pindexPrev) {
+                                    return;
+                                }
                                 if (w == 0 && task.startNonce == 0) {
                                     LogPrintf("BitcoinMiner: Elected miner at index %d (algos %d, %d and %d) for tip %s. Solving puzzle across %u worker(s)...\n",
                                         task.i, task.algo1, task.algo2, task.algo3, tipHash.ToString(), (unsigned int)nWorkersPerTask);
@@ -2335,8 +2496,8 @@ void BitcoinMiner(CWallet* pwallet, bool fProofOfStake)
                                 const int i_factor = task.i + 1;
                                 while (true) {
                                     if ((++iter & 0x3F) == 0) {
-                                        boost::this_thread::interruption_point();
-                                        if (pTaskSolved->load(std::memory_order_relaxed) ||
+                                        if (fBatchCancel.load(std::memory_order_acquire) ||
+                                            pTaskSolved->load(std::memory_order_relaxed) ||
                                             ShutdownRequested() || !fGenerateBitcoins || GetChainTip() != pindexPrev) {
                                             break;
                                         }
@@ -2407,6 +2568,9 @@ void BitcoinMiner(CWallet* pwallet, bool fProofOfStake)
 
                                         if (g_connman) {
                                             g_connman->ForEachNode([&solMsg](CNode* pnode) {
+                                                if (pnode->fFeeler || !pnode->fSuccessfullyConnected) {
+                                                    return;
+                                                }
                                                 g_connman->PushMessage(pnode, CNetMsgMaker(pnode->GetSendVersion()).Make(NetMsgType::ADAMSOL, solMsg));
                                             });
                                             LogPrintf("BitcoinMiner: Broadcasted adamsol for miner key %s and tip %s\n",
@@ -2417,13 +2581,7 @@ void BitcoinMiner(CWallet* pwallet, bool fProofOfStake)
                             });
                         }
                     }
-                    try {
-                        solverThreads.join_all();
-                    } catch (const boost::thread_interrupted&) {
-                        solverThreads.interrupt_all();
-                        solverThreads.join_all();
-                        throw;
-                    }
+                    g_adamSolverPool.RunBatch(vSolverJobs, fBatchCancel);
                     {
                         LOCK(cs_adam_solutions);
                         auto itTipSol = mapAdamSolutionsCache.find(tipHash);
@@ -3053,6 +3211,7 @@ void GenerateBitcoins(bool fGenerate, CWallet* pwallet, int nThreads)
         delete minerThreads;
         minerThreads = NULL;
     }
+    g_adamSolverPool.Stop();
 
     fStopAsyncCoord.store(true, std::memory_order_release);
     {
@@ -3073,8 +3232,10 @@ void GenerateBitcoins(bool fGenerate, CWallet* pwallet, int nThreads)
         return;
     }
 
+    const CBlockIndex* pindexTip = GetChainTip();
+    const int nSpawnThreads = (pindexTip && IsAdamActive(pindexTip->nHeight + 1, Params().GetConsensus())) ? 1 : nThreads;
     minerThreads = new boost::thread_group();
-    for (int i = 0; i < nThreads; i++)
+    for (int i = 0; i < nSpawnThreads; i++)
         minerThreads->create_thread(boost::bind(&ThreadBitcoinMiner, pwallet));
 }
 
