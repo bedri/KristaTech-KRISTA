@@ -105,6 +105,7 @@ private:
     void closeLockDropdown();
     QProgressBar* progressBar = nullptr;
     QLabel* labelLockedTopPiv = nullptr;
+    QLabel* labelAccruingTopPiv = nullptr;
     QPushButton* btnSyncStatusBox = nullptr;
     QFrame* syncInfoPopup = nullptr;
     QLabel* lblSyncPopupText = nullptr;

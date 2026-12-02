@@ -187,14 +187,21 @@ TopBar::TopBar(KRISTATECHGUI* _mainWindow, QWidget* parent) : PWidget(_mainWindo
         topBalStack->setContentsMargins(8, 2, 8, 2);
         topBalStack->setAlignment(Qt::AlignVCenter);
         ui->labelAmountTopPiv->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-        labelLockedTopPiv = new QLabel(tr("Locked: 0.00"), ui->widgetTopAmount);
-        labelLockedTopPiv->setObjectName("labelLockedTopPiv");
-        labelLockedTopPiv->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-        labelLockedTopPiv->setMinimumHeight(15);
-        labelLockedTopPiv->setCursor(Qt::PointingHandCursor);
-        labelLockedTopPiv->installEventFilter(this);
+        auto initSubBalLabel = [&](const char* objName, const QString& initialText) {
+            QLabel* lbl = new QLabel(initialText, ui->widgetTopAmount);
+            lbl->setObjectName(objName);
+            lbl->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+            lbl->setMinimumHeight(14);
+            lbl->setCursor(Qt::PointingHandCursor);
+            lbl->installEventFilter(this);
+            return lbl;
+        };
+        labelLockedTopPiv = initSubBalLabel("labelLockedTopPiv", tr("Locked: 0.00"));
+        labelAccruingTopPiv = initSubBalLabel("labelAccruingTopPiv", QString());
+        labelAccruingTopPiv->setVisible(false);
         topBalStack->addWidget(ui->labelAmountTopPiv, 0, Qt::AlignRight);
         topBalStack->addWidget(labelLockedTopPiv, 0, Qt::AlignRight);
+        topBalStack->addWidget(labelAccruingTopPiv, 0, Qt::AlignRight);
         ui->horizontalLayout_5->addLayout(topBalStack);
     }
     updateTopBalancePillStyle();
@@ -404,15 +411,20 @@ void TopBar::updateTopBalancePillStyle()
             "font-size: 14px; font-weight: 600; padding: 0px 4px 0px 0px; margin: 0px; }"
         ).arg(balColor));
     }
-    if (labelLockedTopPiv) {
+    if (labelLockedTopPiv || labelAccruingTopPiv) {
         const QString subText = light ? "#64748B" : "#94A3B8";
         const QString hovBg   = light ? "rgba(118, 149, 205, 0.12)" : "rgba(118, 149, 205, 0.18)";
         const QString hovText = light ? "#3E5B94" : "#93B4F0";
-        labelLockedTopPiv->setStyleSheet(QString(
-            "QLabel#labelLockedTopPiv { background-color: transparent; color: %1; border: none; "
-            "border-radius: 4px; padding: 1px 4px; font-size: 11px; font-weight: 500; }"
-            "QLabel#labelLockedTopPiv:hover { background-color: %2; color: %3; }"
-        ).arg(subText, hovBg, hovText));
+        auto applySubPillStyle = [&](QLabel* lbl, const char* objName) {
+            if (!lbl) return;
+            lbl->setStyleSheet(QString(
+                "QLabel#%1 { background-color: transparent; color: %2; border: none; "
+                "border-radius: 4px; padding: 0px 4px; font-size: 11px; font-weight: 500; }"
+                "QLabel#%1:hover { background-color: %3; color: %4; }"
+            ).arg(objName, subText, hovBg, hovText));
+        };
+        applySubPillStyle(labelLockedTopPiv, "labelLockedTopPiv");
+        applySubPillStyle(labelAccruingTopPiv, "labelAccruingTopPiv");
     }
     if (btnSyncStatusBox) {
         const QString boxBg = light ? "#F4F7FC" : "rgba(118, 149, 205, 0.16)";
@@ -1128,19 +1140,27 @@ void TopBar::updateBalances(const interfaces::WalletBalances& newBalance)
     if (labelLockedTopPiv) {
         const CAmount nImmUnconf = newBalance.immature_balance + newBalance.unconfirmed_balance;
         const bool fHasAccrued = (newBalance.accrued_balance > 0);
+        bool fShowSecondAccruingLine = false;
         if (nLockedBalance > 0) {
-            labelLockedTopPiv->setText(fHasAccrued
-                ? tr("Locked: %1 • Accruing: %2").arg(strLocked, strAccrued)
-                : tr("Locked: %1").arg(strLocked));
+            labelLockedTopPiv->setText(tr("Locked: %1").arg(strLocked));
+            fShowSecondAccruingLine = fHasAccrued;
         } else if (nImmUnconf > 0) {
             const QString strImmUnconf = GUIUtil::formatBalance(nImmUnconf, nDisplayUnit);
-            labelLockedTopPiv->setText(fHasAccrued
-                ? tr("Pending: %1 • Accruing: %2").arg(strImmUnconf, strAccrued)
-                : tr("Pending: %1").arg(strImmUnconf));
+            labelLockedTopPiv->setText(tr("Pending: %1").arg(strImmUnconf));
+            fShowSecondAccruingLine = fHasAccrued;
         } else if (fHasAccrued) {
             labelLockedTopPiv->setText(tr("Accruing: %1").arg(strAccrued));
         } else {
             labelLockedTopPiv->setText(tr("Total: %1").arg(strTotal));
+        }
+        if (labelAccruingTopPiv) {
+            if (fShowSecondAccruingLine) {
+                labelAccruingTopPiv->setText(tr("Accruing: %1").arg(strAccrued));
+                labelAccruingTopPiv->setVisible(true);
+            } else {
+                labelAccruingTopPiv->clear();
+                labelAccruingTopPiv->setVisible(false);
+            }
         }
     }
 
@@ -1159,6 +1179,9 @@ void TopBar::updateBalances(const interfaces::WalletBalances& newBalance)
     ui->labelAmountTopPiv->setToolTip(balTooltip);
     if (labelLockedTopPiv) {
         labelLockedTopPiv->setToolTip(balTooltip);
+    }
+    if (labelAccruingTopPiv) {
+        labelAccruingTopPiv->setToolTip(balTooltip);
     }
 
     // Expanded (Home header)
@@ -1550,7 +1573,7 @@ bool TopBar::eventFilter(QObject* obj, QEvent* event)
                 onMasterClicked();
                 return true;
             }
-            if (obj == ui->labelLockedPiv || obj == labelLockedTopPiv) {
+            if (obj == ui->labelLockedPiv || obj == labelLockedTopPiv || obj == labelAccruingTopPiv) {
                 onMinerHubClicked();
                 return true;
             }
