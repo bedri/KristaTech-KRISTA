@@ -66,7 +66,7 @@ bool IsStandard(const CScript& scriptPubKey, txnouttype& whichType)
         return false;
     else if (whichType == TX_MESCAL_CONTRACT &&
              (scriptPubKey.size() > MAX_STANDARD_BARE_MESCAL_SIZE ||
-              scriptPubKey.GetSigOpCount(false) > MAX_STANDARD_BARE_MESCAL_SIGOPS))
+              scriptPubKey.GetSigOpCount(true) > MAX_STANDARD_BARE_MESCAL_SIGOPS))
         return false;
 
     return whichType != TX_NONSTANDARD;

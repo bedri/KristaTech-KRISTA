@@ -9,9 +9,11 @@
 #include "adam.h"
 #include "coincontrol.h"
 #include "consensus/merkle.h"
+#include "consensus/tx_verify.h"
 #include "interface/wallet.h"
 #include "policy/policy.h"
 #include "script/interpreter.h"
+#include "script/mescal.h"
 
 #include <set>
 #include <stdint.h>
@@ -962,6 +964,103 @@ BOOST_AUTO_TEST_CASE(s3_wallet_keytime_pol_locked_and_fund_cltv_test)
     BOOST_REQUIRE_MESSAGE(wallet.FundTransaction(mtx, nFee, false, CFeeRate(0), nChangePos, strFail, false, false), strFail);
     BOOST_CHECK_EQUAL(mtx.vin[0].nSequence, (CTxIn::SEQUENCE_FINAL - 1U));
     BOOST_CHECK_GE(mtx.nLockTime, 1U);
+}
+
+BOOST_AUTO_TEST_CASE(mescal_bare_multisig_create_tx_fee_test)
+{
+    CWallet& wallet = *pwalletMain;
+    LOCK2(cs_main, wallet.cs_wallet);
+    wallet.SetMinVersion(FEATURE_PRE_SPLIT_KEYPOOL);
+    wallet.SetupSPKM(false);
+    if (wallet.IsLocked()) {
+        BOOST_REQUIRE(wallet.Unlock(SecureString("BackupBlsPass#2026")));
+    }
+
+    CTxDestination fundDest;
+    BOOST_REQUIRE(wallet.getNewAddress(fundDest, "mescal_bare_multisig_fund").result);
+    CWalletTx& wtxFund = ReceiveBalanceWith({CTxOut(100 * COIN, GetScriptForDestination(fundDest))}, wallet);
+    SimpleFakeMine(wtxFund, chainActive.Tip());
+
+    CKey sellerKey, buyerKey, mediatorKey;
+    sellerKey.MakeNewKey(true);
+    buyerKey.MakeNewKey(true);
+    mediatorKey.MakeNewKey(true);
+    const std::string sellerHex = HexStr(sellerKey.GetPubKey());
+    const std::string buyerHex = HexStr(buyerKey.GetPubKey());
+    const std::string mediatorHex = HexStr(mediatorKey.GetPubKey());
+
+    const std::string tokenizedAssetJson = strprintf(R"({
+        "basic": {
+            "SellerSig": {
+                "role": "check-signature-verification",
+                "verify": false,
+                "inputs": [{"name": "Pubkey", "type": "pubkey", "value": "%s"}]
+            },
+            "Timeout": {
+                "role": "lock-time",
+                "inputs": [{"name": "Lock-Until", "type": "timestamp-or-block-height", "value": 1798802260}]
+            },
+            "PushOne": {
+                "role": "number",
+                "inputs": [{"name": "Value", "type": "number", "value": 1}]
+            },
+            "EscrowMultisig": {
+                "role": "multi-signature",
+                "inputs": [
+                    {"name": "m", "type": "number", "value": 2},
+                    {"name": "n", "type": "number", "value": 3},
+                    {"name": "Signatures", "type": "array", "value": ["%s", "%s", "%s"]}
+                ]
+            }
+        },
+        "condition": {
+            "AssetEscrow": {
+                "role": "if-condition",
+                "expressions": [{"type": "basic", "name": "SellerSig"}],
+                "true": [
+                    {"type": "basic", "name": "Timeout"},
+                    {"type": "basic", "name": "PushOne"}
+                ],
+                "false": [
+                    {"type": "basic", "name": "EscrowMultisig"}
+                ]
+            }
+        },
+        "contract": {
+            "TokenizedAsset": {
+                "actions": [{"type": "condition", "name": "AssetEscrow"}]
+            }
+        },
+        "active_contract": "TokenizedAsset"
+    })", sellerHex, sellerHex, buyerHex, mediatorHex);
+
+    std::string err;
+    const CScript mescalScript = CMescal::Compile(tokenizedAssetJson, err);
+    BOOST_REQUIRE_MESSAGE(err.empty(), err);
+    BOOST_CHECK_EQUAL(mescalScript.size(), 151U);
+
+    CCoinControl coinControl;
+    coinControl.fAllowOtherInputs = false;
+    coinControl.Select(COutPoint(wtxFund.GetHash(), 0));
+
+    std::vector<CRecipient> vecSend = {{mescalScript, 74 * COIN, false}};
+    CWalletTx wtxPublish;
+    CReserveKey reserveKey(&wallet);
+    CAmount nFeeRequired = 0;
+    int nChangePos = -1;
+    std::string strFail;
+    BOOST_REQUIRE_MESSAGE(wallet.CreateTransaction(vecSend, wtxPublish, reserveKey, nFeeRequired, nChangePos, strFail, &coinControl, ALL_COINS, true, 0),
+                          strFail);
+
+    std::string stdReason;
+    BOOST_CHECK_MESSAGE(IsStandardTx(wtxPublish, stdReason), stdReason);
+    BOOST_CHECK(stdReason.empty());
+
+    const int64_t nSigOpCost = static_cast<int64_t>(GetLegacySigOpCount(wtxPublish)) * WITNESS_SCALE_FACTOR;
+    const int64_t nMempoolVSize = GetVirtualTransactionSize(wtxPublish, nSigOpCost);
+    const int64_t nWeightOnlyVSize = GetVirtualTransactionSize(wtxPublish, 0);
+    BOOST_CHECK_GT(nMempoolVSize, nWeightOnlyVSize);
+    BOOST_CHECK_GE(nFeeRequired, ::minRelayTxFee.GetFee(static_cast<size_t>(nMempoolVSize)));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

@@ -5,9 +5,11 @@
 #include "adam.h"
 #include "chainparams.h"
 #include "coins.h"
+#include "consensus/tx_verify.h"
 #include "core_io.h"
 #include "hash.h"
 #include "key.h"
+#include "main.h"
 #include "pubkey.h"
 #include "primitives/transaction.h"
 #include "policy/policy.h"
@@ -2046,7 +2048,7 @@ BOOST_AUTO_TEST_CASE(mescal_bare_standard_limits_and_prefilter)
         CScript bigScript = CMescal::Compile(bigJson, err);
         BOOST_REQUIRE_MESSAGE(err.empty(), err);
         BOOST_CHECK_GT(bigScript.size(), MAX_STANDARD_BARE_MESCAL_SIZE);
-        BOOST_CHECK_LE(bigScript.GetSigOpCount(false), MAX_STANDARD_BARE_MESCAL_SIGOPS);
+        BOOST_CHECK_LE(bigScript.GetSigOpCount(true), MAX_STANDARD_BARE_MESCAL_SIGOPS);
 
         txnouttype whichType = TX_NONSTANDARD;
         std::vector<std::vector<unsigned char>> vSolutions;
@@ -2078,7 +2080,7 @@ BOOST_AUTO_TEST_CASE(mescal_bare_standard_limits_and_prefilter)
         CScript sigHeavyScript = CMescal::Compile(sigHeavyJson, err);
         BOOST_REQUIRE_MESSAGE(err.empty(), err);
         BOOST_CHECK_LE(sigHeavyScript.size(), MAX_STANDARD_BARE_MESCAL_SIZE);
-        BOOST_CHECK_GT(sigHeavyScript.GetSigOpCount(false), MAX_STANDARD_BARE_MESCAL_SIGOPS);
+        BOOST_CHECK_GT(sigHeavyScript.GetSigOpCount(true), MAX_STANDARD_BARE_MESCAL_SIGOPS);
 
         txnouttype whichType = TX_NONSTANDARD;
         std::vector<std::vector<unsigned char>> vSolutions;
@@ -2101,6 +2103,162 @@ BOOST_AUTO_TEST_CASE(mescal_bare_standard_limits_and_prefilter)
         std::vector<std::vector<unsigned char>> vSolutions;
         BOOST_CHECK(!Solver(fakeScript, whichType, vSolutions));
         BOOST_CHECK_EQUAL(whichType, TX_NONSTANDARD);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(mescal_bare_multisig_tokenized_asset_standard_test)
+{
+    auto makePubKeyArrayJson = [](const std::vector<std::string>& pks) {
+        std::string arr = "[";
+        for (size_t i = 0; i < pks.size(); ++i) {
+            if (i > 0) arr += ", ";
+            arr += "\"" + pks[i] + "\"";
+        }
+        arr += "]";
+        return arr;
+    };
+
+    CKey sellerKey, buyerKey, mediatorKey;
+    sellerKey.MakeNewKey(true);
+    buyerKey.MakeNewKey(true);
+    mediatorKey.MakeNewKey(true);
+    const std::string sellerHex = HexStr(sellerKey.GetPubKey());
+    const std::string buyerHex = HexStr(buyerKey.GetPubKey());
+    const std::string mediatorHex = HexStr(mediatorKey.GetPubKey());
+
+    // A. Tokenized Asset template: IF check-sig THEN [lock-time, 1] ELSE [2-of-3 multi-sig]
+    {
+        const std::string assetJson = strprintf(R"({
+            "basic": {
+                "SellerSig": {"role": "check-signature-verification", "verify": false, "inputs": [{"name": "Pubkey", "type": "pubkey", "value": "%s"}]},
+                "Timeout": {"role": "lock-time", "inputs": [{"name": "Lock-Until", "type": "timestamp-or-block-height", "value": 1798802260}]},
+                "PushOne": {"role": "number", "inputs": [{"name": "Value", "type": "number", "value": 1}]},
+                "Escrow": {"role": "multi-signature", "inputs": [{"name": "m", "type": "number", "value": 2}, {"name": "n", "type": "number", "value": 3}, {"name": "Signatures", "type": "array", "value": %s}]}
+            },
+            "condition": {
+                "AssetCond": {
+                    "role": "if-condition",
+                    "expressions": [{"type": "basic", "name": "SellerSig"}],
+                    "true": [{"type": "basic", "name": "Timeout"}, {"type": "basic", "name": "PushOne"}],
+                    "false": [{"type": "basic", "name": "Escrow"}]
+                }
+            },
+            "contract": {"TokenizedAsset": {"actions": [{"type": "condition", "name": "AssetCond"}]}},
+            "active_contract": "TokenizedAsset"
+        })", sellerHex, makePubKeyArrayJson({sellerHex, buyerHex, mediatorHex}));
+
+        std::string err;
+        const CScript script = CMescal::Compile(assetJson, err);
+        BOOST_REQUIRE_MESSAGE(err.empty(), err);
+        BOOST_CHECK_LE(script.size(), MAX_STANDARD_BARE_MESCAL_SIZE);
+        BOOST_CHECK_EQUAL(script.GetSigOpCount(false), 21U);
+        BOOST_CHECK_EQUAL(script.GetSigOpCount(true), 4U);
+
+        txnouttype whichType = TX_NONSTANDARD;
+        std::vector<std::vector<unsigned char>> vSolutions;
+        BOOST_CHECK(Solver(script, whichType, vSolutions));
+        BOOST_CHECK_EQUAL(whichType, TX_MESCAL_CONTRACT);
+        BOOST_CHECK(IsStandard(script, whichType));
+        BOOST_CHECK_EQUAL(whichType, TX_MESCAL_CONTRACT);
+
+        CMutableTransaction mtx;
+        mtx.vin.emplace_back(COutPoint(GetRandHash(), 0));
+        mtx.vout.emplace_back(74 * COIN, script);
+        LOCK(cs_main);
+        std::string reason;
+        BOOST_CHECK_MESSAGE(IsStandardTx(CTransaction(mtx), reason), reason);
+        BOOST_CHECK(reason.empty());
+    }
+
+    // B. Dual-multisig conditional template (e.g. Weighted Board Voting): IF 2-of-2 THEN [1] ELSE [3-of-3]
+    {
+        const std::string dualJson = strprintf(R"({
+            "basic": {
+                "TrueMulti": {"role": "multi-signature", "inputs": [{"name": "m", "type": "number", "value": 2}, {"name": "n", "type": "number", "value": 2}, {"name": "Signatures", "type": "array", "value": %s}]},
+                "PushOne": {"role": "number", "inputs": [{"name": "Value", "type": "number", "value": 1}]},
+                "FalseMulti": {"role": "multi-signature", "inputs": [{"name": "m", "type": "number", "value": 3}, {"name": "n", "type": "number", "value": 3}, {"name": "Signatures", "type": "array", "value": %s}]}
+            },
+            "condition": {
+                "BoardCond": {
+                    "role": "if-condition",
+                    "expressions": [{"type": "basic", "name": "TrueMulti"}],
+                    "true": [{"type": "basic", "name": "PushOne"}],
+                    "false": [{"type": "basic", "name": "FalseMulti"}]
+                }
+            },
+            "contract": {"BoardVoting": {"actions": [{"type": "condition", "name": "BoardCond"}]}},
+            "active_contract": "BoardVoting"
+        })", makePubKeyArrayJson({sellerHex, buyerHex}), makePubKeyArrayJson({sellerHex, buyerHex, mediatorHex}));
+
+        std::string err;
+        const CScript script = CMescal::Compile(dualJson, err);
+        BOOST_REQUIRE_MESSAGE(err.empty(), err);
+        BOOST_CHECK_EQUAL(script.GetSigOpCount(false), 40U);
+        BOOST_CHECK_EQUAL(script.GetSigOpCount(true), 5U);
+
+        txnouttype whichType = TX_NONSTANDARD;
+        std::vector<std::vector<unsigned char>> vSolutions;
+        BOOST_CHECK(Solver(script, whichType, vSolutions));
+        BOOST_CHECK_EQUAL(whichType, TX_MESCAL_CONTRACT);
+        BOOST_CHECK(IsStandard(script, whichType));
+    }
+
+    // Helper for C & D: IF SellerSig THEN [1] ELSE [2-of-N multisig]
+    auto compileSigPlusNKeyMultisig = [&](size_t nKeys) {
+        std::vector<std::string> keys;
+        keys.reserve(nKeys);
+        for (size_t i = 0; i < nKeys; ++i) {
+            CKey k;
+            k.MakeNewKey(true);
+            keys.push_back(HexStr(k.GetPubKey()));
+        }
+        const std::string json = strprintf(R"({
+            "basic": {
+                "SellerSig": {"role": "check-signature-verification", "verify": false, "inputs": [{"name": "Pubkey", "type": "pubkey", "value": "%s"}]},
+                "PushOne": {"role": "number", "inputs": [{"name": "Value", "type": "number", "value": 1}]},
+                "HeavyMulti": {"role": "multi-signature", "inputs": [{"name": "m", "type": "number", "value": 2}, {"name": "n", "type": "number", "value": %u}, {"name": "Signatures", "type": "array", "value": %s}]}
+            },
+            "condition": {
+                "HeavyCond": {
+                    "role": "if-condition",
+                    "expressions": [{"type": "basic", "name": "SellerSig"}],
+                    "true": [{"type": "basic", "name": "PushOne"}],
+                    "false": [{"type": "basic", "name": "HeavyMulti"}]
+                }
+            },
+            "contract": {"HeavyContract": {"actions": [{"type": "condition", "name": "HeavyCond"}]}},
+            "active_contract": "HeavyContract"
+        })", sellerHex, static_cast<unsigned int>(nKeys), makePubKeyArrayJson(keys));
+        std::string err;
+        CScript script = CMescal::Compile(json, err);
+        BOOST_REQUIRE_MESSAGE(err.empty(), err);
+        return script;
+    };
+
+    // C. Accurate sigop cap enforcement: 1 + 15 = 16 > MAX_STANDARD_BARE_MESCAL_SIGOPS (15)
+    {
+        const CScript script = compileSigPlusNKeyMultisig(15);
+        BOOST_CHECK_LE(script.size(), MAX_STANDARD_BARE_MESCAL_SIZE);
+        BOOST_CHECK_EQUAL(script.GetSigOpCount(true), 16U);
+
+        txnouttype whichType = TX_NONSTANDARD;
+        std::vector<std::vector<unsigned char>> vSolutions;
+        BOOST_CHECK(Solver(script, whichType, vSolutions));
+        BOOST_CHECK_EQUAL(whichType, TX_MESCAL_CONTRACT);
+        BOOST_CHECK(!IsStandard(script, whichType));
+    }
+
+    // D. Non-OP_N (>16) multisig cap enforcement: 1 + MAX_PUBKEYS_PER_MULTISIG(20) = 21 > 15
+    {
+        const CScript script = compileSigPlusNKeyMultisig(17);
+        BOOST_CHECK_LE(script.size(), MAX_STANDARD_BARE_MESCAL_SIZE);
+        BOOST_CHECK_EQUAL(script.GetSigOpCount(true), 21U);
+
+        txnouttype whichType = TX_NONSTANDARD;
+        std::vector<std::vector<unsigned char>> vSolutions;
+        BOOST_CHECK(Solver(script, whichType, vSolutions));
+        BOOST_CHECK_EQUAL(whichType, TX_MESCAL_CONTRACT);
+        BOOST_CHECK(!IsStandard(script, whichType));
     }
 }
 

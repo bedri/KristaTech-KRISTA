@@ -3261,7 +3261,20 @@ bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend,
                 }
 
                 const CTransaction txNewSigned(txNew);
-                unsigned int nBytes = static_cast<unsigned int>(GetVirtualTransactionSize(txNewSigned));
+                int64_t nSigOpCost = static_cast<int64_t>(GetLegacySigOpCount(txNewSigned)) * WITNESS_SCALE_FACTOR;
+                {
+                    unsigned int nInIdx = 0;
+                    for (const PAIRTYPE(const CWalletTx*, unsigned int) & coin : setCoins) {
+                        if (nInIdx >= txNewSigned.vin.size()) break;
+                        const CScript& prevScript = coin.first->vout[coin.second].scriptPubKey;
+                        if (prevScript.IsPayToScriptHash()) {
+                            nSigOpCost += static_cast<int64_t>(prevScript.GetSigOpCount(txNewSigned.vin[nInIdx].scriptSig)) * WITNESS_SCALE_FACTOR;
+                        }
+                        nSigOpCost += CountWitnessSigOps(txNewSigned.vin[nInIdx].scriptSig, prevScript, &txNewSigned.vin[nInIdx].scriptWitness, STANDARD_SCRIPT_VERIFY_FLAGS);
+                        nInIdx++;
+                    }
+                }
+                unsigned int nBytes = static_cast<unsigned int>(GetVirtualTransactionSize(txNewSigned, nSigOpCost));
                 const int64_t nWeight = GetTransactionWeight(txNewSigned);
                 const unsigned int nStrippedBytes = ::GetSerializeSize(txNewSigned, SER_NETWORK, PROTOCOL_VERSION | SERIALIZE_TRANSACTION_NO_WITNESS);
 
