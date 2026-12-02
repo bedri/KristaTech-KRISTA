@@ -168,7 +168,7 @@ SettingsFaqWidget::SettingsFaqWidget(KRISTATECHGUI* _window, QWidget *parent) :
     // Instant Search bar in header
     searchEdit = new QLineEdit(this);
     searchEdit->setObjectName(QStringLiteral("faqSearchEdit"));
-    searchEdit->setPlaceholderText(tr("Search help (e.g. send, backup, locked, earn)..."));
+    searchEdit->setPlaceholderText(tr("Search help (e.g. send, backup, mempool, api)..."));
     searchEdit->setClearButtonEnabled(true);
     searchEdit->setMinimumWidth(260);
     searchEdit->setMaximumWidth(390);
@@ -888,23 +888,49 @@ void SettingsFaqWidget::buildFaqContent()
         QString(), nullptr
     });
 
-    // 14 - Advanced: Explorer, Official Links & Diagnostics
+    // 14 - Advanced: Explorer, Official Links, Public API & Diagnostics
     seeds.push_back({
         14, QStringLiteral("advanced"), tr("Advanced"),
-        tr("Explorer & Debug Console"),
-        tr("Official Website, Block Explorer & Diagnostic Tools"),
-        tr("Verify blocks/transactions online at explorer.kristalteknoloji.com or inspect real-time network status locally in Settings → RPC Debug Console."),
-        QStringLiteral("explorer website link support docs rpc console getinfo getmininginfo getadamminers protx listmasternodes getactivequorum"),
+        tr("Explorer, API & Console"),
+        tr("Official Website, Block Explorer, Public API & Diagnostics"),
+        tr("Browse live blocks, transactions, validators, mempool, token supply, network analytics, and the public REST API at explorer.kristalteknoloji.com — or inspect local node status in Settings \xE2\x86\x92 RPC Debug Console."),
+        QStringLiteral("explorer website link support docs api rest openapi sse mempool blocks transactions validators richlist supply burn analytics telemetry dashboard rpc console getinfo getmininginfo getadamminers protx listmasternodes getactivequorum"),
         [=](bool isLight) -> QString {
             const FaqHtmlTheme t = makeHtmlTheme(isLight);
-            const QString links = tr(
+            auto explorerLink = [&t](const QString& url, const QString& label) -> QString {
+                return QString("<a style=\"color:%1; font-weight:600;\" href=\"%2\">%3</a>")
+                    .arg(t.accentBlue, url, label);
+            };
+            const QString intro = tr(
                 "<p>"
                 "<b>Official Website &amp; Documentation:</b> <a style=\"color:%1; font-weight:600;\" href=\"https://krista.kristalteknoloji.com\">https://krista.kristalteknoloji.com</a><br/>"
-                "<b>Live Block &amp; Consensus Explorer:</b> <a style=\"color:%2; font-weight:600;\" href=\"https://explorer.kristalteknoloji.com\">https://explorer.kristalteknoloji.com</a>"
+                "<b>Live Block &amp; Consensus Explorer:</b> <a style=\"color:%2; font-weight:600;\" href=\"https://explorer.kristalteknoloji.com/\">https://explorer.kristalteknoloji.com</a>"
                 "</p>"
-                "<p align=\"justify\">Need deeper diagnostics? Open <b>Settings &rarr; RPC Debug Console</b> (1-click quick chips are built right in) to check sync height, peers, mining status, or active Masternodes.</p>"
             ).arg(t.accentBlue, t.accentCoral);
-            return wrapFaqHtml(t, links);
+            const QString explorerTbl = buildStyledTable(t,
+                {tr("Explorer Page"), tr("What You Can Inspect")},
+                {
+                    {explorerLink(QStringLiteral("https://explorer.kristalteknoloji.com/"), tr("Dashboard")),
+                     tr("Live chain overview: block height, ~30s block time, circulating &amp; burned supply, hashrate, peers, active Masternodes, and validator pool summary.")},
+                    {explorerLink(QStringLiteral("https://explorer.kristalteknoloji.com/blocks"), tr("Blocks")),
+                     tr("Chronological ledger of Proof-of-Work and Cooperative Proof-of-Stake blocks, producers, solved ADAM seats, and block intervals.")},
+                    {explorerLink(QStringLiteral("https://explorer.kristalteknoloji.com/transactions"), tr("Transactions")),
+                     tr("Filterable real-time ledger of transfers, Coinbase/Coinstake/KTIP-0015 reward flushes, miner &amp; KTDIP3 Masternode registrations, <code>KTBRN</code> burns, and MESCAL v2 / Taproot contracts.")},
+                    {explorerLink(QStringLiteral("https://explorer.kristalteknoloji.com/validators"), tr("Validators")),
+                     tr("Live 3-tier validator pool (KTDIP3 Masternodes, 250 KRISTA Coin-Lock, 0 KRISTA Free Entry), Adaptive Zero-Coin PoW difficulty, and rotating 2/3 BFT LLMQ quorum status.")},
+                    {explorerLink(QStringLiteral("https://explorer.kristalteknoloji.com/mempool"), tr("Mempool")),
+                     tr("Real-time unconfirmed transaction queue, pending validator registrations, mempool memory footprint, and current fee rates.")},
+                    {explorerLink(QStringLiteral("https://explorer.kristalteknoloji.com/richlist"), tr("Supply &amp; Rich List")),
+                     tr("Real-time UTXO supply audit: circulating coins, timelocked collateral, OP_RETURN <code>KTBRN</code> burns, treasury epoch balance, KTIP-0015 accrued rewarddb balance, and Top 100 holders.")},
+                    {explorerLink(QStringLiteral("https://explorer.kristalteknoloji.com/network"), tr("Network &amp; Analytics")),
+                     tr("Live block-interval &amp; volume charts, Model D + Dynamic LLMQ simulator, privacy-masked BIP324 v2 peer mesh telemetry, and protocol upgrade schedule.")},
+                    {explorerLink(QStringLiteral("https://explorer.kristalteknoloji.com/api-docs"), tr("Public REST API")),
+                     tr("Zero-auth JSON, OpenAPI 3.1, and SSE streaming endpoints for wallets, BIP174 PSBT / MESCAL v2 tooling, mining pools, Masternode monitors, and exchanges.")}
+                });
+            const QString footer = tr(
+                "<p align=\"justify\">Need deeper diagnostics? Open <b>Settings &rarr; RPC Debug Console</b> (1-click quick chips are built right in) to check sync height, peers, mining status, or active Masternodes.</p>"
+            );
+            return wrapFaqHtml(t, intro + explorerTbl + footer);
         },
         [=](bool isLight) -> QString {
             const FaqHtmlTheme t = makeHtmlTheme(isLight);

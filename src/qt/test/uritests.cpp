@@ -1239,6 +1239,31 @@ void URITests::faqAndAboutUiTests()
         QVERIFY(!tech14->isHidden());
         QVERIFY(techBtn14->isChecked());
 
+        // Verify Card #14 exposes clickable links for all 8 Explorer pages & is searchable by mempool/openapi
+        const QList<QLabel*> detail14Labels = details14->findChildren<QLabel*>();
+        QVERIFY(!detail14Labels.isEmpty());
+        QLabel* bodyLbl14 = detail14Labels.first();
+        QVERIFY(bodyLbl14->openExternalLinks());
+        const QString bodyHtml14 = bodyLbl14->text();
+        for (const char* url : {
+                 "https://explorer.kristalteknoloji.com/",
+                 "https://explorer.kristalteknoloji.com/blocks",
+                 "https://explorer.kristalteknoloji.com/transactions",
+                 "https://explorer.kristalteknoloji.com/validators",
+                 "https://explorer.kristalteknoloji.com/mempool",
+                 "https://explorer.kristalteknoloji.com/richlist",
+                 "https://explorer.kristalteknoloji.com/network",
+                 "https://explorer.kristalteknoloji.com/api-docs"
+             }) {
+            QVERIFY2(bodyHtml14.contains(QString::fromLatin1(url)), url);
+        }
+
+        for (const char* kw : {"mempool", "openapi"}) {
+            searchEdit->setText(QString::fromLatin1(kw));
+            QVERIFY(!card14->isHidden());
+            QVERIFY(!details14->isHidden());
+        }
+
         // Category pill filter & setSection deep-link
         searchEdit->clear();
         QPushButton* basicsFilter = faq.findChild<QPushButton*>(QStringLiteral("faqFilter_basics"));
