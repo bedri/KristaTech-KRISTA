@@ -4625,4 +4625,263 @@ BOOST_AUTO_TEST_CASE(adam_header_rejects_duplicate_miners_and_extra_solutions)
     }
 }
 
+BOOST_AUTO_TEST_CASE(s4_coinbase_coinstake_reg_and_solution_trailing_bytes_test)
+{
+    // Y-2: Reject Coin-Lock / PoW-Lock miner registration outputs in coinbase and coinstake transactions
+    {
+        CKey cbClKey, cbPowKey, csClKey, csPowKey, normalClKey;
+        cbClKey.MakeNewKey(true);
+        cbPowKey.MakeNewKey(true);
+        csClKey.MakeNewKey(true);
+        csPowKey.MakeNewKey(true);
+        normalClKey.MakeNewKey(true);
+
+        const uint256 ch = GetRandHash();
+        const uint256 zeroTarget = GetZeroCoinPoWLimit("regtest");
+        const uint32_t cbNonce = SolveZeroCoinPoWForTest(cbPowKey.GetPubKey(), ch, zeroTarget, DeriveTestBlsPubKey(cbPowKey));
+        const uint32_t csNonce = SolveZeroCoinPoWForTest(csPowKey.GetPubKey(), ch, zeroTarget, DeriveTestBlsPubKey(csPowKey));
+
+        const CScript cbClScript = BuildTestCoinLockScript(cbClKey, 3100);
+        const CScript cbPowScript = BuildTestPoWLockScript(cbPowKey, ch, cbNonce, 470);
+        const CScript csClScript = BuildTestCoinLockScript(csClKey, 3100);
+        const CScript csPowScript = BuildTestPoWLockScript(csPowKey, ch, csNonce, 470);
+        const CScript normalClScript = BuildTestCoinLockScript(normalClKey, 3100);
+
+        // 1. Coinbase containing Coin-Lock -> rejected by CheckTransaction & CheckBlock
+        CMutableTransaction mtxCbCl;
+        mtxCbCl.vin.emplace_back(COutPoint(), CScript() << 210 << OP_0);
+        mtxCbCl.vout.emplace_back(MINER_REGISTRATION_LOCK_AMOUNT, cbClScript);
+        const CTransaction txCbCl(mtxCbCl);
+        BOOST_REQUIRE(txCbCl.IsCoinBase());
+        {
+            CValidationState st;
+            BOOST_CHECK(!CheckTransaction(txCbCl, st));
+            BOOST_CHECK_EQUAL(st.GetRejectReason(), "bad-txns-minerreg-invalid-tx-type");
+
+            CBlock blk;
+            blk.nVersion = 12;
+            blk.hashPrevBlock = GetRandHash();
+            blk.nTime = 1780000100;
+            blk.nBits = 0x207fffff;
+            blk.vtx.push_back(txCbCl);
+            blk.hashMerkleRoot = BlockMerkleRoot(blk);
+            CValidationState stBlk;
+            BOOST_CHECK(!CheckBlock(blk, stBlk, false, true, false));
+            BOOST_CHECK_EQUAL(stBlk.GetRejectReason(), "bad-txns-minerreg-invalid-tx-type");
+        }
+
+        // 2. Coinbase containing PoW-Lock -> rejected by CheckTransaction
+        CMutableTransaction mtxCbPow;
+        mtxCbPow.vin.emplace_back(COutPoint(), CScript() << 210 << OP_0);
+        mtxCbPow.vout.emplace_back(0, cbPowScript);
+        const CTransaction txCbPow(mtxCbPow);
+        BOOST_REQUIRE(txCbPow.IsCoinBase());
+        {
+            CValidationState st;
+            BOOST_CHECK(!CheckTransaction(txCbPow, st));
+            BOOST_CHECK_EQUAL(st.GetRejectReason(), "bad-txns-minerreg-invalid-tx-type");
+        }
+
+        // 3. Coinstake containing Coin-Lock -> rejected by CheckTransaction & CheckBlock
+        CMutableTransaction mtxCsCl;
+        mtxCsCl.vin.emplace_back(COutPoint(GetRandHash(), 0));
+        mtxCsCl.vout.emplace_back(0, CScript());
+        mtxCsCl.vout.emplace_back(MINER_REGISTRATION_LOCK_AMOUNT, csClScript);
+        const CTransaction txCsCl(mtxCsCl);
+        BOOST_REQUIRE(txCsCl.IsCoinStake());
+        {
+            CValidationState st;
+            BOOST_CHECK(!CheckTransaction(txCsCl, st));
+            BOOST_CHECK_EQUAL(st.GetRejectReason(), "bad-txns-minerreg-invalid-tx-type");
+
+            CMutableTransaction emptyCb;
+            emptyCb.vin.emplace_back(COutPoint(), CScript() << 210 << OP_0);
+            emptyCb.vout.emplace_back(0, CScript());
+            CBlock blkPos;
+            blkPos.nVersion = 12;
+            blkPos.hashPrevBlock = GetRandHash();
+            blkPos.nTime = 1780000130;
+            blkPos.nBits = 0x207fffff;
+            blkPos.vtx.push_back(CTransaction(emptyCb));
+            blkPos.vtx.push_back(txCsCl);
+            blkPos.hashMerkleRoot = BlockMerkleRoot(blkPos);
+            BOOST_REQUIRE(blkPos.IsProofOfStake());
+            CValidationState stBlk;
+            BOOST_CHECK(!CheckBlock(blkPos, stBlk, false, true, false));
+            BOOST_CHECK_EQUAL(stBlk.GetRejectReason(), "bad-txns-minerreg-invalid-tx-type");
+        }
+
+        // 4. Coinstake containing PoW-Lock -> rejected by CheckTransaction
+        CMutableTransaction mtxCsPow;
+        mtxCsPow.vin.emplace_back(COutPoint(GetRandHash(), 0));
+        mtxCsPow.vout.emplace_back(0, CScript());
+        mtxCsPow.vout.emplace_back(0, csPowScript);
+        const CTransaction txCsPow(mtxCsPow);
+        BOOST_REQUIRE(txCsPow.IsCoinStake());
+        {
+            CValidationState st;
+            BOOST_CHECK(!CheckTransaction(txCsPow, st));
+            BOOST_CHECK_EQUAL(st.GetRejectReason(), "bad-txns-minerreg-invalid-tx-type");
+        }
+
+        // 5. ExtractBlockMinerRegEntries / RegisterBlockAdamActivity ignores coinbase & coinstake regs,
+        //    while accepting normal non-coinbase/non-coinstake Coin-Lock registrations
+        ScopedChainParams testParams(CBaseChainParams::TESTNET);
+        LOCK(cs_main);
+        CBlockIndex* const pOrigTip = chainActive.Tip();
+        BOOST_REQUIRE(pOrigTip != nullptr);
+        const uint256 origBestBlock = pcoinsTip->GetBestBlock();
+        std::unique_ptr<dip3::CDeterministicMNManager> origMgr = std::move(deterministicMNManager);
+        const bool fOrigPingInit = g_fAdamStateInitialized;
+        std::vector<uint256> vHashes;
+        std::vector<CBlockIndex*> vIndices;
+        std::vector<COutPoint> vAddedCoins;
+
+        struct RegTestCleanup {
+            CBlockIndex* origTip;
+            uint256 origBest;
+            std::unique_ptr<dip3::CDeterministicMNManager> origM;
+            bool origPingInit;
+            std::vector<uint256>& hashes;
+            std::vector<CBlockIndex*>& indices;
+            std::vector<COutPoint>& coins;
+            ~RegTestCleanup() {
+                g_fAdamStateInitialized = origPingInit;
+                BumpAdamStateGen();
+                for (const COutPoint& outp : coins) {
+                    if (pcoinsTip->HaveCoin(outp)) pcoinsTip->SpendCoin(outp);
+                }
+                pcoinsTip->SetBestBlock(origBest);
+                for (const uint256& h : hashes) {
+                    mapBlockIndex.erase(h);
+                }
+                chainActive.SetTip(origTip);
+                for (CBlockIndex* p : indices) delete p;
+                deterministicMNManager = std::move(origM);
+                InitializeAdamMinerRegCache(true);
+            }
+        } regCleanup{pOrigTip, origBestBlock, std::move(origMgr), fOrigPingInit, vHashes, vIndices, vAddedCoins};
+
+        deterministicMNManager.reset(new dip3::CDeterministicMNManager(1 << 20, true, true));
+        BumpAdamStateGen();
+        InitializeAdamMinerRegCache(true);
+        g_fAdamStateInitialized = true;
+
+        CBlockIndex* pPrev = pOrigTip;
+        auto pushSynthBlock = [&](const std::vector<CTransaction>& vtxIn) -> CBlockIndex* {
+            const int h = pPrev->nHeight + 1;
+            CBlock blk;
+            blk.nVersion = 12;
+            blk.hashPrevBlock = pPrev->GetBlockHash();
+            blk.nTime = pPrev->nTime + 30;
+            blk.nNonce = static_cast<uint32_t>(h);
+            blk.vtx = vtxIn;
+            blk.hashMerkleRoot = BlockMerkleRoot(blk);
+            const uint256 bh = blk.GetHash();
+            vHashes.push_back(bh);
+            CBlockIndex* pIdx = new CBlockIndex(blk);
+            pIdx->nHeight = h;
+            pIdx->pprev = pPrev;
+            auto ins = mapBlockIndex.insert(std::make_pair(vHashes.back(), pIdx));
+            pIdx->phashBlock = &(ins.first->first);
+            pIdx->BuildSkip();
+            vIndices.push_back(pIdx);
+            chainActive.SetTip(pIdx);
+            pcoinsTip->SetBestBlock(bh);
+            CValidationState stDip3;
+            BOOST_REQUIRE(deterministicMNManager->ProcessBlock(blk, pIdx, stDip3, *pcoinsTip, false));
+            RegisterBlockAdamActivity(blk, h, pcoinsTip);
+            pPrev = pIdx;
+            return pIdx;
+        };
+
+        while (pPrev->nHeight < 205) {
+            CMutableTransaction cb;
+            cb.vin.emplace_back(COutPoint(), CScript() << (pPrev->nHeight + 1) << OP_0);
+            cb.vout.emplace_back(0, CScript());
+            pushSynthBlock({CTransaction(cb)});
+        }
+
+        // Normal Coin-Lock tx (should be extracted and appear in pool)
+        CMutableTransaction mtxNormalCl;
+        mtxNormalCl.vin.emplace_back(COutPoint(GetRandHash(), 0));
+        mtxNormalCl.vout.emplace_back(MINER_REGISTRATION_LOCK_AMOUNT, normalClScript);
+        const CTransaction txNormalCl(mtxNormalCl);
+        BOOST_REQUIRE(!txNormalCl.IsCoinBase() && !txNormalCl.IsCoinStake());
+
+        const int hRegTest = pPrev->nHeight + 1;
+        const COutPoint outCbCl(txCbCl.GetHash(), 0);
+        const COutPoint outCsCl(txCsCl.GetHash(), 1);
+        const COutPoint outNormalCl(txNormalCl.GetHash(), 0);
+        pcoinsTip->AddCoin(outCbCl, Coin(txCbCl.vout[0], hRegTest, true, false), true);
+        pcoinsTip->AddCoin(outCsCl, Coin(txCsCl.vout[1], hRegTest, false, true), true);
+        pcoinsTip->AddCoin(outNormalCl, Coin(txNormalCl.vout[0], hRegTest, false, false), true);
+        vAddedCoins.push_back(outCbCl);
+        vAddedCoins.push_back(outCsCl);
+        vAddedCoins.push_back(outNormalCl);
+
+        pushSynthBlock({txCbCl, txCsCl, txNormalCl});
+
+        std::set<CPubKey> clSet;
+        std::vector<CPubKey> vPool = GetAdamMinerPool(hRegTest, pcoinsTip, nullptr, &clSet);
+        BOOST_CHECK(!clSet.count(cbClKey.GetPubKey()));
+        BOOST_CHECK(!clSet.count(csClKey.GetPubKey()));
+        BOOST_CHECK(std::find(vPool.begin(), vPool.end(), cbClKey.GetPubKey()) == vPool.end());
+        BOOST_CHECK(std::find(vPool.begin(), vPool.end(), csClKey.GetPubKey()) == vPool.end());
+        BOOST_CHECK_EQUAL(clSet.count(normalClKey.GetPubKey()), 1U);
+    }
+
+    // Düşük #1: VerifyAdamSolution must reject valid solutions with trailing garbage bytes
+    {
+        ScopedChainParams regtestParams(CBaseChainParams::REGTEST);
+
+        uint256 hashPrevBlock = uint256S("3333333333333333333333333333333333333333333333333333333333333333");
+        uint256 hashAdamSeed = uint256S("4444444444444444444444444444444444444444444444444444444444444444");
+
+        std::vector<CPubKey> vMiners;
+        CPubKey coordinator;
+        BOOST_REQUIRE(SelectAdamNodes(hashAdamSeed, Params().GetConsensus(), vMiners, coordinator));
+        BOOST_REQUIRE_GE(vMiners.size(), 1U);
+
+        CPubKey electedMinerPubKey = vMiners[0];
+        CKey electedMinerKey;
+        for (int i = 0; i < 15; ++i) {
+            CKey k = GetAdamDeterministicKey(i);
+            if (k.GetPubKey() == electedMinerPubKey) {
+                electedMinerKey = k;
+                break;
+            }
+        }
+        BOOST_REQUIRE(electedMinerKey.IsValid());
+        CBLSSecretKey blsMinerKey = DeriveBLSFromCKey(electedMinerKey);
+
+        uint32_t nNonce = 888;
+        CDataStream ssInput(SER_GETHASH, 0);
+        ssInput << hashAdamSeed << electedMinerPubKey << nNonce;
+
+        int algo1 = -1, algo2 = -1, algo3 = -1;
+        GetAdam3PermutationAlgos(hashPrevBlock, electedMinerPubKey, algo1, algo2, algo3);
+        uint256 hash3 = CalculateAdamPuzzleHash(algo3,
+            reinterpret_cast<const unsigned char*>(&ssInput[0]),
+            reinterpret_cast<const unsigned char*>(&ssInput[0]) + ssInput.size());
+        uint256 hash2 = CalculateAdamPuzzleHash(algo2, hash3.begin(), hash3.begin() + 32);
+        uint256 puzzleHash = CalculateAdamPuzzleHash(algo1, hash2.begin(), hash2.begin() + 32);
+
+        std::vector<unsigned char> vchSig;
+        BOOST_REQUIRE(SignBLSWithECDSAFallback(puzzleHash, electedMinerKey, blsMinerKey, vchSig, GetBLSDomainTag(BLSDomain::ADAM_SOL)));
+
+        CDataStream ssSol(SER_NETWORK, PROTOCOL_VERSION);
+        ssSol << nNonce << vchSig;
+        std::vector<unsigned char> vchSolution(ssSol.begin(), ssSol.end());
+
+        BOOST_CHECK(HasExactAdamSolutionEncoding(vchSolution));
+        BOOST_CHECK(VerifyAdamSolution(hashPrevBlock, hashAdamSeed, electedMinerPubKey, vchSolution, 0x207fffff, 12, 500));
+
+        std::vector<unsigned char> vchTrailing = vchSolution;
+        vchTrailing.push_back(0x00);
+        BOOST_CHECK(!HasExactAdamSolutionEncoding(vchTrailing));
+        BOOST_CHECK(!VerifyAdamSolution(hashPrevBlock, hashAdamSeed, electedMinerPubKey, vchTrailing, 0x207fffff, 12, 500));
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()

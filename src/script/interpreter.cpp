@@ -307,6 +307,9 @@ static bool EvalChecksigTapscript(const BaseSignatureChecker& checker, const val
         if (!CheckSignatureEncoding(vchSig, flags, serror) || !CheckPubKeyEncoding(vchPubKey, flags, SIGVERSION_TAPSCRIPT, serror)) {
             return false;
         }
+        if (sigNonZero && !IsDefinedHashtypeSignature(vchSig)) {
+            return set_error(serror, SCRIPT_ERR_SIG_HASHTYPE);
+        }
         fSuccess = checker.CheckSig(vchSig, vchPubKey, scriptCode, SIGVERSION_TAPSCRIPT, flags);
         if (sigNonZero && !fSuccess) {
             return set_error(serror, SCRIPT_ERR_SIG_NULLFAIL);
@@ -1739,7 +1742,7 @@ bool TransactionSignatureChecker::CheckSig(const std::vector<unsigned char>& vch
 {
     if (sigversion == SIGVERSION_TAPSCRIPT && (vchPubKey.size() == 33 || vchPubKey.size() == 65)) {
         CPubKey pubkey(vchPubKey);
-        if (!pubkey.IsValid() || vchSigIn.empty()) {
+        if (!pubkey.IsValid() || vchSigIn.empty() || !IsDefinedHashtypeSignature(vchSigIn)) {
             return false;
         }
         if (!precomTxData || !precomTxData->m_spent_outputs_ready) {

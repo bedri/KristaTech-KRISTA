@@ -123,11 +123,15 @@ ProTxType ExtractProTxPayload(const CTransaction& tx, std::vector<unsigned char>
         if (!script.GetOp(pc, opcode, vchData)) {
             continue;
         }
-        if (vchData.size() < sizeof(PROTX_MAGIC) + 1) {
+        if (opcode > OP_PUSHDATA4 || vchData.size() < sizeof(PROTX_MAGIC) + 1) {
             continue;
         }
         if (std::memcmp(vchData.data(), PROTX_MAGIC, sizeof(PROTX_MAGIC)) != 0) {
             continue;
+        }
+        if (pc != script.end()) {
+            fMalformed = true;
+            return PROTX_NONE;
         }
         if (txout.nValue != 0) {
             fMalformed = true;

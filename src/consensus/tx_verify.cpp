@@ -102,13 +102,18 @@ bool CheckTransaction(const CTransaction& tx, CValidationState& state)
         nValueOut += txout.nValue;
         if (!consensus.MoneyRange(nValueOut))
             return state.DoS(100, false, REJECT_INVALID, "bad-txns-txouttotal-toolarge");
-        if (!tx.IsCoinBase() && !tx.IsCoinStake()) {
+        {
             std::vector<unsigned char> vchNonce;
             uint256 hashChallenge;
             CPubKey regPubKey;
             int64_t nRegLockTime = 0;
             CKeyID regKeyId;
-            if (MatchPoWLockRegistration(txout.scriptPubKey, vchNonce, hashChallenge, regPubKey, nRegLockTime, regKeyId)) {
+            if (tx.IsCoinBase() || tx.IsCoinStake()) {
+                if (MatchCoinLockRegistration(txout.scriptPubKey, regPubKey, nRegLockTime, regKeyId) ||
+                    MatchPoWLockRegistration(txout.scriptPubKey, vchNonce, hashChallenge, regPubKey, nRegLockTime, regKeyId)) {
+                    return state.DoS(100, false, REJECT_INVALID, "bad-txns-minerreg-invalid-tx-type");
+                }
+            } else if (MatchPoWLockRegistration(txout.scriptPubKey, vchNonce, hashChallenge, regPubKey, nRegLockTime, regKeyId)) {
                 if (!fZeroCoinTx || txout.nValue > 0) {
                     return state.DoS(100, false, REJECT_INVALID, "bad-txns-powlock-deprecated");
                 }

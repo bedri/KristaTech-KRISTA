@@ -384,6 +384,9 @@ static void ExtractBlockMinerRegEntries(const CBlock& block, int /*nBlockHeight*
     int nCoinLockTxInBlock = 0;
     std::map<CBLSPubKey, CPubKey> seenBlockBlsKeys;
     for (const auto& tx : block.vtx) {
+        if (tx.IsCoinBase() || tx.IsCoinStake()) {
+            continue;
+        }
         bool isZeroCoinTx = IsZeroCoinPoWTransaction(tx);
         if (isZeroCoinTx) {
             if (tx.vout.size() != 1 || nZeroCoinTxInBlock >= 1) continue;

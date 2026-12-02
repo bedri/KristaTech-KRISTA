@@ -2451,6 +2451,21 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
             }
         }
 
+        if (tx.IsCoinBase() || tx.IsCoinStake()) {
+            for (const CTxOut& txout : tx.vout) {
+                std::vector<unsigned char> vchNonce;
+                uint256 hashChallenge;
+                CPubKey regPubKey;
+                int64_t nRegLockTime = 0;
+                CKeyID regKeyId;
+                if (MatchCoinLockRegistration(txout.scriptPubKey, regPubKey, nRegLockTime, regKeyId) ||
+                    MatchPoWLockRegistration(txout.scriptPubKey, vchNonce, hashChallenge, regPubKey, nRegLockTime, regKeyId)) {
+                    return state.DoS(100, error("ConnectBlock() : miner registration output forbidden in coinbase/coinstake"),
+                        REJECT_INVALID, "bad-txns-minerreg-invalid-tx-type");
+                }
+            }
+        }
+
         if (!tx.IsCoinBase() && !fZeroCoinPoW) {
             if (!view.HaveInputs(tx))
                 return state.DoS(100, error("ConnectBlock() : inputs missing/spent"),
@@ -3976,6 +3991,9 @@ bool CheckBlock(const CBlock& block, CValidationState& state, bool fCheckPOW, bo
             CBLSPubKey regBlsPk;
             CBLSSignature regBlsPoP;
             if (MatchCoinLockRegistration(txout.scriptPubKey, regPubKey, nRegLockTime, regKeyId, &regBlsPk, &regBlsPoP)) {
+                if (tx.IsCoinBase() || tx.IsCoinStake()) {
+                    return state.DoS(100, false, REJECT_INVALID, "bad-txns-minerreg-invalid-tx-type", false, "miner registration output forbidden in coinbase/coinstake");
+                }
                 if (txout.nValue < MINER_REGISTRATION_LOCK_AMOUNT) {
                     return state.DoS(100, false, REJECT_INVALID, "bad-txns-coinlock-amount-too-small", false, "Coin-Lock registration output below minimum amount");
                 }
@@ -3988,6 +4006,9 @@ bool CheckBlock(const CBlock& block, CValidationState& state, bool fCheckPOW, bo
                 pendingRegBlsPoP = regBlsPoP;
                 fPendingCoinLock = true;
             } else if (MatchPoWLockRegistration(txout.scriptPubKey, vchNonce, hashChallenge, regPubKey, nRegLockTime, regKeyId, &regBlsPk, &regBlsPoP)) {
+                if (tx.IsCoinBase() || tx.IsCoinStake()) {
+                    return state.DoS(100, false, REJECT_INVALID, "bad-txns-minerreg-invalid-tx-type", false, "miner registration output forbidden in coinbase/coinstake");
+                }
                 if (!fZeroCoinTx || txout.nValue > 0) {
                     return state.DoS(100, false, REJECT_INVALID, "bad-txns-powlock-deprecated", false, "non-zero PoW-Lock registration is deprecated under KTIP-0016");
                 }

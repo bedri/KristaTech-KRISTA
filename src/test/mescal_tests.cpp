@@ -2191,4 +2191,153 @@ BOOST_AUTO_TEST_CASE(mescal_chained_booland_and_nested_condition_expr)
     BOOST_CHECK(badNested.empty());
 }
 
+BOOST_AUTO_TEST_CASE(s4_tapscript_ecdsa_sighash_default_rejected_test)
+{
+    CKey internalKey, ecdsaKey;
+    internalKey.MakeNewKey(true);
+    ecdsaKey.MakeNewKey(true);
+    const CXOnlyPubKey internalXOnly(internalKey.GetPubKey());
+    BOOST_REQUIRE(internalXOnly.IsFullyValid());
+    const CPubKey ecdsaPk = ecdsaKey.GetPubKey();
+
+    CScript leaf = CScript() << ToByteVector(ecdsaPk) << OP_CHECKSIG;
+    const std::vector<unsigned char> leafBytes(leaf.begin(), leaf.end());
+
+    // Single-leaf TapLeaf hash & Taproot output script
+    unsigned char tagHash[32];
+    CSHA256 shaTag;
+    shaTag.Write((const unsigned char*)"TapLeaf", 7);
+    shaTag.Finalize(tagHash);
+    CDataStream ssLeaf(SER_NETWORK, PROTOCOL_VERSION);
+    ssLeaf << static_cast<uint8_t>(0xc0) << leaf;
+    uint256 tapLeafHash;
+    CSHA256 shaLeaf;
+    shaLeaf.Write(tagHash, 32);
+    shaLeaf.Write(tagHash, 32);
+    shaLeaf.Write(reinterpret_cast<const unsigned char*>(&ssLeaf[0]), ssLeaf.size());
+    shaLeaf.Finalize(tapLeafHash.begin());
+
+    bool parity = false;
+    CPubKey outPk = internalXOnly.CreateTapTweak(&tapLeafHash, &parity);
+    BOOST_REQUIRE(outPk.IsValid());
+    const CScript tapSpk = GetScriptForDestination(WitnessV1Taproot(CXOnlyPubKey(outPk)));
+    std::vector<unsigned char> controlBlock(33, 0);
+    controlBlock[0] = 0xc0 | (parity ? 1 : 0);
+    std::memcpy(controlBlock.data() + 1, internalXOnly.begin(), 32);
+
+    const unsigned int blockFlags = SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_DERSIG | SCRIPT_VERIFY_CHECKSEQUENCEVERIFY |
+                                    SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_NULLDUMMY |
+                                    SCRIPT_VERIFY_TAPROOT | SCRIPT_VERIFY_TAPROOT_BIP341;
+
+    CMutableTransaction txSpend;
+    txSpend.nVersion = 2;
+    txSpend.vin.emplace_back(COutPoint(GetRandHash(), 0), CScript(), CTxIn::SEQUENCE_FINAL + 0U);
+    txSpend.vout.emplace_back(4 * COIN, CScript() << OP_TRUE);
+
+    const CTransaction txPre(txSpend);
+    PrecomputedTransactionData precomPre(txPre);
+    precomPre.Init(txPre, {CTxOut(5 * COIN, tapSpk)});
+
+    // 1. SIGHASH_ALL (0x01) succeeds under both blockFlags and STANDARD_SCRIPT_VERIFY_FLAGS
+    {
+        uint256 hAll;
+        BOOST_REQUIRE(ComputeTaprootSighash(txPre, 0, SIGHASH_ALL, SIGVERSION_TAPSCRIPT, precomPre, hAll, &tapLeafHash));
+        std::vector<unsigned char> sigAll;
+        BOOST_REQUIRE(ecdsaKey.Sign(hAll, sigAll));
+        sigAll.push_back(static_cast<unsigned char>(SIGHASH_ALL));
+
+        CMutableTransaction txOk(txSpend);
+        txOk.vin[0].scriptWitness.stack = {sigAll, leafBytes, controlBlock};
+        const CTransaction txOkConst(txOk);
+        PrecomputedTransactionData precomOk(txOkConst);
+        precomOk.Init(txOkConst, {CTxOut(5 * COIN, tapSpk)});
+        ScriptError serror = SCRIPT_ERR_UNKNOWN_ERROR;
+        BOOST_CHECK_MESSAGE(VerifyScript(txOkConst.vin[0].scriptSig, tapSpk, &txOkConst.vin[0].scriptWitness, blockFlags,
+                                         TransactionSignatureChecker(&txOkConst, 0, 5 * COIN, precomOk), &serror),
+                            ScriptErrorString(serror));
+        BOOST_CHECK_MESSAGE(VerifyScript(txOkConst.vin[0].scriptSig, tapSpk, &txOkConst.vin[0].scriptWitness, STANDARD_SCRIPT_VERIFY_FLAGS,
+                                         TransactionSignatureChecker(&txOkConst, 0, 5 * COIN, precomOk), &serror),
+                            ScriptErrorString(serror));
+    }
+
+    // 2. Explicit SIGHASH_DEFAULT (0x00) rejected in consensus (blockFlags), policy (STANDARD_SCRIPT_VERIFY_FLAGS), and direct CheckSig
+    {
+        uint256 hDef;
+        BOOST_REQUIRE(ComputeTaprootSighash(txPre, 0, SIGHASH_DEFAULT, SIGVERSION_TAPSCRIPT, precomPre, hDef, &tapLeafHash));
+        std::vector<unsigned char> sigDef;
+        BOOST_REQUIRE(ecdsaKey.Sign(hDef, sigDef));
+        sigDef.push_back(static_cast<unsigned char>(SIGHASH_DEFAULT));
+
+        CMutableTransaction txDef(txSpend);
+        txDef.vin[0].scriptWitness.stack = {sigDef, leafBytes, controlBlock};
+        const CTransaction txDefConst(txDef);
+        PrecomputedTransactionData precomDef(txDefConst);
+        precomDef.Init(txDefConst, {CTxOut(5 * COIN, tapSpk)});
+
+        ScriptError serrorBlk = SCRIPT_ERR_UNKNOWN_ERROR;
+        BOOST_CHECK(!VerifyScript(txDefConst.vin[0].scriptSig, tapSpk, &txDefConst.vin[0].scriptWitness, blockFlags,
+                                  TransactionSignatureChecker(&txDefConst, 0, 5 * COIN, precomDef), &serrorBlk));
+        BOOST_CHECK_EQUAL(serrorBlk, SCRIPT_ERR_SIG_HASHTYPE);
+
+        ScriptError serrorStd = SCRIPT_ERR_UNKNOWN_ERROR;
+        BOOST_CHECK(!VerifyScript(txDefConst.vin[0].scriptSig, tapSpk, &txDefConst.vin[0].scriptWitness, STANDARD_SCRIPT_VERIFY_FLAGS,
+                                  TransactionSignatureChecker(&txDefConst, 0, 5 * COIN, precomDef), &serrorStd));
+        BOOST_CHECK_EQUAL(serrorStd, SCRIPT_ERR_SIG_HASHTYPE);
+
+        TapscriptSignatureChecker directChecker(&txDefConst, 0, 5 * COIN, precomDef, tapLeafHash, 0xffffffff);
+        BOOST_CHECK(!directChecker.CheckSig(sigDef, ToByteVector(ecdsaPk), CScript(), SIGVERSION_TAPSCRIPT, blockFlags));
+    }
+
+    // 3. Undefined hashtype 0x80 (SIGHASH_ANYONECANPAY | 0x00) rejected under blockFlags with SCRIPT_ERR_SIG_HASHTYPE
+    {
+        uint256 hAll;
+        BOOST_REQUIRE(ComputeTaprootSighash(txPre, 0, SIGHASH_ALL, SIGVERSION_TAPSCRIPT, precomPre, hAll, &tapLeafHash));
+        std::vector<unsigned char> sigBad;
+        BOOST_REQUIRE(ecdsaKey.Sign(hAll, sigBad));
+        sigBad.push_back(0x80);
+
+        CMutableTransaction txBad(txSpend);
+        txBad.vin[0].scriptWitness.stack = {sigBad, leafBytes, controlBlock};
+        const CTransaction txBadConst(txBad);
+        PrecomputedTransactionData precomBad(txBadConst);
+        precomBad.Init(txBadConst, {CTxOut(5 * COIN, tapSpk)});
+        ScriptError serror = SCRIPT_ERR_UNKNOWN_ERROR;
+        BOOST_CHECK(!VerifyScript(txBadConst.vin[0].scriptSig, tapSpk, &txBadConst.vin[0].scriptWitness, blockFlags,
+                                  TransactionSignatureChecker(&txBadConst, 0, 5 * COIN, precomBad), &serror));
+        BOOST_CHECK_EQUAL(serror, SCRIPT_ERR_SIG_HASHTYPE);
+    }
+
+    // 4. Empty signature {} with OP_CHECKSIGADD still evaluates to false cleanly (non-failing)
+    {
+        CScript leafAdd = CScript() << OP_0 << ToByteVector(ecdsaPk) << OP_CHECKSIGADD << OP_0 << OP_NUMEQUAL;
+        const std::vector<unsigned char> leafAddBytes(leafAdd.begin(), leafAdd.end());
+        CDataStream ssLeafAdd(SER_NETWORK, PROTOCOL_VERSION);
+        ssLeafAdd << static_cast<uint8_t>(0xc0) << leafAdd;
+        uint256 tapLeafAddHash;
+        CSHA256 shaLeafAdd;
+        shaLeafAdd.Write(tagHash, 32);
+        shaLeafAdd.Write(tagHash, 32);
+        shaLeafAdd.Write(reinterpret_cast<const unsigned char*>(&ssLeafAdd[0]), ssLeafAdd.size());
+        shaLeafAdd.Finalize(tapLeafAddHash.begin());
+
+        bool parityAdd = false;
+        CPubKey outPkAdd = internalXOnly.CreateTapTweak(&tapLeafAddHash, &parityAdd);
+        BOOST_REQUIRE(outPkAdd.IsValid());
+        const CScript tapAddSpk = GetScriptForDestination(WitnessV1Taproot(CXOnlyPubKey(outPkAdd)));
+        std::vector<unsigned char> cbAdd(33, 0);
+        cbAdd[0] = 0xc0 | (parityAdd ? 1 : 0);
+        std::memcpy(cbAdd.data() + 1, internalXOnly.begin(), 32);
+
+        CMutableTransaction txAdd(txSpend);
+        txAdd.vin[0].scriptWitness.stack = {{}, leafAddBytes, cbAdd};
+        const CTransaction txAddConst(txAdd);
+        PrecomputedTransactionData precomAdd(txAddConst);
+        precomAdd.Init(txAddConst, {CTxOut(5 * COIN, tapAddSpk)});
+        ScriptError serror = SCRIPT_ERR_UNKNOWN_ERROR;
+        const bool fAddOk = VerifyScript(txAddConst.vin[0].scriptSig, tapAddSpk, &txAddConst.vin[0].scriptWitness, blockFlags,
+                                         TransactionSignatureChecker(&txAddConst, 0, 5 * COIN, precomAdd), &serror);
+        BOOST_CHECK_MESSAGE(fAddOk, ScriptErrorString(serror));
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()

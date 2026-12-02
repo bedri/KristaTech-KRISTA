@@ -2155,4 +2155,79 @@ BOOST_AUTO_TEST_CASE(dip3_checkspecialtx_missing_evodb_fail_closed)
     BOOST_CHECK(mgr.HasListForBlock(h65));
 }
 
+BOOST_AUTO_TEST_CASE(s4_protx_trailing_opcode_and_nonpush_rejected_test)
+{
+    dip3::CDeterministicMNManager mgr(1 << 20, /*fMemory=*/true, /*fWipe=*/true);
+    CCoinsView coinsDummy;
+    CCoinsViewCache view(&coinsDummy);
+
+    CKey owner;
+    owner.MakeNewKey(true);
+    CBLSSecretKey opSk;
+    opSk.MakeNewKey();
+    const CScript spk = GetScriptForDestination(owner.GetPubKey().GetID());
+    const CTransaction txValid = BuildProRegTransaction(
+        COutPoint(GetRandHash(), 0), LookupNumeric("198.51.100.75", 27999), owner, opSk, spk, COutPoint(GetRandHash(), 1));
+
+    // 1. Canonical single-push ProTx script succeeds extraction
+    {
+        std::vector<unsigned char> vchPayload;
+        bool fMalformed = true;
+        BOOST_CHECK_EQUAL(dip3::ExtractProTxPayload(txValid, vchPayload, fMalformed), dip3::PROTX_REG);
+        BOOST_CHECK(!fMalformed);
+        BOOST_CHECK(!vchPayload.empty());
+    }
+
+    // 2. Trailing push after ProTx payload -> ExtractProTxPayload marks malformed and CheckSpecialTx rejects
+    {
+        CMutableTransaction mtxTrailPush(txValid);
+        mtxTrailPush.vout[0].scriptPubKey << std::vector<unsigned char>{0x01};
+        const CTransaction txTrailPush(mtxTrailPush);
+        BOOST_CHECK(!dip3::IsProTxPayloadScript(txTrailPush.vout[0].scriptPubKey));
+
+        std::vector<unsigned char> vchPayload;
+        bool fMalformed = false;
+        BOOST_CHECK_EQUAL(dip3::ExtractProTxPayload(txTrailPush, vchPayload, fMalformed), dip3::PROTX_NONE);
+        BOOST_CHECK(fMalformed);
+
+        CBlockIndex idxZero;
+        idxZero.nHeight = 0;
+        CValidationState st;
+        BOOST_CHECK(!mgr.CheckSpecialTx(txTrailPush, &idxZero, st, view));
+        BOOST_CHECK_EQUAL(st.GetRejectReason(), "bad-protx-malformed");
+    }
+
+    // 3. Trailing opcode (OP_NOP) after ProTx payload -> ExtractProTxPayload marks malformed
+    {
+        CMutableTransaction mtxTrailOp(txValid);
+        mtxTrailOp.vout[0].scriptPubKey << OP_NOP;
+        const CTransaction txTrailOp(mtxTrailOp);
+        BOOST_CHECK(!dip3::IsProTxPayloadScript(txTrailOp.vout[0].scriptPubKey));
+
+        std::vector<unsigned char> vchPayload;
+        bool fMalformed = false;
+        BOOST_CHECK_EQUAL(dip3::ExtractProTxPayload(txTrailOp, vchPayload, fMalformed), dip3::PROTX_NONE);
+        BOOST_CHECK(fMalformed);
+
+        CBlockIndex idxZero;
+        idxZero.nHeight = 0;
+        CValidationState st;
+        BOOST_CHECK(!mgr.CheckSpecialTx(txTrailOp, &idxZero, st, view));
+        BOOST_CHECK_EQUAL(st.GetRejectReason(), "bad-protx-malformed");
+    }
+
+    // 4. Non-ProTx OP_RETURN with non-push opcode (OP_RETURN OP_NOP) is ignored cleanly without malformed error
+    {
+        CMutableTransaction mtxNonPush;
+        mtxNonPush.vin.emplace_back(COutPoint(GetRandHash(), 2));
+        mtxNonPush.vout.emplace_back(0, CScript() << OP_RETURN << OP_NOP);
+        const CTransaction txNonPush(mtxNonPush);
+
+        std::vector<unsigned char> vchPayload;
+        bool fMalformed = true;
+        BOOST_CHECK_EQUAL(dip3::ExtractProTxPayload(txNonPush, vchPayload, fMalformed), dip3::PROTX_NONE);
+        BOOST_CHECK(!fMalformed);
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()

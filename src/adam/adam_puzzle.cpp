@@ -200,6 +200,9 @@ bool VerifyAdamSolution(const uint256& hashPrevBlock, const uint256& hashAdamSee
         uint32_t nNonce;
         std::vector<unsigned char> vchSig;
         ss >> nNonce >> vchSig;
+        if (!ss.empty()) {
+            return false;
+        }
 
         unsigned char inputBuf[104];
         const unsigned int keyLen = minerKey.size();
