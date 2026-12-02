@@ -664,6 +664,34 @@ void ClearLayoutItems(QLayout* layout)
     }
 }
 
+void ReplaceObjectKV(UniValue& obj,
+                     const std::string& key,
+                     const UniValue& val,
+                     const std::string& removeAliasKey = std::string())
+{
+    UniValue rebuilt(UniValue::VOBJ);
+    bool inserted = false;
+    const std::vector<std::string>& objKeys = obj.getKeys();
+    for (size_t i = 0; i < objKeys.size(); ++i) {
+        const std::string& k = objKeys[i];
+        if (!removeAliasKey.empty() && k == removeAliasKey) {
+            continue;
+        }
+        if (k == key) {
+            if (!inserted) {
+                rebuilt.pushKV(key, val);
+                inserted = true;
+            }
+            continue;
+        }
+        rebuilt.pushKV(k, obj[i]);
+    }
+    if (!inserted) {
+        rebuilt.pushKV(key, val);
+    }
+    obj = rebuilt;
+}
+
 void BuildBasicBlockInputsForm(QWidget* host,
                                const UniValue& initialAct,
                                const std::function<void(const UniValue&)>& onChanged)
@@ -789,15 +817,15 @@ void BuildBasicBlockInputsForm(QWidget* host,
                 for (unsigned int idx = 0; idx < curInputs.size(); ++idx) {
                     UniValue item = curInputs[idx];
                     if (idx == j) {
-                        item.pushKV("value", arr);
+                        ReplaceObjectKV(item, "value", arr);
                     } else if (hasN && static_cast<int>(idx) == syncCtx->nIdx) {
-                        item.pushKV("value", newN);
+                        ReplaceObjectKV(item, "value", UniValue(newN));
                     } else if (hasN && clampedM >= 1 && static_cast<int>(idx) == syncCtx->mIdx) {
-                        item.pushKV("value", clampedM);
+                        ReplaceObjectKV(item, "value", UniValue(clampedM));
                     }
                     newInputs.push_back(item);
                 }
-                state->pushKV("inputs", newInputs);
+                ReplaceObjectKV(*state, "inputs", newInputs);
                 onChanged(*state);
             });
             continue;
@@ -853,13 +881,13 @@ void BuildBasicBlockInputsForm(QWidget* host,
                 for (unsigned int idx = 0; idx < curInputs.size(); ++idx) {
                     UniValue item = curInputs[idx];
                     if (idx == j) {
-                        item.pushKV("value", v);
+                        ReplaceObjectKV(item, "value", UniValue(v));
                     } else if (isNField && clampedM >= 1 && static_cast<int>(idx) == syncCtx->mIdx) {
-                        item.pushKV("value", clampedM);
+                        ReplaceObjectKV(item, "value", UniValue(clampedM));
                     }
                     newInputs.push_back(item);
                 }
-                state->pushKV("inputs", newInputs);
+                ReplaceObjectKV(*state, "inputs", newInputs);
                 onChanged(*state);
             });
             continue;
@@ -904,17 +932,13 @@ void BuildBasicBlockInputsForm(QWidget* host,
                         UniValue item = curInputs[idx];
                         bool okNum = false;
                         qint64 numVal = txt.trimmed().toLongLong(&okNum);
-                        if (okNum) {
-                            item.pushKV("value", static_cast<int64_t>(numVal));
-                        } else {
-                            item.pushKV("value", txt.trimmed().toStdString());
-                        }
+                        ReplaceObjectKV(item, "value", okNum ? UniValue(static_cast<int64_t>(numVal)) : UniValue(txt.trimmed().toStdString()));
                         newInputs.push_back(item);
                     } else {
                         newInputs.push_back(curInputs[idx]);
                     }
                 }
-                state->pushKV("inputs", newInputs);
+                ReplaceObjectKV(*state, "inputs", newInputs);
                 onChanged(*state);
             });
             continue;
@@ -937,13 +961,13 @@ void BuildBasicBlockInputsForm(QWidget* host,
             for (unsigned int idx = 0; idx < curInputs.size(); ++idx) {
                 if (idx == j) {
                     UniValue item = curInputs[idx];
-                    item.pushKV("value", txt.trimmed().toStdString());
+                    ReplaceObjectKV(item, "value", UniValue(txt.trimmed().toStdString()));
                     newInputs.push_back(item);
                 } else {
                     newInputs.push_back(curInputs[idx]);
                 }
             }
-            state->pushKV("inputs", newInputs);
+            ReplaceObjectKV(*state, "inputs", newInputs);
             onChanged(*state);
         });
 
@@ -2335,11 +2359,8 @@ void VisualDesignerDialog::rebuildInspector()
                         for (unsigned int r = 0; r < latest.size(); ++r) {
                             replaced.push_back(r == k ? updatedSub : latest[r]);
                         }
-                        if (pKey == "expression" && replaced.size() == 1) {
-                            sharedIf->pushKV(pKey, replaced[0]);
-                        } else {
-                            sharedIf->pushKV(pKey, replaced);
-                        }
+                        const UniValue nextVal = (pKey == "expression" && replaced.size() == 1) ? replaced[0] : replaced;
+                        ReplaceObjectKV(*sharedIf, pKey, nextVal, legacyKey.toStdString());
                         commitIfChange();
                     }
                 });
@@ -2363,16 +2384,16 @@ void VisualDesignerDialog::rebuildInspector()
             if (key == "none") {
                 UniValue cleaned(UniValue::VOBJ);
                 const std::vector<std::string>& keys = sharedIf->getKeys();
-                for (const std::string& k : keys) {
+                for (size_t i = 0; i < keys.size(); ++i) {
+                    const std::string& k = keys[i];
                     if (k != pKey && k != legacyKey.toStdString()) {
-                        cleaned.pushKV(k, (*sharedIf)[k]);
+                        cleaned.pushKV(k, (*sharedIf)[i]);
                     }
                 }
                 *sharedIf = cleaned;
-            } else if (pKey == "expression" && nextBranch.size() == 1) {
-                sharedIf->pushKV(pKey, nextBranch[0]);
             } else {
-                sharedIf->pushKV(pKey, nextBranch);
+                const UniValue nextVal = (pKey == "expression" && nextBranch.size() == 1) ? nextBranch[0] : nextBranch;
+                ReplaceObjectKV(*sharedIf, pKey, nextVal, legacyKey.toStdString());
             }
             renderBranchFields(nextBranch);
             commitIfChange();

@@ -46,8 +46,10 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSignalSpy>
+#include <QSpinBox>
 #include <QStackedWidget>
 #include <QTableWidget>
 #include <QTest>
@@ -1027,6 +1029,133 @@ void URITests::visualDesignerLifecycleTests()
             }
         }
         QVERIFY(sawErrorStatus);
+    }
+
+    // 6. VisualDesignerDialog inline edits persist across IF/ELSE Multi-Signature keys, Pubkey QLineEdit, SpinBox, and Apply
+    {
+        const std::string defaultPub = "02ee1fb80068f574b0d110009f110f703161cd358889a7bc48c613aa898136660f";
+        const std::string key2 = "02ef54ef1234a567bcde0123ef5678cd12345678ab12345678cd12345678ef1201";
+        const std::string key3 = "03fa32ef1234a567bcde0123ef5678cd12345678ab12345678cd12345678ef1200";
+        const std::string newMultisigKey1 = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+        const std::string newExprPub = "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5";
+
+        UniValue editActions(UniValue::VARR);
+        UniValue condNode(UniValue::VOBJ);
+        condNode.pushKV("role", "if-condition");
+
+        UniValue expr(UniValue::VOBJ);
+        expr.pushKV("role", "check-signature-verification");
+        UniValue exprInps(UniValue::VARR);
+        UniValue exprInp(UniValue::VOBJ);
+        exprInp.pushKV("name", "Pubkey");
+        exprInp.pushKV("type", "pubkey");
+        exprInp.pushKV("value", defaultPub);
+        exprInps.push_back(exprInp);
+        expr.pushKV("inputs", exprInps);
+        condNode.pushKV("expression", expr);
+
+        UniValue trueBranch(UniValue::VARR);
+        UniValue numAct(UniValue::VOBJ);
+        numAct.pushKV("role", "number");
+        UniValue numInps(UniValue::VARR);
+        UniValue numInp(UniValue::VOBJ);
+        numInp.pushKV("name", "Value");
+        numInp.pushKV("type", "number");
+        numInp.pushKV("value", 1);
+        numInps.push_back(numInp);
+        numAct.pushKV("inputs", numInps);
+        trueBranch.push_back(lockNode);
+        trueBranch.push_back(numAct);
+        condNode.pushKV("true_action", trueBranch);
+
+        UniValue falseAct(UniValue::VOBJ);
+        falseAct.pushKV("role", "multi-signature");
+        UniValue falseInps(UniValue::VARR);
+        UniValue inpM(UniValue::VOBJ); inpM.pushKV("name", "m"); inpM.pushKV("type", "number"); inpM.pushKV("value", 2); falseInps.push_back(inpM);
+        UniValue inpN(UniValue::VOBJ); inpN.pushKV("name", "n"); inpN.pushKV("type", "number"); inpN.pushKV("value", 3); falseInps.push_back(inpN);
+        UniValue sigArr(UniValue::VARR);
+        sigArr.push_back(defaultPub);
+        sigArr.push_back(key2);
+        sigArr.push_back(key3);
+        UniValue inpSigs(UniValue::VOBJ); inpSigs.pushKV("name", "Signatures"); inpSigs.pushKV("type", "array"); inpSigs.pushKV("value", sigArr); falseInps.push_back(inpSigs);
+        falseAct.pushKV("inputs", falseInps);
+        UniValue falseBranch(UniValue::VARR);
+        falseBranch.push_back(falseAct);
+        condNode.pushKV("false_action", falseBranch);
+        editActions.push_back(condNode);
+
+        VisualDesignerDialog editDlg(editActions, nullptr);
+
+        QPlainTextEdit* pteSigs = nullptr;
+        for (QPlainTextEdit* pte : editDlg.findChildren<QPlainTextEdit*>()) {
+            if (pte->property("vdTextArea").toBool() && !pte->isReadOnly()) {
+                pteSigs = pte;
+                break;
+            }
+        }
+        QVERIFY(pteSigs != nullptr);
+        pteSigs->setPlainText(QString::fromStdString(newMultisigKey1 + "\n" + key2 + "\n" + key3));
+
+        QLineEdit* editExprPub = nullptr;
+        for (QLineEdit* le : editDlg.findChildren<QLineEdit*>()) {
+            if (le->property("vdInput").toBool() && le->text().trimmed() == QString::fromStdString(defaultPub)) {
+                editExprPub = le;
+                break;
+            }
+        }
+        QVERIFY(editExprPub != nullptr);
+        editExprPub->setText(QString::fromStdString(newExprPub));
+
+        QPushButton* btnApply = nullptr;
+        for (QPushButton* btn : editDlg.findChildren<QPushButton*>()) {
+            if (btn->text().contains(QStringLiteral("Apply"))) {
+                btnApply = btn;
+                break;
+            }
+        }
+        QVERIFY(btnApply != nullptr);
+        btnApply->click();
+
+        const UniValue result = editDlg.getActions();
+        QCOMPARE((int)result.size(), 1);
+        QCOMPARE(result[0]["expression"]["inputs"][0]["value"].get_str(), newExprPub);
+        QCOMPARE(result[0]["false_action"][0]["inputs"][1]["value"].get_int(), 3);
+        QCOMPARE(result[0]["false_action"][0]["inputs"][2]["value"][0].get_str(), newMultisigKey1);
+        const std::string serialized = result.write();
+        QVERIFY(serialized.find(defaultPub) == std::string::npos);
+
+        // Standalone basic multi-signature block: deleting a key auto-updates n=2 and removes deleted key
+        UniValue msActions(UniValue::VARR);
+        msActions.push_back(falseAct);
+        VisualDesignerDialog msDlg(msActions, nullptr);
+        QPlainTextEdit* pteBasicSigs = nullptr;
+        for (QPlainTextEdit* pte : msDlg.findChildren<QPlainTextEdit*>()) {
+            if (pte->property("vdTextArea").toBool() && !pte->isReadOnly()) {
+                pteBasicSigs = pte;
+                break;
+            }
+        }
+        QVERIFY(pteBasicSigs != nullptr);
+        pteBasicSigs->setPlainText(QString::fromStdString(newMultisigKey1 + "\n" + key2));
+
+        QPushButton* btnApplyMs = nullptr;
+        for (QPushButton* btn : msDlg.findChildren<QPushButton*>()) {
+            if (btn->text().contains(QStringLiteral("Apply"))) {
+                btnApplyMs = btn;
+                break;
+            }
+        }
+        QVERIFY(btnApplyMs != nullptr);
+        btnApplyMs->click();
+
+        const UniValue msResult = msDlg.getActions();
+        QCOMPARE((int)msResult.size(), 1);
+        QCOMPARE(msResult[0]["inputs"][1]["value"].get_int(), 2);
+        QCOMPARE((int)msResult[0]["inputs"][2]["value"].size(), 2);
+        QCOMPARE(msResult[0]["inputs"][2]["value"][0].get_str(), newMultisigKey1);
+        QCOMPARE(msResult[0]["inputs"][2]["value"][1].get_str(), key2);
+        QVERIFY(msResult.write().find(defaultPub) == std::string::npos);
+        QVERIFY(msResult.write().find(key3) == std::string::npos);
     }
 }
 
