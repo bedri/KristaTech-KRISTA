@@ -277,4 +277,17 @@ BOOST_AUTO_TEST_CASE(bip38_roundtrip) {
     }
 }
 
+BOOST_AUTO_TEST_CASE(crypter_bounds_and_empty_decrypt_guard)
+{
+    CCrypter crypter;
+    const std::vector<unsigned char> salt(WALLET_CRYPTO_SALT_SIZE, 0x11);
+    // Rounds above INT_MAX / MAX_DERIVE_ITERATIONS must be rejected cleanly
+    BOOST_CHECK(!crypter.SetKeyFromPassphrase("pass", salt, 0x80000001u, 0));
+    BOOST_CHECK(crypter.SetKeyFromPassphrase("pass", salt, 1, 0));
+
+    // Empty ciphertext must fail Decrypt cleanly without out-of-bounds access
+    CKeyingMaterial plainOut;
+    BOOST_CHECK(!crypter.Decrypt({}, plainOut));
+}
+
 BOOST_AUTO_TEST_SUITE_END()

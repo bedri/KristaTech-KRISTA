@@ -453,10 +453,12 @@ CBLSSecretKey DeriveBLSFromCKey(const CKey& key) {
 CBLSSecretKey DeriveEphemeralBLSFromCKey(const CKey& key, const uint256& contextHash) {
     if (!key.IsValid()) return CBLSSecretKey();
     if (contextHash.IsNull()) return DeriveBLSFromCKey(key);
-    CHashWriter ss(SER_GETHASH, 0);
-    ss.write((const char*)key.begin(), 32);
-    ss << contextHash;
-    uint256 derivedSeed = ss.GetHash();
+    CHash256 ctx;
+    ctx.Write(key.begin(), 32);
+    ctx.Write(contextHash.begin(), 32);
+    uint256 derivedSeed;
+    ctx.Finalize(derivedSeed.begin());
+    memory_cleanse(&ctx, sizeof(ctx));
     CBLSSecretKey blsKey = DeriveBLSFromSeed(derivedSeed.begin(), 32);
     memory_cleanse(derivedSeed.begin(), 32);
     return blsKey;

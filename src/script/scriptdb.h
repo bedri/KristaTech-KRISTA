@@ -26,15 +26,6 @@ private:
     void operator=(const CScriptDB&);
 
 public:
-    CScriptContract *contract;
-    
-    ADD_SERIALIZE_METHODS;
-
-    template <typename Stream, typename Operation>
-    inline void SerializationOp(Stream& s, Operation ser_action) {
-        READWRITE(contract);
-    }
-
     bool WriteContract(const uint256& contractHash, const CScriptContract& contract);
     bool ReadContract(const uint256& contractHash, CScriptContract& contract);
     // bool EraseContract(const uint256& contractHash); // TODO: Erasing Scripts from database can be dangerous so maybe it should just be marked as 'DISABLED' if it's strictly needed

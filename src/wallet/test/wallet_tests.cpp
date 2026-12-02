@@ -855,6 +855,20 @@ BOOST_AUTO_TEST_CASE(wallet_backup_permissions_and_encrypted_bls_overwrite_test)
     // Non-existent backup target must succeed (no ENOENT from fs::equivalent) and enforce 0600 mode
     BOOST_REQUIRE(AttemptBackupWallet(wallet, srcWallet, backupDest));
     BOOST_CHECK(fs::exists(backupDest));
+    {
+        const fs::path altSrc = GetDataDir() / "test_wallet_alt_src.dat";
+        fs::remove(altSrc);
+        {
+            std::ofstream ofs2(altSrc.string().c_str(), std::ios::binary | std::ios::trunc);
+            BOOST_REQUIRE(ofs2.good());
+            ofs2 << "do_not_overwrite_existing_backup";
+        }
+        BOOST_CHECK(!AttemptBackupWallet(wallet, altSrc, backupDest));
+        fs::remove(altSrc);
+        std::ifstream ifs(backupDest.string().c_str(), std::ios::binary);
+        std::string content((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        BOOST_CHECK_EQUAL(content, "dummy_wallet_backup_source");
+    }
 #ifndef WIN32
     {
         struct stat st{};
@@ -892,6 +906,62 @@ BOOST_AUTO_TEST_CASE(wallet_backup_permissions_and_encrypted_bls_overwrite_test)
     BOOST_REQUIRE(wallet.Unlock(SecureString("BackupBlsPass#2026")));
     BOOST_CHECK(wallet.StoreMasternodeOperatorKeyPair(opKey, outId, outBls));
     BOOST_CHECK(wallet.StoreMasternodeOperatorKeyPair(opKey, outId, outBls)); // idempotent overwrite
+}
+
+BOOST_AUTO_TEST_CASE(s3_wallet_keytime_pol_locked_and_fund_cltv_test)
+{
+    CWallet& wallet = *pwalletMain;
+    LOCK2(cs_main, wallet.cs_wallet);
+    wallet.SetMinVersion(FEATURE_PRE_SPLIT_KEYPOOL);
+    wallet.SetupSPKM(false);
+    if (wallet.IsLocked()) {
+        BOOST_REQUIRE(wallet.Unlock(SecureString("BackupBlsPass#2026")));
+    }
+
+    // 1. GetKeyCreationTime must not insert entries into mapKeyMetadata for unknown pubkeys
+    CKey unknownKey;
+    unknownKey.MakeNewKey(true);
+    const size_t metaCountBefore = wallet.mapKeyMetadata.size();
+    BOOST_CHECK_EQUAL(wallet.GetKeyCreationTime(unknownKey.GetPubKey()), 0);
+    BOOST_CHECK_EQUAL(wallet.mapKeyMetadata.size(), metaCountBefore);
+
+    // 2. Active PoL timelock script (28-35 bytes) must be counted in GetLockedCredit() and GetLockedCoins()
+    CTxDestination dest;
+    BOOST_ASSERT(wallet.getNewAddress(dest, "s3_pol_test").result);
+    const CKeyID* pKeyID = boost::get<CKeyID>(&dest);
+    BOOST_REQUIRE(pKeyID != nullptr);
+
+    const CScript activePoLScript = CScript() << CScriptNum(500) << OP_CHECKLOCKTIMEVERIFY << OP_DROP
+                                              << OP_DUP << OP_HASH160 << ToByteVector(*pKeyID) << OP_EQUALVERIFY << OP_CHECKSIG;
+    BOOST_CHECK_LT(activePoLScript.size(), 60U);
+
+    const CScript maturedCltvScript = CScript() << static_cast<int64_t>(1) << OP_CHECKLOCKTIMEVERIFY << OP_DROP
+                                                << OP_DUP << OP_HASH160 << ToByteVector(*pKeyID) << OP_EQUALVERIFY << OP_CHECKSIG;
+
+    const CAmount lockedBefore = wallet.GetLockedCoins();
+    CWalletTx& wtx = ReceiveBalanceWith({CTxOut(200 * COIN, activePoLScript), CTxOut(300 * COIN, maturedCltvScript)}, wallet);
+    CBlockIndex* pindex0 = SimpleFakeMine(wtx);
+    CWalletTx& wtxDummy1 = ReceiveBalanceWith({CTxOut(1 * COIN, CScript() << OP_RETURN)}, wallet);
+    CBlockIndex* pindex1 = SimpleFakeMine(wtxDummy1, pindex0);
+    CWalletTx& wtxDummy2 = ReceiveBalanceWith({CTxOut(1 * COIN, CScript() << OP_RETURN)}, wallet);
+    SimpleFakeMine(wtxDummy2, pindex1);
+
+    BOOST_CHECK_GE(chainActive.Height(), 2);
+    BOOST_CHECK_EQUAL(wtx.GetLockedCredit(), 200 * COIN);
+    BOOST_CHECK_EQUAL(wallet.GetLockedCoins(), lockedBefore + 200 * COIN);
+
+    // 3. FundTransaction must lower preset SEQUENCE_FINAL inputs when spending matured CLTV UTXOs
+    CMutableTransaction mtx;
+    mtx.vin.push_back(CTxIn(COutPoint(wtx.GetHash(), 1)));
+    BOOST_CHECK_EQUAL(mtx.vin[0].nSequence, (CTxIn::SEQUENCE_FINAL + 0U));
+    mtx.vout.push_back(CTxOut(10 * COIN, GetScriptForDestination(dest)));
+
+    CAmount nFee = 0;
+    int nChangePos = -1;
+    std::string strFail;
+    BOOST_REQUIRE_MESSAGE(wallet.FundTransaction(mtx, nFee, false, CFeeRate(0), nChangePos, strFail, false, false), strFail);
+    BOOST_CHECK_EQUAL(mtx.vin[0].nSequence, (CTxIn::SEQUENCE_FINAL - 1U));
+    BOOST_CHECK_GE(mtx.nLockTime, 1U);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

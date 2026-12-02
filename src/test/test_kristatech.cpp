@@ -52,7 +52,6 @@ TestingSetup::TestingSetup()
         pathTemp = GetTempPath() / strprintf("test_kristatech_%lu_%i", (unsigned long)GetTime(), (int)(InsecureRandRange(100000)));
         fs::create_directories(pathTemp);
         mapArgs["-datadir"] = pathTemp.string();
-        pScriptDB = new CScriptDB(1 << 20, true, false);
         pblocktree = new CBlockTreeDB(1 << 20, true);
         rewardLedgerManager.reset(new rewardledger::CRewardLedgerManager(1 << 20, true, true));
         pcoinsdbview = new CCoinsViewDB(1 << 23, true);
@@ -84,8 +83,6 @@ TestingSetup::~TestingSetup()
         delete pblocktree;
         pblocktree = nullptr;
         rewardLedgerManager.reset();
-        delete pScriptDB;
-        pScriptDB = nullptr;
         fs::remove_all(pathTemp);
 }
 

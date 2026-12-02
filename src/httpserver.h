@@ -90,6 +90,11 @@ public:
     RequestMethod GetRequestMethod();
 
     /**
+     * Check if a request header is present without copying its value.
+     */
+    bool HasHeader(const std::string& hdr) const;
+
+    /**
      * Get the request header specified by hdr, or an empty string.
      * Return an pair (isPresent,std::string).
      */

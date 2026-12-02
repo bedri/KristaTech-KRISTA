@@ -884,15 +884,17 @@ bool CDeterministicMNManager::CheckSpecialTx(const CTransaction& tx,
         return true;
     }
 
-    LOCK(cs);
     CDeterministicMNList prevList;
-    if (pOverrideList) {
-        prevList = *pOverrideList;
-    } else if (pindexPrev && pindexPrev->phashBlock) {
-        if (!ReadListFromDB(pindexPrev->GetBlockHash(), prevList)) {
-            if (pindexPrev->nHeight > 0) {
-                return state.Error(strprintf("CheckSpecialTx(): missing evodb list for block %s (height %d)",
-                    pindexPrev->GetBlockHash().ToString(), pindexPrev->nHeight));
+    {
+        LOCK(cs);
+        if (pOverrideList) {
+            prevList = *pOverrideList;
+        } else if (pindexPrev && pindexPrev->phashBlock) {
+            if (!ReadListFromDB(pindexPrev->GetBlockHash(), prevList)) {
+                if (pindexPrev->nHeight > 0) {
+                    return state.Error(strprintf("CheckSpecialTx(): missing evodb list for block %s (height %d)",
+                        pindexPrev->GetBlockHash().ToString(), pindexPrev->nHeight));
+                }
             }
         }
     }

@@ -377,8 +377,7 @@ static void http_request_cb(struct evhttp_request* req, void* arg)
     // Find registered handler for prefix
     std::string strURI = hreq->GetURI();
     if (hreq->GetRequestMethod() == HTTPRequest::POST && strURI.substr(0, 6) != "/rest/") {
-        const std::pair<bool, std::string> authHeader = hreq->GetHeader("authorization");
-        if (!authHeader.first) {
+        if (!hreq->HasHeader("authorization")) {
             hreq->WriteReply(HTTP_UNAUTHORIZED);
             return;
         }
@@ -682,6 +681,13 @@ HTTPRequest::~HTTPRequest()
         WriteReply(HTTP_INTERNAL, "Unhandled request");
     }
     // evhttpd cleans up the request, as long as a reply was sent.
+}
+
+bool HTTPRequest::HasHeader(const std::string& hdr) const
+{
+    const struct evkeyvalq* headers = evhttp_request_get_input_headers(req);
+    assert(headers);
+    return evhttp_find_header(headers, hdr.c_str()) != nullptr;
 }
 
 std::pair<bool, std::string> HTTPRequest::GetHeader(const std::string& hdr)

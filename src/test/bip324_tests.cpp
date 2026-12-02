@@ -225,4 +225,12 @@ BOOST_AUTO_TEST_CASE(bip324_application_decoy_flood_disconnects)
     }
 }
 
+BOOST_AUTO_TEST_CASE(bip324_uninitialized_decrypt_length_guard)
+{
+    BIP324Cipher uninitCipher;
+    BOOST_CHECK(!uninitCipher.IsInitialized());
+    const uint8_t lenBytes[BIP324Cipher::LENGTH_LEN] = {0x12, 0x34, 0x56};
+    BOOST_CHECK_EQUAL(uninitCipher.DecryptLength(lenBytes), 0U);
+}
+
 BOOST_AUTO_TEST_SUITE_END()

@@ -316,5 +316,31 @@ BOOST_AUTO_TEST_CASE(univalue_readwrite)
     BOOST_CHECK_EQUAL(strJson1, v.write());
 }
 
+BOOST_AUTO_TEST_CASE(univalue_depth_limit_and_truncated_keywords)
+{
+    // Depth 512 is accepted and can serialize cleanly; depths 513 and 10000 are rejected without stack overflow
+    const std::string ok512 = std::string(512, '[') + std::string(512, ']');
+    UniValue vOk;
+    BOOST_CHECK(vOk.read(ok512));
+    BOOST_CHECK(!vOk.write().empty());
+
+    const std::string bad513 = std::string(513, '[') + std::string(513, ']');
+    UniValue vBad513;
+    BOOST_CHECK(!vBad513.read(bad513));
+
+    const std::string bad10k = std::string(10000, '[') + std::string(10000, ']');
+    UniValue vBad10k;
+    BOOST_CHECK(!vBad10k.read(bad10k));
+
+    // Non-NUL-terminated truncated keyword slices must fail bounds checks safely without over-reading
+    const char nulBuf[3] = {'n', 'u', 'l'};
+    const char truBuf[3] = {'t', 'r', 'u'};
+    const char falBuf[4] = {'f', 'a', 'l', 's'};
+    UniValue vSlice;
+    BOOST_CHECK(!vSlice.read(nulBuf, sizeof(nulBuf)));
+    BOOST_CHECK(!vSlice.read(truBuf, sizeof(truBuf)));
+    BOOST_CHECK(!vSlice.read(falBuf, sizeof(falBuf)));
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 

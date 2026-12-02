@@ -2104,4 +2104,91 @@ BOOST_AUTO_TEST_CASE(mescal_bare_standard_limits_and_prefilter)
     }
 }
 
+BOOST_AUTO_TEST_CASE(mescal_chained_booland_and_nested_condition_expr)
+{
+    CKey key;
+    key.MakeNewKey(true);
+    const std::string pkhHex = HexStr(ToByteVector(key.GetPubKey().GetID()));
+
+    auto verifyMultiExprCondition = [&](size_t exprCount) {
+        std::string basicJson;
+        std::string exprsJson;
+        for (size_t i = 0; i < exprCount; ++i) {
+            if (i > 0) {
+                basicJson += ", ";
+                exprsJson += ", ";
+            }
+            basicJson += strprintf(R"("E%u": {"role": "number", "inputs": [{"name": "Number", "type": "number", "value": %u}]})",
+                                   static_cast<unsigned int>(i), static_cast<unsigned int>(i + 1));
+            exprsJson += strprintf(R"({"type": "basic", "name": "E%u"})", static_cast<unsigned int>(i));
+        }
+        basicJson += strprintf(R"(, "P2PKH": {"role": "equalverify-checksig", "inputs": [{"name": "PubkeyHash", "type": "pubkeyhash", "value": "%s"}]})", pkhHex);
+
+        const std::string contractJson = strprintf(R"({
+            "basic": {%s},
+            "condition": {
+                "ChainCond": {
+                    "role": "if-condition",
+                    "expressions": [%s],
+                    "true": [{"type": "basic", "name": "P2PKH"}],
+                    "false": []
+                }
+            },
+            "contract": {"ChainedExprContract": {"actions": [{"type": "condition", "name": "ChainCond"}]}},
+            "active_contract": "ChainedExprContract"
+        })", basicJson, exprsJson);
+
+        std::string err;
+        CScript compiled = CMescal::Compile(contractJson, err);
+        BOOST_REQUIRE_MESSAGE(err.empty(), err);
+
+        UniValue decomp = CMescal::Decompile(compiled, err);
+        BOOST_REQUIRE_MESSAGE(err.empty(), err);
+        BOOST_REQUIRE(decomp.exists("actions") && decomp["actions"].isArray());
+        BOOST_REQUIRE_EQUAL(decomp["actions"].size(), 1U);
+        const UniValue& condObj = decomp["actions"][0];
+        BOOST_REQUIRE(condObj.exists("type") && condObj["type"].isStr());
+        BOOST_CHECK_EQUAL(condObj["type"].get_str(), "condition");
+        BOOST_REQUIRE(condObj.exists("expressions") && condObj["expressions"].isArray());
+        BOOST_CHECK_EQUAL(condObj["expressions"].size(), exprCount);
+
+        CScript recompiled = CMescal::Compile(decomp.write(), err);
+        BOOST_REQUIRE_MESSAGE(err.empty(), err);
+        BOOST_CHECK(compiled == recompiled);
+    };
+
+    verifyMultiExprCondition(3);
+    verifyMultiExprCondition(4);
+
+    // Nested condition blocks inside "expressions" must be rejected
+    const std::string nestedCondExprJson = strprintf(R"({
+        "basic": {
+            "Flag1": {"role": "number", "inputs": [{"name": "Number", "type": "number", "value": 1}]},
+            "Flag2": {"role": "number", "inputs": [{"name": "Number", "type": "number", "value": 2}]},
+            "P2PKH": {"role": "equalverify-checksig", "inputs": [{"name": "PubkeyHash", "type": "pubkeyhash", "value": "%s"}]}
+        },
+        "condition": {
+            "InnerCond": {
+                "role": "if-condition",
+                "expressions": [{"type": "basic", "name": "Flag1"}],
+                "true": [{"type": "basic", "name": "Flag2"}],
+                "false": []
+            },
+            "OuterCond": {
+                "role": "if-condition",
+                "expressions": [{"type": "condition", "name": "InnerCond"}],
+                "true": [{"type": "basic", "name": "P2PKH"}],
+                "false": []
+            }
+        },
+        "contract": {"BadNested": {"actions": [{"type": "condition", "name": "OuterCond"}]}},
+        "active_contract": "BadNested"
+    })", pkhHex);
+
+    std::string nestedErr;
+    CScript badNested = CMescal::Compile(nestedCondExprJson, nestedErr);
+    BOOST_CHECK(!nestedErr.empty());
+    BOOST_CHECK(badNested.empty());
+}
+
 BOOST_AUTO_TEST_SUITE_END()

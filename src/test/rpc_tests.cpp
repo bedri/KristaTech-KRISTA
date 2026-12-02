@@ -530,5 +530,22 @@ BOOST_AUTO_TEST_CASE(rpc_help_examples_port_test)
     }
 }
 
+BOOST_AUTO_TEST_CASE(rpc_overflow_and_timer_cancel_guards)
+{
+    // Safe even when no timer matches
+    BOOST_CHECK_NO_THROW(RPCCancelLater("nonexistent_rpc_timer"));
+
+    // Signed integer overflow and invalid bounds checks in getfeeinfo
+    BOOST_CHECK_THROW(CallRPC("getfeeinfo 0"), std::runtime_error);
+    BOOST_CHECK_THROW(CallRPC("getfeeinfo -1"), std::runtime_error);
+    BOOST_CHECK_THROW(CallRPC("getfeeinfo -2147483648"), std::runtime_error);
+
+    // generate handles 0 cleanly and rejects negative / overflow counts
+    const UniValue genZero = CallRPC("generate 0");
+    BOOST_CHECK(genZero.isArray() && genZero.empty());
+    BOOST_CHECK_THROW(CallRPC("generate -1"), std::runtime_error);
+    BOOST_CHECK_THROW(CallRPC("generate 2147483647"), std::runtime_error);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 #endif
