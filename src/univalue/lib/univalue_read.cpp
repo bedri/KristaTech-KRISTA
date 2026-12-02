@@ -88,15 +88,15 @@ enum jtokentype getJsonToken(string& tokenVal, unsigned int& consumed,
     case 'n':
     case 't':
     case 'f':
-        if (!strncmp(raw, "null", 4)) {
+        if (end - raw >= 4 && !strncmp(raw, "null", 4)) {
             raw += 4;
             consumed = (raw - rawStart);
             return JTOK_KW_NULL;
-        } else if (!strncmp(raw, "true", 4)) {
+        } else if (end - raw >= 4 && !strncmp(raw, "true", 4)) {
             raw += 4;
             consumed = (raw - rawStart);
             return JTOK_KW_TRUE;
-        } else if (!strncmp(raw, "false", 5)) {
+        } else if (end - raw >= 5 && !strncmp(raw, "false", 5)) {
             raw += 5;
             consumed = (raw - rawStart);
             return JTOK_KW_FALSE;
@@ -310,6 +310,10 @@ bool UniValue::read(const char *raw, size_t size)
 
         case JTOK_OBJ_OPEN:
         case JTOK_ARR_OPEN: {
+            static constexpr size_t MAX_JSON_DEPTH = 512;
+            if (stack.size() >= MAX_JSON_DEPTH)
+                return false;
+
             VType utyp = (tok == JTOK_OBJ_OPEN ? VOBJ : VARR);
             if (!stack.size()) {
                 if (utyp == VOBJ)

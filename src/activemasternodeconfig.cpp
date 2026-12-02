@@ -9,25 +9,46 @@
 #include "fs.h"
 #include "guiinterface.h"
 #include "netbase.h"
+#include "support/cleanse.h"
 #include "util.h"
 #include <algorithm>
 #include <base58.h>
+#include <cerrno>
+#include <cstdio>
+#include <cstring>
+#include <sstream>
+#ifndef WIN32
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 CActiveMasternodeConfig activeMasternodeConfig;
 
-CActiveMasternodeConfig::CActiveMasternodeEntry& CActiveMasternodeConfig::add(std::string strAlias, std::string strMasterNodePrivKey, std::string strMasterNodeBLSPrivKey)
+void CActiveMasternodeConfig::clear()
 {
-    CActiveMasternodeEntry cme(strAlias, strMasterNodePrivKey, strMasterNodeBLSPrivKey);
-    vEntries.push_back(cme);
+    for (CActiveMasternodeEntry& e : vEntries) {
+        if (!e.strMasterNodePrivKey.empty()) {
+            memory_cleanse(&e.strMasterNodePrivKey[0], e.strMasterNodePrivKey.size());
+        }
+        if (!e.strMasterNodeBLSPrivKey.empty()) {
+            memory_cleanse(&e.strMasterNodeBLSPrivKey[0], e.strMasterNodeBLSPrivKey.size());
+        }
+    }
+    vEntries.clear();
+}
+
+CActiveMasternodeConfig::CActiveMasternodeEntry& CActiveMasternodeConfig::add(const std::string& strAlias, const std::string& strMasterNodePrivKey, const std::string& strMasterNodeBLSPrivKey)
+{
+    vEntries.emplace_back(strAlias, strMasterNodePrivKey, strMasterNodeBLSPrivKey);
     return vEntries.back();
 }
 
-void CActiveMasternodeConfig::remove(std::string strAlias)
+void CActiveMasternodeConfig::remove(const std::string& strAlias)
 {
     int pos = -1;
     for (int i = 0; i < ((int)vEntries.size()); ++i) {
-        CActiveMasternodeEntry e = vEntries[i];
-        if (e.strAlias == strAlias) {
+        if (vEntries[i].strAlias == strAlias) {
             pos = i;
             break;
         }
@@ -41,10 +62,19 @@ bool CActiveMasternodeConfig::read(std::string& strErr)
 {
     int linenumber = 1;
     fs::path pathActiveMasternodeConfigFile = GetActiveMasternodeConfigFile();
-    fs::ifstream streamConfig(pathActiveMasternodeConfigFile);
 
-    if (!streamConfig.good()) {
+    auto writeTemplateFile = [&]() {
+#ifndef WIN32
+        const int fd = ::open(pathActiveMasternodeConfigFile.string().c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, S_IRUSR | S_IWUSR);
+        FILE* configFile = nullptr;
+        if (fd >= 0) {
+            (void)::fchmod(fd, S_IRUSR | S_IWUSR);
+            configFile = ::fdopen(fd, "w");
+            if (!configFile) ::close(fd);
+        }
+#else
         FILE* configFile = fsbridge::fopen(pathActiveMasternodeConfigFile, "a");
+#endif
         if (configFile != NULL) {
             std::string strHeader = "# Activemasternode config file\n"
                                     "# Format: alias activemasternodeprivkey [bls_privkey_hex]\n"
@@ -54,14 +84,89 @@ bool CActiveMasternodeConfig::read(std::string& strErr)
             fwrite(strHeader.c_str(), std::strlen(strHeader.c_str()), 1, configFile);
             fclose(configFile);
         }
+    };
+
+#ifndef WIN32
+    const int cfgFd = ::open(pathActiveMasternodeConfigFile.string().c_str(), O_RDONLY | O_NOFOLLOW);
+    if (cfgFd < 0) {
+        if (errno == ENOENT) {
+            writeTemplateFile();
+            return true; // Nothing to read, so just return
+        }
+        strErr = _("Could not open activemasternode.conf");
+        return false;
+    }
+    struct stat st{};
+    if (::fstat(cfgFd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        ::close(cfgFd);
+        strErr = _("activemasternode.conf is not a regular file");
+        return false;
+    }
+    if ((st.st_mode & 0077) != 0) {
+        LogPrintf("WARNING: %s has overly permissive permissions (0%o); recommend chmod 600\n",
+                  pathActiveMasternodeConfigFile.string(), static_cast<unsigned int>(st.st_mode & 0777));
+    }
+    FILE* cfgFp = ::fdopen(cfgFd, "r");
+    if (!cfgFp) {
+        ::close(cfgFd);
+        strErr = _("Could not open activemasternode.conf");
+        return false;
+    }
+    struct FileCloser {
+        FILE* fp;
+        ~FileCloser() { if (fp) std::fclose(fp); }
+    } cfgGuard{cfgFp};
+    auto nextCfgLine = [&](std::string& lineOut) -> bool {
+        lineOut.clear();
+        int ch = EOF;
+        while ((ch = std::fgetc(cfgFp)) != EOF) {
+            if (ch == '\n') {
+                if (!lineOut.empty() && lineOut.back() == '\r') {
+                    lineOut.pop_back();
+                }
+                return true;
+            }
+            lineOut.push_back(static_cast<char>(ch));
+        }
+        if (!lineOut.empty() && lineOut.back() == '\r') {
+            lineOut.pop_back();
+        }
+        return !lineOut.empty();
+    };
+#else
+    fs::ifstream streamConfig(pathActiveMasternodeConfigFile);
+    if (!streamConfig.good()) {
+        writeTemplateFile();
         return true; // Nothing to read, so just return
     }
+    auto nextCfgLine = [&](std::string& lineOut) -> bool {
+        return static_cast<bool>(std::getline(streamConfig, lineOut));
+    };
+#endif
 
-    for (std::string line; std::getline(streamConfig, line); linenumber++) {
+    for (std::string line; nextCfgLine(line); linenumber++) {
+        struct CleanseStr {
+            static void clean(std::string& s) { if (!s.empty()) memory_cleanse(&s[0], s.size()); }
+        };
+        std::string comment, strAlias, strMasterNodePrivKey, strMasterNodeBLSPrivKey;
+        struct LoopCleanseGuard {
+            std::string& l;
+            std::string& c;
+            std::string& a;
+            std::string& k;
+            std::string& bk;
+            ~LoopCleanseGuard() {
+                CleanseStr::clean(l);
+                CleanseStr::clean(c);
+                CleanseStr::clean(a);
+                CleanseStr::clean(k);
+                CleanseStr::clean(bk);
+            }
+        } loopGuard{line, comment, strAlias, strMasterNodePrivKey, strMasterNodeBLSPrivKey};
+
         if (line.empty()) continue;
 
         std::istringstream iss(line);
-        std::string comment, strAlias, strMasterNodePrivKey, strMasterNodeBLSPrivKey;
 
         if (iss >> comment) {
             if (comment.at(0) == '#') continue;
@@ -70,19 +175,13 @@ bool CActiveMasternodeConfig::read(std::string& strErr)
         }
 
         if (!(iss >> strAlias >> strMasterNodePrivKey)) {
-            iss.str(line);
-            iss.clear();
-            if (!(iss >> strAlias >> strMasterNodePrivKey)) {
-                strErr = _("Could not parse activemasternode.conf") + "\n" +
-                         strprintf(_("Line: %d"), linenumber) + "\n\"" + line + "\"";
-                streamConfig.close();
-                return false;
-            }
+            strErr = _("Could not parse activemasternode.conf") + "\n" +
+                     strprintf(_("Line: %d"), linenumber);
+            return false;
         }
 
         if (strAlias.empty()) {
             strErr = _("alias cannot be empty in activemasternode.conf");
-            streamConfig.close();
             return false;
         }
 
@@ -90,6 +189,5 @@ bool CActiveMasternodeConfig::read(std::string& strErr)
         add(strAlias, strMasterNodePrivKey, strMasterNodeBLSPrivKey);
     }
 
-    streamConfig.close();
     return true;
 }

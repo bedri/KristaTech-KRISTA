@@ -85,22 +85,24 @@ UniValue getinfo(const JSONRPCRequest& request)
 #endif
 
     std::string services;
-    for (int i = 0; i < 8; i++) {
-        uint64_t check = 1 << i;
-        if (g_connman->GetLocalServices() & check) {
-            switch (check) {
-                case NODE_NETWORK:
-                    services+= "NETWORK/";
-                    break;
-                case NODE_WITNESS:
-                    services+= "WITNESS/";
-                    break;
-                case NODE_BLOOM:
-                case NODE_BLOOM_WITHOUT_MN:
-                    services+= "BLOOM/";
-                    break;
-                default:
-                    services+= "UNKNOWN/";
+    if (g_connman) {
+        for (int i = 0; i < 8; i++) {
+            uint64_t check = 1 << i;
+            if (g_connman->GetLocalServices() & check) {
+                switch (check) {
+                    case NODE_NETWORK:
+                        services+= "NETWORK/";
+                        break;
+                    case NODE_WITNESS:
+                        services+= "WITNESS/";
+                        break;
+                    case NODE_BLOOM:
+                    case NODE_BLOOM_WITHOUT_MN:
+                        services+= "BLOOM/";
+                        break;
+                    default:
+                        services+= "UNKNOWN/";
+                }
             }
         }
     }
@@ -116,7 +118,7 @@ UniValue getinfo(const JSONRPCRequest& request)
     if (pwalletMain) {
         obj.push_back(Pair("walletversion", pwalletMain->GetVersion()));
         obj.push_back(Pair("balance", ValueFromAmount(pwalletMain->GetAvailableBalance())));
-        obj.push_back(Pair("staking status", (pwalletMain->pStakerStatus->IsActive() ?
+        obj.push_back(Pair("staking status", (pwalletMain->pStakerStatus && pwalletMain->pStakerStatus->IsActive() ?
                                                 "Staking Active" :
                                                 "Staking Not Active")));
     }

@@ -8,6 +8,8 @@
 #ifndef SRC_ACTIVEMASTERNODECONFIG_H_
 #define SRC_ACTIVEMASTERNODECONFIG_H_
 
+#include "support/cleanse.h"
+
 #include <string>
 #include <vector>
 
@@ -24,18 +26,29 @@ public:
         std::string strMasterNodePrivKey{""};
         std::string strMasterNodeBLSPrivKey{""};
 
-        CActiveMasternodeEntry(std::string strAlias, std::string strMasterNodePrivKey, std::string strMasterNodeBLSPrivKey = "")
+        CActiveMasternodeEntry(const std::string& strAliasIn, const std::string& strMasterNodePrivKeyIn, const std::string& strMasterNodeBLSPrivKeyIn = "")
+            : strAlias(strAliasIn), strMasterNodePrivKey(strMasterNodePrivKeyIn), strMasterNodeBLSPrivKey(strMasterNodeBLSPrivKeyIn)
         {
-            this->strAlias = strAlias;
-            this->strMasterNodePrivKey = strMasterNodePrivKey;
-            this->strMasterNodeBLSPrivKey = strMasterNodeBLSPrivKey;
+        }
+        CActiveMasternodeEntry(const CActiveMasternodeEntry&) = default;
+        CActiveMasternodeEntry& operator=(const CActiveMasternodeEntry&) = default;
+        CActiveMasternodeEntry(CActiveMasternodeEntry&&) = default;
+        CActiveMasternodeEntry& operator=(CActiveMasternodeEntry&&) = default;
+        ~CActiveMasternodeEntry()
+        {
+            if (!strMasterNodePrivKey.empty()) {
+                memory_cleanse(&strMasterNodePrivKey[0], strMasterNodePrivKey.size());
+            }
+            if (!strMasterNodeBLSPrivKey.empty()) {
+                memory_cleanse(&strMasterNodeBLSPrivKey[0], strMasterNodeBLSPrivKey.size());
+            }
         }
     };
 
     void clear();
     bool read(std::string& strErr);
-    CActiveMasternodeConfig::CActiveMasternodeEntry& add(std::string strAlias, std::string strMasterNodePrivKey, std::string strMasterNodeBLSPrivKey = "");
-    void remove(std::string strAlias);
+    CActiveMasternodeConfig::CActiveMasternodeEntry& add(const std::string& strAlias, const std::string& strMasterNodePrivKey, const std::string& strMasterNodeBLSPrivKey = "");
+    void remove(const std::string& strAlias);
 
     std::vector<CActiveMasternodeEntry>& getEntries()
     {

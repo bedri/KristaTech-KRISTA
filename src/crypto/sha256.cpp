@@ -348,7 +348,8 @@ std::string SHA256AutoDetect()
         const uint32_t maxLeaf = eax;
         if (maxLeaf >= 1) {
             GetCPUID(1, 0, eax, ebx, ecx, edx);
-            have_sse41 = (ecx & (1u << 19)) != 0;
+            const bool have_ssse3 = (ecx & (1u << 9)) != 0;
+            have_sse41 = have_ssse3 && ((ecx & (1u << 19)) != 0);
             const bool have_avx = (ecx & (1u << 28)) != 0;
             const bool have_osxsave = (ecx & (1u << 27)) != 0;
             bool os_avx = false;

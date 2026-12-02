@@ -41,7 +41,15 @@ public:
     void
     ComputeEntry(uint256& entry, const uint256 &hash, const std::vector<unsigned char>& vchSig, const CPubKey& pubkey)
     {
-        CSHA256().Write(nonce.begin(), 32).Write(hash.begin(), 32).Write(&pubkey[0], pubkey.size()).Write(&vchSig[0], vchSig.size()).Finalize(entry.begin());
+        CSHA256 hasher;
+        hasher.Write(nonce.begin(), 32).Write(hash.begin(), 32);
+        if (pubkey.size() > 0) {
+            hasher.Write(pubkey.begin(), pubkey.size());
+        }
+        if (!vchSig.empty()) {
+            hasher.Write(vchSig.data(), vchSig.size());
+        }
+        hasher.Finalize(entry.begin());
     }
 
     void

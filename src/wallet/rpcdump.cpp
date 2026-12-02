@@ -109,11 +109,16 @@ UniValue importprivkey(const JSONRPCRequest& request)
             "\nAs a JSON-RPC call\n" +
             HelpExampleRpc("importprivkey", "\"mykey\", \"testing\", false"));
 
-    const std::string strSecret = request.params[0].get_str();
+    std::string strSecret = request.params[0].get_str();
+    struct SecretCleanseGuard {
+        std::string& s;
+        ~SecretCleanseGuard() { if (!s.empty()) memory_cleanse(&s[0], s.size()); }
+    } secretGuard{strSecret};
     const std::string strLabel = (request.params.size() > 1 ? request.params[1].get_str() : "");
     const bool fRescan = (request.params.size() > 2 ? request.params[2].get_bool() : true);
 
     CKey key = DecodeSecret(strSecret);
+    if (!strSecret.empty()) memory_cleanse(&strSecret[0], strSecret.size());
     if (!key.IsValid()) throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid private key encoding");
 
     CPubKey pubkey = key.GetPubKey();
@@ -311,6 +316,48 @@ UniValue importwallet(const JSONRPCRequest& request)
     EnsureWalletIsUnlocked();
 
     const fs::path importPath(request.params[0].get_str());
+    int64_t nTimeBegin = chainActive.Tip() ? chainActive.Tip()->GetBlockTime() : 0;
+    bool fGood = true;
+
+#ifndef WIN32
+    const int importFd = ::open(importPath.string().c_str(), O_RDONLY | O_NOFOLLOW);
+    struct stat stImport{};
+    if (importFd < 0 || ::fstat(importFd, &stImport) != 0 || !S_ISREG(stImport.st_mode)) {
+        if (importFd >= 0) ::close(importFd);
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Cannot open wallet dump file (must be an existing regular file)");
+    }
+    FILE* importFp = ::fdopen(importFd, "rb");
+    if (!importFp) {
+        ::close(importFd);
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Cannot open wallet dump file");
+    }
+    struct ImportFileGuard {
+        FILE* fp;
+        ~ImportFileGuard() { if (fp) std::fclose(fp); }
+    } fileGuard{importFp};
+
+    const int64_t nFilesize = std::max<int64_t>(1, static_cast<int64_t>(stImport.st_size));
+    auto nextDumpLine = [&](std::string& lineOut, int64_t& posOut) -> bool {
+        lineOut.clear();
+        int ch = EOF;
+        while ((ch = std::fgetc(importFp)) != EOF) {
+            if (ch == '\n') {
+                if (!lineOut.empty() && lineOut.back() == '\r') {
+                    lineOut.pop_back();
+                }
+                const long pos = std::ftell(importFp);
+                posOut = (pos >= 0) ? static_cast<int64_t>(pos) : nFilesize;
+                return true;
+            }
+            lineOut.push_back(static_cast<char>(ch));
+        }
+        if (!lineOut.empty() && lineOut.back() == '\r') {
+            lineOut.pop_back();
+        }
+        posOut = nFilesize;
+        return !lineOut.empty();
+    };
+#else
     if (fs::is_symlink(importPath) || !fs::exists(importPath) || !fs::is_regular_file(importPath))
         throw JSONRPCError(RPC_INVALID_PARAMETER, "Cannot open wallet dump file (must be an existing regular file)");
 
@@ -319,19 +366,28 @@ UniValue importwallet(const JSONRPCRequest& request)
     if (!file.is_open())
         throw JSONRPCError(RPC_INVALID_PARAMETER, "Cannot open wallet dump file");
 
-    int64_t nTimeBegin = chainActive.Tip() ? chainActive.Tip()->GetBlockTime() : 0;
-
-    bool fGood = true;
-
     int64_t nFilesize = std::max((int64_t)1, (int64_t)file.tellg());
     file.seekg(0, file.beg);
+    auto nextDumpLine = [&](std::string& lineOut, int64_t& posOut) -> bool {
+        if (!file.good() || !std::getline(file, lineOut)) {
+            return false;
+        }
+        const auto pos = file.tellg();
+        posOut = (pos >= 0) ? static_cast<int64_t>(pos) : nFilesize;
+        return true;
+    };
+#endif
 
     pwalletMain->ShowProgress(_("Importing..."), 0); // show progress dialog in GUI
-    while (file.good()) {
-        pwalletMain->ShowProgress("", std::max(1, std::min(99, (int)(((double)file.tellg() / (double)nFilesize) * 100))));
+    while (true) {
         std::string line;
         std::vector<std::string> vstr;
-        std::getline(file, line);
+        int64_t curPos = 0;
+        if (!nextDumpLine(line, curPos)) {
+            if (!line.empty()) memory_cleanse(&line[0], line.size());
+            break;
+        }
+        pwalletMain->ShowProgress("", std::max(1, std::min(99, (int)(((double)curPos / (double)nFilesize) * 100))));
         struct LineGuard {
             std::string& s;
             std::vector<std::string>& vec;
@@ -396,7 +452,9 @@ UniValue importwallet(const JSONRPCRequest& request)
             pwalletMain->SetAddressBook(keyid, strLabel, AddressBook::AddressBookPurpose::RECEIVE);
         nTimeBegin = std::min(nTimeBegin, nTime);
     }
+#ifdef WIN32
     file.close();
+#endif
     pwalletMain->ShowProgress("", 100); // hide progress dialog in GUI
 
     CBlockIndex* pindex = chainActive.Tip();
@@ -697,15 +755,21 @@ UniValue bip38encrypt(const JSONRPCRequest& request)
     if (!pwalletMain)
         throw JSONRPCError(RPC_WALLET_UNLOCK_NEEDED, "Error: No wallet loaded in the system");
 
-    if (!pwalletMain)
-        throw JSONRPCError(RPC_WALLET_UNLOCK_NEEDED, "Error: No wallet loaded in the system");
-
     LOCK2(cs_main, pwalletMain->cs_wallet);
 
     EnsureWalletIsUnlocked();
 
     std::string strAddress = request.params[0].get_str();
     std::string strPassphrase = request.params[1].get_str();
+    uint256 privKey;
+    struct Bip38EncCleanseGuard {
+        std::string& pass;
+        uint256& key256;
+        ~Bip38EncCleanseGuard() {
+            if (!pass.empty()) memory_cleanse(&pass[0], pass.size());
+            memory_cleanse(key256.begin(), 32);
+        }
+    } cleanseGuard{strPassphrase, privKey};
 
     CTxDestination address = DecodeDestination(strAddress);
     if (!IsValidDestination(address))
@@ -730,7 +794,7 @@ UniValue bip38encrypt(const JSONRPCRequest& request)
     if (!pwalletMain->GetKey(keyID, vchSecret))
         throw JSONRPCError(RPC_WALLET_ERROR, "Private key for address " + strAddress + " is not known");
 
-    uint256 privKey = vchSecret.GetPrivKey_256();
+    privKey = vchSecret.GetPrivKey_256();
     std::string encryptedOut = BIP38_Encrypt(strAddress, strPassphrase, privKey, vchSecret.IsCompressed());
 
     UniValue result(UniValue::VOBJ);
@@ -769,9 +833,19 @@ UniValue bip38decrypt(const JSONRPCRequest& request)
     /** Collect private key and passphrase **/
     std::string strKey = request.params[0].get_str();
     std::string strPassphrase = request.params[1].get_str();
-
     uint256 privKey;
-    bool fCompressed;
+    struct Bip38DecCleanseGuard {
+        std::string& keyStr;
+        std::string& passStr;
+        uint256& key256;
+        ~Bip38DecCleanseGuard() {
+            if (!keyStr.empty()) memory_cleanse(&keyStr[0], keyStr.size());
+            if (!passStr.empty()) memory_cleanse(&passStr[0], passStr.size());
+            memory_cleanse(key256.begin(), 32);
+        }
+    } decCleanseGuard{strKey, strPassphrase, privKey};
+
+    bool fCompressed = false;
     if (!BIP38_Decrypt(strPassphrase, strKey, privKey, fCompressed))
         throw JSONRPCError(RPC_WALLET_ERROR, "Failed To Decrypt");
 

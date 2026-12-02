@@ -23,6 +23,7 @@
 #include "script/script_error.h"
 #include "script/sign.h"
 #include "script/standard.h"
+#include "support/cleanse.h"
 #include "uint256.h"
 #include "crypto/sha256.h"
 #include "streams.h"
@@ -914,7 +915,11 @@ UniValue signrawtransaction(const JSONRPCRequest& request)
         UniValue keys = request.params[2].get_array();
         for (unsigned int idx = 0; idx < keys.size(); idx++) {
             UniValue k = keys[idx];
-            CKey key = DecodeSecret(k.get_str());
+            std::string strKey = k.get_str();
+            CKey key = DecodeSecret(strKey);
+            if (!strKey.empty()) {
+                memory_cleanse(&strKey[0], strKey.size());
+            }
             if (!key.IsValid())
                 throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid private key");
             tempKeystore.AddKey(key);

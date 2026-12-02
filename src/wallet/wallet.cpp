@@ -156,13 +156,40 @@ PairResult CWallet::getNewAddress(CTxDestination& ret, const std::string address
     return PairResult(true);
 }
 
+static bool IsActiveTimelockScriptForWallet(const CScript& scriptPubKey, int nChainHeight, int64_t nMedianTimePast, bool fAllowRegistration)
+{
+    if (scriptPubKey.size() < 28) {
+        return false;
+    }
+    int64_t lockTime = 0;
+    CKeyID pubkeyHash;
+    bool fMatched = false;
+    if (fAllowRegistration && scriptPubKey.size() >= 60) {
+        CPubKey pubkey;
+        std::vector<unsigned char> nonce;
+        uint256 challenge;
+        fMatched = MatchCoinLockRegistration(scriptPubKey, pubkey, lockTime, pubkeyHash) ||
+                   MatchPoWLockRegistration(scriptPubKey, nonce, challenge, pubkey, lockTime, pubkeyHash);
+    }
+    if (!fMatched && scriptPubKey.size() <= 35) {
+        fMatched = MatchPoLTimelockScript(scriptPubKey, lockTime, pubkeyHash);
+    }
+    if (!fMatched) {
+        return false;
+    }
+    return (lockTime < 500000000) ? (nChainHeight < lockTime) : (nMedianTimePast < lockTime);
+}
+
 int64_t CWallet::GetKeyCreationTime(CPubKey pubkey)
 {
-    return mapKeyMetadata[pubkey.GetID()].nCreateTime;
+    LOCK(cs_wallet);
+    auto it = mapKeyMetadata.find(pubkey.GetID());
+    return (it != mapKeyMetadata.end()) ? it->second.nCreateTime : 0;
 }
 
 int64_t CWallet::GetKeyCreationTime(const CTxDestination& address)
 {
+    LOCK(cs_wallet);
     CKeyID keyID;
     if (const CKeyID* k = boost::get<CKeyID>(&address)) {
         keyID = *k;
@@ -561,10 +588,16 @@ bool CWallet::Unlock(const CKeyingMaterial& vMasterKeyIn)
         }
     }
 
+    bool fMigratedAny = false;
     {
         LOCK(cs_wallet);
         if (fFileBacked && !setLegacyUnencryptedBLSKeys.empty()) {
-            bool fMigratedAny = false;
+            struct MigratedBLSEntry {
+                CKeyID keyid;
+                std::vector<unsigned char> vchCryptedSecret;
+                CBLSSecretKey blsKey;
+            };
+            std::vector<MigratedBLSEntry> vMigrated;
             {
                 CWalletDB walletdb(strWalletFile);
                 if (walletdb.TxnBegin()) {
@@ -576,23 +609,31 @@ bool CWallet::Unlock(const CKeyingMaterial& vMasterKeyIn)
                             const bool fEnc = EncryptSecret(vMasterKeyIn, vchPlaintext, GetBLSKeyIV(keyid), vchCryptedSecret);
                             memory_cleanse(vchPlaintext.data(), vchPlaintext.size());
                             if (fEnc && walletdb.WriteCryptedBLSKey(keyid, vchCryptedSecret)) {
-                                mapCryptedBLSKeys[keyid] = std::move(vchCryptedSecret);
-                                mapBLSKeys[keyid] = legacyKey;
-                                fMigratedAny = true;
+                                vMigrated.push_back({keyid, std::move(vchCryptedSecret), legacyKey});
+                            } else {
+                                LogPrintf("CWallet::Unlock(): Failed to migrate legacy BLS key %s\n", keyid.ToString());
                             }
+                        } else {
+                            LogPrintf("CWallet::Unlock(): Failed to read legacy BLS key %s during migration\n", keyid.ToString());
                         }
                     }
                     if (walletdb.TxnCommit()) {
-                        setLegacyUnencryptedBLSKeys.clear();
+                        fMigratedAny = !vMigrated.empty();
+                        for (auto& item : vMigrated) {
+                            mapCryptedBLSKeys[item.keyid] = std::move(item.vchCryptedSecret);
+                            mapBLSKeys[item.keyid] = item.blsKey;
+                            setLegacyUnencryptedBLSKeys.erase(item.keyid);
+                        }
                     } else {
                         walletdb.TxnAbort();
+                        LogPrintf("CWallet::Unlock(): TxnCommit failed during legacy BLS migration\n");
                     }
                 }
             }
-            if (fMigratedAny) {
-                CDB::Rewrite(strWalletFile);
-            }
         }
+    }
+    if (fMigratedAny) {
+        CDB::Rewrite(strWalletFile);
     }
 
     NotifyStatusChanged(this);
@@ -942,6 +983,7 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
     if (!crypter.Encrypt(vMasterKey, kMasterKey.vchCryptedKey))
         return false;
 
+    bool fOk = true;
     {
         LOCK(cs_wallet);
         mapMasterKeys[++nMasterKeyMaxID] = kMasterKey;
@@ -1009,18 +1051,19 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
         // if we are using HD, replace the HD seed with a new one
         if (m_spk_man->IsHDEnabled()) {
             if (!m_spk_man->SetupGeneration(true, true)) {
-                return false;
+                fOk = false;
             }
         }
         Lock();
-
-        // Need to completely rewrite the wallet file; if we don't, bdb might keep
-        // bits of the unencrypted private key in slack space in the database file.
+    }
+    // Completely rewrite the wallet file outside cs_wallet (even if HD rotation failed)
+    // so BerkeleyDB cannot retain unencrypted private keys in slack space.
+    if (fFileBacked) {
         CDB::Rewrite(strWalletFile);
     }
     NotifyStatusChanged(this);
 
-    return true;
+    return fOk;
 }
 
 int64_t CWallet::IncOrderPosNext(CWalletDB* pwalletdb)
@@ -1596,12 +1639,18 @@ CAmount CWalletTx::GetLockedCredit() const
     const uint256& hashTx = GetHash();
     int nDepth = -1;
     const CAmount collateralAmount = fMasterNode ? CMasternode::GetMasternodeNodeCollateral(chainActive.Height()) : 0;
+    const int nChainHeight = chainActive.Height();
+    const int64_t nMedianTimePast = chainActive.Tip() ? chainActive.Tip()->GetMedianTimePast() : GetAdjustedTime();
+    const bool fAllowReg = !IsCoinBase() && !IsCoinStake();
+    const bool fMatureForTimelock = !IsCoinBase() && !(IsCoinStake() && GetBlocksToMaturity() > 0);
     for (unsigned int i = 0; i < vout.size(); i++) {
         const CTxOut& txout = vout[i];
 
         const bool isCoinLocked = !pwallet->setLockedCoins.empty() && pwallet->IsLockedCoin(hashTx, i);
         const bool isMNCollateral = fMasterNode && (txout.nValue == collateralAmount);
-        const bool isPossibleReg = txout.scriptPubKey.size() >= 60;
+        const bool isPossibleReg = fMatureForTimelock &&
+            ((fAllowReg && txout.scriptPubKey.size() >= 60) ||
+             (txout.scriptPubKey.size() >= 28 && txout.scriptPubKey.size() <= 35));
         if (!isCoinLocked && !isMNCollateral && !isPossibleReg) continue;
 
         // Skip spent coins
@@ -1619,21 +1668,10 @@ CAmount CWalletTx::GetLockedCredit() const
             nCredit += pwallet->GetCredit(txout, ISMINE_SPENDABLE);
         }
 
-        // Add timelocked miner registration collaterals
+        // Add timelocked miner registration and PoL collaterals
         else {
-            CPubKey pubkey;
-            int64_t lockTime = 0;
-            CKeyID pubkeyHash;
-            std::vector<unsigned char> nonce;
-            uint256 challenge;
-            if (MatchCoinLockRegistration(txout.scriptPubKey, pubkey, lockTime, pubkeyHash) ||
-                MatchPoWLockRegistration(txout.scriptPubKey, nonce, challenge, pubkey, lockTime, pubkeyHash)) {
-                bool isLocked = (lockTime < 500000000) ?
-                    (chainActive.Height() < lockTime) :
-                    ((chainActive.Tip() ? chainActive.Tip()->GetMedianTimePast() : GetAdjustedTime()) < lockTime);
-                if (isLocked) {
-                    nCredit += pwallet->GetCredit(txout, ISMINE_SPENDABLE);
-                }
+            if (IsActiveTimelockScriptForWallet(txout.scriptPubKey, nChainHeight, nMedianTimePast, fAllowReg)) {
+                nCredit += pwallet->GetCredit(txout, ISMINE_SPENDABLE);
             }
         }
 
@@ -2256,10 +2294,15 @@ CAmount CWallet::GetLockedCoins() const
     const int64_t nMedianTimePast = chainActive.Tip() ? chainActive.Tip()->GetMedianTimePast() : GetAdjustedTime();
     for (const auto& item : mapWallet) {
         const CWalletTx& wtx = item.second;
-        if (wtx.IsCoinBase() || wtx.IsCoinStake()) continue;
+        if (wtx.IsCoinBase()) continue;
+        const bool fAllowReg = !wtx.IsCoinStake();
+        if (!fAllowReg && wtx.GetBlocksToMaturity() > 0) continue;
+
         bool hasCandidate = false;
         for (const CTxOut& txout : wtx.vout) {
-            if (txout.scriptPubKey.size() >= 60 && txout.nValue > 0) {
+            const bool fCandidateScript = (fAllowReg && txout.scriptPubKey.size() >= 60) ||
+                                          (txout.scriptPubKey.size() >= 28 && txout.scriptPubKey.size() <= 35);
+            if (fCandidateScript && txout.nValue > 0) {
                 hasCandidate = true;
                 break;
             }
@@ -2267,26 +2310,18 @@ CAmount CWallet::GetLockedCoins() const
         if (!hasCandidate) continue;
         if (!wtx.IsTrusted() || wtx.GetDepthInMainChain() == 0) continue;
         for (unsigned int i = 0; i < wtx.vout.size(); ++i) {
-            if (wtx.vout[i].scriptPubKey.size() < 60 || wtx.vout[i].nValue <= 0) continue;
+            if (wtx.vout[i].nValue <= 0) continue;
+            const bool fCandidateScript = (fAllowReg && wtx.vout[i].scriptPubKey.size() >= 60) ||
+                                          (wtx.vout[i].scriptPubKey.size() >= 28 && wtx.vout[i].scriptPubKey.size() <= 35);
+            if (!fCandidateScript) continue;
             COutPoint outpoint(wtx.GetHash(), i);
             if (countedOutpoints.count(outpoint)) continue;
             if (IsSpent(outpoint.hash, outpoint.n)) continue;
             if (pcoinsTip && !pcoinsTip->HaveCoin(outpoint)) continue;
 
-            CPubKey pubkey;
-            int64_t lockTime = 0;
-            CKeyID pubkeyHash;
-            std::vector<unsigned char> nonce;
-            uint256 challenge;
-            if (MatchCoinLockRegistration(wtx.vout[i].scriptPubKey, pubkey, lockTime, pubkeyHash) ||
-                MatchPoWLockRegistration(wtx.vout[i].scriptPubKey, nonce, challenge, pubkey, lockTime, pubkeyHash)) {
-                bool isLocked = (lockTime < 500000000) ?
-                    (nChainHeight < lockTime) :
-                    (nMedianTimePast < lockTime);
-                if (isLocked) {
-                    nTotal += GetCredit(wtx.vout[i], ISMINE_SPENDABLE);
-                    countedOutpoints.insert(outpoint);
-                }
+            if (IsActiveTimelockScriptForWallet(wtx.vout[i].scriptPubKey, nChainHeight, nMedianTimePast, fAllowReg)) {
+                nTotal += GetCredit(wtx.vout[i], ISMINE_SPENDABLE);
+                countedOutpoints.insert(outpoint);
             }
         }
     }
@@ -2926,6 +2961,18 @@ bool CWallet::FundTransaction(CMutableTransaction& tx, CAmount& nFeeRet, bool ov
 
     if (nChangePosInOut != -1)
         tx.vout.insert(tx.vout.begin() + nChangePosInOut, wtx.vout[nChangePosInOut]);
+
+    std::set<COutPoint> setNonFinalPrevouts;
+    for (const CTxIn& txin : wtx.vin) {
+        if (txin.nSequence != CTxIn::SEQUENCE_FINAL) {
+            setNonFinalPrevouts.insert(txin.prevout);
+        }
+    }
+    for (CTxIn& origIn : tx.vin) {
+        if (origIn.nSequence == CTxIn::SEQUENCE_FINAL && setNonFinalPrevouts.count(origIn.prevout)) {
+            origIn.nSequence = CTxIn::SEQUENCE_FINAL - 1;
+        }
+    }
 
     // Add new txins (keeping original txin scriptSig/order)
     for (const CTxIn& txin : wtx.vin) {
@@ -4162,7 +4209,7 @@ void CWallet::AutoCombineDust(CConnman* connman)
 {
     LOCK2(cs_main, cs_wallet);
     const CBlockIndex* tip = chainActive.Tip();
-    if (tip->nTime < (GetAdjustedTime() - 300) || IsLocked()) {
+    if (!tip || tip->nTime < (GetAdjustedTime() - 300) || IsLocked()) {
         return;
     }
 

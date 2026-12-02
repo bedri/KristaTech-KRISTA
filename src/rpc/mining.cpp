@@ -37,6 +37,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <stdint.h>
@@ -310,14 +311,23 @@ UniValue generate(const JSONRPCRequest& request)
             + HelpExampleCli("generate", "11")
         );
 
-    const int nGenerate = request.params[0].get_int();
+    const int64_t nGenerate = request.params[0].get_int64();
+    if (nGenerate < 0) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Number of blocks to generate cannot be negative");
+    }
+    if (nGenerate == 0) {
+        return UniValue(UniValue::VARR);
+    }
     int nHeightEnd = 0;
     int nHeight = 0;
 
     {   // Don't keep cs_main locked
         LOCK(cs_main);
         nHeight = chainActive.Height();
-        nHeightEnd = nHeight + nGenerate;
+        if (nGenerate > 100000 || nGenerate > static_cast<int64_t>(std::numeric_limits<int>::max() - nHeight)) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "Number of blocks to generate is too large");
+        }
+        nHeightEnd = nHeight + static_cast<int>(nGenerate);
     }
 
     const Consensus::Params& consensus = Params().GetConsensus();

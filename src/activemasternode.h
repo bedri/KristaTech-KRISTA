@@ -46,7 +46,7 @@ public:
     // Keys for the main Masternode
     CPubKey pubKeyMasternode;
 
-    std::string strMasterNodePrivKey {""};
+    CKey keyMasternode;
     CBLSSecretKey blsKeyMasternode;
 
     // Initialized while registering Masternode

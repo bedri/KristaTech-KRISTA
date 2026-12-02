@@ -43,6 +43,7 @@
 #include "rpc/server.h"
 #include "script/standard.h"
 #include "scheduler.h"
+#include "support/cleanse.h"
 #include "txdb.h"
 #include "script/scriptdb.h"
 #include "torcontrol.h"
@@ -940,7 +941,7 @@ void InitLogging()
     LogPrintf("KristaTech version %s (%s)\n", version_string, CLIENT_DATE);
 }
 
-bool AppInitActiveMasternode(std::string strAlias, std::string strMasterNodePrivKey, std::string strMasterNodeBLSPrivKey)
+bool AppInitActiveMasternode(const std::string& strAlias, const std::string& strMasterNodePrivKey, const std::string& strMasterNodeBLSPrivKey)
 {
     if (strAlias.empty()) {
         return UIError(_("activemasternode alias cannot be empty"));
@@ -950,18 +951,17 @@ bool AppInitActiveMasternode(std::string strAlias, std::string strMasterNodePriv
 
     activeMasternode.strAlias = strAlias;
 
-    activeMasternode.strMasterNodePrivKey = strMasterNodePrivKey;
-
     std::string errorMessage;
 
     CKey key;
     CPubKey pubkey;
 
-    if (!CMessageSigner::GetKeysFromSecret(activeMasternode.strMasterNodePrivKey, key, pubkey)) {
+    if (!CMessageSigner::GetKeysFromSecret(strMasterNodePrivKey, key, pubkey)) {
         return UIError(_("Invalid masternodeprivkey. Please see documenation."));
     }
 
     activeMasternode.pubKeyMasternode = pubkey;
+    activeMasternode.keyMasternode = key;
 
     std::string strMasterNodeAddr = GetArg("-masternodeaddr", GetArg("-externalip", ""));
     if (!strMasterNodeAddr.empty()) {
@@ -1044,7 +1044,7 @@ bool AppInitActiveMasternode(std::string strAlias, std::string strMasterNodePriv
     return true;
 }
 
-bool AppInitActiveMasternode(CActiveMasternodeConfig::CActiveMasternodeEntry activeMasternodeEntry)
+bool AppInitActiveMasternode(const CActiveMasternodeConfig::CActiveMasternodeEntry& activeMasternodeEntry)
 {
     return AppInitActiveMasternode(
         activeMasternodeEntry.strAlias,
@@ -1579,8 +1579,6 @@ bool AppInit2()
                 deterministicMNManager.reset();
                 delete pScriptDB;
                 pScriptDB = NULL;
-
-                pScriptDB = new CScriptDB(0, false, fReindex);
                 pblocktree = new CBlockTreeDB(nBlockTreeDBCache, false, fReindex);
                 deterministicMNManager.reset(new dip3::CDeterministicMNManager(4 << 20, false, fReindex));
                 rewardLedgerManager.reset(new rewardledger::CRewardLedgerManager(4 << 20, false, fReindex));
@@ -1867,18 +1865,31 @@ bool AppInit2()
         LogPrintf("IS MASTER NODE\n");
 
         //legacy
-        if(!GetArg("-masternodeprivkey", "").empty()) 
+        std::string strLegacyMnPrivKey = GetArg("-masternodeprivkey", "");
+        std::string strLegacyMnBlsPrivKey = GetArg("-masternodeblsprivkey", "");
+        struct LegacyKeyCleanseGuard {
+            std::string& s1;
+            std::string& s2;
+            ~LegacyKeyCleanseGuard() {
+                if (!s1.empty()) memory_cleanse(&s1[0], s1.size());
+                if (!s2.empty()) memory_cleanse(&s2[0], s2.size());
+            }
+        } legacyCleanseGuard{strLegacyMnPrivKey, strLegacyMnBlsPrivKey};
+        if (!strLegacyMnPrivKey.empty())
         {
-            if(!AppInitActiveMasternode("legacy", GetArg("-masternodeprivkey", ""), GetArg("-masternodeblsprivkey", ""))) return false;
+            if (!AppInitActiveMasternode("legacy", strLegacyMnPrivKey, strLegacyMnBlsPrivKey)) return false;
         } else {
             // multinode
+            struct ActiveMnConfigClearGuard {
+                ~ActiveMnConfigClearGuard() { activeMasternodeConfig.clear(); }
+            } activeMnConfigGuard;
             std::string strErr;
             if (!activeMasternodeConfig.read(strErr)) {
                 return UIError(strprintf(_("Error reading active masternode configuration file: %s"), strErr));
             }
 
-            for(auto& ame : activeMasternodeConfig.getEntries()) {
-                if(!AppInitActiveMasternode(ame)) return false;
+            for (const auto& ame : activeMasternodeConfig.getEntries()) {
+                if (!AppInitActiveMasternode(ame)) return false;
             }
         }
     }

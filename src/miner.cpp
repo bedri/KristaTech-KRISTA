@@ -50,6 +50,7 @@
 #include "init.h"
 #include "script/script.h"
 #include "script/sign.h"
+#include "support/cleanse.h"
 #include "policy/policy.h"
 #include "messagesigner.h"
 #include "netmessagemaker.h"
@@ -217,11 +218,9 @@ bool HasCoordinatorKey(const CPubKey& coordinatorPubKey, CWallet* pwallet, CKey&
     // 3. Try active masternodes
     for (const auto& activeMasternode : amnodeman.GetActiveMasternodesCopy()) {
         if (ComparePubKeys(activeMasternode.pubKeyMasternode, coordinatorPubKey)) {
-            CKey key;
-            CPubKey pubkey;
-            if (CMessageSigner::GetKeysFromSecret(activeMasternode.strMasterNodePrivKey, key, pubkey)) {
-                coordKeyOut = key;
-                return coordKeyOut.IsValid();
+            if (activeMasternode.keyMasternode.IsValid()) {
+                coordKeyOut = activeMasternode.keyMasternode;
+                return true;
             }
         }
     }
@@ -229,6 +228,10 @@ bool HasCoordinatorKey(const CPubKey& coordinatorPubKey, CWallet* pwallet, CKey&
     //    happen on the hot node (activemasternode.conf).
     // 5. Try -masternodeprivkey config directly
     std::string strMnPrivKey = GetArg("-masternodeprivkey", "");
+    struct MnPrivCleanse {
+        std::string& s;
+        ~MnPrivCleanse() { if (!s.empty()) memory_cleanse(&s[0], s.size()); }
+    } mnPrivGuard{strMnPrivKey};
     if (!strMnPrivKey.empty()) {
         CKey key;
         CPubKey pubkey;
@@ -269,21 +272,30 @@ bool ResolveLocalSigningKey(const CPubKey& targetPubKey, CWallet* pwallet, int n
                 blsKeyOut = activeMasternode.blsKeyMasternode;
                 return true;
             }
-            if (!activeMasternode.strMasterNodePrivKey.empty()) {
-                CKey k;
-                CPubKey pk;
-                if (CMessageSigner::GetKeysFromSecret(activeMasternode.strMasterNodePrivKey, k, pk)) {
-                    CBLSSecretKey derived = DeriveBLSFromCKey(k);
-                    if (derived.IsValid() && CBLSPubKey(derived) == expectedOpBls) {
-                        blsKeyOut = derived;
-                        return true;
-                    }
+            if (activeMasternode.keyMasternode.IsValid()) {
+                CBLSSecretKey derived = DeriveBLSFromCKey(activeMasternode.keyMasternode);
+                if (derived.IsValid() && CBLSPubKey(derived) == expectedOpBls) {
+                    blsKeyOut = derived;
+                    return true;
                 }
             }
         }
+        struct ArgKeyCleanse {
+            std::string& s1;
+            std::string& s2;
+            std::vector<unsigned char>& v;
+            ~ArgKeyCleanse() {
+                if (!s1.empty()) memory_cleanse(&s1[0], s1.size());
+                if (!s2.empty()) memory_cleanse(&s2[0], s2.size());
+                if (!v.empty()) memory_cleanse(v.data(), v.size());
+            }
+        };
         std::string strBlsPrivKey = GetArg("-masternodeblsprivkey", "");
+        std::string strMnPrivKey = GetArg("-masternodeprivkey", "");
+        std::vector<unsigned char> vchSk;
+        ArgKeyCleanse argCleanse{strBlsPrivKey, strMnPrivKey, vchSk};
         if (!strBlsPrivKey.empty() && IsHex(strBlsPrivKey)) {
-            std::vector<unsigned char> vchSk = ParseHex(strBlsPrivKey);
+            vchSk = ParseHex(strBlsPrivKey);
             CBLSSecretKey sk;
             if (vchSk.size() == 32 && sk.SetBuf(vchSk.data(), vchSk.size()) && sk.IsValid() &&
                 CBLSPubKey(sk) == expectedOpBls) {
@@ -291,7 +303,6 @@ bool ResolveLocalSigningKey(const CPubKey& targetPubKey, CWallet* pwallet, int n
                 return true;
             }
         }
-        std::string strMnPrivKey = GetArg("-masternodeprivkey", "");
         if (!strMnPrivKey.empty()) {
             CKey k;
             CPubKey pk;

@@ -10,10 +10,14 @@
 
 #include "addrman.h"
 #include "hash.h"
+#include "init.h"
 #include "protocol.h"
 #include "util.h"
 #include "utilstrencodings.h"
+#include "utiltime.h"
 
+#include <cstring>
+#include <memory>
 #include <stdint.h>
 
 #ifndef WIN32
@@ -338,7 +342,8 @@ bool CDBEnv::RemoveDb(const std::string& strFile)
 
 bool CDB::Rewrite(const std::string& strFile, const char* pszSkip)
 {
-    while (true) {
+    const int64_t nStartWaitMs = GetTimeMillis();
+    while (!ShutdownRequested() && (GetTimeMillis() - nStartWaitMs) < 10000) {
         {
             LOCK(bitdb.cs_db);
             if (!bitdb.mapFileUseCount.count(strFile) || bitdb.mapFileUseCount[strFile] == 0) {
@@ -352,7 +357,8 @@ bool CDB::Rewrite(const std::string& strFile, const char* pszSkip)
                 std::string strFileRes = strFile + ".rewrite";
                 { // surround usage of db with extra {}
                     CDB db(strFile.c_str(), "r");
-                    Db* pdbCopy = new Db(bitdb.dbenv, 0);
+                    std::unique_ptr<Db> pdbCopy(new Db(bitdb.dbenv, 0));
+                    bool fCopyOpen = false;
 
                     int ret = pdbCopy->open(NULL, // Txn pointer
                         strFileRes.c_str(),       // Filename
@@ -360,45 +366,53 @@ bool CDB::Rewrite(const std::string& strFile, const char* pszSkip)
                         DB_BTREE,                 // Database type
                         DB_CREATE,                // Flags
                         0);
-                    if (ret > 0) {
+                    if (ret != 0) {
                         LogPrintf("CDB::Rewrite : Can't create database file %s\n", strFileRes);
                         fSuccess = false;
+                    } else {
+                        fCopyOpen = true;
                     }
 
-                    Dbc* pcursor = db.GetCursor();
+                    const size_t skipLen = pszSkip ? std::strlen(pszSkip) : 0;
+                    Dbc* pcursor = fSuccess ? db.GetCursor() : nullptr;
                     if (pcursor)
                         while (fSuccess) {
                             CDataStream ssKey(SER_DISK, CLIENT_VERSION);
                             CDataStream ssValue(SER_DISK, CLIENT_VERSION);
-                            int ret = db.ReadAtCursor(pcursor, ssKey, ssValue, DB_NEXT);
-                            if (ret == DB_NOTFOUND) {
+                            int retRead = db.ReadAtCursor(pcursor, ssKey, ssValue, DB_NEXT);
+                            if (retRead == DB_NOTFOUND) {
                                 pcursor->close();
                                 break;
-                            } else if (ret != 0) {
+                            } else if (retRead != 0) {
                                 pcursor->close();
                                 fSuccess = false;
                                 break;
                             }
-                            if (pszSkip &&
-                                strncmp(&ssKey[0], pszSkip, std::min(ssKey.size(), strlen(pszSkip))) == 0)
+                            if (pszSkip && skipLen > 0 && ssKey.size() >= skipLen &&
+                                std::memcmp(&ssKey[0], pszSkip, skipLen) == 0)
                                 continue;
-                            if (strncmp(&ssKey[0], "\x07version", 8) == 0) {
+                            if (ssKey.size() == 8 && std::memcmp(&ssKey[0], "\x07version", 8) == 0) {
                                 // Update version:
                                 ssValue.clear();
                                 ssValue << CLIENT_VERSION;
                             }
-                            Dbt datKey(&ssKey[0], ssKey.size());
-                            Dbt datValue(&ssValue[0], ssValue.size());
+                            Dbt datKey(ssKey.empty() ? nullptr : &ssKey[0], ssKey.size());
+                            Dbt datValue(ssValue.empty() ? nullptr : &ssValue[0], ssValue.size());
                             int ret2 = pdbCopy->put(NULL, &datKey, &datValue, DB_NOOVERWRITE);
-                            if (ret2 > 0)
+                            if (ret2 != 0)
                                 fSuccess = false;
                         }
                     if (fSuccess) {
                         db.Close();
                         bitdb.CloseDb(strFile);
-                        if (pdbCopy->close(0))
-                            fSuccess = false;
-                        delete pdbCopy;
+                        if (fCopyOpen) {
+                            fCopyOpen = false;
+                            if (pdbCopy->close(0) != 0)
+                                fSuccess = false;
+                        }
+                    } else if (fCopyOpen) {
+                        fCopyOpen = false;
+                        pdbCopy->close(0);
                     }
                 }
                 if (fSuccess) {
@@ -416,6 +430,7 @@ bool CDB::Rewrite(const std::string& strFile, const char* pszSkip)
         }
         MilliSleep(100);
     }
+    LogPrintf("CDB::Rewrite : Timed out waiting for %s handles to close\n", strFile);
     return false;
 }
 

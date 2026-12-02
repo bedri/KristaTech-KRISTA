@@ -34,6 +34,8 @@
 
 #include <univalue.h>
 
+#include <mutex>
+
 
 static bool fRPCRunning = false;
 static bool fRPCInWarmup = true;
@@ -45,6 +47,7 @@ static RPCTimerInterface* timerInterface = NULL;
 /* Map of name to timer.
  * @note Can be changed to std::unique_ptr when C++11 */
 static std::map<std::string, boost::shared_ptr<RPCTimerBase> > deadlineTimers;
+static std::mutex cs_deadlineTimers;
 
 static struct CRPCSignals
 {
@@ -449,7 +452,12 @@ void InterruptRPC()
 void StopRPC()
 {
     LogPrint(BCLog::RPC, "Stopping RPC\n");
-    deadlineTimers.clear();
+    std::map<std::string, boost::shared_ptr<RPCTimerBase> > timersToClear;
+    {
+        std::lock_guard<std::mutex> lock(cs_deadlineTimers);
+        timersToClear.swap(deadlineTimers);
+    }
+    timersToClear.clear();
     g_rpcSignals.Stopped();
 }
 
@@ -622,9 +630,31 @@ void RPCRunLater(const std::string& name, std::function<void(void)> func, int64_
 {
     if (!timerInterface)
         throw JSONRPCError(RPC_INTERNAL_ERROR, "No timer handler registered for RPC");
-    deadlineTimers.erase(name);
-    LogPrint(BCLog::RPC, "queue run of timer %s in %i seconds (using %s)\n", name, nSeconds, timerInterface->Name());
-    deadlineTimers.insert(std::make_pair(name, boost::shared_ptr<RPCTimerBase>(timerInterface->NewTimer(func, nSeconds*1000))));
+    boost::shared_ptr<RPCTimerBase> oldTimer;
+    {
+        std::lock_guard<std::mutex> lock(cs_deadlineTimers);
+        auto it = deadlineTimers.find(name);
+        if (it != deadlineTimers.end()) {
+            oldTimer = std::move(it->second);
+            deadlineTimers.erase(it);
+        }
+        LogPrint(BCLog::RPC, "queue run of timer %s in %i seconds (using %s)\n", name, nSeconds, timerInterface->Name());
+        deadlineTimers.insert(std::make_pair(name, boost::shared_ptr<RPCTimerBase>(timerInterface->NewTimer(func, nSeconds * 1000))));
+    }
+}
+
+void RPCCancelLater(const std::string& name)
+{
+    boost::shared_ptr<RPCTimerBase> oldTimer;
+    {
+        std::lock_guard<std::mutex> lock(cs_deadlineTimers);
+        auto it = deadlineTimers.find(name);
+        if (it != deadlineTimers.end()) {
+            oldTimer = std::move(it->second);
+            deadlineTimers.erase(it);
+            LogPrint(BCLog::RPC, "cancelled timer %s\n", name);
+        }
+    }
 }
 
 CRPCTable tableRPC;

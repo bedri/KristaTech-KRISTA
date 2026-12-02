@@ -440,6 +440,10 @@ static CScript CompileAction(const UniValue& action, const std::map<std::string,
             return CScript();
         }
     } else if (type == "condition") {
+        if (inConditionExpr) {
+            errorStr = "Nested condition blocks are not allowed inside condition expressions";
+            return CScript();
+        }
         auto it = conditions.find(name);
         if (it != conditions.end()) {
             return CompileCondition(it->second, basicBlocks, conditions, errorStr, depth + 1, nSteps, target);
@@ -1017,26 +1021,26 @@ UniValue CMescal::Decompile(const CScript& script, std::string& errorStr, int de
             state.stack.push_back(block);
         } else if (opcode == OP_IF) {
             // Collect expression(s) preceding OP_IF (including any OP_BOOLAND-chained expressions)
+            auto isBoolAnd = [](const UniValue& v) -> bool {
+                return v.isObject() && v.exists("role") && v["role"].isStr() && v["role"].get_str() == "bool-and";
+            };
             std::vector<UniValue> exprList;
             if (!state.stack.empty()) {
-                exprList.push_back(state.stack.back());
-                state.stack.pop_back();
-                while (state.stack.size() >= 2 &&
-                       exprList.back().isObject() &&
-                       exprList.back().exists("role") &&
-                       exprList.back()["role"].get_str() == "bool-and") {
-                    exprList.pop_back(); // remove bool-and marker
-                    exprList.push_back(state.stack.back());
-                    state.stack.pop_back();
-                    if (!state.stack.empty() &&
-                        state.stack.back().isObject() &&
-                        state.stack.back().exists("role") &&
-                        state.stack.back()["role"].get_str() != "bool-and") {
-                        exprList.push_back(state.stack.back());
+                if (state.stack.size() >= 3 && isBoolAnd(state.stack.back())) {
+                    while (state.stack.size() >= 3 && isBoolAnd(state.stack.back())) {
+                        state.stack.pop_back(); // remove bool-and marker
+                        exprList.push_back(std::move(state.stack.back()));
                         state.stack.pop_back();
                     }
+                    if (!state.stack.empty()) {
+                        exprList.push_back(std::move(state.stack.back()));
+                        state.stack.pop_back();
+                    }
+                    std::reverse(exprList.begin(), exprList.end());
+                } else {
+                    exprList.push_back(std::move(state.stack.back()));
+                    state.stack.pop_back();
                 }
-                std::reverse(exprList.begin(), exprList.end());
             } else {
                 UniValue expr(UniValue::VOBJ);
                 expr.push_back(Pair("type", "basic"));

@@ -16,15 +16,15 @@
 #include "guiinterface.h"
 #include "utilstrencodings.h"
 
+#include <algorithm>
+#include <deque>
+#include <future>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-#include <sys/types.h>
 #include <sys/stat.h>
-#include <signal.h>
-#include <future>
-#include <deque>
+#include <sys/types.h>
 
 #include <event2/event.h>
 #include <event2/http.h>
@@ -376,6 +376,13 @@ static void http_request_cb(struct evhttp_request* req, void* arg)
 
     // Find registered handler for prefix
     std::string strURI = hreq->GetURI();
+    if (hreq->GetRequestMethod() == HTTPRequest::POST && strURI.substr(0, 6) != "/rest/") {
+        const std::pair<bool, std::string> authHeader = hreq->GetHeader("authorization");
+        if (!authHeader.first) {
+            hreq->WriteReply(HTTP_UNAUTHORIZED);
+            return;
+        }
+    }
     std::string path;
     std::vector<HTTPPathHandler>::const_iterator i = pathHandlers.begin();
     std::vector<HTTPPathHandler>::const_iterator iend = pathHandlers.end();
@@ -526,7 +533,7 @@ bool InitHTTPServer()
 
     evhttp_set_timeout(http, GetArg("-rpcservertimeout", DEFAULT_HTTP_SERVER_TIMEOUT));
     evhttp_set_max_headers_size(http, MAX_HEADERS_SIZE);
-    evhttp_set_max_body_size(http, MAX_SIZE);
+    evhttp_set_max_body_size(http, std::min<size_t>(MAX_SIZE, 16 * 1024 * 1024));
     evhttp_set_gencb(http, http_request_cb, NULL);
 
     if (!HTTPBindAddresses(http)) {

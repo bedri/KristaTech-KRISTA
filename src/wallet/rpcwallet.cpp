@@ -793,15 +793,17 @@ UniValue setlabel(const JSONRPCRequest& request)
     // Detect when there are no addresses using this label.
     // If so, delete the account record for it. Labels, unlike addresses, can be deleted,
     // and if we wouldn't do this, the record would stick around forever.
-    bool found_address = false;
-    for (const std::pair<CTxDestination, AddressBook::CAddressBookData>& item : pwalletMain->mapAddressBook) {
-        if (item.second.name == label) {
-            found_address = true;
-            break;
+    if (!old_label.empty() && old_label != label) {
+        bool found_address = false;
+        for (const std::pair<CTxDestination, AddressBook::CAddressBookData>& item : pwalletMain->mapAddressBook) {
+            if (item.second.name == old_label) {
+                found_address = true;
+                break;
+            }
         }
-    }
-    if (!found_address) {
-        pwalletMain->DeleteLabel(old_label);
+        if (!found_address) {
+            pwalletMain->DeleteLabel(old_label);
+        }
     }
 
     return NullUniValue;
@@ -2083,21 +2085,20 @@ UniValue listtransactions(const JSONRPCRequest& request)
             if (pacentry != nullptr) AcentryToJSON(*pacentry, strAccount, ret);
         }
 
-        if ((int)ret.size() >= (nCount + nFrom)) break;
+        const uint64_t nNeed = static_cast<uint64_t>(nCount) + static_cast<uint64_t>(nFrom);
+        if (ret.size() >= nNeed) break;
     }
     // ret is newest to oldest
 
-    if (nFrom > (int)ret.size())
-        nFrom = ret.size();
-    if ((nFrom + nCount) > (int)ret.size())
-        nCount = ret.size() - nFrom;
+    const size_t from = std::min(static_cast<size_t>(nFrom), ret.size());
+    const size_t count = std::min(static_cast<size_t>(nCount), ret.size() - from);
 
     std::vector<UniValue> arrTmp = ret.getValues();
 
     std::vector<UniValue>::iterator first = arrTmp.begin();
-    std::advance(first, nFrom);
+    std::advance(first, from);
     std::vector<UniValue>::iterator last = arrTmp.begin();
-    std::advance(last, nFrom+nCount);
+    std::advance(last, from + count);
 
     if (last != arrTmp.end()) arrTmp.erase(last, arrTmp.end());
     if (first != arrTmp.begin()) arrTmp.erase(arrTmp.begin(), first);
@@ -2406,7 +2407,8 @@ UniValue backupwallet(const JSONRPCRequest& request)
             "\nExamples:\n" +
             HelpExampleCli("backupwallet", "\"backup.dat\"") + HelpExampleRpc("backupwallet", "\"backup.dat\""));
 
-    LOCK2(cs_main, pwalletMain->cs_wallet);
+    if (!pwalletMain)
+        throw JSONRPCError(RPC_WALLET_ERROR, "Error: No wallet loaded in the system");
 
     std::string strDest = request.params[0].get_str();
     if (!BackupWallet(*pwalletMain, strDest))
@@ -2523,9 +2525,15 @@ UniValue walletpassphrase(const JSONRPCRequest& request)
 
     pwalletMain->TopUpKeyPool();
 
-    if (nSleepTime > 0) {
-        nWalletUnlockTime = GetTime () + nSleepTime;
-        RPCRunLater ("lockwallet", boost::bind (LockWallet, pwalletMain), nSleepTime);
+    {
+        LOCK(cs_nWalletUnlockTime);
+        if (nSleepTime > 0) {
+            nWalletUnlockTime = GetTime() + nSleepTime;
+            RPCRunLater("lockwallet", boost::bind(LockWallet, pwalletMain), nSleepTime);
+        } else {
+            nWalletUnlockTime = 0;
+            RPCCancelLater("lockwallet");
+        }
     }
 
     return NullUniValue;
@@ -2605,6 +2613,7 @@ UniValue walletlock(const JSONRPCRequest& request)
         LOCK(cs_nWalletUnlockTime);
         pwalletMain->Lock();
         nWalletUnlockTime = 0;
+        RPCCancelLater("lockwallet");
     }
 
     return NullUniValue;
@@ -3105,10 +3114,9 @@ UniValue setstakesplitthreshold(const JSONRPCRequest& request)
         throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf(_("The threshold value cannot be less than %s"),
                 FormatMoney(CWallet::minStakeSplitThreshold)));
 
+    LOCK(pwalletMain->cs_wallet);
     EnsureWalletIsUnlocked();
 
-    CWalletDB walletdb(pwalletMain->strWalletFile);
-    LOCK(pwalletMain->cs_wallet);
     {
         bool fFileBacked = pwalletMain->fFileBacked;
 
@@ -3116,6 +3124,7 @@ UniValue setstakesplitthreshold(const JSONRPCRequest& request)
         pwalletMain->nStakeSplitThreshold = nStakeSplitThreshold;
         result.push_back(Pair("threshold", ValueFromAmount(pwalletMain->nStakeSplitThreshold)));
         if (fFileBacked) {
+            CWalletDB walletdb(pwalletMain->strWalletFile);
             walletdb.WriteStakeSplitThreshold(nStakeSplitThreshold);
             result.push_back(Pair("saved", "true"));
         } else

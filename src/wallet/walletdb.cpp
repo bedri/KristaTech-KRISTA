@@ -12,6 +12,7 @@
 #include "fs.h"
 
 #include "base58.h"
+#include "init.h"
 #include "protocol.h"
 #include "serialize.h"
 #include "sync.h"
@@ -24,9 +25,13 @@
 #include <atomic>
 #include <boost/scoped_ptr.hpp>
 #include <boost/thread.hpp>
+#include <cerrno>
+#include <cstring>
 #include <fstream>
 #ifndef WIN32
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 
@@ -969,7 +974,8 @@ bool BackupWallet(const CWallet& wallet, const fs::path& strDest, bool fEnableCu
         }
     }
 
-    while (true) {
+    const int64_t nStartWaitMs = GetTimeMillis();
+    while (!ShutdownRequested() && (GetTimeMillis() - nStartWaitMs) < 10000) {
         {
             LOCK(bitdb.cs_db);
             if (!bitdb.mapFileUseCount.count(wallet.strWalletFile) || bitdb.mapFileUseCount[wallet.strWalletFile] == 0) {
@@ -1046,12 +1052,13 @@ bool BackupWallet(const CWallet& wallet, const fs::path& strDest, bool fEnableCu
         }
         MilliSleep(100);
     }
+    NotifyBacked(wallet, false, strprintf("Timed out waiting to lock %s for backup\n", wallet.strWalletFile));
     return false;
 }
 
 bool AttemptBackupWallet(const CWallet& wallet, const fs::path& pathSrc, const fs::path& pathDest)
 {
-    bool retStatus;
+    bool retStatus = false;
     std::string strMessage;
     try {
         if (fs::is_symlink(pathDest)) {
@@ -1063,10 +1070,100 @@ bool AttemptBackupWallet(const CWallet& wallet, const fs::path& pathSrc, const f
             LogPrintf("cannot backup to wallet source file %s\n", pathDest.string());
             return false;
         }
+#ifndef WIN32
+        const int srcFd = ::open(pathSrc.string().c_str(), O_RDONLY | O_NOFOLLOW);
+        if (srcFd < 0) {
+            strMessage = strprintf("cannot open wallet source %s: %s\n", pathSrc.string(), std::strerror(errno));
+            LogPrintf("%s : %s\n", __func__, strMessage);
+            NotifyBacked(wallet, false, strMessage);
+            return false;
+        }
+        struct FdCloser {
+            int fd;
+            ~FdCloser() { if (fd >= 0) ::close(fd); }
+        } srcGuard{srcFd};
+
+        struct stat stSrc{};
+        if (::fstat(srcFd, &stSrc) != 0 || !S_ISREG(stSrc.st_mode)) {
+            strMessage = strprintf("wallet source is not a regular file %s\n", pathSrc.string());
+            LogPrintf("%s : %s\n", __func__, strMessage);
+            NotifyBacked(wallet, false, strMessage);
+            return false;
+        }
+
+        const std::string destStr = pathDest.string();
+        const int dstFd = ::open(destStr.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, S_IRUSR | S_IWUSR);
+        if (dstFd < 0) {
+            strMessage = strprintf("cannot create backup file %s: %s\n", destStr, std::strerror(errno));
+            LogPrintf("%s : %s\n", __func__, strMessage);
+            NotifyBacked(wallet, false, strMessage);
+            return false;
+        }
+        bool fCleanupDest = true;
+        FdCloser dstGuard{dstFd};
+        if (::fchmod(dstFd, S_IRUSR | S_IWUSR) != 0) {
+            strMessage = strprintf("failed to set 0600 permissions on %s: %s\n", destStr, std::strerror(errno));
+            LogPrintf("%s : %s\n", __func__, strMessage);
+            dstGuard.fd = -1;
+            ::close(dstFd);
+            if (fCleanupDest) ::unlink(destStr.c_str());
+            NotifyBacked(wallet, false, strMessage);
+            return false;
+        }
+
+        unsigned char buf[65536];
+        bool fCopyOk = true;
+        while (true) {
+            const ssize_t nRead = ::read(srcFd, buf, sizeof(buf));
+            if (nRead == 0) {
+                break;
+            }
+            if (nRead < 0) {
+                if (errno == EINTR) continue;
+                strMessage = strprintf("read failed from %s: %s\n", pathSrc.string(), std::strerror(errno));
+                fCopyOk = false;
+                break;
+            }
+            ssize_t nOff = 0;
+            while (nOff < nRead) {
+                const ssize_t nWritten = ::write(dstFd, buf + nOff, static_cast<size_t>(nRead - nOff));
+                if (nWritten < 0) {
+                    if (errno == EINTR) continue;
+                    strMessage = strprintf("write failed to %s: %s\n", destStr, std::strerror(errno));
+                    fCopyOk = false;
+                    break;
+                }
+                nOff += nWritten;
+            }
+            if (!fCopyOk) break;
+        }
+        if (fCopyOk && ::fsync(dstFd) != 0) {
+            strMessage = strprintf("fsync failed on %s: %s\n", destStr, std::strerror(errno));
+            fCopyOk = false;
+        }
+        dstGuard.fd = -1;
+        if (::close(dstFd) != 0 && fCopyOk) {
+            strMessage = strprintf("close failed on %s: %s\n", destStr, std::strerror(errno));
+            fCopyOk = false;
+        }
+        if (!fCopyOk) {
+            if (fCleanupDest) ::unlink(destStr.c_str());
+            LogPrintf("%s : %s\n", __func__, strMessage);
+            NotifyBacked(wallet, false, strMessage);
+            return false;
+        }
+        fCleanupDest = false;
+#else
+        if (fs::exists(pathDest)) {
+            strMessage = strprintf("refusing to overwrite existing backup destination %s\n", pathDest.string());
+            LogPrintf("%s : %s\n", __func__, strMessage);
+            NotifyBacked(wallet, false, strMessage);
+            return false;
+        }
 #if BOOST_VERSION >= 107400
-        fs::copy_file(pathSrc.c_str(), pathDest, fs::copy_options::overwrite_existing);
+        fs::copy_file(pathSrc.c_str(), pathDest, fs::copy_options::none);
 #elif BOOST_VERSION >= 105800 /* BOOST_LIB_VERSION 1_58 */
-        fs::copy_file(pathSrc.c_str(), pathDest, fs::copy_option::overwrite_if_exists);
+        fs::copy_file(pathSrc.c_str(), pathDest, fs::copy_option::fail_if_exists);
 #else
         std::ifstream src(pathSrc.c_str(),  std::ios::binary | std::ios::in);
         std::ofstream dst(pathDest.c_str(), std::ios::binary | std::ios::out | std::ios::trunc);
@@ -1075,8 +1172,6 @@ bool AttemptBackupWallet(const CWallet& wallet, const fs::path& pathSrc, const f
         src.close();
         dst.close();
 #endif
-#ifndef WIN32
-        chmod(pathDest.string().c_str(), S_IRUSR | S_IWUSR);
 #endif
         strMessage = strprintf("copied %s to %s\n", wallet.strWalletFile, pathDest.string());
         LogPrintf("%s : %s\n", __func__, strMessage);

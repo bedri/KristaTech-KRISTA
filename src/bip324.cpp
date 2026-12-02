@@ -170,6 +170,7 @@ bool BIP324Cipher::Encrypt(const std::vector<uint8_t>& contents, const std::vect
 
 uint32_t BIP324Cipher::DecryptLength(const uint8_t input[LENGTH_LEN])
 {
+    if (!m_recv_l_cipher) return 0;
     uint8_t len_bytes[LENGTH_LEN];
     m_recv_l_cipher->Crypt(input, len_bytes, LENGTH_LEN);
     const uint32_t out = static_cast<uint32_t>(len_bytes[0]) |

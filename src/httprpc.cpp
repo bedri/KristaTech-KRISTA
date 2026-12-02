@@ -14,6 +14,7 @@
 #include "rpc/protocol.h"
 #include "rpc/server.h"
 #include "random.h"
+#include "support/cleanse.h"
 #include "sync.h"
 #include "util.h"
 #include "utilstrencodings.h"
@@ -94,11 +95,16 @@ static void JSONErrorReply(HTTPRequest* req, const UniValue& objError, const Uni
 
 static bool multiUserAuthorized(const std::string& strUserPass)
 {
-    if (strUserPass.find(":") == std::string::npos) {
+    const size_t colonPos = strUserPass.find(':');
+    if (colonPos == std::string::npos) {
         return false;
     }
-    const std::string strUser = strUserPass.substr(0, strUserPass.find(":"));
-    const std::string strPass = strUserPass.substr(strUserPass.find(":") + 1);
+    const std::string strUser = strUserPass.substr(0, colonPos);
+    std::string strPass = strUserPass.substr(colonPos + 1);
+    struct PassCleanse {
+        std::string& s;
+        ~PassCleanse() { if (!s.empty()) memory_cleanse(&s[0], s.size()); }
+    } passGuard{strPass};
 
     bool fAuthorized = false;
     if (mapMultiArgs.count("-rpcauth")) {
@@ -116,7 +122,10 @@ static bool multiUserAuthorized(const std::string& strUserPass)
                 .Write((const unsigned char*)strPass.data(), strPass.size())
                 .Finalize(hash.data());
             const bool fUserEqual = TimingResistantEqual(authUser, strUser);
-            const bool fPassEqual = TimingResistantEqual(HexStr(hash), boost::algorithm::to_lower_copy(expectedHex));
+            std::string computedHex = HexStr(hash);
+            memory_cleanse(hash.data(), hash.size());
+            const bool fPassEqual = TimingResistantEqual(computedHex, boost::algorithm::to_lower_copy(expectedHex));
+            if (!computedHex.empty()) memory_cleanse(&computedHex[0], computedHex.size());
             if (fUserEqual && fPassEqual) {
                 fAuthorized = true;
             }
@@ -127,14 +136,23 @@ static bool multiUserAuthorized(const std::string& strUserPass)
 
 static bool RPCAuthorized(const std::string& strAuth, std::string& strAuthUsernameOut)
 {
-    if (strAuth.substr(0, 6) != "Basic ")
+    if (strAuth.size() < 6 || strAuth.substr(0, 6) != "Basic ")
         return false;
     std::string strUserPass64 = strAuth.substr(6);
     boost::trim(strUserPass64);
     std::string strUserPass = DecodeBase64(strUserPass64);
+    struct AuthCleanse {
+        std::string& s64;
+        std::string& sPlain;
+        ~AuthCleanse() {
+            if (!s64.empty()) memory_cleanse(&s64[0], s64.size());
+            if (!sPlain.empty()) memory_cleanse(&sPlain[0], sPlain.size());
+        }
+    } authGuard{strUserPass64, strUserPass};
 
-    if (strUserPass.find(":") != std::string::npos)
-        strAuthUsernameOut = strUserPass.substr(0, strUserPass.find(":"));
+    const size_t colonPos = strUserPass.find(':');
+    if (colonPos != std::string::npos)
+        strAuthUsernameOut = strUserPass.substr(0, colonPos);
 
     // Check -rpcauth salted HMAC-SHA256 entries first
     if (multiUserAuthorized(strUserPass)) {
@@ -147,6 +165,31 @@ static bool RPCAuthorized(const std::string& strAuth, std::string& strAuthUserna
     return TimingResistantEqual(strUserPass, strRPCUserColonPass);
 }
 
+static bool IsValidRPCCSRFHeaders(HTTPRequest* req)
+{
+    const std::pair<bool, std::string> originHdr = req->GetHeader("origin");
+    if (!originHdr.first) {
+        return true;
+    }
+    const std::string& rawOrigin = originHdr.second;
+    std::string originHost;
+    if (rawOrigin.size() > 7 && boost::algorithm::istarts_with(rawOrigin, "http://")) {
+        originHost = rawOrigin.substr(7);
+    } else if (rawOrigin.size() > 8 && boost::algorithm::istarts_with(rawOrigin, "https://")) {
+        originHost = rawOrigin.substr(8);
+    } else {
+        return false;
+    }
+    if (!originHost.empty() && originHost.back() == '/') {
+        originHost.pop_back();
+    }
+    if (!IsAllowedHTTPRequestHost(originHost)) {
+        return false;
+    }
+    const std::pair<bool, std::string> ctHdr = req->GetHeader("content-type");
+    return ctHdr.first && boost::algorithm::istarts_with(boost::algorithm::trim_left_copy(ctHdr.second), "application/json");
+}
+
 static bool HTTPReq_JSONRPC(HTTPRequest* req, const std::string &)
 {
     // JSONRPC handles only POST
@@ -154,8 +197,16 @@ static bool HTTPReq_JSONRPC(HTTPRequest* req, const std::string &)
         req->WriteReply(HTTP_BAD_METHOD, "JSONRPC server handles only POST requests");
         return false;
     }
+    if (!IsValidRPCCSRFHeaders(req)) {
+        req->WriteReply(HTTP_FORBIDDEN);
+        return false;
+    }
     // Check authorization
     std::pair<bool, std::string> authHeader = req->GetHeader("authorization");
+    struct HeaderCleanse {
+        std::string& s;
+        ~HeaderCleanse() { if (!s.empty()) memory_cleanse(&s[0], s.size()); }
+    } authHdrGuard{authHeader.second};
     if (!authHeader.first) {
         req->WriteReply(HTTP_UNAUTHORIZED);
         return false;
@@ -173,7 +224,11 @@ static bool HTTPReq_JSONRPC(HTTPRequest* req, const std::string &)
     }
 
     JSONRPCRequest jreq;
-    if (!RPCAuthorized(authHeader.second, jreq.authUser)) {
+    const bool fAuthed = RPCAuthorized(authHeader.second, jreq.authUser);
+    if (!authHeader.second.empty()) {
+        memory_cleanse(&authHeader.second[0], authHeader.second.size());
+    }
+    if (!fAuthed) {
         LogPrintf("ThreadRPCServer incorrect password attempt from %s\n", req->GetPeer().ToString());
         {
             LOCK(cs_rpc_auth_cooldown);
@@ -213,10 +268,16 @@ static bool HTTPReq_JSONRPC(HTTPRequest* req, const std::string &)
         mapRpcAuthCooldown.erase(peerAddr);
     }
 
+    std::string strBody = req->ReadBody();
+    struct BodyCleanse {
+        std::string& s;
+        ~BodyCleanse() { if (!s.empty()) memory_cleanse(&s[0], s.size()); }
+    } bodyGuard{strBody};
+
     try {
         // Parse request
         UniValue valRequest;
-        if (!valRequest.read(req->ReadBody()))
+        if (!valRequest.read(strBody))
             throw JSONRPCError(RPC_PARSE_ERROR, "Parse error");
 
         // Set the URI

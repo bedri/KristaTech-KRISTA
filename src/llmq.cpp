@@ -12,6 +12,7 @@
 #include "sync.h"
 #include "messagesigner.h"
 #include "chainparams.h"
+#include "support/cleanse.h"
 #include "utilstrencodings.h"
 #include "uint256.h"
 
@@ -1008,15 +1009,17 @@ bool GetMasternodePrivKey(const CPubKey& pubKey, CKey& key)
     // 1. Try to find key in local active masternode list or config
     for (const auto& activeMasternode : amnodeman.GetActiveMasternodesCopy()) {
         if (ComparePubKeys(activeMasternode.pubKeyMasternode, pubKey)) {
-            CKey k;
-            CPubKey pk = pubKey;
-            if (CMessageSigner::GetKeysFromSecret(activeMasternode.strMasterNodePrivKey, k, pk)) {
-                key = k;
+            if (activeMasternode.keyMasternode.IsValid()) {
+                key = activeMasternode.keyMasternode;
                 return true;
             }
         }
     }
     std::string strMnPrivKey = GetArg("-masternodeprivkey", "");
+    struct MnPrivCleanse {
+        std::string& s;
+        ~MnPrivCleanse() { if (!s.empty()) memory_cleanse(&s[0], s.size()); }
+    } mnPrivGuard{strMnPrivKey};
     if (!strMnPrivKey.empty()) {
         CKey k;
         CPubKey pk;

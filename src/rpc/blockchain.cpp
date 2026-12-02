@@ -29,6 +29,7 @@
 #include "wallet/wallet.h"
 
 #include <algorithm>
+#include <limits>
 #include <stdint.h>
 #include <fstream>
 #include <iostream>
@@ -881,6 +882,9 @@ static void ApplyStats(CCoinsStats &stats, CHashWriter& ss, const uint256& hash,
 //! Calculate statistics about the unspent transaction output set
 static bool GetUTXOStats(CCoinsView *view, CCoinsStats &stats)
 {
+    if (!view) {
+        return false;
+    }
     const Consensus::Params& consensus = Params().GetConsensus();
     std::unique_ptr<CCoinsViewCursor> pcursor(view->Cursor());
     if (!pcursor) {
@@ -947,8 +951,11 @@ static std::map<std::string, CAmount> GetBurnStats(CCoinsView* view, bool fWithV
         }
     }
 
-    if(fWithValues) {
+    if(fWithValues && view) {
         std::unique_ptr<CCoinsViewCursor> pcursor(view->Cursor());
+        if (!pcursor) {
+            return ret;
+        }
 
         while (pcursor->Valid()) {
             boost::this_thread::interruption_point();
@@ -999,6 +1006,7 @@ UniValue gettxoutsetinfo(const JSONRPCRequest& request)
     UniValue ret(UniValue::VOBJ);
 
     CCoinsStats stats;
+    LOCK(cs_main);
     FlushStateToDisk();
     if (GetUTXOStats(pcoinsTip, stats)) {
         ret.push_back(Pair("height", (int64_t)stats.nHeight));
@@ -1124,7 +1132,8 @@ UniValue getburnaddresses(const JSONRPCRequest& request)
         fWithValues = request.params[0].get_bool();
 
     UniValue ret(UniValue::VARR);
-    int nHeight = WITH_LOCK(cs_main, return chainActive.Height());
+    LOCK(cs_main);
+    int nHeight = chainActive.Height();
     if (nHeight < 0) return "[]";
 
     if (fWithValues) FlushStateToDisk();
@@ -1482,14 +1491,17 @@ UniValue getfeeinfo(const JSONRPCRequest& request)
             HelpExampleCli("getfeeinfo", "5") + HelpExampleRpc("getfeeinfo", "5"));
 
     int nBlocks = request.params[0].get_int();
+    if (nBlocks <= 0)
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "invalid number of blocks");
     int nBestHeight;
     {
         LOCK(cs_main);
         nBestHeight = chainActive.Height();
     }
-    int nStartHeight = nBestHeight - nBlocks;
-    if (nBlocks < 0 || nStartHeight <= 0)
+    const int64_t nStartHeight64 = static_cast<int64_t>(nBestHeight) - static_cast<int64_t>(nBlocks);
+    if (nStartHeight64 <= 0 || nStartHeight64 > std::numeric_limits<int>::max())
         throw JSONRPCError(RPC_INVALID_PARAMETER, "invalid start height");
+    const int nStartHeight = static_cast<int>(nStartHeight64);
 
     JSONRPCRequest newRequest;
     UniValue newParams(UniValue::VARR);
