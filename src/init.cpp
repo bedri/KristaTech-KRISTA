@@ -1957,8 +1957,11 @@ bool AppInit2()
     connOptions.nLocalServices = nLocalServices;
     connOptions.nRelevantServices = nRelevantServices;
     connOptions.nMaxConnections = nMaxConnections;
-    connOptions.nMaxOutbound = std::min(MAX_OUTBOUND_CONNECTIONS, connOptions.nMaxConnections / 2);
+    connOptions.nMaxOutbound = std::min(MAX_OUTBOUND_CONNECTIONS, std::max(0, connOptions.nMaxConnections / 2));
     connOptions.nMaxFeeler = 1;
+    if (connOptions.nMaxConnections <= connOptions.nMaxOutbound + connOptions.nMaxFeeler && GetBoolArg("-listen", DEFAULT_LISTEN)) {
+        LogPrintf("Warning: Available connections (%d) too low for inbound slots; inbound listening may reject peers.\n", connOptions.nMaxConnections);
+    }
     connOptions.nBestHeight = chainActive.Height();
     connOptions.uiInterface = &uiInterface;
     const int64_t nMaxBufKB = static_cast<int64_t>(std::numeric_limits<unsigned int>::max() / 1000);

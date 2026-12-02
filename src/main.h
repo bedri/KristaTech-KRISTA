@@ -177,6 +177,9 @@ extern std::set<uint256> setSeenProposedBlocks;
 extern std::map<uint256, uint256> mapProposedBlockPrev;
 extern std::map<uint256, std::pair<std::shared_ptr<CBlock>, int64_t>> mapProposedBlocks;
 
+void RecordQuorumSigShareLocked(const uint256& blockHash, const COutPoint& outpoint, const std::vector<unsigned char>& vchSig, int64_t nNow = 0, const std::set<uint256>* pPreferredKeep = nullptr);
+bool RecordSeenProposedBlockLocked(const uint256& blockHash, const uint256& prevHash, const std::shared_ptr<CBlock>& pblock = nullptr);
+
 uint64_t GetQuorumSigShareSeq();
 void NotifyQuorumSigShareArrived();
 void WaitQuorumSigShareSince(uint64_t lastSeq, int64_t nTimeoutMs);

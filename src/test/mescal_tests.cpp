@@ -1993,4 +1993,115 @@ BOOST_AUTO_TEST_CASE(mescal_tapscript_checksigadd_multisig_test)
     }
 }
 
+BOOST_AUTO_TEST_CASE(mescal_bare_standard_limits_and_prefilter)
+{
+    CKey key;
+    key.MakeNewKey(true);
+    const std::string pkHex = HexStr(key.GetPubKey());
+    const std::string pkhHex = HexStr(ToByteVector(key.GetPubKey().GetID()));
+
+    // 1. Small valid bare MESCAL script (<= 1650 bytes and <= 15 sigops) must remain standard
+    {
+        const std::string smallJson = strprintf(R"({
+            "basic": {
+                "PadHash": {"role": "hash160", "inputs": [{"name": "String-or-Number-to-Hash", "type": "string-or-number", "value": "deadbeef"}]},
+                "P2PKH": {"role": "equalverify-checksig", "inputs": [{"name": "PubkeyHash", "type": "pubkeyhash", "value": "%s"}]}
+            },
+            "contract": {"SmallContract": {"actions": [{"type": "basic", "name": "PadHash"}, {"type": "basic", "name": "P2PKH"}]}},
+            "active_contract": "SmallContract"
+        })", pkhHex);
+        std::string err;
+        CScript smallScript = CMescal::Compile(smallJson, err);
+        BOOST_REQUIRE_MESSAGE(err.empty(), err);
+        BOOST_CHECK_LE(smallScript.size(), MAX_STANDARD_BARE_MESCAL_SIZE);
+
+        txnouttype whichType = TX_NONSTANDARD;
+        std::vector<std::vector<unsigned char>> vSolutions;
+        BOOST_CHECK(Solver(smallScript, whichType, vSolutions));
+        BOOST_CHECK_EQUAL(whichType, TX_MESCAL_CONTRACT);
+        BOOST_CHECK(IsStandard(smallScript, whichType));
+        BOOST_CHECK_EQUAL(whichType, TX_MESCAL_CONTRACT);
+    }
+
+    // 2. Valid bare MESCAL script exceeding MAX_STANDARD_BARE_MESCAL_SIZE (1650 bytes) solves as TX_MESCAL_CONTRACT but fails IsStandard()
+    {
+        const std::string payload400(400, 'a');
+        std::string actionsJson;
+        for (int i = 0; i < 10; ++i) {
+            if (i > 0) actionsJson += ", ";
+            actionsJson += R"({"type": "basic", "name": "PadHash"})";
+        }
+        actionsJson += R"(, {"type": "basic", "name": "P2PKH"})";
+
+        const std::string bigJson = strprintf(R"({
+            "basic": {
+                "PadHash": {"role": "hash160", "inputs": [{"name": "String-or-Number-to-Hash", "type": "string-or-number", "value": "%s"}]},
+                "P2PKH": {"role": "equalverify-checksig", "inputs": [{"name": "PubkeyHash", "type": "pubkeyhash", "value": "%s"}]}
+            },
+            "contract": {"BigBareContract": {"actions": [%s]}},
+            "active_contract": "BigBareContract"
+        })", payload400, pkhHex, actionsJson);
+
+        std::string err;
+        CScript bigScript = CMescal::Compile(bigJson, err);
+        BOOST_REQUIRE_MESSAGE(err.empty(), err);
+        BOOST_CHECK_GT(bigScript.size(), MAX_STANDARD_BARE_MESCAL_SIZE);
+        BOOST_CHECK_LE(bigScript.GetSigOpCount(false), MAX_STANDARD_BARE_MESCAL_SIGOPS);
+
+        txnouttype whichType = TX_NONSTANDARD;
+        std::vector<std::vector<unsigned char>> vSolutions;
+        BOOST_CHECK(Solver(bigScript, whichType, vSolutions));
+        BOOST_CHECK_EQUAL(whichType, TX_MESCAL_CONTRACT);
+        BOOST_CHECK(!IsStandard(bigScript, whichType));
+    }
+
+    // 3. Valid bare MESCAL script <= 1650 bytes with > MAX_STANDARD_BARE_MESCAL_SIGOPS (15) fails IsStandard()
+    {
+        std::string actionsJson;
+        for (int i = 0; i < 16; ++i) {
+            if (i > 0) actionsJson += ", ";
+            actionsJson += R"({"type": "basic", "name": "SigAction"})";
+        }
+        const std::string sigHeavyJson = strprintf(R"({
+            "basic": {
+                "SigAction": {
+                    "role": "check-signature-verification",
+                    "verify": false,
+                    "inputs": [{"name": "Pubkey", "type": "pubkey", "value": "%s"}]
+                }
+            },
+            "contract": {"SigHeavyContract": {"actions": [%s]}},
+            "active_contract": "SigHeavyContract"
+        })", pkHex, actionsJson);
+
+        std::string err;
+        CScript sigHeavyScript = CMescal::Compile(sigHeavyJson, err);
+        BOOST_REQUIRE_MESSAGE(err.empty(), err);
+        BOOST_CHECK_LE(sigHeavyScript.size(), MAX_STANDARD_BARE_MESCAL_SIZE);
+        BOOST_CHECK_GT(sigHeavyScript.GetSigOpCount(false), MAX_STANDARD_BARE_MESCAL_SIGOPS);
+
+        txnouttype whichType = TX_NONSTANDARD;
+        std::vector<std::vector<unsigned char>> vSolutions;
+        BOOST_CHECK(Solver(sigHeavyScript, whichType, vSolutions));
+        BOOST_CHECK_EQUAL(whichType, TX_MESCAL_CONTRACT);
+        BOOST_CHECK(!IsStandard(sigHeavyScript, whichType));
+    }
+
+    // 4. Oversized non-MESCAL script with unsupported opcode (OP_CAT) is rejected cleanly as TX_NONSTANDARD by Solver()
+    {
+        CScript fakeScript;
+        const std::vector<unsigned char> chunk(80, 0xaa);
+        for (int i = 0; i < 120; ++i) {
+            fakeScript << chunk << OP_DROP;
+        }
+        fakeScript << OP_CAT << OP_TRUE;
+        BOOST_CHECK_GT(fakeScript.size(), 9000U);
+
+        txnouttype whichType = TX_MESCAL_CONTRACT;
+        std::vector<std::vector<unsigned char>> vSolutions;
+        BOOST_CHECK(!Solver(fakeScript, whichType, vSolutions));
+        BOOST_CHECK_EQUAL(whichType, TX_NONSTANDARD);
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()

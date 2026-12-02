@@ -321,6 +321,69 @@ bool MatchPoLTimelockScript(const CScript& script, int64_t& lockTimeOut, CKeyID&
 /**
  * Return public keys or hashes from scriptPubKey, for 'standard' transaction types.
  */
+static bool IsPlausibleMescalScript(const CScript& script)
+{
+    if (script.size() > 4096) {
+        return false;
+    }
+    CScript::const_iterator pc = script.begin();
+    opcodetype op = OP_INVALIDOPCODE;
+    int nOpCount = 0;
+    int ifDepth = 0;
+    bool fHasStructuralOp = false;
+    while (pc < script.end()) {
+        if (!script.GetOp(pc, op)) {
+            return false;
+        }
+        if (op <= OP_PUSHDATA4 || op == OP_1NEGATE || (op >= OP_1 && op <= OP_16)) {
+            continue;
+        }
+        if (++nOpCount > MAX_OPS_PER_SCRIPT) {
+            return false;
+        }
+        switch (op) {
+        case OP_IF:
+            if (++ifDepth > 32) {
+                return false;
+            }
+            fHasStructuralOp = true;
+            break;
+        case OP_ELSE:
+            if (ifDepth == 0) {
+                return false;
+            }
+            break;
+        case OP_ENDIF:
+            if (--ifDepth < 0) {
+                return false;
+            }
+            break;
+        case OP_CHECKSIG:
+        case OP_CHECKSIGVERIFY:
+        case OP_CHECKSIGADD:
+        case OP_CHECKMULTISIG:
+        case OP_CHECKLOCKTIMEVERIFY:
+        case OP_HASH160:
+        case OP_EQUAL:
+        case OP_EQUALVERIFY:
+        case OP_NUMEQUAL:
+        case OP_ADD:
+        case OP_SUB:
+        case OP_BOOLAND:
+        case OP_BOOLOR:
+        case OP_GREATERTHAN:
+            fHasStructuralOp = true;
+            break;
+        case OP_DROP:
+        case OP_DUP:
+            break;
+        default:
+            return false;
+        }
+    }
+    return fHasStructuralOp && ifDepth == 0;
+}
+
 bool Solver(const CScript& scriptPubKey, txnouttype& typeRet, std::vector<std::vector<unsigned char> >& vSolutionsRet)
 {
     vSolutionsRet.clear();
@@ -430,7 +493,7 @@ bool Solver(const CScript& scriptPubKey, txnouttype& typeRet, std::vector<std::v
         return true;
     }
 
-    if (!scriptPubKey.IsPushOnly() && scriptPubKey.size() <= MAX_SCRIPT_SIZE) {
+    if (!scriptPubKey.IsPushOnly() && scriptPubKey.size() <= MAX_SCRIPT_SIZE && IsPlausibleMescalScript(scriptPubKey)) {
         std::string mescalErr;
         UniValue decompiled = CMescal::Decompile(scriptPubKey, mescalErr);
         if (mescalErr.empty() && !decompiled.isNull() && decompiled.exists("actions") && decompiled["actions"].size() > 0) {

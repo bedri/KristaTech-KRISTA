@@ -195,6 +195,107 @@ std::map<uint256, uint256> mapProposedBlockPrev;
 std::map<uint256, std::pair<std::shared_ptr<CBlock>, int64_t>> mapProposedBlocks;
 RecursiveMutex cs_seen_prop;
 
+void RecordQuorumSigShareLocked(
+    const uint256& blockHash,
+    const COutPoint& outpoint,
+    const std::vector<unsigned char>& vchSig,
+    int64_t nNow,
+    const std::set<uint256>* pPreferredKeep)
+{
+    AssertLockHeld(cs_quorum_sigs);
+    if (nNow <= 0) {
+        nNow = GetTime();
+    }
+    while (mapQuorumBlockSigs.size() > 1000 && !mapQuorumBlockSigs.count(blockHash)) {
+        auto itOldestNonPreferred = mapQuorumBlockSigs.end();
+        int64_t tsNonPreferred = std::numeric_limits<int64_t>::max();
+        auto itOldestFallback = mapQuorumBlockSigs.end();
+        int64_t tsFallback = std::numeric_limits<int64_t>::max();
+        for (auto it = mapQuorumBlockSigs.begin(); it != mapQuorumBlockSigs.end(); ++it) {
+            if (it->first == blockHash) {
+                continue;
+            }
+            int64_t minTs = 0;
+            auto itTs = mapQuorumSigFirstSeen.find(it->first);
+            if (itTs != mapQuorumSigFirstSeen.end() && !itTs->second.empty()) {
+                minTs = std::numeric_limits<int64_t>::max();
+                for (const auto& kv : itTs->second) {
+                    minTs = std::min(minTs, kv.second);
+                }
+            }
+            if (itOldestFallback == mapQuorumBlockSigs.end() || minTs < tsFallback) {
+                itOldestFallback = it;
+                tsFallback = minTs;
+            }
+            if (!pPreferredKeep || pPreferredKeep->count(it->first) == 0) {
+                if (itOldestNonPreferred == mapQuorumBlockSigs.end() || minTs < tsNonPreferred) {
+                    itOldestNonPreferred = it;
+                    tsNonPreferred = minTs;
+                }
+            }
+        }
+        auto itEvict = (itOldestNonPreferred != mapQuorumBlockSigs.end()) ? itOldestNonPreferred : itOldestFallback;
+        if (itEvict == mapQuorumBlockSigs.end()) {
+            break;
+        }
+        mapQuorumSigFirstSeen.erase(itEvict->first);
+        mapQuorumBlockSigs.erase(itEvict);
+    }
+    mapQuorumBlockSigs[blockHash][outpoint] = vchSig;
+    mapQuorumSigFirstSeen[blockHash].emplace(outpoint, nNow);
+}
+
+bool RecordSeenProposedBlockLocked(const uint256& blockHash, const uint256& prevHash, const std::shared_ptr<CBlock>& pblock)
+{
+    AssertLockHeld(cs_seen_prop);
+    static std::deque<uint256> dequeSeenProposedOrder;
+    const bool fInserted = setSeenProposedBlocks.insert(blockHash).second;
+    if (fInserted) {
+        dequeSeenProposedOrder.push_back(blockHash);
+    }
+    mapProposedBlockPrev[blockHash] = prevHash;
+    while (setSeenProposedBlocks.size() > 1000) {
+        uint256 evictHash;
+        bool fHaveEvict = false;
+        while (!dequeSeenProposedOrder.empty()) {
+            uint256 cand = dequeSeenProposedOrder.front();
+            dequeSeenProposedOrder.pop_front();
+            if (cand != blockHash && setSeenProposedBlocks.count(cand) > 0) {
+                evictHash = cand;
+                fHaveEvict = true;
+                break;
+            }
+        }
+        if (!fHaveEvict) {
+            auto itEvict = setSeenProposedBlocks.begin();
+            if (itEvict != setSeenProposedBlocks.end() && *itEvict == blockHash) {
+                ++itEvict;
+            }
+            if (itEvict == setSeenProposedBlocks.end()) {
+                break;
+            }
+            evictHash = *itEvict;
+        }
+        mapProposedBlockPrev.erase(evictHash);
+        setSeenProposedBlocks.erase(evictHash);
+    }
+    if (pblock) {
+        mapProposedBlocks[blockHash] = std::make_pair(pblock, GetTime());
+        while (mapProposedBlocks.size() > 32) {
+            auto itOldest = mapProposedBlocks.end();
+            for (auto it = mapProposedBlocks.begin(); it != mapProposedBlocks.end(); ++it) {
+                if (it->first == blockHash) continue;
+                if (itOldest == mapProposedBlocks.end() || it->second.second < itOldest->second.second) {
+                    itOldest = it;
+                }
+            }
+            if (itOldest == mapProposedBlocks.end()) break;
+            mapProposedBlocks.erase(itOldest);
+        }
+    }
+    return fInserted;
+}
+
 namespace {
 struct SeqNotifier {
     std::mutex mtx;
@@ -506,6 +607,12 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, const C
     if (tx.IsCoinStake())
         return state.DoS(100, false, REJECT_INVALID, "coinstake");
 
+    // Check if already in mempool before CheckFinalTx and IsStandardTx/Solver to block duplicate unknown-script spam
+    uint256 hash = tx.GetHash();
+    if (pool.exists(hash)) {
+        return state.Invalid(false, REJECT_ALREADY_KNOWN, "txn-already-in-mempool");
+    }
+
     // Only accept nLockTime-using transactions that can be mined in the next
     // block; we don't want our mempool filled up with transactions that can't
     // be mined yet.
@@ -516,11 +623,6 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, const C
     std::string reason;
     if (!Params().IsRegTestNet() && !IsStandardTx(tx, reason))
         return state.DoS(0, false, REJECT_NONSTANDARD, reason);
-    // is it already in the memory pool?
-    uint256 hash = tx.GetHash();
-    if (pool.exists(hash)) {
-        return state.Invalid(false, REJECT_ALREADY_KNOWN, "txn-already-in-mempool");
-    }
 
     // Check for conflicts with in-memory transactions and validate against pool view
     {
@@ -4576,12 +4678,7 @@ static void BroadcastLateQuorumSigIfNeeded(const CBlock& block, CConnman* connma
         }
         {
             LOCK(cs_quorum_sigs);
-            if (mapQuorumBlockSigs.size() > 1000 && !mapQuorumBlockSigs.count(blockHash)) {
-                mapQuorumSigFirstSeen.erase(mapQuorumBlockSigs.begin()->first);
-                mapQuorumBlockSigs.erase(mapQuorumBlockSigs.begin());
-            }
-            mapQuorumBlockSigs[blockHash][member.collateralOutpoint] = vchSig;
-            mapQuorumSigFirstSeen[blockHash].emplace(member.collateralOutpoint, GetTime());
+            RecordQuorumSigShareLocked(blockHash, member.collateralOutpoint, vchSig);
         }
         CQuorumSigShareMsg sigShare;
         sigShare.blockHash = blockHash;

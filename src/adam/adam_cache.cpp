@@ -18,6 +18,7 @@
 #include "main.h"
 #include "arith_uint256.h"
 #include <algorithm>
+#include <limits>
 #include <map>
 #include <set>
 #include "script/standard.h"
@@ -53,6 +54,37 @@ void RecordAdamSolutionTimestampLocked(const uint256& hashPrevBlock, const CPubK
         }
     }
     mapAdamSolutionFirstSeen[hashPrevBlock].emplace(minerKey, nNow);
+}
+
+bool EvictOldestAdamSolutionBlockLocked(const uint256& keepHash1, const uint256& keepHash2)
+{
+    AssertLockHeld(cs_adam_solutions);
+    auto itOldest = mapAdamSolutionsCache.end();
+    int64_t oldestTs = std::numeric_limits<int64_t>::max();
+    for (auto it = mapAdamSolutionsCache.begin(); it != mapAdamSolutionsCache.end(); ++it) {
+        if ((!keepHash1.IsNull() && it->first == keepHash1) ||
+            (!keepHash2.IsNull() && it->first == keepHash2)) {
+            continue;
+        }
+        int64_t minTs = 0;
+        auto itTs = mapAdamSolutionFirstSeen.find(it->first);
+        if (itTs != mapAdamSolutionFirstSeen.end() && !itTs->second.empty()) {
+            minTs = std::numeric_limits<int64_t>::max();
+            for (const auto& kv : itTs->second) {
+                minTs = std::min(minTs, kv.second);
+            }
+        }
+        if (itOldest == mapAdamSolutionsCache.end() || minTs < oldestTs) {
+            itOldest = it;
+            oldestTs = minTs;
+        }
+    }
+    if (itOldest == mapAdamSolutionsCache.end()) {
+        return false;
+    }
+    mapAdamSolutionFirstSeen.erase(itOldest->first);
+    mapAdamSolutionsCache.erase(itOldest);
+    return true;
 }
 
 bool g_fAdamStateInitialized = false;
@@ -532,6 +564,26 @@ std::vector<CAdamSolutionMsg> CollectCachedAdamSolutionsForTip(const uint256& ha
         return vResult;
     }
 
+    // Prioritize primary elected committee members first so 0-KRISTA standbys with
+    // lexicographically small pubkeys cannot crowd them out of VERACK/stalled-tip sync.
+    std::vector<CPubKey> vPrimaryMiners;
+    {
+        CBlockIndex* pindexPrev = nullptr;
+        uint256 adamSeed;
+        {
+            LOCK(cs_main);
+            auto mi = mapBlockIndex.find(hashPrevBlock);
+            if (mi != mapBlockIndex.end() && mi->second) {
+                pindexPrev = mi->second;
+                adamSeed = GetAdamSeed(pindexPrev);
+            }
+        }
+        if (pindexPrev && !adamSeed.IsNull()) {
+            CPubKey unusedCoord;
+            SelectAdamNodes(adamSeed, Params().GetConsensus(), vPrimaryMiners, unusedCoord, pindexPrev->nHeight + 1, nullptr, nullptr, pindexPrev);
+        }
+    }
+
     LOCK(cs_adam_solutions);
     const auto itTip = mapAdamSolutionsCache.find(hashPrevBlock);
     if (itTip == mapAdamSolutionsCache.end()) {
@@ -539,18 +591,32 @@ std::vector<CAdamSolutionMsg> CollectCachedAdamSolutionsForTip(const uint256& ha
     }
 
     vResult.reserve(std::min(itTip->second.size(), nMaxCount));
-    for (const auto& kv : itTip->second) {
-        if (!kv.first.IsValid() || kv.second.empty() || kv.second.size() > 512) {
-            continue;
+    std::set<CPubKey> addedKeys;
+    auto pushSol = [&](const CPubKey& pk, const std::vector<unsigned char>& vchSol) {
+        if (vResult.size() >= nMaxCount || !pk.IsValid() || vchSol.empty() || vchSol.size() > 512) {
+            return;
+        }
+        if (!addedKeys.insert(pk).second) {
+            return;
         }
         CAdamSolutionMsg msg;
         msg.hashPrevBlock = hashPrevBlock;
-        msg.minerKey = kv.first;
-        msg.vchSolution = kv.second;
+        msg.minerKey = pk;
+        msg.vchSolution = vchSol;
         vResult.push_back(std::move(msg));
+    };
+
+    for (const CPubKey& pk : vPrimaryMiners) {
+        auto itSol = itTip->second.find(pk);
+        if (itSol != itTip->second.end()) {
+            pushSol(pk, itSol->second);
+        }
+    }
+    for (const auto& kv : itTip->second) {
         if (vResult.size() >= nMaxCount) {
             break;
         }
+        pushSol(kv.first, kv.second);
     }
     return vResult;
 }

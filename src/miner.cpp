@@ -58,6 +58,9 @@
 #include <boost/thread.hpp>
 #include <boost/tuple/tuple.hpp>
 
+static std::atomic<bool> fStopAsyncCoord{false};
+static std::mutex cs_miner_threads;
+
 static CKeyID GetCompressedKeyID(const CPubKey& pubkey) {
     if (pubkey.IsCompressed()) return pubkey.GetID();
     if (pubkey.size() == 65) {
@@ -1679,17 +1682,7 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
                     if (quorumBlsKey.IsValid() && SignAdamOrDip3(blockHash, key, quorumBlsKey, fOpOnly, sig, quorumDst) &&
                         tryAddShare(member, sig)) {
                         LOCK(cs_quorum_sigs);
-                        if (mapQuorumBlockSigs.size() > 1000 && !mapQuorumBlockSigs.count(blockHash)) {
-                            auto itEvict = mapQuorumBlockSigs.begin();
-                            if (itEvict != mapQuorumBlockSigs.end() && itEvict->first == blockHash) {
-                                ++itEvict;
-                            }
-                            if (itEvict != mapQuorumBlockSigs.end()) {
-                                mapQuorumBlockSigs.erase(itEvict);
-                            }
-                        }
-                        mapQuorumBlockSigs[blockHash][member.collateralOutpoint] = sig;
-                        mapQuorumSigFirstSeen[blockHash].emplace(member.collateralOutpoint, GetTime());
+                        RecordQuorumSigShareLocked(blockHash, member.collateralOutpoint, sig);
                     }
                 }
             }
@@ -1703,30 +1696,7 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
 
                 {
                     LOCK(cs_seen_prop);
-                    setSeenProposedBlocks.insert(blockHash);
-                    mapProposedBlockPrev[blockHash] = pblock->hashPrevBlock;
-                    if (setSeenProposedBlocks.size() > 1000) {
-                        auto itEvict = setSeenProposedBlocks.begin();
-                        if (itEvict != setSeenProposedBlocks.end() && *itEvict == blockHash) {
-                            ++itEvict;
-                        }
-                        if (itEvict != setSeenProposedBlocks.end()) {
-                            mapProposedBlockPrev.erase(*itEvict);
-                            setSeenProposedBlocks.erase(itEvict);
-                        }
-                    }
-                    mapProposedBlocks[blockHash] = std::make_pair(std::make_shared<CBlock>(*pblock), GetTime());
-                    while (mapProposedBlocks.size() > 32) {
-                        auto itOldest = mapProposedBlocks.end();
-                        for (auto it = mapProposedBlocks.begin(); it != mapProposedBlocks.end(); ++it) {
-                            if (it->first == blockHash) continue;
-                            if (itOldest == mapProposedBlocks.end() || it->second.second < itOldest->second.second) {
-                                itOldest = it;
-                            }
-                        }
-                        if (itOldest == mapProposedBlocks.end()) break;
-                        mapProposedBlocks.erase(itOldest);
-                    }
+                    RecordSeenProposedBlockLocked(blockHash, pblock->hashPrevBlock, std::make_shared<CBlock>(*pblock));
                 }
 
                 CBlockProposeMsg propMsg;
@@ -1734,7 +1704,7 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
 
                 if (g_connman) {
                     g_connman->ForEachNode([&propMsg](CNode* pnode) {
-                        if (pnode->fFeeler || !pnode->fSuccessfullyConnected) {
+                        if (pnode->fFeeler || !pnode->fSuccessfullyConnected || pnode->fPauseSend) {
                             return;
                         }
                         g_connman->PushMessage(pnode, CNetMsgMaker(pnode->GetSendVersion()).Make(NetMsgType::PROPOSEBLOCK, propMsg));
@@ -1749,8 +1719,8 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
                 while (true) {
                     boost::this_thread::interruption_point();
                     const uint64_t nQuorumSeqBefore = GetQuorumSigShareSeq();
-                    if (ShutdownRequested() || GetChainTip() != pindexPrev) {
-                        LogPrintf("CreateNewBlock: Aborting quorum signature wait (shutdown or chain tip updated)\n");
+                    if (ShutdownRequested() || fStopAsyncCoord.load(std::memory_order_acquire) || GetChainTip() != pindexPrev) {
+                        LogPrintf("CreateNewBlock: Aborting quorum signature wait (shutdown, stop, or chain tip updated)\n");
                         return nullptr;
                     }
                     std::vector<std::pair<COutPoint, std::vector<unsigned char>>> vQuorumSharesSnapshot;
@@ -1797,7 +1767,7 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
                     if (!fPropRebroadcastSent && nElapsedQuorumMs >= 4000 && g_connman) {
                         fPropRebroadcastSent = true;
                         g_connman->ForEachNode([&propMsg](CNode* pnode) {
-                            if (pnode->fFeeler || !pnode->fSuccessfullyConnected) {
+                            if (pnode->fFeeler || !pnode->fSuccessfullyConnected || pnode->fPauseSend) {
                                 return;
                             }
                             g_connman->PushMessage(pnode, CNetMsgMaker(pnode->GetSendVersion()).Make(NetMsgType::PROPOSEBLOCK, propMsg));
@@ -2999,7 +2969,6 @@ void static ThreadBitcoinMiner(void* parg)
 static std::mutex cs_async_coord_thread;
 static std::thread asyncCoordAssembleThread;
 static std::atomic<bool> fAsyncCoordRunning{false};
-static std::atomic<bool> fStopAsyncCoord{false};
 static uint256 hashAsyncCoordTargetTip;
 
 static bool SleepAsyncCoordMs(int64_t nTotalMs)
@@ -3198,6 +3167,7 @@ void TryAssembleCoordinatorBlockAsync(const uint256& tipHash)
 
 void GenerateBitcoins(bool fGenerate, CWallet* pwallet, int nThreads)
 {
+    std::lock_guard<std::mutex> minerLock(cs_miner_threads);
     static boost::thread_group* minerThreads = NULL;
     if (fGenerate && nThreads < 0) {
         nThreads = std::min<int>(16, std::max<int>(1, GetNumCores()));
@@ -3214,11 +3184,17 @@ void GenerateBitcoins(bool fGenerate, CWallet* pwallet, int nThreads)
     g_adamSolverPool.Stop();
 
     fStopAsyncCoord.store(true, std::memory_order_release);
+    NotifyQuorumSigShareArrived();
+    std::thread coordThreadToJoin;
     {
         std::lock_guard<std::mutex> asyncLock(cs_async_coord_thread);
         if (asyncCoordAssembleThread.joinable()) {
-            asyncCoordAssembleThread.join();
+            coordThreadToJoin = std::move(asyncCoordAssembleThread);
         }
+    }
+    // Join outside cs_async_coord_thread so ThreadMessageHandler is never blocked on asyncLock
+    if (coordThreadToJoin.joinable()) {
+        coordThreadToJoin.join();
     }
     fStopAsyncCoord.store(false, std::memory_order_release);
 

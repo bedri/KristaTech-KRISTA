@@ -26,7 +26,7 @@ public:
     inline void SerializationOp(Stream& s, Operation ser_action) {
         READWRITE(blockHash);
         READWRITE(collateralOutpoint);
-        READWRITE(vchSig);
+        READWRITE(LIMITED_VECTOR(vchSig, 512));
     }
 };
 
@@ -41,7 +41,7 @@ public:
     inline void SerializationOp(Stream& s, Operation ser_action) {
         READWRITE(block);
         READWRITE(targetCoordinator);
-        READWRITE(vchStakerAuthSig);
+        READWRITE(LIMITED_VECTOR(vchStakerAuthSig, 512));
     }
 };
 
@@ -57,8 +57,8 @@ public:
     inline void SerializationOp(Stream& s, Operation ser_action) {
         READWRITE(reqHash);
         READWRITE(coordinatorPubKey);
-        READWRITE(vAdamVRFProof);
-        READWRITE(vAdamCoordinatorSig);
+        READWRITE(LIMITED_VECTOR(vAdamVRFProof, 512));
+        READWRITE(LIMITED_VECTOR(vAdamCoordinatorSig, 512));
     }
 };
 

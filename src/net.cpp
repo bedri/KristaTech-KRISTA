@@ -1386,7 +1386,12 @@ void CConnman::AcceptConnection(const ListenSocket& hListenSocket) {
     CAddress addr;
     int nInbound = 0;
     int nMaxInbound = nMaxConnections - (nMaxOutbound + nMaxFeeler);
-    assert(nMaxInbound > 0);
+    if (nMaxInbound <= 0) {
+        if (hSocket != INVALID_SOCKET) {
+            CloseSocket(hSocket);
+        }
+        return;
+    }
 
     if (hSocket != INVALID_SOCKET)
         if (!addr.SetSockAddr((const struct sockaddr*)&sockaddr))
@@ -1396,7 +1401,7 @@ void CConnman::AcceptConnection(const ListenSocket& hListenSocket) {
     {
         LOCK(cs_vNodes);
         for (CNode* pnode : vNodes)
-            if (pnode->fInbound)
+            if (pnode->fInbound && !pnode->fDisconnect)
                 nInbound++;
     }
 
@@ -1419,21 +1424,14 @@ void CConnman::AcceptConnection(const ListenSocket& hListenSocket) {
         return;
     }
 
-    if (nInbound >= nMaxConnections - nMaxOutbound) {
-        // try to evict 10% of the inbound connections
-        int n = std::max(1, (nMaxConnections - nMaxOutbound) / 10);
-        int evicted = 0;
-        for(int i = 0; i < n; i++) {
-            if (!AttemptToEvictConnection(whitelisted) && evicted == 0) {
-                // No connection to evict, disconnect the new connection
-                LogPrint(BCLog::NET, "failed to find an eviction candidate - connection dropped (full)\n");
-                CloseSocket(hSocket);
-                return;
-            } else {
-                evicted++;
-            }
+    if (nInbound >= nMaxInbound) {
+        if (!AttemptToEvictConnection(whitelisted)) {
+            // No connection to evict, disconnect the new connection
+            LogPrint(BCLog::NET, "failed to find an eviction candidate - connection dropped (full)\n");
+            CloseSocket(hSocket);
+            return;
         }
-        LogPrint(BCLog::NET, "%d connections evicted\n", evicted);
+        LogPrint(BCLog::NET, "1 connection evicted\n");
     }
 
     NodeId id = GetNewNodeId();
@@ -1520,22 +1518,45 @@ void CConnman::ThreadSocketHandler()
         //
         // Find which sockets have data to receive
         //
+        std::vector<CNode*> vNodesCopy;
+        struct NodesRefGuard {
+            CConnman& connman;
+            std::vector<CNode*>& nodes;
+            NodesRefGuard(CConnman& connmanIn, std::vector<CNode*>& nodesIn) : connman(connmanIn), nodes(nodesIn) {}
+            ~NodesRefGuard() {
+                if (!nodes.empty()) {
+                    LOCK(connman.cs_vNodes);
+                    for (CNode* pnode : nodes)
+                        pnode->Release();
+                }
+            }
+        } nodesGuard(*this, vNodesCopy);
+
 #ifdef USE_POLL
         std::vector<pollfd> pfds;
-        std::unordered_map<SOCKET, short> mapRevents;
+        std::vector<int> vListenPollIdx(vhListenSocket.size(), -1);
+        std::vector<int> vNodePollIdx;
+        int nPoll = 0;
         {
             LOCK(cs_vNodes);
             pfds.reserve(vhListenSocket.size() + vNodes.size());
-            for (const ListenSocket& hListenSocket : vhListenSocket) {
+            for (size_t i = 0; i < vhListenSocket.size(); ++i) {
+                const ListenSocket& hListenSocket = vhListenSocket[i];
                 if (hListenSocket.socket != INVALID_SOCKET) {
                     pollfd pfd;
                     pfd.fd = static_cast<int>(hListenSocket.socket);
                     pfd.events = POLLIN;
                     pfd.revents = 0;
+                    vListenPollIdx[i] = static_cast<int>(pfds.size());
                     pfds.push_back(pfd);
                 }
             }
-            for (CNode* pnode : vNodes) {
+            vNodesCopy = vNodes;
+            vNodePollIdx.assign(vNodesCopy.size(), -1);
+            for (size_t i = 0; i < vNodesCopy.size(); ++i) {
+                CNode* pnode = vNodesCopy[i];
+                pnode->AddRef();
+
                 // Implement the following logic:
                 // * If there is data to send, select() for sending data. As this only
                 //   happens when optimistic write failed, we choose to first drain the
@@ -1562,6 +1583,7 @@ void CConnman::ThreadSocketHandler()
                 pfd.fd = static_cast<int>(pnode->hSocket);
                 pfd.events = static_cast<short>(select_send ? POLLOUT : (select_recv ? POLLIN : 0));
                 pfd.revents = 0;
+                vNodePollIdx[i] = static_cast<int>(pfds.size());
                 pfds.push_back(pfd);
             }
         }
@@ -1570,7 +1592,7 @@ void CConnman::ThreadSocketHandler()
             if (!interruptNet.sleep_for(std::chrono::milliseconds(50)))
                 return;
         } else {
-            int nPoll = poll(pfds.data(), static_cast<nfds_t>(pfds.size()), 50);
+            nPoll = poll(pfds.data(), static_cast<nfds_t>(pfds.size()), 50);
             if (interruptNet)
                 return;
 
@@ -1581,24 +1603,27 @@ void CConnman::ThreadSocketHandler()
                 }
                 if (!interruptNet.sleep_for(std::chrono::milliseconds(50)))
                     return;
-            } else if (nPoll > 0) {
-                mapRevents.reserve(static_cast<size_t>(nPoll));
-                for (const pollfd& pfd : pfds) {
-                    if (pfd.revents != 0) {
-                        mapRevents[static_cast<SOCKET>(pfd.fd)] = pfd.revents;
-                    }
-                }
             }
         }
 
         //
-        // Accept new connections
+        // Accept new connections (and drop errored listen sockets to prevent 100% CPU poll spins)
         //
-        for (const ListenSocket& hListenSocket : vhListenSocket) {
-            if (hListenSocket.socket != INVALID_SOCKET) {
-                auto itRev = mapRevents.find(hListenSocket.socket);
-                if (itRev != mapRevents.end() && (itRev->second & POLLIN)) {
-                    AcceptConnection(hListenSocket);
+        if (nPoll > 0) {
+            for (size_t i = 0; i < vhListenSocket.size(); ++i) {
+                ListenSocket& hListenSocket = vhListenSocket[i];
+                const int pIdx = vListenPollIdx[i];
+                if (hListenSocket.socket != INVALID_SOCKET && pIdx >= 0) {
+                    const short rev = pfds[pIdx].revents;
+                    if (rev & (POLLERR | POLLHUP | POLLNVAL)) {
+                        LogPrintf("listen socket error (revents=0x%x), closing listener\n", static_cast<unsigned int>(rev));
+                        CloseSocket(hListenSocket.socket);
+                        hListenSocket.socket = INVALID_SOCKET;
+                        continue;
+                    }
+                    if (rev & POLLIN) {
+                        AcceptConnection(hListenSocket);
+                    }
                 }
             }
         }
@@ -1617,9 +1642,11 @@ void CConnman::ThreadSocketHandler()
         bool have_fds = false;
 
         for (const ListenSocket& hListenSocket : vhListenSocket) {
-            FD_SET(hListenSocket.socket, &fdsetRecv);
-            hSocketMax = std::max(hSocketMax, hListenSocket.socket);
-            have_fds = true;
+            if (hListenSocket.socket != INVALID_SOCKET) {
+                FD_SET(hListenSocket.socket, &fdsetRecv);
+                hSocketMax = std::max(hSocketMax, hListenSocket.socket);
+                have_fds = true;
+            }
         }
 
         {
@@ -1687,19 +1714,19 @@ void CConnman::ThreadSocketHandler()
                 AcceptConnection(hListenSocket);
             }
         }
-#endif
-
-        //
-        // Service each socket
-        //
-        std::vector<CNode*> vNodesCopy;
         {
             LOCK(cs_vNodes);
             vNodesCopy = vNodes;
             for (CNode* pnode : vNodesCopy)
                 pnode->AddRef();
         }
-        for (CNode* pnode : vNodesCopy) {
+#endif
+
+        //
+        // Service each socket
+        //
+        for (size_t nodeIdx = 0; nodeIdx < vNodesCopy.size(); ++nodeIdx) {
+            CNode* pnode = vNodesCopy[nodeIdx];
             if (interruptNet)
                 return;
 
@@ -1714,8 +1741,8 @@ void CConnman::ThreadSocketHandler()
                 if (pnode->hSocket == INVALID_SOCKET)
                     continue;
 #ifdef USE_POLL
-                auto itRev = mapRevents.find(pnode->hSocket);
-                const short rev = (itRev != mapRevents.end()) ? itRev->second : 0;
+                const int pIdx = (nPoll > 0 && nodeIdx < vNodePollIdx.size()) ? vNodePollIdx[nodeIdx] : -1;
+                const short rev = (pIdx >= 0) ? pfds[pIdx].revents : 0;
                 recvSet = (rev & POLLIN) != 0;
                 sendSet = (rev & POLLOUT) != 0;
                 errorSet = (rev & (POLLERR | POLLHUP | POLLNVAL)) != 0;
@@ -1796,11 +1823,6 @@ void CConnman::ThreadSocketHandler()
                     pnode->fDisconnect = true;
                 }
             }
-        }
-        {
-            LOCK(cs_vNodes);
-            for (CNode* pnode : vNodesCopy)
-                pnode->Release();
         }
     }
 }

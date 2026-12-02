@@ -356,6 +356,7 @@ I ReadVarInt(Stream& is)
 #define VARINT(obj) REF(WrapVarInt(REF(obj)))
 #define COMPACTSIZE(obj) REF(CCompactSize(REF(obj)))
 #define LIMITED_STRING(obj, n) REF(LimitedString<n>(REF(obj)))
+#define LIMITED_VECTOR(obj, n) REF(LimitedVector<n>(REF(obj)))
 
 /**
  * Wrapper for serializing arrays and POD.
@@ -465,6 +466,36 @@ public:
         WriteCompactSize(s, string.size());
         if (!string.empty())
             s.write((char*)&string[0], string.size());
+    }
+};
+
+template <size_t Limit>
+class LimitedVector
+{
+protected:
+    std::vector<unsigned char>& vec;
+
+public:
+    LimitedVector(std::vector<unsigned char>& _vec) : vec(_vec) {}
+
+    template <typename Stream>
+    void Unserialize(Stream& s)
+    {
+        size_t size = ReadCompactSize(s);
+        if (size > Limit) {
+            throw std::ios_base::failure("Vector length limit exceeded");
+        }
+        vec.resize(size);
+        if (size != 0)
+            s.read((char*)vec.data(), size);
+    }
+
+    template <typename Stream>
+    void Serialize(Stream& s) const
+    {
+        WriteCompactSize(s, vec.size());
+        if (!vec.empty())
+            s.write((char*)vec.data(), vec.size());
     }
 };
 

@@ -505,13 +505,15 @@ bool static ConnectSocketDirectly(const CService& addrConnect, SOCKET& hSocketRe
 #endif
 
     // Set to non-blocking
-    if (!SetSocketNonBlocking(hSocket, true))
+    if (!SetSocketNonBlocking(hSocket, true)) {
+        CloseSocket(hSocket);
         return error("ConnectSocketDirectly: Setting socket to non-blocking failed, error %s\n", NetworkErrorString(WSAGetLastError()));
+    }
 
     struct sockaddr_storage from_sockaddr;
-    socklen_t from_len = sizeof(sockaddr);
+    socklen_t from_len = sizeof(from_sockaddr);
     if(fromAddr.IsValid() && fromAddr.GetSockAddr((struct sockaddr*)&from_sockaddr, &from_len)) {
-        if (::bind(hSocket, (struct sockaddr *)&from_sockaddr, sizeof(struct sockaddr)) == SOCKET_ERROR) {
+        if (::bind(hSocket, (struct sockaddr *)&from_sockaddr, from_len) == SOCKET_ERROR) {
             LogPrint(BCLog::NET, "bind hostip %s failed: %s\n", fromAddr.ToStringIP(), NetworkErrorString(WSAGetLastError()));
         }
     }
@@ -521,20 +523,38 @@ bool static ConnectSocketDirectly(const CService& addrConnect, SOCKET& hSocketRe
         // WSAEINVAL is here because some legacy version of winsock uses it
         if (nErr == WSAEINPROGRESS || nErr == WSAEWOULDBLOCK || nErr == WSAEINVAL) {
 #ifdef USE_POLL
-            pollfd pfd;
-            pfd.fd = static_cast<int>(hSocket);
-            pfd.events = POLLOUT;
-            pfd.revents = 0;
-            int nRet = poll(&pfd, 1, nTimeout);
-            if (nRet == 0) {
-                LogPrint(BCLog::NET, "connection to %s timeout\n", addrConnect.ToString());
-                CloseSocket(hSocket);
-                return false;
-            }
-            if (nRet == SOCKET_ERROR) {
-                LogPrintf("poll() for %s failed: %s\n", addrConnect.ToString(), NetworkErrorString(WSAGetLastError()));
-                CloseSocket(hSocket);
-                return false;
+            const int64_t endTime = GetTimeMillis() + std::max(0, nTimeout);
+            while (true) {
+                const int64_t remMs = endTime - GetTimeMillis();
+                if (remMs <= 0) {
+                    LogPrint(BCLog::NET, "connection to %s timeout\n", addrConnect.ToString());
+                    CloseSocket(hSocket);
+                    return false;
+                }
+                pollfd pfd;
+                pfd.fd = static_cast<int>(hSocket);
+                pfd.events = POLLOUT;
+                pfd.revents = 0;
+                int nRet = poll(&pfd, 1, static_cast<int>(remMs));
+                if (nRet == 0) {
+                    LogPrint(BCLog::NET, "connection to %s timeout\n", addrConnect.ToString());
+                    CloseSocket(hSocket);
+                    return false;
+                }
+                if (nRet == SOCKET_ERROR) {
+                    if (WSAGetLastError() == WSAEINTR) {
+                        continue;
+                    }
+                    LogPrintf("poll() for %s failed: %s\n", addrConnect.ToString(), NetworkErrorString(WSAGetLastError()));
+                    CloseSocket(hSocket);
+                    return false;
+                }
+                if (pfd.revents & POLLNVAL) {
+                    LogPrintf("poll() for %s returned POLLNVAL\n", addrConnect.ToString());
+                    CloseSocket(hSocket);
+                    return false;
+                }
+                break;
             }
 #else
             struct timeval timeout = MillisToTimeval(nTimeout);
@@ -553,19 +573,20 @@ bool static ConnectSocketDirectly(const CService& addrConnect, SOCKET& hSocketRe
                 return false;
             }
 #endif
-            socklen_t nRetSize = sizeof(nRet);
+            int nSockErr = 0;
+            socklen_t nRetSize = sizeof(nSockErr);
 #ifdef WIN32
-            if (getsockopt(hSocket, SOL_SOCKET, SO_ERROR, (char*)(&nRet), &nRetSize) == SOCKET_ERROR)
+            if (getsockopt(hSocket, SOL_SOCKET, SO_ERROR, (char*)(&nSockErr), &nRetSize) == SOCKET_ERROR)
 #else
-            if (getsockopt(hSocket, SOL_SOCKET, SO_ERROR, &nRet, &nRetSize) == SOCKET_ERROR)
+            if (getsockopt(hSocket, SOL_SOCKET, SO_ERROR, &nSockErr, &nRetSize) == SOCKET_ERROR)
 #endif
             {
                 LogPrintf("getsockopt() for %s failed: %s\n", addrConnect.ToString(), NetworkErrorString(WSAGetLastError()));
                 CloseSocket(hSocket);
                 return false;
             }
-            if (nRet != 0) {
-                LogPrintf("connect() to %s failed after select(): %s\n", addrConnect.ToString(), NetworkErrorString(nRet));
+            if (nSockErr != 0) {
+                LogPrintf("connect() to %s failed after select(): %s\n", addrConnect.ToString(), NetworkErrorString(nSockErr));
                 CloseSocket(hSocket);
                 return false;
             }

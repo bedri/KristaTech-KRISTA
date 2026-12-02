@@ -61,6 +61,7 @@
 #include <boost/thread.hpp>
 #include <boost/foreach.hpp>
 #include <atomic>
+#include <deque>
 #include <queue>
 #include <unordered_set>
 
@@ -285,6 +286,64 @@ static void TryFinalizeProposedBlockIfReady(const uint256& blockHash, CConnman& 
 }
 static std::map<COutPoint, std::set<uint256>> mapSeenStakeCoordReqs GUARDED_BY(cs_pos_coord_sigs);
 static uint256 hashSeenStakeCoordParent GUARDED_BY(cs_pos_coord_sigs);
+static std::map<NodeId, std::deque<uint256>> mapPeerKnownProposals GUARDED_BY(cs_seen_prop);
+static std::map<NodeId, std::deque<uint256>> mapPeerKnownPoSCoordReqs GUARDED_BY(cs_pos_coord_sigs);
+
+static void RecordPeerKnownHashLocked(std::map<NodeId, std::deque<uint256>>& table, NodeId peerId, const uint256& hash)
+{
+    auto& q = table[peerId];
+    if (std::find(q.begin(), q.end(), hash) != q.end()) {
+        return;
+    }
+    if (q.size() >= 64) {
+        q.pop_front();
+    }
+    q.push_back(hash);
+}
+
+static bool PeerKnowsHashLocked(const std::map<NodeId, std::deque<uint256>>& table, NodeId peerId, const uint256& hash)
+{
+    auto it = table.find(peerId);
+    if (it == table.end()) {
+        return false;
+    }
+    return std::find(it->second.begin(), it->second.end(), hash) != it->second.end();
+}
+
+static void RecordPoSCoordSigLocked(const uint256& reqHash, const CPoSCoordSigEntry& entry)
+{
+    AssertLockHeld(cs_pos_coord_sigs);
+    static std::deque<uint256> dequePoSCoordSigOrder;
+    const bool fNew = (mapPoSCoordSigs.count(reqHash) == 0);
+    while (fNew && mapPoSCoordSigs.size() > 1000) {
+        uint256 evictHash;
+        bool fHaveEvict = false;
+        while (!dequePoSCoordSigOrder.empty()) {
+            uint256 cand = dequePoSCoordSigOrder.front();
+            dequePoSCoordSigOrder.pop_front();
+            if (cand != reqHash && mapPoSCoordSigs.count(cand) > 0) {
+                evictHash = cand;
+                fHaveEvict = true;
+                break;
+            }
+        }
+        if (!fHaveEvict) {
+            auto itEvict = mapPoSCoordSigs.begin();
+            if (itEvict != mapPoSCoordSigs.end() && itEvict->first == reqHash) {
+                ++itEvict;
+            }
+            if (itEvict == mapPoSCoordSigs.end()) {
+                break;
+            }
+            evictHash = itEvict->first;
+        }
+        mapPoSCoordSigs.erase(evictHash);
+    }
+    if (fNew) {
+        dequePoSCoordSigOrder.push_back(reqHash);
+    }
+    mapPoSCoordSigs[reqHash] = entry;
+}
 
 struct HeadersSyncState {
     std::vector<CBlockHeader> vHeadersBuffer;
@@ -292,8 +351,20 @@ struct HeadersSyncState {
     arith_uint256 nAccumulatedWork;
     uint256 hashLast;
     size_t nPresyncBytes{0};
+    int nLastHeight{0};
+    uint32_t nLastBits{0};
 };
 static std::map<NodeId, HeadersSyncState> mapHeadersSyncState GUARDED_BY(cs_main);
+static size_t nTotalPresyncBytes GUARDED_BY(cs_main) = 0;
+
+static void EraseHeadersSyncStateLocked(NodeId id) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+{
+    auto it = mapHeadersSyncState.find(id);
+    if (it != mapHeadersSyncState.end()) {
+        nTotalPresyncBytes -= std::min(nTotalPresyncBytes, it->second.nPresyncBytes);
+        mapHeadersSyncState.erase(it);
+    }
+}
 
 
 static const uint64_t RANDOMIZER_ID_ADDRESS_RELAY = 0x3cac0035b5866b90ULL; // SHA256("main address relay")[0:8]
@@ -558,7 +629,15 @@ void FinalizeNode(NodeId nodeid, bool& fUpdateConnectionTime)
     for (const QueuedBlock& entry : state->vBlocksInFlight)
         mapBlocksInFlight.erase(entry.hash);
     EraseOrphansFor(nodeid);
-    mapHeadersSyncState.erase(nodeid);
+    EraseHeadersSyncStateLocked(nodeid);
+    {
+        LOCK(cs_seen_prop);
+        mapPeerKnownProposals.erase(nodeid);
+    }
+    {
+        LOCK(cs_pos_coord_sigs);
+        mapPeerKnownPoSCoordReqs.erase(nodeid);
+    }
     {
         LOCK(cs_partiallyDownloadedBlocks);
         for (auto it = mapPartiallyDownloadedBlocks.begin(); it != mapPartiallyDownloadedBlocks.end(); ) {
@@ -884,6 +963,7 @@ void ClearNetProcessingState()
     nPreferredDownload = 0;
     mapNodeState.clear();
     mapHeadersSyncState.clear();
+    nTotalPresyncBytes = 0;
     recentRejects.reset(nullptr);
 }
 
@@ -1174,46 +1254,83 @@ bool ProcessHeadersMessage(CNode* pfrom, CDataStream& vRecv, CConnman& connman)
                         syncState.nBaseWork = UintToArith256(pindexPrevFirst->nChainWork);
                         syncState.nAccumulatedWork = arith_uint256(0);
                         syncState.nPresyncBytes = 0;
+                        syncState.nLastHeight = pindexPrevFirst->nHeight;
+                        syncState.nLastBits = pindexPrevFirst->nBits;
                     }
                     const size_t maxPresync = std::max<size_t>(16384, static_cast<size_t>(chainActive.Height()) + 2000);
-                    static constexpr size_t MAX_PRESYNC_BYTES = 8 * 1024 * 1024;
+                    static constexpr size_t MAX_PRESYNC_BYTES = 2 * 1024 * 1024;
+                    static constexpr size_t MAX_GLOBAL_PRESYNC_BYTES = 32 * 1024 * 1024;
                     const arith_uint256 powLimit = UintToArith256(Params().GetConsensus().powLimit);
+                    const Consensus::Params& presyncConsensus = Params().GetConsensus();
 
                     for (const CBlockHeader& hdr : headers) {
                         if (!syncState.vHeadersBuffer.empty() && hdr.hashPrevBlock != syncState.hashLast) {
                             Misbehaving(pfrom->GetId(), 20);
-                            mapHeadersSyncState.erase(pfrom->GetId());
+                            EraseHeadersSyncStateLocked(pfrom->GetId());
                             return error("non-continuous presync headers sequence");
                         }
                         if (syncState.vHeadersBuffer.size() >= maxPresync) {
                             Misbehaving(pfrom->GetId(), 20);
-                            mapHeadersSyncState.erase(pfrom->GetId());
+                            EraseHeadersSyncStateLocked(pfrom->GetId());
                             return error("headers presync buffer exceeded without sufficient work");
                         }
                         const size_t hdrBytes = ::GetSerializeSize(hdr, SER_NETWORK, PROTOCOL_VERSION);
-                        if (syncState.nPresyncBytes + hdrBytes > MAX_PRESYNC_BYTES) {
+                        if (syncState.nPresyncBytes + hdrBytes > MAX_PRESYNC_BYTES ||
+                            nTotalPresyncBytes + hdrBytes > MAX_GLOBAL_PRESYNC_BYTES) {
                             Misbehaving(pfrom->GetId(), 20);
-                            mapHeadersSyncState.erase(pfrom->GetId());
+                            EraseHeadersSyncStateLocked(pfrom->GetId());
                             return error("headers presync byte cap exceeded");
                         }
+                        const int nHdrHeight = syncState.nLastHeight + 1;
                         arith_uint256 bnTarget;
                         bool fNegative = false;
                         bool fOverflow = false;
                         bnTarget.SetCompact(hdr.nBits, &fNegative, &fOverflow);
                         CValidationState dummyHdrState;
-                        const bool fIsAdamOrPoS = (hdr.nVersion >= 12);
+                        const bool fIsAdamOrPoS = (hdr.nVersion >= 12) &&
+                            (Params().IsRegTestNet() || presyncConsensus.NetworkUpgradeActive(nHdrHeight, Consensus::UPGRADE_MODELD));
                         if (fNegative || fOverflow || bnTarget == 0 || bnTarget > powLimit ||
                             !CheckBlockHeader(hdr, dummyHdrState, !fIsAdamOrPoS)) {
                             Misbehaving(pfrom->GetId(), 20);
-                            mapHeadersSyncState.erase(pfrom->GetId());
+                            EraseHeadersSyncStateLocked(pfrom->GetId());
                             return error("invalid presync header %s", hdr.GetHash().ToString());
                         }
+                        if (fIsAdamOrPoS && !Params().IsRegTestNet() && IsAdamActive(nHdrHeight, presyncConsensus)) {
+                            if (hdr.vAdamVRFProof.empty() || hdr.vAdamCoordinatorSig.empty()) {
+                                Misbehaving(pfrom->GetId(), 20);
+                                EraseHeadersSyncStateLocked(pfrom->GetId());
+                                return error("missing ADAM proofs in presync header %s", hdr.GetHash().ToString());
+                            }
+                        }
                         syncState.nPresyncBytes += hdrBytes;
+                        nTotalPresyncBytes += hdrBytes;
                         syncState.vHeadersBuffer.push_back(hdr);
                         syncState.hashLast = hdr.GetHash();
                         CBlockIndex dummy;
                         dummy.nBits = hdr.nBits;
-                        syncState.nAccumulatedWork += UintToArith256(GetBlockProof(dummy));
+                        arith_uint256 hdrProof = UintToArith256(GetBlockProof(dummy));
+                        if (fIsAdamOrPoS && syncState.nLastBits != 0) {
+                            // Bound single-header claimed work gain during presync so an unverified v12 header
+                            // cannot bypass presync threshold with fabricated tiny target nBits (e.g. 0x01010000).
+                            CBlockIndex prevBitsIdx;
+                            prevBitsIdx.nBits = syncState.nLastBits;
+                            const arith_uint256 maxStepProof = UintToArith256(GetBlockProof(prevBitsIdx)) * 4;
+                            if (hdrProof > maxStepProof) {
+                                hdrProof = maxStepProof;
+                                arith_uint256 bnPrevTarget;
+                                bool fPrevNeg = false, fPrevOvf = false;
+                                bnPrevTarget.SetCompact(syncState.nLastBits, &fPrevNeg, &fPrevOvf);
+                                arith_uint256 bnMinTarget = (!fPrevNeg && !fPrevOvf && bnPrevTarget != 0) ? (bnPrevTarget >> 2) : powLimit;
+                                if (bnMinTarget == 0) bnMinTarget = 1;
+                                syncState.nLastBits = (bnTarget < bnMinTarget) ? bnMinTarget.GetCompact() : hdr.nBits;
+                            } else {
+                                syncState.nLastBits = hdr.nBits;
+                            }
+                        } else {
+                            syncState.nLastBits = hdr.nBits;
+                        }
+                        syncState.nLastHeight = nHdrHeight;
+                        syncState.nAccumulatedWork += hdrProof;
                     }
                     if (syncState.nBaseWork + syncState.nAccumulatedWork < nThresholdWork) {
                         if (nCount == MAX_HEADERS_RESULTS) {
@@ -1224,7 +1341,7 @@ bool ProcessHeadersMessage(CNode* pfrom, CDataStream& vRecv, CConnman& connman)
                     }
                     // Sufficient work reached: flush pre-synced headers into AcceptBlockHeader below and release state
                     headers.swap(syncState.vHeadersBuffer);
-                    mapHeadersSyncState.erase(pfrom->GetId());
+                    EraseHeadersSyncStateLocked(pfrom->GetId());
                 }
             }
         }
@@ -1585,8 +1702,9 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
 
             if (fIsBlock) {
                 UpdateBlockAvailability(pfrom->GetId(), inv.hash);
-                if (!fAlreadyHave && !fImporting && !fReindex && !mapBlocksInFlight.count(inv.hash)) {
-                    // Add this to the list of blocks to request
+                if (!fAlreadyHave && !fImporting && !fReindex && !mapBlocksInFlight.count(inv.hash) &&
+                    vToFetch.size() < MAX_BLOCKS_IN_TRANSIT_PER_PEER) {
+                    // Add this to the list of blocks to request (bounded per INV message)
                     vToFetch.push_back(CInv((pfrom->nServices & NODE_WITNESS) ? MSG_WITNESS_BLOCK : MSG_BLOCK, inv.hash));
                     LogPrint(BCLog::NET, "getblocks (%d) %s to peer=%d\n", pindexBestHeader->nHeight, inv.hash.ToString(), pfrom->id);
                 }
@@ -2070,6 +2188,10 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         if (mi == mapBlockIndex.end() || !(mi->second->nStatus & BLOCK_HAVE_DATA)) {
             return error("getblocktxn: do not have block data for %s", req.blockhash.ToString());
         }
+        if ((mi->second->nStatus & BLOCK_FAILED_MASK) || !chainActive.Contains(mi->second) ||
+            (chainActive.Height() - mi->second->nHeight) > 10) {
+            return true;
+        }
         
         CBlock block;
         if (!ReadBlockFromDisk(block, mi->second)) {
@@ -2343,6 +2465,18 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
 
 
     else if (strCommand == NetMsgType::ADAMSOL) {
+        if (!pfrom->fWhitelisted) {
+            LOCK(cs_p2p_rate);
+            if (!CheckSlidingRateLimitLocked(mapPeerAdamSolRate, pfrom->GetId(), GetTime(), 15, 32)) {
+                return true;
+            }
+        }
+        if (vRecv.size() > 1024) {
+            LOCK(cs_main);
+            Misbehaving(pfrom->GetId(), 20);
+            return true;
+        }
+
         CAdamSolutionMsg msg;
         try {
             vRecv >> msg;
@@ -2360,30 +2494,13 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             return true;
         }
 
-        if (!pfrom->fWhitelisted) {
-            LOCK(cs_p2p_rate);
-            if (!CheckSlidingRateLimitLocked(mapPeerAdamSolRate, pfrom->GetId(), GetTime(), 15, 32)) {
-                return true;
-            }
-        }
-
         uint256 prevBlockHash = msg.hashPrevBlock;
         {
             LOCK(cs_adam_solutions);
             auto itBlock = mapAdamSolutionsCache.find(prevBlockHash);
-            if (itBlock != mapAdamSolutionsCache.end()) {
-                auto itSol = itBlock->second.find(msg.minerKey);
-                if (itSol != itBlock->second.end() && itSol->second == msg.vchSolution) {
-                    return true;
-                }
+            if (itBlock != mapAdamSolutionsCache.end() && itBlock->second.count(msg.minerKey) > 0) {
+                return true;
             }
-        }
-
-        if (!HasExactAdamSolutionEncoding(msg.vchSolution)) {
-            LogPrintf("ProcessMessage: adamsol: Invalid solution encoding from peer %d\n", pfrom->GetId());
-            LOCK(cs_main);
-            Misbehaving(pfrom->GetId(), 20);
-            return true;
         }
 
         CBlockIndex* pindexPrev = nullptr;
@@ -2399,6 +2516,12 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         }
 
         if (!pindexPrev) {
+            if (!HasExactAdamSolutionEncoding(msg.vchSolution)) {
+                LogPrintf("ProcessMessage: adamsol: Invalid orphan solution encoding from peer %d\n", pfrom->GetId());
+                LOCK(cs_main);
+                Misbehaving(pfrom->GetId(), 20);
+                return true;
+            }
             if (!pfrom->fWhitelisted) {
                 LOCK(cs_p2p_rate);
                 if (!CheckSlidingRateLimitLocked(mapPeerAdamOrphanRate, pfrom->GetId(), GetTime(), 60, 8)) {
@@ -2412,7 +2535,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             }
             auto& orphans = mapOrphanAdamSolutions[prevBlockHash];
             for (const auto& existing : orphans) {
-                if (existing.minerKey == msg.minerKey && existing.vchSolution == msg.vchSolution) {
+                if (existing.minerKey == msg.minerKey) {
                     return true;
                 }
             }
@@ -2461,8 +2584,15 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         }
 
         if (electedIdx < 0) {
-            LogPrintf("ProcessMessage: adamsol: miner key %s is not elected for tip %s\n",
+            LogPrint(BCLog::MASTERNODE, "ProcessMessage: adamsol: miner key %s is not elected for tip %s\n",
                 msg.minerKey.GetID().ToString(), prevBlockHash.ToString());
+            return true;
+        }
+
+        if (!HasExactAdamSolutionEncoding(msg.vchSolution)) {
+            LogPrintf("ProcessMessage: adamsol: Invalid solution encoding from peer %d\n", pfrom->GetId());
+            LOCK(cs_main);
+            Misbehaving(pfrom->GetId(), 20);
             return true;
         }
 
@@ -2483,40 +2613,18 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         }
 
         bool isNew = false;
-        bool shouldVerifyOld = false;
-        std::vector<unsigned char> vchOldSol;
         {
             LOCK(cs_adam_solutions);
-            if (mapAdamSolutionsCache.size() > 1000 && !mapAdamSolutionsCache.count(prevBlockHash)) {
-                auto itEvict = mapAdamSolutionsCache.begin();
-                while (itEvict != mapAdamSolutionsCache.end() &&
-                       (itEvict->first == prevBlockHash || (!activeTipHash.IsNull() && itEvict->first == activeTipHash))) {
-                    ++itEvict;
-                }
-                if (itEvict != mapAdamSolutionsCache.end()) {
-                    mapAdamSolutionFirstSeen.erase(itEvict->first);
-                    mapAdamSolutionsCache.erase(itEvict);
+            while (mapAdamSolutionsCache.size() > 1000 && !mapAdamSolutionsCache.count(prevBlockHash)) {
+                if (!EvictOldestAdamSolutionBlockLocked(prevBlockHash, activeTipHash)) {
+                    break;
                 }
             }
             auto& solutionsForBlock = mapAdamSolutionsCache[prevBlockHash];
-            auto solIt = solutionsForBlock.find(msg.minerKey);
-            if (solIt == solutionsForBlock.end()) {
+            if (solutionsForBlock.count(msg.minerKey) == 0) {
                 solutionsForBlock[msg.minerKey] = msg.vchSolution;
                 RecordAdamSolutionTimestampLocked(prevBlockHash, msg.minerKey);
                 isNew = true;
-            } else {
-                vchOldSol = solIt->second;
-                shouldVerifyOld = true;
-            }
-        }
-
-        if (shouldVerifyOld) {
-            if (!VerifyAdamSolution(prevBlockHash, adamSeed, msg.minerKey, vchOldSol, nBits, dummyHeader.nVersion, nNextHeight, electedIdx)) {
-                LOCK(cs_adam_solutions);
-                mapAdamSolutionsCache[prevBlockHash][msg.minerKey] = msg.vchSolution;
-                RecordAdamSolutionTimestampLocked(prevBlockHash, msg.minerKey);
-                isNew = true;
-                LogPrintf("ProcessMessage: Overwriting invalid/old-version cached solution for miner %s\n", msg.minerKey.GetID().ToString());
             }
         }
 
@@ -2538,6 +2646,18 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
     }
 
     else if (strCommand == NetMsgType::PROPOSEBLOCK) {
+        if (!pfrom->fWhitelisted) {
+            LOCK(cs_p2p_rate);
+            if (!CheckSlidingRateLimitLocked(mapPeerProposeBlockRate, pfrom->GetId(), GetTime(), 15, 16)) {
+                return true;
+            }
+        }
+        if (vRecv.size() > MAX_BLOCK_SERIALIZED_SIZE + 8192) {
+            LOCK(cs_main);
+            Misbehaving(pfrom->GetId(), 20);
+            return true;
+        }
+
         CBlockProposeMsg msg;
         try {
             vRecv >> msg;
@@ -2548,20 +2668,14 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             return true;
         }
 
-        if (!pfrom->fWhitelisted) {
-            LOCK(cs_p2p_rate);
-            if (!CheckSlidingRateLimitLocked(mapPeerProposeBlockRate, pfrom->GetId(), GetTime(), 15, 16)) {
-                return true;
-            }
-        }
-
         uint256 blockHash = msg.block.GetHash();
 
-        // Track seen proposed blocks to avoid infinite loop / double relay.
+        // Track seen proposed blocks (and peer knowledge) to avoid infinite loop / double relay.
         // On a 4s coordinator re-broadcast, reply to pfrom with any cached quorum signature shares for this block (throttled per peer+block).
         bool fAlreadySeen = false;
         {
             LOCK(cs_seen_prop);
+            RecordPeerKnownHashLocked(mapPeerKnownProposals, pfrom->GetId(), blockHash);
             fAlreadySeen = (setSeenProposedBlocks.count(blockHash) > 0);
         }
         if (fAlreadySeen) {
@@ -2636,7 +2750,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         std::set<CPubKey> localCoinLockKeys;
         bool fHasTrackKeys = false;
 
-        // Phase 1 (LOCK(cs_main)): Verify tip match and snapshot deterministic ADAM pool / track keys
+        // Phase 1 (LOCK(cs_main)): Verify tip match, header timestamp/MaxFutureBlockTime, and snapshot ADAM pool
         {
             LOCK(cs_main);
             const CCoinsViewCache* pProposalView = nullptr;
@@ -2646,6 +2760,19 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             if (!pProposalView) {
                 LogPrint(BCLog::MASTERNODE, "ProcessMessage: qblockprop: Deferring proposal %s because parent %s is not current tip\n",
                          blockHash.ToString(), msg.block.hashPrevBlock.ToString());
+                return true;
+            }
+
+            CValidationState stateTime;
+            if (!CheckBlockTime(msg.block, stateTime, pindexPrev)) {
+                if (stateTime.GetRejectReason() != "time-too-new") {
+                    int nTimeDoS = 0;
+                    if (stateTime.IsInvalid(nTimeDoS) && nTimeDoS > 0) {
+                        Misbehaving(pfrom->GetId(), nTimeDoS);
+                    }
+                }
+                LogPrintf("ProcessMessage: qblockprop: Proposed block %s failed timestamp check: %s\n",
+                          blockHash.ToString(), FormatStateMessage(stateTime));
                 return true;
             }
 
@@ -2735,15 +2862,14 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
                 return true;
             }
 
-            // Validate block structure, transactions, solutions, PoS signature/kernel, and UTXO/reward rules before relaying or signing
-            fProposalValid = CheckBlock(msg.block, state, true, true, false, pProposalView);
-            if (fProposalValid) {
-                const bool enableP2PKH = consensus.NetworkUpgradeActive(nProposalHeight, Consensus::UPGRADE_MODELD);
-                if (!CheckWork(msg.block, pindexPrev) ||
-                    !ContextualCheckBlockHeader(msg.block, state, pindexPrev, /*fCheckQuorumSig=*/false) ||
-                    !ContextualCheckBlock(msg.block, state, pindexPrev)) {
-                    fProposalValid = false;
-                }
+            // Validate cheap header/contextual checks BEFORE heavy CheckBlock/ConnectBlock validation
+            const bool enableP2PKH = consensus.NetworkUpgradeActive(nProposalHeight, Consensus::UPGRADE_MODELD);
+            if (!CheckWork(msg.block, pindexPrev) ||
+                !ContextualCheckBlockHeader(msg.block, state, pindexPrev, /*fCheckQuorumSig=*/false)) {
+                fProposalValid = false;
+            } else {
+                fProposalValid = CheckBlock(msg.block, state, true, true, false, pProposalView) &&
+                                 ContextualCheckBlock(msg.block, state, pindexPrev);
                 if (fProposalValid && msg.block.IsProofOfStake()) {
                     std::string strPoSError;
                     const CCoinsViewCache* pViewHint = (pindexPrev == chainActive.Tip() && pcoinsTip && pcoinsTip->GetBestBlock() == pindexPrev->GetBlockHash()) ? pcoinsTip : nullptr;
@@ -2777,39 +2903,24 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
 
         {
             LOCK(cs_seen_prop);
-            if (!setSeenProposedBlocks.insert(blockHash).second) {
+            if (!RecordSeenProposedBlockLocked(blockHash, msg.block.hashPrevBlock, std::make_shared<CBlock>(msg.block))) {
                 return true;
-            }
-            mapProposedBlockPrev[blockHash] = msg.block.hashPrevBlock;
-            if (setSeenProposedBlocks.size() > 1000) {
-                auto itEvict = setSeenProposedBlocks.begin();
-                if (itEvict != setSeenProposedBlocks.end() && *itEvict == blockHash) {
-                    ++itEvict;
-                }
-                if (itEvict != setSeenProposedBlocks.end()) {
-                    mapProposedBlockPrev.erase(*itEvict);
-                    setSeenProposedBlocks.erase(itEvict);
-                }
-            }
-            mapProposedBlocks[blockHash] = std::make_pair(std::make_shared<CBlock>(msg.block), GetTime());
-            while (mapProposedBlocks.size() > 32) {
-                auto itOldest = mapProposedBlocks.end();
-                for (auto it = mapProposedBlocks.begin(); it != mapProposedBlocks.end(); ++it) {
-                    if (it->first == blockHash) continue;
-                    if (itOldest == mapProposedBlocks.end() || it->second.second < itOldest->second.second) {
-                        itOldest = it;
-                    }
-                }
-                if (itOldest == mapProposedBlocks.end()) break;
-                mapProposedBlocks.erase(itOldest);
             }
         }
 
-        // Relay the verified PROPOSEBLOCK message to all other peers
-        connman.ForEachNode([&msg, pfrom, &connman](CNode* pnode) {
-            if (pnode != pfrom) {
-                connman.PushMessage(pnode, CNetMsgMaker(pnode->GetSendVersion()).Make(NetMsgType::PROPOSEBLOCK, msg));
+        // Relay the verified PROPOSEBLOCK message to eligible connected peers not known to have it
+        connman.ForEachNode([&msg, &blockHash, pfrom, &connman](CNode* pnode) {
+            if (pnode == pfrom || pnode->fFeeler || !pnode->fSuccessfullyConnected || pnode->fPauseSend) {
+                return;
             }
+            {
+                LOCK(cs_seen_prop);
+                if (PeerKnowsHashLocked(mapPeerKnownProposals, pnode->GetId(), blockHash)) {
+                    return;
+                }
+                RecordPeerKnownHashLocked(mapPeerKnownProposals, pnode->GetId(), blockHash);
+            }
+            connman.PushMessage(pnode, CNetMsgMaker(pnode->GetSendVersion()).Make(NetMsgType::PROPOSEBLOCK, msg));
         });
 
         int nHeight = pindexPrev->nHeight + 1;
@@ -2964,24 +3075,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             }
             {
                 LOCK(cs_quorum_sigs);
-                if (mapQuorumBlockSigs.size() > 1000 && !mapQuorumBlockSigs.count(blockHash)) {
-                    auto itEvict = mapQuorumBlockSigs.begin();
-                    while (itEvict != mapQuorumBlockSigs.end() &&
-                           (itEvict->first == blockHash || seenPropsSnapshot.count(itEvict->first) > 0)) {
-                        ++itEvict;
-                    }
-                    if (itEvict == mapQuorumBlockSigs.end()) {
-                        itEvict = mapQuorumBlockSigs.begin();
-                        if (itEvict != mapQuorumBlockSigs.end() && itEvict->first == blockHash) {
-                            ++itEvict;
-                        }
-                    }
-                    if (itEvict != mapQuorumBlockSigs.end()) {
-                        mapQuorumBlockSigs.erase(itEvict);
-                    }
-                }
-                mapQuorumBlockSigs[blockHash][signer.member.collateralOutpoint] = vchSig;
-                mapQuorumSigFirstSeen[blockHash].emplace(signer.member.collateralOutpoint, GetTime());
+                RecordQuorumSigShareLocked(blockHash, signer.member.collateralOutpoint, vchSig, GetTime(), &seenPropsSnapshot);
             }
 
             // Signature share mesajını oluştur ve tüm bağlı peer'lara yayınla
@@ -3123,21 +3217,8 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         }
         {
             LOCK(cs_quorum_sigs);
-            if (mapQuorumBlockSigs.size() > 1000 && !mapQuorumBlockSigs.count(msg.blockHash)) {
-                auto itEvict = mapQuorumBlockSigs.begin();
-                while (itEvict != mapQuorumBlockSigs.end() &&
-                       (itEvict->first == msg.blockHash || seenPropsSnapshot.count(itEvict->first) > 0)) {
-                    ++itEvict;
-                }
-                if (itEvict == mapQuorumBlockSigs.end()) {
-                    return true;
-                }
-                mapQuorumSigFirstSeen.erase(itEvict->first);
-                mapQuorumBlockSigs.erase(itEvict);
-            }
             if (!mapQuorumBlockSigs.count(msg.blockHash) || !mapQuorumBlockSigs[msg.blockHash].count(msg.collateralOutpoint)) {
-                mapQuorumBlockSigs[msg.blockHash][msg.collateralOutpoint] = msg.vchSig;
-                mapQuorumSigFirstSeen[msg.blockHash].emplace(msg.collateralOutpoint, GetTime());
+                RecordQuorumSigShareLocked(msg.blockHash, msg.collateralOutpoint, msg.vchSig, GetTime(), &seenPropsSnapshot);
                 isNewSignature = true;
             }
             totalSigs = mapQuorumBlockSigs[msg.blockHash].size();
@@ -3161,6 +3242,23 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
     }
 
     else if (strCommand == NetMsgType::POSCOORDREQ) {
+        if (!pfrom->fWhitelisted) {
+            LOCK(cs_p2p_rate);
+            const int64_t now = GetTime();
+            if (!CheckSlidingRateLimitLocked(mapPeerPoSCoordRate, pfrom->GetId(), now, 15, 8)) {
+                return true;
+            }
+            const std::vector<unsigned char> netGroup = pfrom->addr.GetGroup();
+            if (!CheckSlidingRateLimitLocked(mapSubnetPoSCoordRate, netGroup, now, 15, 32)) {
+                return true;
+            }
+        }
+        if (vRecv.size() > MAX_BLOCK_SERIALIZED_SIZE + 8192) {
+            LOCK(cs_main);
+            Misbehaving(pfrom->GetId(), 20);
+            return true;
+        }
+
         CPoSCoordSignRequestMsg msg;
         try {
             vRecv >> msg;
@@ -3189,31 +3287,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             }
         }
 
-        if (!pfrom->fWhitelisted) {
-            LOCK(cs_p2p_rate);
-            const int64_t now = GetTime();
-            if (!CheckSlidingRateLimitLocked(mapPeerPoSCoordRate, pfrom->GetId(), now, 15, 8)) {
-                return true;
-            }
-            const std::vector<unsigned char> netGroup = pfrom->addr.GetGroup();
-            if (!CheckSlidingRateLimitLocked(mapSubnetPoSCoordRate, netGroup, now, 15, 32)) {
-                return true;
-            }
-        }
-
         const Consensus::Params& consensus = Params().GetConsensus();
-        {
-            LOCK(cs_main);
-            if (!chainActive.Tip() || chainActive.Tip()->GetBlockHash() != msg.block.hashPrevBlock) {
-                return true;
-            }
-            const int nTipNextHeight = chainActive.Tip()->nHeight + 1;
-            if (consensus.NetworkUpgradeActive(nTipNextHeight, Consensus::UPGRADE_MODELD) && msg.block.nVersion != 12) {
-                Misbehaving(pfrom->GetId(), 20);
-                return true;
-            }
-        }
-
         const uint256 reqHash = ComputePoSCoordRequestHash(msg.block, msg.targetCoordinator);
         const COutPoint& stakePrevout = msg.block.vtx[1].vin[0].prevout;
 
@@ -3223,6 +3297,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         bool fStakeQuotaExceeded = false;
         {
             LOCK(cs_pos_coord_sigs);
+            RecordPeerKnownHashLocked(mapPeerKnownPoSCoordReqs, pfrom->GetId(), reqHash);
             fAlreadySeen = (mapSeenPoSCoordReqs.count(reqHash) > 0);
             auto itResp = mapPoSCoordSigs.find(reqHash);
             if (itResp != mapPoSCoordSigs.end()) {
@@ -3261,6 +3336,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         CBlockIndex* pindexPrev = nullptr;
         int nProposalHeight = 0;
         bool enableP2PKH = false;
+        uint256 adamSeed;
         {
             LOCK(cs_main);
             auto mi = mapBlockIndex.find(msg.block.hashPrevBlock);
@@ -3284,6 +3360,37 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
                 if (stateTime.GetRejectReason() != "time-too-new" && stateTime.IsInvalid(nTimeDoS) && nTimeDoS > 0) {
                     Misbehaving(pfrom->GetId(), nTimeDoS);
                 }
+                return true;
+            }
+
+            // Validate deterministic targetCoordinator BEFORE PoS kernel and staker BLS auth pairing
+            adamSeed = GetAdamSeed(pindexPrev);
+            const int64_t nBlockTimeDiff = std::max<int64_t>(0, msg.block.GetBlockTime() - pindexPrev->GetBlockTime());
+            std::vector<CPubKey> vExpectedMiners;
+            std::vector<CPubKey> vStandbyMiners;
+            CPubKey expectedCoordinator;
+            bool fValidTargetCoordinator = false;
+            if (SelectAdamNodes(adamSeed, consensus, vExpectedMiners, expectedCoordinator, nProposalHeight, pcoinsTip, &vStandbyMiners, pindexPrev)) {
+                if (msg.targetCoordinator == expectedCoordinator) {
+                    fValidTargetCoordinator = true;
+                } else if (nBlockTimeDiff >= ADAM_FALLBACK_COORDINATOR_TIMEOUT_SECS) {
+                    const std::map<CPubKey, std::vector<unsigned char>> emptySolutions;
+                    const std::vector<CPubKey>& vFbMiners = !vExpectedMiners.empty()
+                        ? vExpectedMiners : msg.block.vAdamMiners;
+                    const std::vector<CPubKey> vFbCoords = GetAdamFallbackCoordinatorCandidates(
+                        nProposalHeight, expectedCoordinator, vFbMiners, pindexPrev, pcoinsTip);
+                    CPubKey activeFallback, prevFallback;
+                    int rotationIndex = 0;
+                    if (GetAdamFallbackCoordinatorForSlot(adamSeed, nProposalHeight, nBlockTimeDiff, vFbCoords, emptySolutions, activeFallback, prevFallback, rotationIndex, pindexPrev) &&
+                        (msg.targetCoordinator == activeFallback || msg.targetCoordinator == prevFallback)) {
+                        fValidTargetCoordinator = true;
+                    }
+                }
+            }
+            if (!fValidTargetCoordinator) {
+                LogPrintf("ProcessMessage: poscoordreq: Target coordinator %s is not valid for height %d (t+%ds)\n",
+                    msg.targetCoordinator.GetID().ToString(), nProposalHeight, (int)nBlockTimeDiff);
+                Misbehaving(pfrom->GetId(), 10);
                 return true;
             }
 
@@ -3319,53 +3426,33 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             seenSet.insert(reqHash);
         }
 
+        CKey coordKey;
+        CBLSSecretKey blsKey;
+        bool fOpOnly = false;
+        const bool fLocalTargetCoord = ResolveLocalSigningKey(msg.targetCoordinator, nullptr, nProposalHeight, coordKey, blsKey, fOpOnly, pindexPrev) && blsKey.IsValid();
+
         bool fDraftValid = false;
-        uint256 adamSeed;
         {
             LOCK(cs_main);
             if (!pindexPrev || pindexPrev != chainActive.Tip() || !pcoinsTip || pcoinsTip->GetBestBlock() != msg.block.hashPrevBlock) {
-                return true;
-            }
-            adamSeed = GetAdamSeed(pindexPrev);
-            const int64_t nBlockTimeDiff = std::max<int64_t>(0, msg.block.GetBlockTime() - pindexPrev->GetBlockTime());
-            std::vector<CPubKey> vExpectedMiners;
-            std::vector<CPubKey> vStandbyMiners;
-            CPubKey expectedCoordinator;
-            bool fValidTargetCoordinator = false;
-            if (SelectAdamNodes(adamSeed, consensus, vExpectedMiners, expectedCoordinator, nProposalHeight, pcoinsTip, &vStandbyMiners)) {
-                if (msg.targetCoordinator == expectedCoordinator) {
-                    fValidTargetCoordinator = true;
-                } else if (nBlockTimeDiff >= ADAM_FALLBACK_COORDINATOR_TIMEOUT_SECS) {
-                    const std::map<CPubKey, std::vector<unsigned char>> emptySolutions;
-                    const std::vector<CPubKey>& vFbMiners = !vExpectedMiners.empty()
-                        ? vExpectedMiners : msg.block.vAdamMiners;
-                    const std::vector<CPubKey> vFbCoords = GetAdamFallbackCoordinatorCandidates(
-                        nProposalHeight, expectedCoordinator, vFbMiners, pindexPrev, pcoinsTip);
-                    CPubKey activeFallback, prevFallback;
-                    int rotationIndex = 0;
-                    if (GetAdamFallbackCoordinatorForSlot(adamSeed, nProposalHeight, nBlockTimeDiff, vFbCoords, emptySolutions, activeFallback, prevFallback, rotationIndex, pindexPrev) &&
-                        (msg.targetCoordinator == activeFallback || msg.targetCoordinator == prevFallback)) {
-                        fValidTargetCoordinator = true;
-                    }
-                }
-            }
-            if (!fValidTargetCoordinator) {
-                LogPrintf("ProcessMessage: poscoordreq: Target coordinator %s is not valid for height %d (t+%ds)\n",
-                    msg.targetCoordinator.GetID().ToString(), nProposalHeight, (int)nBlockTimeDiff);
                 return true;
             }
 
             CValidationState state;
             if (CheckBlock(msg.block, state, false, true, false, pcoinsTip) &&
                 ContextualCheckBlock(msg.block, state, pindexPrev)) {
-                CCoinsViewCache viewNew(pcoinsTip);
-                const uint256 draftBlockHash = msg.block.GetHash();
-                CBlockIndex indexDummy(msg.block);
-                indexDummy.phashBlock = &draftBlockHash;
-                indexDummy.pprev = pindexPrev;
-                indexDummy.nHeight = nProposalHeight;
-                if (ConnectBlock(msg.block, state, &indexDummy, viewNew, true, true)) {
+                if (!fLocalTargetCoord) {
                     fDraftValid = true;
+                } else {
+                    CCoinsViewCache viewNew(pcoinsTip);
+                    const uint256 draftBlockHash = msg.block.GetHash();
+                    CBlockIndex indexDummy(msg.block);
+                    indexDummy.phashBlock = &draftBlockHash;
+                    indexDummy.pprev = pindexPrev;
+                    indexDummy.nHeight = nProposalHeight;
+                    if (ConnectBlock(msg.block, state, &indexDummy, viewNew, true, true)) {
+                        fDraftValid = true;
+                    }
                 }
             }
             if (!fDraftValid) {
@@ -3383,17 +3470,22 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             return true;
         }
 
-        // Relay verified POSCOORDREQ across P2P so remote coordinators receive it over multi-hop topologies
-        connman.ForEachNode([&msg, pfrom, &connman](CNode* pnode) {
-            if (pnode != pfrom) {
-                connman.PushMessage(pnode, CNetMsgMaker(pnode->GetSendVersion()).Make(NetMsgType::POSCOORDREQ, msg));
+        // Relay verified POSCOORDREQ across P2P to eligible peers not known to have it
+        connman.ForEachNode([&msg, &reqHash, pfrom, &connman](CNode* pnode) {
+            if (pnode == pfrom || pnode->fFeeler || !pnode->fSuccessfullyConnected || pnode->fPauseSend) {
+                return;
             }
+            {
+                LOCK(cs_pos_coord_sigs);
+                if (PeerKnowsHashLocked(mapPeerKnownPoSCoordReqs, pnode->GetId(), reqHash)) {
+                    return;
+                }
+                RecordPeerKnownHashLocked(mapPeerKnownPoSCoordReqs, pnode->GetId(), reqHash);
+            }
+            connman.PushMessage(pnode, CNetMsgMaker(pnode->GetSendVersion()).Make(NetMsgType::POSCOORDREQ, msg));
         });
 
-        CKey coordKey;
-        CBLSSecretKey blsKey;
-        bool fOpOnly = false;
-        if (!ResolveLocalSigningKey(msg.targetCoordinator, nullptr, nProposalHeight, coordKey, blsKey, fOpOnly, pindexPrev) || !blsKey.IsValid()) {
+        if (!fLocalTargetCoord) {
             return true;
         }
         RemoteCoordinatorProposalGuard coordSlotGuard;
@@ -3428,16 +3520,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
 
         {
             LOCK(cs_pos_coord_sigs);
-            if (mapPoSCoordSigs.size() > 1000 && !mapPoSCoordSigs.count(reqHash)) {
-                auto itEvict = mapPoSCoordSigs.begin();
-                if (itEvict != mapPoSCoordSigs.end() && itEvict->first == reqHash) {
-                    ++itEvict;
-                }
-                if (itEvict != mapPoSCoordSigs.end()) {
-                    mapPoSCoordSigs.erase(itEvict);
-                }
-            }
-            mapPoSCoordSigs[reqHash] = {msg.targetCoordinator, signedDraft.vAdamVRFProof, signedDraft.vAdamCoordinatorSig};
+            RecordPoSCoordSigLocked(reqHash, {msg.targetCoordinator, signedDraft.vAdamVRFProof, signedDraft.vAdamCoordinatorSig});
         }
 
         CPoSCoordSignResponseMsg respMsg;
@@ -3536,13 +3619,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         {
             LOCK(cs_pos_coord_sigs);
             if (mapPoSCoordSigs.count(msg.reqHash) == 0 && mapSeenPoSCoordReqs.count(msg.reqHash) > 0) {
-                if (mapPoSCoordSigs.size() > 1000) {
-                    auto itEvict = mapPoSCoordSigs.begin();
-                    if (itEvict != mapPoSCoordSigs.end()) {
-                        mapPoSCoordSigs.erase(itEvict);
-                    }
-                }
-                mapPoSCoordSigs[msg.reqHash] = {msg.coordinatorPubKey, msg.vAdamVRFProof, msg.vAdamCoordinatorSig};
+                RecordPoSCoordSigLocked(msg.reqHash, {msg.coordinatorPubKey, msg.vAdamVRFProof, msg.vAdamCoordinatorSig});
                 fInserted = true;
             }
         }

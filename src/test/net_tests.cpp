@@ -4,14 +4,18 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include "adam.h"
 #include "addrman.h"
 #include "chainparams.h"
+#include "crypto/bls.h"
 #include "hash.h"
+#include "llmq_messages.h"
 #include "net.h"
 #include "netbase.h"
 #include "protocol.h"
 #include "serialize.h"
 #include "streams.h"
+#include "version.h"
 
 #include "test/test_kristatech.h"
 
@@ -19,6 +23,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <boost/test/unit_test.hpp>
 
@@ -291,6 +296,82 @@ BOOST_AUTO_TEST_CASE(poll_selectable_socket_and_loopback_connect)
     char buf[32] = {};
     BOOST_CHECK_EQUAL(recv(acceptedSock, buf, sizeof(buf), 0), static_cast<ssize_t>(sizeof(msg)));
     BOOST_CHECK_EQUAL(std::memcmp(buf, msg, sizeof(msg)), 0);
+}
+
+BOOST_AUTO_TEST_CASE(p2p_limited_vector_and_bls_point_validation)
+{
+    auto expand512To513 = [](const std::vector<unsigned char>& serialized) {
+        std::vector<unsigned char> needle = {0xfd, 0x00, 0x02};
+        needle.insert(needle.end(), 512, 0xA5);
+        auto it = std::search(serialized.begin(), serialized.end(), needle.begin(), needle.end());
+        BOOST_REQUIRE(it != serialized.end());
+        std::vector<unsigned char> mutated(serialized.begin(), it);
+        mutated.push_back(0xfd);
+        mutated.push_back(0x01);
+        mutated.push_back(0x02);
+        mutated.insert(mutated.end(), 513, 0xA5);
+        mutated.insert(mutated.end(), it + needle.size(), serialized.end());
+        return mutated;
+    };
+
+    // 1. CAdamSolutionMsg::vchSolution is bounded to 512 bytes on deserialization
+    {
+        CAdamSolutionMsg msg512;
+        msg512.vchSolution.assign(512, 0xA5);
+        CDataStream ss512(SER_NETWORK, PROTOCOL_VERSION);
+        ss512 << msg512;
+        const std::vector<unsigned char> raw512(ss512.begin(), ss512.end());
+
+        CDataStream dsDecode512(raw512, SER_NETWORK, PROTOCOL_VERSION);
+        CAdamSolutionMsg out512;
+        dsDecode512 >> out512;
+        BOOST_CHECK_EQUAL(out512.vchSolution.size(), 512U);
+
+        const std::vector<unsigned char> raw513 = expand512To513(raw512);
+        CDataStream dsDecode513(raw513, SER_NETWORK, PROTOCOL_VERSION);
+        CAdamSolutionMsg out513;
+        BOOST_CHECK_THROW(dsDecode513 >> out513, std::ios_base::failure);
+    }
+
+    // 2. CQuorumSigShareMsg::vchSig is bounded to 512 bytes on deserialization
+    {
+        CQuorumSigShareMsg msg512;
+        msg512.vchSig.assign(512, 0xA5);
+        CDataStream ss512(SER_NETWORK, PROTOCOL_VERSION);
+        ss512 << msg512;
+        const std::vector<unsigned char> raw512(ss512.begin(), ss512.end());
+
+        CDataStream dsDecode512(raw512, SER_NETWORK, PROTOCOL_VERSION);
+        CQuorumSigShareMsg out512;
+        dsDecode512 >> out512;
+        BOOST_CHECK_EQUAL(out512.vchSig.size(), 512U);
+
+        const std::vector<unsigned char> raw513 = expand512To513(raw512);
+        CDataStream dsDecode513(raw513, SER_NETWORK, PROTOCOL_VERSION);
+        CQuorumSigShareMsg out513;
+        BOOST_CHECK_THROW(dsDecode513 >> out513, std::ios_base::failure);
+    }
+
+    // 3. HasExactBLSSignedDataEncoding rejects default/all-zero pubkey & signature points and trailing bytes
+    {
+        CBLSSignedData zeroSignedData;
+        CDataStream dsZero(SER_NETWORK, PROTOCOL_VERSION);
+        dsZero << zeroSignedData;
+        const std::vector<unsigned char> vchZero(dsZero.begin(), dsZero.end());
+        BOOST_CHECK_EQUAL(vchZero.size(), 48U + 96U + 1U);
+        BOOST_CHECK(!HasExactBLSSignedDataEncoding(vchZero));
+
+        CBLSSecretKey blsSk;
+        blsSk.MakeNewKey();
+        BOOST_REQUIRE(blsSk.IsValid());
+        std::vector<unsigned char> vchValid;
+        BOOST_REQUIRE(SignBLSOperatorOnly(GetRandHash(), blsSk, vchValid));
+        BOOST_CHECK(HasExactBLSSignedDataEncoding(vchValid));
+
+        std::vector<unsigned char> vchTrailing = vchValid;
+        vchTrailing.push_back(0x00);
+        BOOST_CHECK(!HasExactBLSSignedDataEncoding(vchTrailing));
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

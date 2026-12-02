@@ -339,7 +339,7 @@ struct CAdamSolutionMsg {
     inline void SerializationOp(Stream& s, Operation ser_action) {
         READWRITE(hashPrevBlock);
         READWRITE(minerKey);
-        READWRITE(vchSolution);
+        READWRITE(LIMITED_VECTOR(vchSolution, 512));
     }
 };
 
@@ -349,6 +349,7 @@ extern std::map<uint256, std::map<CPubKey, int64_t>> mapAdamSolutionFirstSeen;
 extern std::map<uint256, std::vector<CAdamSolutionMsg>> mapOrphanAdamSolutions;
 
 void RecordAdamSolutionTimestampLocked(const uint256& hashPrevBlock, const CPubKey& minerKey, int64_t nNow = 0);
+bool EvictOldestAdamSolutionBlockLocked(const uint256& keepHash1, const uint256& keepHash2);
 void ProcessOrphanAdamSolutions(const uint256& hash);
 
 static constexpr size_t MAX_ADAMSOL_SYNC_PER_PEER = 32;

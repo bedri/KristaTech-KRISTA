@@ -503,7 +503,7 @@ bool HasExactBLSSignedDataEncoding(const std::vector<unsigned char>& vchData) {
         CDataStream ss(vchData, SER_NETWORK, PROTOCOL_VERSION);
         CBLSSignedData signedData;
         ss >> signedData;
-        return ss.empty();
+        return ss.empty() && signedData.blsPubKey.IsValid() && signedData.blsSig.IsValid();
     } catch (...) {
         return false;
     }
