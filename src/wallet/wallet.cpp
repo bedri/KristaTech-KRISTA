@@ -4527,6 +4527,16 @@ CWallet* CWallet::CreateWalletFromFile(const std::string walletFile)
             }
         }
     }
+    if (GetBoolArg("-zapwallettxes", false)) {
+        const bool fDropAllMeta = (GetArg("-zapwallettxes", "1") == "2");
+        if (fDropAllMeta || (chainActive.Tip() && chainActive.Height() > 0)) {
+            const size_t nPrunedMnMeta = walletInstance->PruneStaleMasternodeMeta(fDropAllMeta);
+            if (nPrunedMnMeta > 0) {
+                LogPrintf("ZapWalletTx: Pruned %u stale masternode metadata record(s) (dropAll=%d)\n",
+                          static_cast<unsigned int>(nPrunedMnMeta), fDropAllMeta ? 1 : 0);
+            }
+        }
+    }
     fVerifyingBlocks = false;
 
     return walletInstance;
@@ -4967,6 +4977,36 @@ bool CWallet::RemoveMasternodeMeta(const COutPoint& outpoint)
     }
     mapMasternodeMeta.erase(outpoint);
     return true;
+}
+
+size_t CWallet::PruneStaleMasternodeMeta(bool fDropAll)
+{
+    const dip3::CDeterministicMNListCPtr dip3List = (!fDropAll && deterministicMNManager)
+        ? deterministicMNManager->GetListAtChainTipPtr()
+        : dip3::CDeterministicMNListCPtr();
+    std::vector<COutPoint> staleOutpoints;
+    {
+        LOCK(cs_wallet);
+        for (const auto& kv : mapMasternodeMeta) {
+            const COutPoint& outpoint = kv.first;
+            if (fDropAll) {
+                staleOutpoints.push_back(outpoint);
+                continue;
+            }
+            const bool fInWallet = (mapWallet.find(outpoint.hash) != mapWallet.end());
+            const bool fInDip3 = (dip3List && dip3List->GetMNByCollateral(outpoint) != nullptr);
+            if (!fInWallet && !fInDip3) {
+                staleOutpoints.push_back(outpoint);
+            }
+        }
+    }
+    size_t nRemoved = 0;
+    for (const COutPoint& outpoint : staleOutpoints) {
+        if (RemoveMasternodeMeta(outpoint)) {
+            ++nRemoved;
+        }
+    }
+    return nRemoved;
 }
 
 bool CWallet::SetMasternodeAlias(const COutPoint& outpoint, const std::string& strNewAlias, std::string& strErrOut, const uint256& proTxHashHint)

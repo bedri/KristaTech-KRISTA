@@ -1349,34 +1349,28 @@ bool AppInit2()
             }
         }
 
-        if (GetBoolArg("-resync", false)) {
-            uiInterface.InitMessage(_("Preparing for resync..."));
-            // Delete the local blockchain folders to force a resync from scratch to get a consitent blockchain-state
-            fs::path blocksDir = GetDataDir() / "blocks";
-            fs::path chainstateDir = GetDataDir() / "chainstate";
-
-            LogPrintf("Deleting blockchain folders blocks and chainstate\n");
-            // We delete in 2 individual steps in case one of the folder is missing already
-            try {
-                if (fs::exists(blocksDir)){
-                    fs::remove_all(blocksDir);
-                    LogPrintf("-resync: folder deleted: %s\n", blocksDir.string().c_str());
-                }
-
-                if (fs::exists(chainstateDir)){
-                    fs::remove_all(chainstateDir);
-                    LogPrintf("-resync: folder deleted: %s\n", chainstateDir.string().c_str());
-                }
-            } catch (const fs::filesystem_error& error) {
-                LogPrintf("Failed to delete blockchain folders %s\n", error.what());
-            }
-        }
-
         if (!CWallet::Verify())
             return false;
 
     }  // (!fDisableWallet)
 #endif // ENABLE_WALLET
+
+    if (GetBoolArg("-resync", false)) {
+        uiInterface.InitMessage(_("Preparing for resync..."));
+        // Delete local chain and consensus state databases to force a clean resync from scratch (never touches wallet.dat or .conf files)
+        LogPrintf("Deleting blockchain and state folders (blocks, chainstate, evodb, rewarddb, scripts)\n");
+        for (const char* dirName : {"blocks", "chainstate", "evodb", "rewarddb", "scripts"}) {
+            fs::path targetDir = GetDataDir() / dirName;
+            try {
+                if (fs::exists(targetDir)) {
+                    fs::remove_all(targetDir);
+                    LogPrintf("-resync: folder deleted: %s\n", targetDir.string().c_str());
+                }
+            } catch (const fs::filesystem_error& error) {
+                LogPrintf("Failed to delete %s folder: %s\n", dirName, error.what());
+            }
+        }
+    }
 
     // ********************************************************* Step 6: network initialization
 

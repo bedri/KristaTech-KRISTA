@@ -59,7 +59,11 @@ jobs:
             qt6-tools-dev-tools \
             qt6-l10n-tools \
             libqt6svg6-dev \
-            libqt6charts6-dev
+            libqt6charts6-dev \
+            libgl-dev \
+            libegl-dev \
+            libxkbcommon-dev \
+            libvulkan-dev
 
       - name: Cache blst v0.3.17
         id: cache-blst

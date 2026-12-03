@@ -571,7 +571,7 @@ void SettingsFaqWidget::buildFaqContent()
                 "<li><b>Clock Tolerance:</b> Consensus uses <code>TimeProtocolV2</code> 15-second slots — large local clock drift causes peers to reject connections/blocks.</li>"
                 "<li><b>Network Port:</b> Ensure outbound (and optional inbound) TCP port <code>%1</code> is reachable; check live peers under <b>Settings &rarr; Node Information</b>.</li>"
                 "<li><b>Maturity Requirements:</b> Miner Hub funded locks need <b>%2+ confirmations</b>; PoS staking requires <b>%3+ confirmations</b> and <b>%4 min</b> coin age.</li>"
-                "<li><b>CLI Equivalents:</b> <code>-rescan</code> scans blocks for missing wallet txos; <code>-reindex</code> rebuilds <code>blocks/</code>, <code>chainstate/</code>, and <code>evodb/</code>.</li>"
+                "<li><b>CLI Equivalents:</b> <code>-rescan</code> scans blocks for missing wallet txos; <code>-reindex</code> rebuilds <code>blocks/</code>, <code>chainstate/</code>, <code>evodb/</code>, <code>rewarddb/</code>, and <code>scripts/</code>.</li>"
                 "</ul>"
             ).arg(p2pPort).arg(coinbaseMat).arg(loc.toString(stakeConfs)).arg(stakeAgeMins);
             return wrapFaqHtml(t, tech);
@@ -830,7 +830,7 @@ void SettingsFaqWidget::buildFaqContent()
             const QString body = tr(
                 "<p align=\"justify\">KRISTA uses built-in fairness guardrails so splitting one large balance into 50 wallets or launching 100 empty wallets won't let anyone take over block rewards:</p>"
                 "<ul>"
-                "<li><b>Dedicated Reward Buckets:</b> Free 0-KRISTA miners, 10/250 KRISTA validators, and Masternodes each compete only within their own fixed number of seats per block.</li>"
+                "<li><b>Dedicated Reward Buckets:</b> Free 0-KRISTA miners and 250-KRISTA Coin-Lock miners compete only within their own 5+5 ADAM seats, while 4,200-KRISTA Masternodes handle LLMQ finality and PoBLS coordination separately.</li>"
                 "<li><b>Anti-Recycling Cooldown:</b> Newly moved coins must wait for confirmations before registering a funded seat, stopping fast same-block coin hopping.</li>"
                 "<li><b>No Withholding Advantage:</b> If someone refuses to turn in their assigned work on time, honest users still finalize the block and the skipped share is burned rather than handed to attackers.</li>"
                 "</ul>"

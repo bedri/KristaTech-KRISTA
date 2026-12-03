@@ -86,6 +86,11 @@ protected:
             if (mnSrc && !mnSrc->isMNWalletOwned(alias)) {
                 return false;
             }
+        } else if (scopeMode == 1) {
+            MNModel* mnSrc = qobject_cast<MNModel*>(src);
+            if (mnSrc && !mnSrc->isMNOnChainDip3(alias)) {
+                return false;
+            }
         }
 
         if (statusMode == 1 && status != "ENABLED" && status != "PRE_ENABLED") {
@@ -563,20 +568,28 @@ void MasterNodesWidget::updateSummaryChips()
 
     const bool onlyMine = (currentScopeMode == 0);
     int mineTotal = 0;
-    int netTotal = mnModel->rowCount();
+    int netTotal = 0;
     int scopeTotal = 0;
     int scopeEnabled = 0;
+    int scopeCollateralCount = 0;
+    const int totalRows = mnModel->rowCount();
 
-    for (int r = 0; r < netTotal; ++r) {
-        const QString alias = mnModel->index(r, MNModel::ALIAS, QModelIndex()).data(Qt::DisplayRole).toString();
+    for (int r = 0; r < totalRows; ++r) {
+        const QModelIndex aliasIdx = mnModel->index(r, MNModel::ALIAS, QModelIndex());
+        const QString alias = aliasIdx.data(Qt::DisplayRole).toString();
         const bool isMine = mnModel->isMNWalletOwned(alias);
+        const bool isOnChain = mnModel->isMNOnChainDip3(alias);
         if (isMine) mineTotal++;
-        if (onlyMine && !isMine) continue;
+        if (isOnChain) netTotal++;
+        if (onlyMine ? !isMine : !isOnChain) continue;
 
         scopeTotal++;
         const QString status = mnModel->index(r, MNModel::STATUS, QModelIndex()).data(Qt::DisplayRole).toString();
         if (status == "ENABLED" || status == "PRE_ENABLED") {
             scopeEnabled++;
+        }
+        if (isOnChain || aliasIdx.data(Qt::UserRole + 13).toInt() >= 0) {
+            scopeCollateralCount++;
         }
     }
 
@@ -588,7 +601,7 @@ void MasterNodesWidget::updateSummaryChips()
         return chainActive.Height();
     }();
     const CAmount perMnCollateral = CMasternode::GetMasternodeNodeCollateral(curHeight);
-    const CAmount totalLocked = static_cast<CAmount>(scopeTotal) * perMnCollateral;
+    const CAmount totalLocked = static_cast<CAmount>(scopeCollateralCount) * perMnCollateral;
     const QLocale loc;
 
     if (btnScopeMine) btnScopeMine->setText(tr("My Masternodes (%1)").arg(mineTotal));
@@ -636,15 +649,19 @@ void MasterNodesWidget::updateListState()
     const int visibleRows = proxyModel ? proxyModel->rowCount() : totalSourceRows;
     const bool onlyMine = (currentScopeMode == 0);
     int mineTotal = 0;
+    int netTotal = 0;
     if (mnModel) {
         for (int r = 0; r < totalSourceRows; ++r) {
             const QString alias = mnModel->index(r, MNModel::ALIAS, QModelIndex()).data(Qt::DisplayRole).toString();
             if (mnModel->isMNWalletOwned(alias)) {
                 mineTotal++;
             }
+            if (mnModel->isMNOnChainDip3(alias)) {
+                netTotal++;
+            }
         }
     }
-    const int scopeTotalRows = onlyMine ? mineTotal : totalSourceRows;
+    const int scopeTotalRows = onlyMine ? mineTotal : netTotal;
     const bool hasScopeRows = scopeTotalRows > 0;
     const bool hasVisible = visibleRows > 0;
 

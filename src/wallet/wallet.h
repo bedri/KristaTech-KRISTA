@@ -379,6 +379,7 @@ public:
     bool LoadMasternodeMeta(const COutPoint& outpoint, const CMasternodeWalletRecord& record);
     bool AddOrUpdateMasternodeMeta(const CMasternodeWalletRecord& record);
     bool RemoveMasternodeMeta(const COutPoint& outpoint);
+    size_t PruneStaleMasternodeMeta(bool fDropAll = false);
     bool SetMasternodeAlias(const COutPoint& outpoint, const std::string& strNewAlias, std::string& strErrOut, const uint256& proTxHashHint = uint256());
     bool UpdateMasternodeProTxHash(const COutPoint& outpoint, const uint256& proTxHash, const std::string& strService = "", const std::string& strOperatorBlsPubKey = "");
     bool GetMasternodeMeta(const COutPoint& outpoint, CMasternodeWalletRecord& recordOut) const;

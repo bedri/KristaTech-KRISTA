@@ -1006,6 +1006,64 @@ BOOST_FIXTURE_TEST_CASE(wallet_mnmeta_persistence_encryption_and_migration, Wall
         BOOST_CHECK(reloadedAfterDelete.GetMasternodeMeta(rec.collateralOutpoint, missingRec));
     }
 }
+
+BOOST_FIXTURE_TEST_CASE(wallet_mnmeta_prune_stale_on_zap, WalletTestingSetup)
+{
+    BOOST_REQUIRE(pwalletMain != nullptr);
+
+    CKey opKeyLive;
+    opKeyLive.MakeNewKey(false);
+    CKey opKeyStale;
+    opKeyStale.MakeNewKey(false);
+
+    CMutableTransaction mtxLive;
+    mtxLive.vin.emplace_back(COutPoint(GetRandHash(), 0));
+    mtxLive.vout.emplace_back(4200 * COIN, GetScriptForDestination(opKeyLive.GetPubKey().GetID()));
+    CWalletTx wtxLive(pwalletMain, CTransaction(mtxLive));
+    BOOST_REQUIRE(pwalletMain->AddToWallet(wtxLive));
+
+    CMasternodeWalletRecord recLive;
+    recLive.collateralOutpoint = COutPoint(wtxLive.GetHash(), 0);
+    recLive.strAlias = "mn_live";
+    recLive.strService = "127.0.0.1:27999";
+    BOOST_REQUIRE(pwalletMain->StoreMasternodeOperatorKeyPair(opKeyLive, recLive.operatorKeyID, recLive.strOperatorBlsPubKey));
+    BOOST_REQUIRE(pwalletMain->AddOrUpdateMasternodeMeta(recLive));
+
+    CMasternodeWalletRecord recStale;
+    recStale.collateralOutpoint = COutPoint(GetRandHash(), 0);
+    recStale.strAlias = "mn_stale";
+    recStale.strService = "127.0.0.2:27999";
+    BOOST_REQUIRE(pwalletMain->StoreMasternodeOperatorKeyPair(opKeyStale, recStale.operatorKeyID, recStale.strOperatorBlsPubKey));
+    BOOST_REQUIRE(pwalletMain->AddOrUpdateMasternodeMeta(recStale));
+
+    BOOST_CHECK_EQUAL(pwalletMain->PruneStaleMasternodeMeta(/*fDropAll=*/false), static_cast<size_t>(1));
+    BOOST_CHECK(pwalletMain->HasMasternodeAlias("mn_live"));
+    BOOST_CHECK(!pwalletMain->HasMasternodeAlias("mn_stale"));
+    BOOST_CHECK(pwalletMain->HaveKey(recStale.operatorKeyID));
+
+    {
+        CWallet reloadedAfterSelective(pwalletMain->strWalletFile);
+        LOCK(reloadedAfterSelective.cs_wallet);
+        BOOST_REQUIRE_EQUAL(CWalletDB(reloadedAfterSelective.strWalletFile).LoadWallet(&reloadedAfterSelective), DB_LOAD_OK);
+        CMasternodeWalletRecord tmpRec;
+        BOOST_CHECK(reloadedAfterSelective.GetMasternodeMeta(recLive.collateralOutpoint, tmpRec));
+        BOOST_CHECK(!reloadedAfterSelective.GetMasternodeMeta(recStale.collateralOutpoint, tmpRec));
+        BOOST_CHECK(reloadedAfterSelective.HaveKey(recStale.operatorKeyID));
+    }
+
+    BOOST_CHECK_EQUAL(pwalletMain->PruneStaleMasternodeMeta(/*fDropAll=*/true), static_cast<size_t>(1));
+    BOOST_CHECK(!pwalletMain->HasMasternodeAlias("mn_live"));
+    BOOST_CHECK(pwalletMain->HaveKey(recLive.operatorKeyID));
+
+    {
+        CWallet reloadedAfterDropAll(pwalletMain->strWalletFile);
+        LOCK(reloadedAfterDropAll.cs_wallet);
+        BOOST_REQUIRE_EQUAL(CWalletDB(reloadedAfterDropAll.strWalletFile).LoadWallet(&reloadedAfterDropAll), DB_LOAD_OK);
+        CMasternodeWalletRecord tmpRec;
+        BOOST_CHECK(!reloadedAfterDropAll.GetMasternodeMeta(recLive.collateralOutpoint, tmpRec));
+        BOOST_CHECK(reloadedAfterDropAll.HaveKey(recLive.operatorKeyID));
+    }
+}
 #endif // ENABLE_WALLET
 
 BOOST_AUTO_TEST_CASE(dip3_fail_closed_missing_parent_evodb)
