@@ -23,6 +23,7 @@ private Q_SLOTS:
     void securityUiHardeningTests();
     void faqAndAboutUiTests();
     void topBarMoreMenuAndPinOptionTests();
+    void masternodeClickResetCrashTests();
 };
 
 #endif // BITCOIN_QT_TEST_URITESTS_H

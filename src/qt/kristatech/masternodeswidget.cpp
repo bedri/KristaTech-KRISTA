@@ -36,6 +36,7 @@
 #include <QLineEdit>
 #include <QListView>
 #include <QLocale>
+#include <QPointer>
 #include <QPushButton>
 #include <QSortFilterProxyModel>
 #include <QVBoxLayout>
@@ -714,15 +715,30 @@ void MasterNodesWidget::updateListState()
 
 void MasterNodesWidget::onMNClicked(const QModelIndex &index)
 {
-    ui->listMn->setCurrentIndex(index);
-    QRect rect = ui->listMn->visualRect(index);
-    this->index = index;
+    if (!index.isValid()) return;
+    const QRect rect = ui->listMn->visualRect(index);
+    const QPoint localClickPos = ui->listMn->mapFromGlobal(QCursor::pos()) - rect.topLeft();
+    handleMNRowClick(index, localClickPos);
+}
 
-    QPoint localClickPos = ui->listMn->mapFromGlobal(QCursor::pos()) - rect.topLeft();
+void MasterNodesWidget::handleMNRowClick(const QModelIndex& index, const QPoint& localClickPos)
+{
+    if (!index.isValid()) return;
+
+    QPointer<MasterNodesWidget> self(this);
+    // Keep a persistent handle and alias because triggered actions can reset MNModel
+    QPersistentModelIndex persistentIndex(index);
+    const QString clickedAlias = index.data(Qt::DisplayRole).toString();
+
+    ui->listMn->setCurrentIndex(index);
+    if (!self || !persistentIndex.isValid()) return;
+
+    const QRect rect = ui->listMn->visualRect(persistentIndex);
+    this->index = persistentIndex;
 
     // Calculate geometries by updating a mock row widget layout
-    QWidget* rowWidget = delegate->getRowFactory()->createHolder(index.row());
-    delegate->getRowFactory()->init(rowWidget, index, false, false);
+    QWidget* rowWidget = delegate->getRowFactory()->createHolder(persistentIndex.row());
+    delegate->getRowFactory()->init(rowWidget, persistentIndex, false, false);
     rowWidget->setGeometry(rect);
     rowWidget->resize(rect.width(), rect.height());
     if (rowWidget->layout()) {
@@ -752,10 +768,31 @@ void MasterNodesWidget::onMNClicked(const QModelIndex &index)
         onDeleteMNClicked();
     }
 
-    // Back to regular status
-    ui->listMn->scrollTo(index);
+    if (!self) return;
+
+    // Re-resolve a fresh valid index if MNModel::updateMNList() reset the proxy mappings
+    QModelIndex targetIndex;
+    QAbstractItemModel* viewModel = ui->listMn->model();
+    if (persistentIndex.isValid() && persistentIndex.model() == viewModel) {
+        targetIndex = persistentIndex;
+    } else if (!clickedAlias.isEmpty() && viewModel) {
+        const int rowCount = viewModel->rowCount();
+        for (int r = 0; r < rowCount; ++r) {
+            const QModelIndex candidate = viewModel->index(r, MNModel::ALIAS);
+            if (candidate.data(Qt::DisplayRole).toString() == clickedAlias) {
+                targetIndex = candidate;
+                break;
+            }
+        }
+    }
+
+    if (targetIndex.isValid()) {
+        ui->listMn->scrollTo(targetIndex);
+    }
     ui->listMn->clearSelection();
-    ui->listMn->setFocus();
+    if (ui->listMn->isVisible()) {
+        ui->listMn->setFocus();
+    }
 }
 
 bool MasterNodesWidget::checkMNsNetwork()
@@ -769,10 +806,13 @@ void MasterNodesWidget::onEditMNClicked()
 {
     if (walletModel) {
         if (!walletModel->isRegTestNetwork() && !checkMNsNetwork()) return;
-        const QString strAlias = this->index.data(Qt::DisplayRole).toString();
-        const QString status = this->index.sibling(this->index.row(), MNModel::STATUS).data(Qt::DisplayRole).toString();
-        const bool isOnChainDip3 = this->index.data(Qt::UserRole + 2).toBool();
-        const bool isInWalletMeta = this->index.data(Qt::UserRole + 3).toBool();
+        const QModelIndex curIdx = this->index;
+        if (!curIdx.isValid()) return;
+        const QString strAlias = curIdx.data(Qt::DisplayRole).toString();
+        const QString status = curIdx.sibling(curIdx.row(), MNModel::STATUS).data(Qt::DisplayRole).toString();
+        const bool isOnChainDip3 = curIdx.data(Qt::UserRole + 2).toBool();
+        const bool isInWalletMeta = curIdx.data(Qt::UserRole + 3).toBool();
+        const bool wasCollateralAccepted = curIdx.sibling(curIdx.row(), MNModel::WAS_COLLATERAL_ACCEPTED).data(Qt::DisplayRole).toBool();
 
         if (!isInWalletMeta) {
             inform(tr("On-chain KTDIP3 Masternodes without local wallet.dat metadata cannot be started here. Use 'protx update_service' in Debug Console if PoSe-banned."));
@@ -783,10 +823,13 @@ void MasterNodesWidget::onEditMNClicked()
             return;
         }
 
-        if (index.sibling(index.row(), MNModel::WAS_COLLATERAL_ACCEPTED).data(Qt::DisplayRole).toBool()) {
+        if (wasCollateralAccepted) {
             // Start MN
+            QPointer<MasterNodesWidget> self(this);
             if (ask(tr("Start Masternode"), tr("Are you sure you want to register/start masternode %1?\n").arg(strAlias))) {
+                if (!self) return;
                 WalletModel::UnlockContext ctx(walletModel->requestUnlock());
+                if (!self) return;
                 if (!ctx.isValid()) {
                     // Unlock wallet was cancelled
                     inform(tr("Cannot register masternode, wallet locked"));
@@ -819,7 +862,7 @@ void MasterNodesWidget::startAlias(QString strAlias)
 
 void MasterNodesWidget::updateModelAndInform(QString informText)
 {
-    mnModel->updateMNList();
+    if (mnModel) mnModel->updateMNList();
     inform(informText);
 }
 
@@ -1004,27 +1047,43 @@ void MasterNodesWidget::onError(QString error, int type)
 void MasterNodesWidget::onInfoMNClicked()
 {
     if (!walletModel || !mnModel) return;
+    const QModelIndex curIdx = this->index;
+    if (!curIdx.isValid()) return;
+
+    QString label = curIdx.data(Qt::DisplayRole).toString();
+    QString address = curIdx.sibling(curIdx.row(), MNModel::ADDRESS).data(Qt::DisplayRole).toString();
+    QString status = curIdx.sibling(curIdx.row(), MNModel::STATUS).data(Qt::DisplayRole).toString();
+    QString txId = curIdx.sibling(curIdx.row(), MNModel::COLLATERAL_ID).data(Qt::DisplayRole).toString();
+    QString outIndex = curIdx.sibling(curIdx.row(), MNModel::COLLATERAL_OUT_INDEX).data(Qt::DisplayRole).toString();
+    QString pubKey = curIdx.sibling(curIdx.row(), MNModel::PUB_KEY).data(Qt::DisplayRole).toString();
+    const bool hasLocalOpKey = curIdx.data(Qt::UserRole + 12).toBool();
+
     showHideOp(true);
     MnInfoDialog* dialog = new MnInfoDialog(window);
-    QString label = index.data(Qt::DisplayRole).toString();
-    QString address = index.sibling(index.row(), MNModel::ADDRESS).data(Qt::DisplayRole).toString();
-    QString status = index.sibling(index.row(), MNModel::STATUS).data(Qt::DisplayRole).toString();
-    QString txId = index.sibling(index.row(), MNModel::COLLATERAL_ID).data(Qt::DisplayRole).toString();
-    QString outIndex = index.sibling(index.row(), MNModel::COLLATERAL_OUT_INDEX).data(Qt::DisplayRole).toString();
-    QString pubKey = index.sibling(index.row(), MNModel::PUB_KEY).data(Qt::DisplayRole).toString();
-    const bool hasLocalOpKey = index.data(Qt::UserRole + 12).toBool();
+    QPointer<MnInfoDialog> dialogPtr(dialog);
     dialog->setData(pubKey, label, address, txId, outIndex, status, hasLocalOpKey);
     MNModel::Dip3Meta dip3Meta;
     if (mnModel->getDip3Meta(label, dip3Meta)) {
         dialog->setDip3Meta(dip3Meta);
     }
     dialog->adjustSize();
+
+    QPointer<MasterNodesWidget> self(this);
     showDialog(dialog, 3, 17);
-    if (dialog->exportMN) {
+    if (!self || !dialogPtr) {
+        if (dialogPtr) dialogPtr->deleteLater();
+        return;
+    }
+
+    if (dialogPtr->exportMN) {
         WalletModel::UnlockContext ctx(walletModel->requestUnlock());
+        if (!self) {
+            if (dialogPtr) dialogPtr->deleteLater();
+            return;
+        }
         if (!ctx.isValid()) {
             inform(tr("Cannot export Masternode operator key, wallet locked"));
-            dialog->deleteLater();
+            if (dialogPtr) dialogPtr->deleteLater();
             return;
         }
         bool outOk = false;
@@ -1033,7 +1092,7 @@ void MasterNodesWidget::onInfoMNClicked()
         CBLSSecretKey opSk;
         if (!outOk || !walletModel->getMasternodeOperatorKeys(COutPoint(uint256S(txId.toStdString()), nOutIdx), mnKey, opSk)) {
             inform(tr("Operator private key is not stored in this wallet (external operator key)."));
-            dialog->deleteLater();
+            if (dialogPtr) dialogPtr->deleteLater();
             return;
         }
         QString cleanAlias = label.simplified().replace(' ', '_');
@@ -1045,6 +1104,12 @@ void MasterNodesWidget::onInfoMNClicked()
                    "2. Ensure masternode=1 and externalip=%1 are set in ~/.kristatech/kristatech.conf "
                    "(do NOT add masternodeprivkey=... to kristatech.conf).\n"
                    "3. Restart the remote daemon, then register/update on-chain via KTDIP3 (protx register) or start from this controller wallet.").arg(hostIp))) {
+            if (!self) {
+                opSk.Reset();
+                mnKey = CKey();
+                if (dialogPtr) dialogPtr->deleteLater();
+                return;
+            }
             std::string wifStr = EncodeSecret(mnKey);
             std::string blsStr = opSk.IsValid() ? HexStr(opSk.begin(), opSk.end()) : std::string();
             QString exportedMN = blsStr.empty()
@@ -1060,18 +1125,21 @@ void MasterNodesWidget::onInfoMNClicked()
         mnKey = CKey();
     }
 
-    dialog->deleteLater();
+    if (dialogPtr) dialogPtr->deleteLater();
 }
 
 void MasterNodesWidget::onDeleteMNClicked()
 {
-    QString txId = index.sibling(index.row(), MNModel::COLLATERAL_ID).data(Qt::DisplayRole).toString();
-    QString outIndex = index.sibling(index.row(), MNModel::COLLATERAL_OUT_INDEX).data(Qt::DisplayRole).toString();
-    QString address = index.sibling(index.row(), MNModel::ADDRESS).data(Qt::DisplayRole).toString();
-    QString qAliasString = index.data(Qt::DisplayRole).toString();
+    const QModelIndex curIdx = this->index;
+    if (!curIdx.isValid()) return;
 
-    const bool isInWalletMeta = index.data(Qt::UserRole + 3).toBool();
-    bool isDip3OnChain = index.data(Qt::UserRole + 2).toBool();
+    QString txId = curIdx.sibling(curIdx.row(), MNModel::COLLATERAL_ID).data(Qt::DisplayRole).toString();
+    QString outIndex = curIdx.sibling(curIdx.row(), MNModel::COLLATERAL_OUT_INDEX).data(Qt::DisplayRole).toString();
+    QString address = curIdx.sibling(curIdx.row(), MNModel::ADDRESS).data(Qt::DisplayRole).toString();
+    QString qAliasString = curIdx.data(Qt::DisplayRole).toString();
+
+    const bool isInWalletMeta = curIdx.data(Qt::UserRole + 3).toBool();
+    bool isDip3OnChain = curIdx.data(Qt::UserRole + 2).toBool();
 
     bool convertOutOk = false;
     const unsigned int parsedOutIdx = outIndex.toUInt(&convertOutOk);
@@ -1136,8 +1204,10 @@ void MasterNodesWidget::onDeleteMNClicked()
              "Are you sure you want to delete this Masternode?")
             .arg(qAliasString, address, shortTx, outIndex);
 
+    QPointer<MasterNodesWidget> self(this);
     if (!showThemedConfirm(this, tr("Delete Masternode"), confirmMsg, tr("DELETE"), tr("CANCEL"), true))
         return;
+    if (!self) return;
 
     if (!walletModel || !walletModel->removeMasternodeMeta(colOut)) {
         inform(tr("Failed to remove Masternode metadata from wallet.dat."));
@@ -1150,12 +1220,9 @@ void MasterNodesWidget::onDeleteMNClicked()
         walletModel->unlockCoin(colOutUnlock);
     }
 
-    // Refresh list state
-    if (isDip3Protected) {
+    // Refresh list state cleanly after modal confirmation (never reuse pre-dialog proxy index)
+    if (mnModel) {
         mnModel->updateMNList();
-    } else {
-        QModelIndex sourceIdx = proxyModel ? proxyModel->mapToSource(index) : index;
-        mnModel->removeMn(sourceIdx);
     }
     updateListState();
 }

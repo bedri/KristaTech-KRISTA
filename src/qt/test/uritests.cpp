@@ -24,8 +24,10 @@
 #include "walletmodel.h"
 #include "psbt.h"
 #include "script/mescal.h"
+#include "guiinterface.h"
 #include "utilitydialog.h"
 #include "qt/kristatech/defaultdialog.h"
+#include "qt/kristatech/masternodeswidget.h"
 #include "qt/kristatech/masternodewizarddialog.h"
 #include "qt/kristatech/mnrow.h"
 #include "qt/kristatech/qtutils.h"
@@ -46,7 +48,9 @@
 #include <QCoreApplication>
 #include <QFontDatabase>
 #include <QLabel>
+#include <QLayout>
 #include <QLineEdit>
+#include <QListView>
 #include <QMenu>
 #include <QPlainTextEdit>
 #include <QPushButton>
@@ -1462,4 +1466,162 @@ void URITests::topBarMoreMenuAndPinOptionTests()
         checkPin->setChecked(false);
         QVERIFY(!isPinAdvancedTabs());
     }
+}
+
+void URITests::masternodeClickResetCrashTests()
+{
+    if (!qobject_cast<QApplication*>(QCoreApplication::instance())) {
+        return;
+    }
+
+    RandomInit();
+    ECC_Start();
+    ECCVerifyHandle verifyHandle;
+    SelectParams(CBaseChainParams::MAIN);
+
+    const uint256 colBlockHash = uint256S("0000000000000000000000000000000000000000000000000000000000000010");
+    const uint256 tipBlockHash = uint256S("0000000000000000000000000000000000000000000000000000000000000029");
+
+    struct TestChainCleanup {
+        CWallet* origWallet{nullptr};
+        uint256 h1;
+        uint256 h2;
+        ~TestChainCleanup()
+        {
+            pwalletMain = origWallet;
+            {
+                LOCK(cs_main);
+                mapBlockIndex.erase(h1);
+                mapBlockIndex.erase(h2);
+                chainActive.SetTip(nullptr);
+            }
+            ECC_Stop();
+        }
+    } cleanup{pwalletMain, colBlockHash, tipBlockHash};
+
+    std::vector<CBlockIndex> fakeChain(30);
+    for (int h = 0; h < 30; ++h) {
+        fakeChain[h].nHeight = h;
+        fakeChain[h].nTime = 1700000000 + h * 30;
+        fakeChain[h].pprev = (h > 0) ? &fakeChain[h - 1] : nullptr;
+    }
+    fakeChain[10].phashBlock = &colBlockHash;
+    fakeChain[29].phashBlock = &tipBlockHash;
+
+    CWallet mnWallet;
+    CKey colKey;
+    colKey.MakeNewKey(true);
+    CPubKey colPub = colKey.GetPubKey();
+    CScript colScript = GetScriptForDestination(colPub.GetID());
+
+    CMutableTransaction mtxCol;
+    mtxCol.vin.push_back(CTxIn(COutPoint(uint256S("1111"), 0)));
+    mtxCol.vout.push_back(CTxOut(CMasternode::GetMasternodeNodeCollateral(29), colScript));
+    CWalletTx wtxCol(&mnWallet, CTransaction(mtxCol));
+    wtxCol.hashBlock = colBlockHash;
+    wtxCol.nIndex = 0;
+
+    CMasternodeWalletRecord rec;
+    rec.collateralOutpoint = COutPoint(wtxCol.GetHash(), 0);
+    rec.strAlias = "mn-start-test";
+    rec.strService = "127.0.0.1:42420";
+
+    {
+        LOCK2(cs_main, mnWallet.cs_wallet);
+        mapBlockIndex[colBlockHash] = &fakeChain[10];
+        mapBlockIndex[tipBlockHash] = &fakeChain[29];
+        chainActive.SetTip(&fakeChain[29]);
+
+        QVERIFY(mnWallet.AddKeyPubKey(colKey, colPub));
+        QVERIFY(mnWallet.LoadToWallet(wtxCol));
+        QVERIFY(mnWallet.LoadMasternodeMeta(rec.collateralOutpoint, rec));
+    }
+
+    pwalletMain = &mnWallet;
+    OptionsModel opts;
+    WalletModel wmodel(&mnWallet, &opts);
+
+    MasterNodesWidget widget(nullptr);
+    widget.resize(1200, 700);
+    widget.setWalletModel(&wmodel);
+    widget.show();
+    QCoreApplication::processEvents();
+
+    QListView* listMn = widget.findChild<QListView*>(QStringLiteral("listMn"));
+    QVERIFY(listMn != nullptr);
+    QVERIFY(listMn->model() != nullptr);
+    QCOMPARE(listMn->model()->rowCount(), 1);
+
+    const QModelIndex proxyIdx = listMn->model()->index(0, MNModel::ALIAS);
+    QVERIFY(proxyIdx.isValid());
+    QCOMPARE(proxyIdx.data(Qt::DisplayRole).toString(), QStringLiteral("mn-start-test"));
+    QVERIFY(proxyIdx.sibling(proxyIdx.row(), MNModel::WAS_COLLATERAL_ACCEPTED).data(Qt::DisplayRole).toBool());
+
+    const QRect rowRect = listMn->visualRect(proxyIdx);
+    QVERIFY(!rowRect.isEmpty());
+
+    MNRow probeRow;
+    probeRow.updateView(
+        proxyIdx.sibling(proxyIdx.row(), MNModel::ADDRESS).data(Qt::DisplayRole).toString(),
+        proxyIdx.data(Qt::DisplayRole).toString(),
+        proxyIdx.sibling(proxyIdx.row(), MNModel::STATUS).data(Qt::DisplayRole).toString(),
+        proxyIdx.sibling(proxyIdx.row(), MNModel::WAS_COLLATERAL_ACCEPTED).data(Qt::DisplayRole).toBool(),
+        proxyIdx.sibling(proxyIdx.row(), MNModel::COLLATERAL_ID).data(Qt::DisplayRole).toString(),
+        proxyIdx.data(Qt::UserRole + 1).toBool(),
+        proxyIdx.data(Qt::UserRole + 3).toBool(),
+        proxyIdx.data(Qt::UserRole + 2).toBool(),
+        proxyIdx.data(Qt::UserRole + 6).toInt(),
+        proxyIdx.data(Qt::UserRole + 5).toInt(),
+        proxyIdx.data(Qt::UserRole + 10).toInt(),
+        proxyIdx.data(Qt::UserRole + 13).toInt(),
+        proxyIdx.data(Qt::UserRole + 14).toInt());
+    probeRow.setGeometry(rowRect);
+    probeRow.resize(rowRect.size());
+    if (probeRow.layout()) probeRow.layout()->activate();
+    if (QWidget* frame2 = probeRow.findChild<QWidget*>(QStringLiteral("frame_2"))) {
+        if (frame2->layout()) frame2->layout()->activate();
+    }
+    if (QWidget* actionsWrap = probeRow.findChild<QWidget*>(QStringLiteral("actionsContainer"))) {
+        if (actionsWrap->layout()) actionsWrap->layout()->activate();
+    }
+    QPushButton* btnStart = probeRow.findChild<QPushButton*>(QStringLiteral("pushButtonStart"));
+    QVERIFY(btnStart != nullptr);
+    QVERIFY(!btnStart->isHidden());
+    const QPoint btnStartCenter = QRect(btnStart->mapTo(&probeRow, QPoint(0, 0)), btnStart->size()).center();
+
+    int askCount = 0;
+    bool clearMetaOnAsk = false;
+    QStringList informMessages;
+    QObject::connect(&widget, &PWidget::message, &widget,
+        [&](const QString&, const QString& body, unsigned int style, bool* ret) {
+            if ((style & CClientUIInterface::BTN_MASK) && ret) {
+                ++askCount;
+                *ret = true;
+                if (clearMetaOnAsk) {
+                    LOCK(mnWallet.cs_wallet);
+                    mnWallet.mapMasternodeMeta.clear();
+                }
+            } else {
+                informMessages.append(body);
+            }
+        });
+
+    // Subtest 1: exact coredump 308710 path (Start click triggers startAlias -> updateMNList reset before scrollTo)
+    widget.handleMNRowClick(proxyIdx, btnStartCenter);
+    QCOMPARE(askCount, 1);
+    QVERIFY(!informMessages.isEmpty());
+    QVERIFY(informMessages.last().contains(QStringLiteral("mn-start-test")));
+    QCOMPARE(listMn->model()->rowCount(), 1);
+
+    // Subtest 2: row disappears while confirming Start -> updateMNList resets to empty model before scrollTo
+    const QModelIndex proxyIdx2 = listMn->model()->index(0, MNModel::ALIAS);
+    QVERIFY(proxyIdx2.isValid());
+    clearMetaOnAsk = true;
+    widget.handleMNRowClick(proxyIdx2, btnStartCenter);
+    QCOMPARE(askCount, 2);
+    QCOMPARE(listMn->model()->rowCount(), 0);
+    QVERIFY(listMn->isHidden());
+
+    // Subtest 3: invalid model index is a safe no-op
+    widget.handleMNRowClick(QModelIndex(), QPoint(0, 0));
 }

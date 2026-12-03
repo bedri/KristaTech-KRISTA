@@ -17,6 +17,8 @@
 #include <atomic>
 #include <vector>
 
+#include <QPersistentModelIndex>
+#include <QPoint>
 #include <QTimer>
 #include <QWidget>
 
@@ -53,6 +55,8 @@ public:
     void showEvent(QShowEvent *event) override;
     void hideEvent(QHideEvent *event) override;
 
+    void handleMNRowClick(const QModelIndex& index, const QPoint& localClickPos);
+
 private Q_SLOTS:
     void onCreateMNClicked();
     void onStartAllClicked(int type);
@@ -70,7 +74,7 @@ private:
     MNModel *mnModel = nullptr;
     MNFilterProxyModel *proxyModel = nullptr;
     TooltipMenu* menu = nullptr;
-    QModelIndex index;
+    QPersistentModelIndex index;
     QTimer *timer = nullptr;
 
     QWidget* mnPageRoot = nullptr;

@@ -1,3 +1,13 @@
+# Release Notes - `v2.3.1.1` (`PROTOCOL_VERSION = 71009`: Qt Masternode Start Crash Hotfix)
+
+- **Qt Masternode List Click / Start `SIGSEGV` Fix ([src/qt/kristatech/masternodeswidget.h](../src/qt/kristatech/masternodeswidget.h), [src/qt/kristatech/masternodeswidget.cpp](../src/qt/kristatech/masternodeswidget.cpp)):**
+  - Replaced `QModelIndex index` with `QPersistentModelIndex index` and extracted `MasterNodesWidget::handleMNRowClick()` using `QPersistentModelIndex`, `QPointer<MasterNodesWidget>`, and alias re-resolution so `ui->listMn->scrollTo(...)` never dereferences invalidated `QSortFilterProxyModel` mappings after `MNModel::updateMNList()` (`beginResetModel()`/`endResetModel()`).
+  - Hardened `onEditMNClicked()`, `onInfoMNClicked()`, `onDeleteMNClicked()`, and `updateModelAndInform()` by snapshotting row data before modal dialogs, guarding widget/dialog lifetimes with `QPointer`, and refreshing directly via `mnModel->updateMNList()`.
+- **Regression Test ([src/qt/test/uritests.h](../src/qt/test/uritests.h), [src/qt/test/uritests.cpp](../src/qt/test/uritests.cpp)):** Added `URITests::masternodeClickResetCrashTests()` covering row-button Start resets, row removal during confirmation, and invalid indices.
+- **Zero Consensus / Protocol Changes:** `PROTOCOL_VERSION = 71009` and `MIN_PEER_PROTO_VERSION = 71009` remain unchanged; `v2.3.1.1` is 100% network-compatible with `v2.3.1.0` (`kristatechd` / Seed 1–4 nodes do not require an upgrade).
+
+---
+
 # Release Notes - `v2.3.1.0` (`PROTOCOL_VERSION = 71009`: KTIP-0016 Late-Joiner Balance & Early-MN Ramp-In)
 
 - **Protocol Version Bump (`71008` -> `71009`):** `PROTOCOL_VERSION` and `MIN_PEER_PROTO_VERSION` bumped to `71009` in [src/version.h](../src/version.h) (`_CLIENT_VERSION_REVISION = 1` in [configure.ac](../configure.ac)), strictly preserving genesis (`00000d7b...`), `pszTimestamp`, `pchMessageStart`, and `strTreasuryPubKey`.
