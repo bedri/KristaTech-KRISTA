@@ -17,7 +17,11 @@ if test -z $with_qt_svgdir; then
   with_qt_svgdir=$depends_prefix/svg
 fi
 if test -z $with_qt_bindir && test -z "@no_qt@"; then
-  with_qt_bindir=$depends_prefix/native/bin
+  with_qt_bindir=$depends_prefix/libexec:$depends_prefix/bin
+fi
+if test -z "@no_qt@"; then
+  export Qt6_DIR=$depends_prefix/lib/cmake/Qt6
+  export QT6_PREFIX=$depends_prefix
 fi
 
 
@@ -51,7 +55,7 @@ if test x@host_os@ = xmingw32; then
   fi
 fi
 
-PATH=$depends_prefix/native/bin:$PATH
+PATH=$depends_prefix/libexec:$depends_prefix/bin:$depends_prefix/native/bin:$PATH
 PKG_CONFIG="`which pkg-config` --static"
 
 # These two need to remain exported because pkg-config does not see them

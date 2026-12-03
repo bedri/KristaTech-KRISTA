@@ -1442,8 +1442,7 @@ QString formatLocaleDisplayName(const QString& langStr)
 
     bool canRenderNative = !nativeLabel.trimmed().isEmpty();
     if (canRenderNative && ws != QFontDatabase::Any && ws != QFontDatabase::Latin && ws != QFontDatabase::Cyrillic) {
-        QFontDatabase db;
-        canRenderNative = !db.families(ws).isEmpty();
+        canRenderNative = !QFontDatabase::families(ws).isEmpty();
     }
 
     QString displayLabel = nativeLabel;

@@ -37,7 +37,7 @@ void AddressLabelRow::updateState(bool isLightTheme, bool isHovered, bool isSele
      ui->btnMenu->setVisible(isHovered);
 }
 
-void AddressLabelRow::enterEvent(QEvent *)
+void AddressLabelRow::enterEvent(QEnterEvent *)
 {
     ui->btnMenu->setVisible(true);
     update();

@@ -560,7 +560,10 @@ case $host in
 
          openssl_prefix=`$BREW --prefix openssl 2>/dev/null`
          bdb_prefix=`$BREW --prefix berkeley-db4 2>/dev/null`
-         qt5_prefix=`$BREW --prefix qt5 2>/dev/null`
+         qt6_prefix=`$BREW --prefix qt@6 2>/dev/null`
+         if test x$qt6_prefix = x; then
+           qt6_prefix=`$BREW --prefix qt6 2>/dev/null`
+         fi
          if test x$openssl_prefix != x; then
            PKG_CONFIG_PATH="$openssl_prefix/lib/pkgconfig:$PKG_CONFIG_PATH"
            export PKG_CONFIG_PATH
@@ -569,9 +572,10 @@ case $host in
            CPPFLAGS="$CPPFLAGS -I$bdb_prefix/include"
            LIBS="$LIBS -L$bdb_prefix/lib"
          fi
-         if test x$qt5_prefix != x; then
-           PKG_CONFIG_PATH="$qt5_prefix/lib/pkgconfig:$PKG_CONFIG_PATH"
-           export PKG_CONFIG_PATH
+         if test x$qt6_prefix != x; then
+           PKG_CONFIG_PATH="$qt6_prefix/lib/pkgconfig:$PKG_CONFIG_PATH"
+           Qt6_DIR="$qt6_prefix/lib/cmake/Qt6"
+           export PKG_CONFIG_PATH Qt6_DIR
          fi
        fi
      else
@@ -1070,7 +1074,9 @@ if test x$use_pkgconfig = xyes; then
       PKG_CHECK_MODULES([CRYPTO], [libcrypto],,[AC_MSG_ERROR(libcrypto  not found.)])
       BITCOIN_QT_CHECK([PKG_CHECK_MODULES([QR], [libqrencode],,[BITCOIN_QT_FAIL(libqrencode not found)])])
       if test x$use_qtcharts != xno; then
-        BITCOIN_QT_CHECK([PKG_CHECK_MODULES([CHARTS], [Qt5Charts],[have_qtcharts=yes], [have_qtcharts=no])])
+        if test x$have_qtcharts != xyes; then
+          BITCOIN_QT_CHECK([PKG_CHECK_MODULES([CHARTS], [Qt6Charts],[have_qtcharts=yes], [have_qtcharts=no])])
+        fi
       fi
 
       if test x$build_bitcoin_utils$build_bitcoind$bitcoin_enable_qt$use_tests != xnononono; then
@@ -1132,8 +1138,10 @@ else
   BITCOIN_QT_CHECK([AC_CHECK_LIB([qrencode], [main],[QR_LIBS=-lqrencode], BITCOIN_QT_FAIL(libqrencode not found))])
   BITCOIN_QT_CHECK([AC_CHECK_HEADER([qrencode.h],, BITCOIN_QT_FAIL(libqrencode not found))])
   if test x$use_qtcharts != xno; then
-    BITCOIN_QT_CHECK([AC_CHECK_LIB([Qt5Charts], [main],[CHARTS_LIBS=-lQt5Charts], [have_qtcharts=no])])
-    BITCOIN_QT_CHECK([AC_CHECK_HEADER([QtCharts/qchartview.h],, have_qtcharts=no)])
+    if test x$have_qtcharts != xyes; then
+      BITCOIN_QT_CHECK([AC_CHECK_LIB([Qt6Charts], [main],[CHARTS_LIBS=-lQt6Charts], [have_qtcharts=no])])
+      BITCOIN_QT_CHECK([AC_CHECK_HEADER([QtCharts/qchartview.h],, have_qtcharts=no)])
+    fi
   fi
 fi
 
@@ -1438,6 +1446,14 @@ PKG_CONFIG_PATH="$PKGCONFIG_PATH_TEMP"
 PKGCONFIG_LIBDIR_TEMP="$PKG_CONFIG_LIBDIR"
 unset PKG_CONFIG_LIBDIR
 PKG_CONFIG_LIBDIR="$PKGCONFIG_LIBDIR_TEMP"
+
+QT6_DIR_TEMP="$Qt6_DIR"
+unset Qt6_DIR
+Qt6_DIR="$QT6_DIR_TEMP"
+
+QT6_PREFIX_TEMP="$QT6_PREFIX"
+unset QT6_PREFIX
+QT6_PREFIX="$QT6_PREFIX_TEMP"
 
 if test x$need_bundled_univalue = xyes; then
   AC_CONFIG_SUBDIRS([src/univalue])

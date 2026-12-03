@@ -138,7 +138,7 @@ quint64 ClientModel::getTotalBytesSent() const
 QDateTime ClientModel::getLastBlockDate() const
 {
     const int nTime = (cacheTip == nullptr ? Params().GenesisBlock().GetBlockTime() : cacheTip->GetBlockTime());
-    return QDateTime::fromTime_t(nTime);
+    return QDateTime::fromSecsSinceEpoch(nTime);
 }
 
 QString ClientModel::getLastBlockHash() const
@@ -261,7 +261,7 @@ QString ClientModel::clientName() const
 
 QString ClientModel::formatClientStartupTime() const
 {
-    return QDateTime::fromTime_t(nClientStartupTime).toString();
+    return QDateTime::fromSecsSinceEpoch(nClientStartupTime).toString();
 }
 
 QString ClientModel::dataDir() const

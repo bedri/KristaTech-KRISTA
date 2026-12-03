@@ -20,7 +20,6 @@
 #endif
 
 #include <QCloseEvent>
-#include <QDesktopWidget>
 #include <QScreen>
 
 #include <boost/bind/bind.hpp>

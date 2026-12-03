@@ -35,7 +35,7 @@
 #include <QLineEdit>
 #include <QPixmap>
 #include <QPushButton>
-#include <QRegExp>
+#include <QRegularExpression>
 #include <QShortcut>
 #include <QTableWidget>
 #include <QTableWidgetItem>
@@ -181,16 +181,14 @@ HelpMessageDialog::HelpMessageDialog(QWidget* parent, bool about) : QDialog(pare
 
         /// HTML-format the license message from the core
         QString licenseInfo = QString::fromStdString(LicenseInfo());
-        QStringList rawParagraphs = licenseInfo.trimmed().split("\n\n", QString::SkipEmptyParts);
+        QStringList rawParagraphs = licenseInfo.trimmed().split("\n\n", Qt::SkipEmptyParts);
         QStringList htmlParagraphs;
-        QRegExp uri("<(.*)>", Qt::CaseSensitive, QRegExp::RegExp2);
-        uri.setMinimal(true); // use non-greedy matching
 
         for (QString para : rawParagraphs) {
             // Unwrap hard 79-column FormatParagraph breaks so QLabel word-wraps cleanly
-            para.replace(QRegExp("\\s*\\n\\s*"), " ");
+            para.replace(QRegularExpression(QStringLiteral("\\s*\\n\\s*")), " ");
             para = para.trimmed().toHtmlEscaped();
-            para.replace(QRegExp("&lt;([^&]+)&gt;"),
+            para.replace(QRegularExpression(QStringLiteral("&lt;([^&]+)&gt;")),
                          QString("<a style='color: %1; font-weight: 600; text-decoration: underline;' href=\"\\1\">\\1</a>").arg(linkCol));
             htmlParagraphs.append(QString("<p style='margin: 0 0 10px 0; color: %1; font-size: 13px;'>%2</p>").arg(bodyText, para));
         }

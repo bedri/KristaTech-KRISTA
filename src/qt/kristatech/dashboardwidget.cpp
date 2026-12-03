@@ -29,6 +29,7 @@
 #include <QAbstractButton>
 #include <QApplication>
 #include <QDateTime>
+#include <QEnterEvent>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QKeyEvent>
@@ -155,7 +156,7 @@ public:
     }
 
 protected:
-    void enterEvent(QEvent*) override
+    void enterEvent(QEnterEvent*) override
     {
         hovered = true;
         update();
@@ -671,9 +672,9 @@ DashboardWidget::DashboardWidget(KRISTATECHGUI* parent) :
     liveAgeTimer->start();
 
     connect(listTransactions, &QListView::clicked, this, &DashboardWidget::handleTransactionClicked);
-    connect(comboBoxSort, static_cast<void (QComboBox::*)(const QString&)>(&QComboBox::currentIndexChanged),
+    connect(comboBoxSort, &QComboBox::currentTextChanged,
             this, &DashboardWidget::onSortChanged);
-    connect(comboBoxSortType, static_cast<void (QComboBox::*)(const QString&)>(&QComboBox::currentIndexChanged),
+    connect(comboBoxSortType, &QComboBox::currentTextChanged,
             this, &DashboardWidget::onSortTypeChanged);
     connect(lineEditSearchTx, &QLineEdit::textChanged, this, &DashboardWidget::onSearchTxChanged);
 
@@ -1902,7 +1903,7 @@ bool DashboardWidget::eventFilter(QObject* obj, QEvent* event)
                 QMouseEvent* me = static_cast<QMouseEvent*>(event);
                 if (me->button() == Qt::LeftButton && !dragActive) {
                     draggingCard = card;
-                    dragPressGlobalPos = me->globalPos();
+                    dragPressGlobalPos = me->globalPosition().toPoint();
                     dragCardStartY = card->y();
                     dragOrderChanged = false;
                     dragOriginalOrder = currentRightCardOrder();
@@ -1917,12 +1918,12 @@ bool DashboardWidget::eventFilter(QObject* obj, QEvent* event)
                         return false;
                     }
                     if (!dragActive) {
-                        if ((me->globalPos() - dragPressGlobalPos).manhattanLength() >= QApplication::startDragDistance()) {
+                        if ((me->globalPosition().toPoint() - dragPressGlobalPos).manhattanLength() >= QApplication::startDragDistance()) {
                             beginCardDrag();
                         }
                     }
                     if (dragActive) {
-                        updateCardDrag(me->globalPos().y());
+                        updateCardDrag(me->globalPosition().toPoint().y());
                         return true;
                     }
                 }

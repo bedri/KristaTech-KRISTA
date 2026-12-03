@@ -7,6 +7,7 @@
 #ifndef LOCKUNLOCK_H
 #define LOCKUNLOCK_H
 
+#include <QEnterEvent>
 #include <QWidget>
 #include "walletmodel.h"
 
@@ -35,8 +36,8 @@ Q_SIGNALS:
 
     void lockClicked(const StateClicked& state);
 protected:
-    virtual void enterEvent(QEvent *);
-    virtual void leaveEvent(QEvent *);
+    void enterEvent(QEnterEvent *) override;
+    void leaveEvent(QEvent *) override;
 
 public Q_SLOTS:
     void onLockClicked();

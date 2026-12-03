@@ -690,7 +690,7 @@ void SendMultiRow::setRemoveVisible(bool visible)
     }
 }
 
-void SendMultiRow::enterEvent(QEvent *)
+void SendMultiRow::enterEvent(QEnterEvent *)
 {
     isExpanded = true;
 }

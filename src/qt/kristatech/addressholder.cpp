@@ -12,7 +12,7 @@ void AddressHolder::init(QWidget* holder,const QModelIndex &index, bool isHovere
     QString address = index.data(Qt::DisplayRole).toString();
     QString label = index.sibling(index.row(), AddressTableModel::Label).data(Qt::DisplayRole).toString();
     uint time = index.sibling(index.row(), AddressTableModel::Date).data(Qt::DisplayRole).toUInt();
-    QString date = (time == 0) ? "" : GUIUtil::dateTimeStr(QDateTime::fromTime_t(time));
+    QString date = (time == 0) ? "" : GUIUtil::dateTimeStr(QDateTime::fromSecsSinceEpoch(time));
     row->updateView(address, label, date);
 }
 

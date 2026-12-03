@@ -209,7 +209,7 @@ void MasterNodeWizardDialog::updateNameValidation()
         }
         return;
     }
-    if (raw.contains(QRegExp("\\s"))) {
+    if (raw.contains(QRegularExpression(QStringLiteral("\\s")))) {
         setCssEditLineDialog(ui->lineEditName, false, true);
         if (labelNameStatus) {
             labelNameStatus->setStyleSheet(WizardStatusCss(WizardStatusTone::Error));
@@ -298,7 +298,7 @@ void MasterNodeWizardDialog::accept()
         }
         case 1:{
             const QString rawName = ui->lineEditName->text().trimmed();
-            if (rawName.isEmpty() || rawName.contains(QRegExp("\\s"))) {
+            if (rawName.isEmpty() || rawName.contains(QRegularExpression(QStringLiteral("\\s")))) {
                 setCssEditLineDialog(ui->lineEditName, false, true);
                 updateNameValidation();
                 inform(rawName.isEmpty() ? tr("Please enter a Masternode alias.") : tr("Alias cannot contain spaces."));

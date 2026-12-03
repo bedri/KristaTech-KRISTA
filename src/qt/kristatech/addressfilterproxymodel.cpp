@@ -5,6 +5,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include "qt/kristatech/addressfilterproxymodel.h"
+#include <QRegularExpression>
 #include <iostream>
 
 bool AddressFilterProxyModel::filterAcceptsRow(int row, const QModelIndex& parent) const
@@ -17,9 +18,10 @@ bool AddressFilterProxyModel::filterAcceptsRow(int row, const QModelIndex& paren
         return false;
 
     auto address = model->index(row, AddressTableModel::Address, parent);
+    const QRegularExpression re = filterRegularExpression();
 
-    if (filterRegExp().indexIn(model->data(address).toString()) < 0 &&
-        filterRegExp().indexIn(model->data(label).toString()) < 0) {
+    if (!re.match(model->data(address).toString()).hasMatch() &&
+        !re.match(model->data(label).toString()).hasMatch()) {
         return false;
     }
 

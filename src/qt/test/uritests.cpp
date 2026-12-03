@@ -940,16 +940,15 @@ void URITests::visualDesignerLifecycleTests()
         QVERIFY(ruLabel.contains(QStringLiteral("русский")));
         QVERIFY(ruLabel.endsWith(QStringLiteral("(ru)")));
 
-        QFontDatabase fdb;
         const QString koLabel = formatLocaleDisplayName(QStringLiteral("ko_KR"));
         QVERIFY(koLabel.endsWith(QStringLiteral("(ko_KR)")));
-        if (fdb.families(QFontDatabase::Korean).isEmpty()) {
+        if (QFontDatabase::families(QFontDatabase::Korean).isEmpty()) {
             QVERIFY(koLabel.contains(QStringLiteral("Korean")));
         }
 
         const QString zhLabel = formatLocaleDisplayName(QStringLiteral("zh_CN"));
         QVERIFY(zhLabel.endsWith(QStringLiteral("(zh_CN)")));
-        if (fdb.families(QFontDatabase::SimplifiedChinese).isEmpty()) {
+        if (QFontDatabase::families(QFontDatabase::SimplifiedChinese).isEmpty()) {
             QVERIFY(zhLabel.contains(QStringLiteral("Chinese")));
         }
     }

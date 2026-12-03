@@ -50,8 +50,7 @@
 #include <QCursor>
 #include <QDateTime>
 #include <QDesktopServices>
-#include <QDesktopWidget>
-#include <QRegExp>
+#include <QLocale>
 #include <QRegularExpression>
 #include <QRegularExpressionValidator>
 #include <QFileDialog>
@@ -97,17 +96,17 @@ namespace GUIUtil
 {
 QString dateTimeStr(const QDateTime& date)
 {
-    return date.date().toString(Qt::SystemLocaleShortDate) + QString(" ") + date.toString("hh:mm");
+    return QLocale().toString(date.date(), QLocale::ShortFormat) + QString(" ") + date.toString("hh:mm");
 }
 
 QString dateTimeStrWithSeconds(const QDateTime& date)
 {
-    return date.date().toString(Qt::SystemLocaleShortDate) + QString(" ") + date.toString("hh:mm:ss");
+    return QLocale().toString(date.date(), QLocale::ShortFormat) + QString(" ") + date.toString("hh:mm:ss");
 }
 
 QString dateTimeStr(qint64 nTime)
 {
-    return dateTimeStr(QDateTime::fromTime_t((qint32)nTime));
+    return dateTimeStr(QDateTime::fromSecsSinceEpoch(nTime));
 }
 
 QFont bitcoinAddressFont()
@@ -317,11 +316,12 @@ QString getSaveFileName(QWidget* parent, const QString& caption, const QString& 
     /* Directly convert path to native OS path separators */
     QString result = QDir::toNativeSeparators(QFileDialog::getSaveFileName(parent, caption, myDir, filter, &selectedFilter));
 
-    /* Extract first suffix from filter pattern "Description (*.foo)" or "Description (*.foo *.bar ...) */
-    QRegExp filter_re(".* \\(\\*\\.(.*)[ \\)]");
+    /* Extract first suffix from filter pattern "Description (*.foo)" or "Description (*.foo *.bar ...)" */
+    const QRegularExpression filter_re(QRegularExpression::anchoredPattern(QStringLiteral(".* \\(\\*\\.(.*)[ \\)]")));
     QString selectedSuffix;
-    if (filter_re.exactMatch(selectedFilter)) {
-        selectedSuffix = filter_re.cap(1);
+    const QRegularExpressionMatch filterMatch = filter_re.match(selectedFilter);
+    if (filterMatch.hasMatch()) {
+        selectedSuffix = filterMatch.captured(1);
     }
 
     /* Add suffix if needed */
@@ -358,11 +358,12 @@ QString getOpenFileName(QWidget* parent, const QString& caption, const QString& 
     QString result = QDir::toNativeSeparators(QFileDialog::getOpenFileName(parent, caption, myDir, filter, &selectedFilter));
 
     if (selectedSuffixOut) {
-        /* Extract first suffix from filter pattern "Description (*.foo)" or "Description (*.foo *.bar ...) */
-        QRegExp filter_re(".* \\(\\*\\.(.*)[ \\)]");
+        /* Extract first suffix from filter pattern "Description (*.foo)" or "Description (*.foo *.bar ...)" */
+        const QRegularExpression filter_re(QRegularExpression::anchoredPattern(QStringLiteral(".* \\(\\*\\.(.*)[ \\)]")));
         QString selectedSuffix;
-        if (filter_re.exactMatch(selectedFilter)) {
-            selectedSuffix = filter_re.cap(1);
+        const QRegularExpressionMatch filterMatch = filter_re.match(selectedFilter);
+        if (filterMatch.hasMatch()) {
+            selectedSuffix = filterMatch.captured(1);
         }
         *selectedSuffixOut = selectedSuffix;
     }
@@ -627,9 +628,11 @@ static void FixToolTipPopupGeometry(QLabel* tip, bool updateSize, bool updatePos
 
     if (updatePos) {
         const QPoint cursorPos = QCursor::pos();
-        QRect bounds = QApplication::desktop()
-                           ? QApplication::desktop()->availableGeometry(cursorPos)
-                           : (QGuiApplication::primaryScreen() ? QGuiApplication::primaryScreen()->availableGeometry() : QRect(0, 0, 1920, 1080));
+        QScreen* targetScreen = QGuiApplication::screenAt(cursorPos);
+        if (!targetScreen) {
+            targetScreen = QGuiApplication::primaryScreen();
+        }
+        QRect bounds = targetScreen ? targetScreen->availableGeometry() : QRect(0, 0, 1920, 1080);
 
         if (topWin && topWin->isVisible()) {
             const QRect winClientRect(topWin->mapToGlobal(QPoint(0, 0)), topWin->size());
@@ -1084,7 +1087,7 @@ bool isExternal(QString theme)
     if (theme.isEmpty())
         return false;
 
-    return (theme.operator!=("default") && theme.operator!=("default-dark"));
+    return (theme != QLatin1String("default") && theme != QLatin1String("default-dark"));
 }
 
 // Open CSS when configured

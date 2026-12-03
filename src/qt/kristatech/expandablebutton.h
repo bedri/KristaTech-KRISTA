@@ -8,6 +8,7 @@
 #define EXPANDABLEBUTTON2_H
 
 #include <QWidget>
+#include <QEnterEvent>
 #include <QEvent>
 #include <QString>
 #include <iostream>
@@ -55,8 +56,8 @@ public Q_SLOTS:
     }
 
 protected:
-    virtual void enterEvent(QEvent *);
-    virtual void leaveEvent(QEvent *);
+    void enterEvent(QEnterEvent *) override;
+    void leaveEvent(QEvent *) override;
     bool event(QEvent *e) override;
 
 private Q_SLOTS:

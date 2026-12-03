@@ -80,7 +80,7 @@ void LockUnlock::onStakingClicked()
     Q_EMIT lockClicked(StateClicked::UNLOCK_FOR_STAKING);
 }
 
-void LockUnlock::enterEvent(QEvent *)
+void LockUnlock::enterEvent(QEnterEvent *)
 {
     isOnHover = true;
     Q_EMIT Mouse_Entered();

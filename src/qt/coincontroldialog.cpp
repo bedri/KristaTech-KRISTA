@@ -839,7 +839,7 @@ void CoinControlDialog::updateLabels()
     const int P2PKH_OUT_SIZE = 34;
     if (nQuantity > 0) {
         // Bytes: nBytesInputs + (num_of_outputs * bytes_per_output)
-        nBytes = nBytesInputs + std::max(1, payAmounts.size()) * P2PKH_OUT_SIZE;
+        nBytes = nBytesInputs + std::max(1, static_cast<int>(payAmounts.size())) * P2PKH_OUT_SIZE;
         // always assume +1 (p2pkh) output for change here
         nBytes += P2PKH_OUT_SIZE;
         // nVersion, nLockTime and vin/vout len sizes

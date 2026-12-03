@@ -145,7 +145,7 @@ void ExpandableButton::setExpanded()
     this->isExpanded = true;
 }
 
-void ExpandableButton::enterEvent(QEvent *)
+void ExpandableButton::enterEvent(QEnterEvent *)
 {
     const QString tip = effectiveToolTip();
     if (!tip.isEmpty()) {

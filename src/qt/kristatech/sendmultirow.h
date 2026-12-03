@@ -8,6 +8,7 @@
 #define SENDMULTIROW_H
 
 #include <QCheckBox>
+#include <QEnterEvent>
 #include <QFrame>
 #include <QLabel>
 #include <QLineEdit>
@@ -81,7 +82,7 @@ Q_SIGNALS:
 
 protected:
     void resizeEvent(QResizeEvent *event) override;
-    void enterEvent(QEvent *) override;
+    void enterEvent(QEnterEvent *) override;
     void leaveEvent(QEvent *) override;
 
 private Q_SLOTS:

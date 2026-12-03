@@ -7,6 +7,7 @@
 #ifndef ADDRESSLABELROW_H
 #define ADDRESSLABELROW_H
 
+#include <QEnterEvent>
 #include <QWidget>
 
 namespace Ui {
@@ -26,8 +27,8 @@ public:
     void updateState(bool isLightTheme, bool isHovered, bool isSelected);
     void updateView(QString address, QString label);
 protected:
-    virtual void enterEvent(QEvent *);
-    virtual void leaveEvent(QEvent *);
+    void enterEvent(QEnterEvent *) override;
+    void leaveEvent(QEvent *) override;
 
 private:
     Ui::AddressLabelRow *ui;

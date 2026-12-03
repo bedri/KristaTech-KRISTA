@@ -31,7 +31,7 @@
 #include <QPlainTextEdit>
 #include <QPointer>
 #include <QPushButton>
-#include <QRegExp>
+#include <QRegularExpression>
 #include <QScrollArea>
 #include <QSet>
 #include <QSignalBlocker>
@@ -790,7 +790,7 @@ void BuildBasicBlockInputsForm(QWidget* host,
             QObject::connect(txtKeys, &QPlainTextEdit::textChanged, host, [state, j, txtKeys, syncCtx, onChanged]() {
                 UniValue arr(UniValue::VARR);
                 const QString raw = txtKeys->toPlainText();
-                const QStringList parts = raw.split(QRegExp(QStringLiteral("[\\s,;]+")), QString::SkipEmptyParts);
+                const QStringList parts = raw.split(QRegularExpression(QStringLiteral("[\\s,;]+")), Qt::SkipEmptyParts);
                 for (const QString& p : parts) {
                     arr.push_back(p.trimmed().toStdString());
                 }

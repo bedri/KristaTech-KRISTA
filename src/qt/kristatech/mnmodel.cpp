@@ -263,7 +263,7 @@ QVariant MNModel::data(const QModelIndex &index, int role) const
             return QVariant();
 
     int row = index.row();
-    const QString rowAlias = nodes.uniqueKeys().value(row);
+    const QString rowAlias = nodes.keys().value(row);
     const auto itNode = nodes.constFind(rowAlias);
     const bool isAvailable = (itNode != nodes.constEnd());
     const MNEntry* rec = isAvailable ? &itNode.value().second : nullptr;

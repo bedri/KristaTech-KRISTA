@@ -528,14 +528,14 @@ bool SettingsConsoleWidget::eventFilter(QObject* obj, QEvent* event)
             case Qt::Key_PageUp:
             case Qt::Key_PageDown:
                 if (obj == ui->lineEdit) {
-                    QApplication::postEvent(ui->messagesWidget, new QKeyEvent(*keyevt));
+                    QApplication::postEvent(ui->messagesWidget, keyevt->clone());
                     return true;
                 }
                 break;
             case Qt::Key_Return:
             case Qt::Key_Enter:
                 if (autoCompleter && obj == autoCompleter->popup()) {
-                    QApplication::postEvent(ui->lineEdit, new QKeyEvent(*keyevt));
+                    QApplication::postEvent(ui->lineEdit, keyevt->clone());
                     return true;
                 }
                 break;
@@ -544,7 +544,7 @@ bool SettingsConsoleWidget::eventFilter(QObject* obj, QEvent* event)
                                                   ((mod & Qt::ControlModifier) && key == Qt::Key_V) ||
                                                   ((mod & Qt::ShiftModifier) && key == Qt::Key_Insert))) {
                     ui->lineEdit->setFocus();
-                    QApplication::postEvent(ui->lineEdit, new QKeyEvent(*keyevt));
+                    QApplication::postEvent(ui->lineEdit, keyevt->clone());
                     return true;
                 }
                 if ((mod & Qt::ControlModifier) && key == Qt::Key_L) {

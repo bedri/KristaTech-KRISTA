@@ -695,7 +695,7 @@ void ReceiveWidget::refreshView(QString refreshAddress)
         currentAddress = latestAddress;
         lblAddress->setText(latestAddress);
         int64_t time = walletModel->getKeyCreationTime(DecodeDestination(latestAddress.toStdString()));
-        lblDate->setText(GUIUtil::dateTimeStr(QDateTime::fromTime_t(static_cast<uint>(time))));
+        lblDate->setText(GUIUtil::dateTimeStr(QDateTime::fromSecsSinceEpoch(time)));
 
         updatingRequestFields = true;
         const QString storedLabel = addressTableModel->labelForAddress(latestAddress);
@@ -872,7 +872,7 @@ void ReceiveWidget::rebuildAddressTable()
         bool okDate = false;
         const qint64 epoch = dateProxyIdx.data(Qt::DisplayRole).toLongLong(&okDate);
         if (okDate && epoch > 0) {
-            formattedDate = GUIUtil::dateTimeStr(QDateTime::fromTime_t(static_cast<uint>(epoch)));
+            formattedDate = GUIUtil::dateTimeStr(QDateTime::fromSecsSinceEpoch(epoch));
         } else {
             formattedDate = dateProxyIdx.data(Qt::DisplayRole).toString();
         }

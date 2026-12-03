@@ -53,7 +53,7 @@ SendCustomFeeDialog::SendCustomFeeDialog(KRISTATECHGUI* parent, WalletModel* mod
     connect(ui->btnSave, &QPushButton::clicked, this, &SendCustomFeeDialog::accept);
     connect(ui->checkBoxCustom, &QCheckBox::clicked, this, &SendCustomFeeDialog::onCustomChecked);
     connect(ui->checkBoxRecommended, &QCheckBox::clicked, this, &SendCustomFeeDialog::onRecommendedChecked);
-    connect(ui->comboBoxRecommended, static_cast<void (QComboBox::*)(const QString &)>(&QComboBox::currentIndexChanged),
+    connect(ui->comboBoxRecommended, &QComboBox::currentTextChanged,
         this, &SendCustomFeeDialog::updateFee);
     if (parent)
         connect(parent, &KRISTATECHGUI::themeChanged, this, &SendCustomFeeDialog::onChangeTheme);

@@ -19,7 +19,7 @@
 #include <QLabel>
 #include <QPixmap>
 #include <QPushButton>
-#include <QRegExp>
+#include <QRegularExpression>
 #include <QUrl>
 #include <QVBoxLayout>
 #include <functional>
@@ -293,10 +293,10 @@ SettingsAboutWidget::SettingsAboutWidget(KRISTATECHGUI* _window, QWidget* parent
     licenseCard->setObjectName(QStringLiteral("aboutLicenseCard"));
 
     const QString licenseInfo = QString::fromStdString(LicenseInfo());
-    const QStringList rawParagraphs = licenseInfo.trimmed().split("\n\n", QString::SkipEmptyParts);
+    const QStringList rawParagraphs = licenseInfo.trimmed().split("\n\n", Qt::SkipEmptyParts);
     QStringList copyrights;
     for (QString para : rawParagraphs) {
-        para.replace(QRegExp("\\s*\\n\\s*"), " ");
+        para.replace(QRegularExpression(QStringLiteral("\\s*\\n\\s*")), " ");
         para = para.trimmed();
         if (para.isEmpty()) continue;
         if (para.startsWith(QStringLiteral("Copyright"), Qt::CaseInsensitive)) {
@@ -456,7 +456,7 @@ void SettingsAboutWidget::applyThemeStyles(bool isLight)
         for (const QString& note : parsedLicenseNotes) {
             QString escaped = note.toHtmlEscaped();
             escaped.replace(
-                QRegExp("&lt;([^&]+)&gt;"),
+                QRegularExpression(QStringLiteral("&lt;([^&]+)&gt;")),
                 QString("<a style=\"color:%1; font-weight:600; text-decoration:underline;\" href=\"\\1\">\\1</a>").arg(linkCol));
             htmlParas.append(QString("<p style=\"margin: 0 0 6px 0; color: %1; font-size: 12.5px; line-height: 1.45;\">%2</p>")
                                  .arg(bodyCol, escaped));

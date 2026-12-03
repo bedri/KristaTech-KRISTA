@@ -34,8 +34,10 @@
 #include <QtCharts/QPieSlice>
 #include <QtCharts/QStackedBarSeries>
 #include <QtCharts/QValueAxis>
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
 QT_CHARTS_USE_NAMESPACE
 using namespace QtCharts;
+#endif
 #endif
 
 class KRISTATECHGUI;

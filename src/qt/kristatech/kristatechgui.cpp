@@ -197,7 +197,7 @@ void KRISTATECHGUI::createActions(const NetworkStyle* networkStyle)
 
     quitAction = new QAction(QIcon(":/icons/quit"), tr("E&xit"), this);
     quitAction->setStatusTip(tr("Quit application"));
-    quitAction->setShortcut(QKeySequence(Qt::CTRL + Qt::Key_Q));
+    quitAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_Q));
     quitAction->setMenuRole(QAction::QuitRole);
 
     connect(toggleHideAction, &QAction::triggered, this, &KRISTATECHGUI::toggleHidden);
@@ -210,7 +210,7 @@ void KRISTATECHGUI::createActions(const NetworkStyle* networkStyle)
 void KRISTATECHGUI::connectActions()
 {
     QShortcut *consoleShort = new QShortcut(this);
-    consoleShort->setKey(QKeySequence(Qt::CTRL + Qt::SHIFT + Qt::Key_C));
+    consoleShort->setKey(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_C));
     connect(consoleShort, &QShortcut::activated, [this](){
         if (topBar) topBar->selectTab("settings");
         settingsWidget->showDebugConsole();

@@ -924,7 +924,7 @@ QVariant TransactionTableModel::data(const QModelIndex& index, int role) const
     case SizeRole:
         return rec->size;
     case DateRole:
-        return QDateTime::fromTime_t(static_cast<uint>(rec->time));
+        return QDateTime::fromSecsSinceEpoch(static_cast<qint64>(rec->time));
     case WatchonlyRole:
         return rec->involvesWatchAddress;
     case WatchonlyDecorationRole:

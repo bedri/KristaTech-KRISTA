@@ -1918,7 +1918,7 @@ void SmartContractWidget::generateContract()
         int n = ui->lineEditNMultiSig->text().toInt();
         int m = ui->lineEditMMultiSig->text().toInt();
         QStringList keysList = ui->plainTextEditKeysMultiSig->toPlainText()
-                                   .split('\n', QString::SkipEmptyParts);
+                                   .split('\n', Qt::SkipEmptyParts);
 
         activeName = name;
 
@@ -2356,7 +2356,7 @@ void SmartContractWidget::updateContractSummary()
         const int m = ui->lineEditMMultiSig ? ui->lineEditMMultiSig->text().toInt() : 0;
         const int n = ui->lineEditNMultiSig ? ui->lineEditNMultiSig->text().toInt() : 0;
         const int keyCount = ui->plainTextEditKeysMultiSig
-            ? ui->plainTextEditKeysMultiSig->toPlainText().split('\n', QString::SkipEmptyParts).size()
+            ? ui->plainTextEditKeysMultiSig->toPlainText().split('\n', Qt::SkipEmptyParts).size()
             : 0;
         lblSumRuleVal->setText(tr("Requires %1 of %2 authorized signatures to spend").arg(m).arg(n));
         lblSumKeysVal->setText(tr("%1 public key(s) configured").arg(loc.toString(keyCount)));
@@ -4590,7 +4590,7 @@ void SmartContractWidget::onRunContractClicked()
             // Append any extra signatures provided manually by user
             QString extraSigsText = ui->plainTextExtraSigs->toPlainText().trimmed();
             if (!extraSigsText.isEmpty() && foundSigs < multiSigM) {
-                QStringList extraSigs = extraSigsText.split('\n', QString::SkipEmptyParts);
+                QStringList extraSigs = extraSigsText.split('\n', Qt::SkipEmptyParts);
                 for (const QString& sig : extraSigs) {
                     std::string sigHex = sig.trimmed().toStdString();
                     if (!IsHex(sigHex)) {
@@ -4698,7 +4698,7 @@ void SmartContractWidget::onRunContractClicked()
             QString extraSigsText = ui->plainTextExtraSigs->toPlainText().trimmed();
             QStringList extraSigs;
             if (!extraSigsText.isEmpty())
-                extraSigs = extraSigsText.split('\n', QString::SkipEmptyParts);
+                extraSigs = extraSigsText.split('\n', Qt::SkipEmptyParts);
 
             if (!extraSigs.isEmpty()) {
                 scriptSig << OP_0;
@@ -4903,7 +4903,7 @@ void SmartContractWidget::onAddActionClicked()
         UniValue inpN(UniValue::VOBJ); inpN.pushKV("name", "n"); inpN.pushKV("type", "number"); inpN.pushKV("value", n); inputs.push_back(inpN);
 
         UniValue keysArray(UniValue::VARR);
-        QStringList keysList = keysStr.split(' ', QString::SkipEmptyParts);
+        QStringList keysList = keysStr.split(' ', Qt::SkipEmptyParts);
         for (const QString& key : keysList) {
             keysArray.push_back(key.trimmed().toStdString());
         }
@@ -5035,7 +5035,7 @@ void SmartContractWidget::onAddActionClicked()
                 UniValue inpM(UniValue::VOBJ); inpM.pushKV("name", "m"); inpM.pushKV("type", "number"); inpM.pushKV("value", m); trueInputs.push_back(inpM);
                 UniValue inpN(UniValue::VOBJ); inpN.pushKV("name", "n"); inpN.pushKV("type", "number"); inpN.pushKV("value", n); trueInputs.push_back(inpN);
                 UniValue keysArray(UniValue::VARR);
-                QStringList keysList = keysStr.split(' ', QString::SkipEmptyParts);
+                QStringList keysList = keysStr.split(' ', Qt::SkipEmptyParts);
                 for (const QString& key : keysList) keysArray.push_back(key.trimmed().toStdString());
                 UniValue inpSigs(UniValue::VOBJ); inpSigs.pushKV("name", "Signatures"); inpSigs.pushKV("type", "array"); inpSigs.pushKV("value", keysArray); trueInputs.push_back(inpSigs);
             } else if (trueType.contains("hash160")) {
@@ -5121,7 +5121,7 @@ void SmartContractWidget::onAddActionClicked()
                 UniValue inpM(UniValue::VOBJ); inpM.pushKV("name", "m"); inpM.pushKV("type", "number"); inpM.pushKV("value", m); falseInputs.push_back(inpM);
                 UniValue inpN(UniValue::VOBJ); inpN.pushKV("name", "n"); inpN.pushKV("type", "number"); inpN.pushKV("value", n); falseInputs.push_back(inpN);
                 UniValue keysArray(UniValue::VARR);
-                QStringList keysList = keysStr.split(' ', QString::SkipEmptyParts);
+                QStringList keysList = keysStr.split(' ', Qt::SkipEmptyParts);
                 for (const QString& key : keysList) keysArray.push_back(key.trimmed().toStdString());
                 UniValue inpSigs(UniValue::VOBJ); inpSigs.pushKV("name", "Signatures"); inpSigs.pushKV("type", "array"); inpSigs.pushKV("value", keysArray); falseInputs.push_back(inpSigs);
                 hasFalse = true;
@@ -5261,7 +5261,7 @@ void SmartContractWidget::onEditAction(QTreeWidgetItem* item, int /*column*/)
                     tr("%1 (space-separated):").arg(name), QLineEdit::Normal, currentList.join(" "), &ok);
                 if (!ok) return;
                 UniValue arr(UniValue::VARR);
-                for (const QString& part : edited.split(' ', QString::SkipEmptyParts)) {
+                for (const QString& part : edited.split(' ', Qt::SkipEmptyParts)) {
                     arr.push_back(part.trimmed().toStdString());
                 }
                 updatedInp.pushKV("value", arr);

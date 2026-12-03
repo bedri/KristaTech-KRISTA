@@ -1806,7 +1806,7 @@ void StatsWidget::renderRewardChart(const RewardStatsSnapshot& snap)
                 QToolTip::hideText();
                 return;
             }
-            const int idx = std::max(0, std::min(static_cast<int>(std::llround(pt.x())), labelsCopy.size() - 1));
+            const int idx = std::max(0, std::min(static_cast<int>(std::llround(pt.x())), static_cast<int>(labelsCopy.size()) - 1));
             const QString period = (idx >= 0 && idx < tipLabelsCopy.size())
                 ? tipLabelsCopy.at(idx)
                 : ((idx >= 0 && idx < labelsCopy.size()) ? labelsCopy.at(idx) : QString::number(idx + 1));
@@ -1970,7 +1970,7 @@ void StatsWidget::renderTelemetryCharts(const TelemetrySnapshot& tel)
                 diffAxisX->setTickCount(3);
             } else {
                 diffAxisX->setRange(hMin, hMax);
-                diffAxisX->setTickCount(std::min(6, std::max(2, tel.heights.size())));
+                diffAxisX->setTickCount(std::min(6, std::max(2, static_cast<int>(tel.heights.size()))));
             }
             diffAxisX->setLabelFormat("%d");
 
@@ -2197,7 +2197,7 @@ void StatsWidget::renderTelemetryCharts(const TelemetrySnapshot& tel)
                     mempoolValAxisX->setTickCount(3);
                 } else {
                     mempoolValAxisX->setRange(hMin, hMax);
-                    mempoolValAxisX->setTickCount(std::min(6, std::max(2, hSlice.size())));
+                    mempoolValAxisX->setTickCount(std::min(6, std::max(2, static_cast<int>(hSlice.size()))));
                 }
             } else {
                 mempoolValAxisX->setRange(0, 1);
