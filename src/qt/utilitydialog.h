@@ -44,7 +44,7 @@ class ShutdownWindow : public QWidget
 
 public:
     ShutdownWindow(QWidget* parent = nullptr, Qt::WindowFlags f = Qt::Widget);
-    static void showShutdownWindow(QMainWindow* window);
+    static QWidget* showShutdownWindow(QMainWindow* window);
 
 protected:
     void closeEvent(QCloseEvent* event);

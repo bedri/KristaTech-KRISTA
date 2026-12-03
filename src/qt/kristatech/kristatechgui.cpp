@@ -543,7 +543,7 @@ void KRISTATECHGUI::detectShutdown()
     if (ShutdownRequested()) {
         if (rpcConsole)
             rpcConsole->hide();
-        qApp->quit();
+        qApp->exit(0);
     }
 }
 

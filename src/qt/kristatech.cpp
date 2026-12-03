@@ -51,6 +51,7 @@
 #include <QLibraryInfo>
 #include <QLocale>
 #include <QMessageBox>
+#include <QPointer>
 #include <QProcess>
 #include <QProxyStyle>
 #include <QSettings>
@@ -242,6 +243,7 @@ private:
     OptionsModel* optionsModel;
     ClientModel* clientModel;
     KRISTATECHGUI* window;
+    QPointer<QWidget> shutdownWindow;
     QTimer* pollShutdownTimer;
 #ifdef ENABLE_WALLET
     PaymentServer* paymentServer;
@@ -343,6 +345,7 @@ BitcoinApplication::~BitcoinApplication()
         qDebug() << __func__ << ": Stopped thread";
     }
 
+    delete shutdownWindow;
     delete window;
     window = 0;
 #ifdef ENABLE_WALLET
@@ -388,7 +391,7 @@ void BitcoinApplication::createSplashScreen(const NetworkStyle* networkStyle)
     splash->setAttribute(Qt::WA_DeleteOnClose);
     splash->show();
     connect(this, &BitcoinApplication::splashFinished, splash, &Splash::slotFinish);
-    connect(this, &BitcoinApplication::requestedShutdown, splash, &QWidget::close);
+    connect(this, &BitcoinApplication::requestedShutdown, splash, &QObject::deleteLater);
 }
 
 bool BitcoinApplication::createTutorialScreen()
@@ -457,7 +460,7 @@ void BitcoinApplication::requestRestart(QStringList args)
     m_restartPending = true;
     m_restartArgs = args;
     qDebug() << __func__ << ": Scheduling restart with args" << args;
-    quit();
+    exit(0);
 }
 
 void BitcoinApplication::requestShutdown()
@@ -484,7 +487,7 @@ void BitcoinApplication::requestShutdown()
     clientModel = 0;
 
     // Show a simple window indicating shutdown status
-    ShutdownWindow::showShutdownWindow(window);
+    shutdownWindow = ShutdownWindow::showShutdownWindow(window);
 
     // Request shutdown from core thread
     Q_EMIT requestedShutdown();
@@ -545,14 +548,19 @@ void BitcoinApplication::initializeResult(int retval)
         QTimer::singleShot(100, paymentServer, &PaymentServer::uiReady);
 #endif
     } else {
-        quit(); // Exit main loop
+        exit(0); // Exit main loop
     }
 }
 
 void BitcoinApplication::shutdownResult(int retval)
 {
     qDebug() << __func__ << ": Shutdown result: " << retval;
-    quit(); // Exit main loop after shutdown finished
+    if (shutdownWindow) {
+        shutdownWindow->hide();
+        shutdownWindow->deleteLater();
+        shutdownWindow.clear();
+    }
+    exit(0); // Exit main loop unconditionally after core shutdown (Qt 6 quit() queries closeEvent)
 }
 
 void BitcoinApplication::handleRunawayException(const QString& message)

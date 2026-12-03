@@ -586,10 +586,10 @@ ShutdownWindow::ShutdownWindow(QWidget* parent, Qt::WindowFlags f) : QWidget(par
     setLayout(layout);
 }
 
-void ShutdownWindow::showShutdownWindow(QMainWindow* window)
+QWidget* ShutdownWindow::showShutdownWindow(QMainWindow* window)
 {
     if (!window)
-        return;
+        return nullptr;
 
     // Show a simple window indicating shutdown status
     QWidget* shutdownWindow = new ShutdownWindow();
@@ -602,6 +602,7 @@ void ShutdownWindow::showShutdownWindow(QMainWindow* window)
     const QPoint global = window->mapToGlobal(window->rect().center());
     shutdownWindow->move(global.x() - shutdownWindow->width() / 2, global.y() - shutdownWindow->height() / 2);
     shutdownWindow->show();
+    return shutdownWindow;
 }
 
 void ShutdownWindow::closeEvent(QCloseEvent* event)
