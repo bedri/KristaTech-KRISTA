@@ -60,32 +60,32 @@ jobs:
             libqt5svg5-dev \
             libqt5charts5-dev
 
-      - name: Cache blst v0.3.13
+      - name: Cache blst v0.3.17
         id: cache-blst
         uses: actions/cache@v4
         with:
-          path: ~/.blst-0.3.13
-          key: blst-${{ runner.os }}-x86_64-0.3.13
+          path: ~/.blst-0.3.17
+          key: blst-${{ runner.os }}-x86_64-0.3.17
 
-      - name: Build and install blst v0.3.13
+      - name: Build and install blst v0.3.17
         run: |
-          if [ ! -f "$HOME/.blst-0.3.13/lib/libblst.a" ]; then
+          if [ ! -f "$HOME/.blst-0.3.17/lib/libblst.a" ]; then
             WORKDIR=$(mktemp -d)
-            curl -fsSL -o "$WORKDIR/v0.3.13.tar.gz" \
-              "https://github.com/supranational/blst/archive/refs/tags/v0.3.13.tar.gz"
-            echo "89772cef338e93bc0348ae531462752906e8fa34738e38035308a7931dd2948f  $WORKDIR/v0.3.13.tar.gz" | sha256sum -c -
-            tar -xzf "$WORKDIR/v0.3.13.tar.gz" -C "$WORKDIR"
-            pushd "$WORKDIR/blst-0.3.13"
+            curl -fsSL -o "$WORKDIR/v0.3.17.tar.gz" \
+              "https://github.com/supranational/blst/archive/refs/tags/v0.3.17.tar.gz"
+            echo "c3fef37b566b67419703b2bbb648e15176276af9a880c22aa8f5f2e8cecc2e4d  $WORKDIR/v0.3.17.tar.gz" | sha256sum -c -
+            tar -xzf "$WORKDIR/v0.3.17.tar.gz" -C "$WORKDIR"
+            pushd "$WORKDIR/blst-0.3.17"
             CFLAGS="-O2 -fPIC -D__BLST_PORTABLE__" ./build.sh
-            mkdir -p "$HOME/.blst-0.3.13/lib" "$HOME/.blst-0.3.13/include"
-            cp libblst.a "$HOME/.blst-0.3.13/lib/"
-            cp bindings/blst.h bindings/blst.hpp bindings/blst_aux.h "$HOME/.blst-0.3.13/include/"
+            mkdir -p "$HOME/.blst-0.3.17/lib" "$HOME/.blst-0.3.17/include"
+            cp libblst.a "$HOME/.blst-0.3.17/lib/"
+            cp bindings/blst.h bindings/blst.hpp bindings/blst_aux.h "$HOME/.blst-0.3.17/include/"
             popd
             rm -rf "$WORKDIR"
           fi
           sudo mkdir -p /usr/local/lib /usr/local/include
-          sudo cp "$HOME/.blst-0.3.13/lib/libblst.a" /usr/local/lib/
-          sudo cp "$HOME/.blst-0.3.13/include/"* /usr/local/include/
+          sudo cp "$HOME/.blst-0.3.17/lib/libblst.a" /usr/local/lib/
+          sudo cp "$HOME/.blst-0.3.17/include/"* /usr/local/include/
 
       - name: Cache ccache
         uses: actions/cache@v4
