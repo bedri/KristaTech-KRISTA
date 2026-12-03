@@ -905,12 +905,8 @@ void DashboardWidget::applyTheme(bool isLight)
 void DashboardWidget::loadClientModel()
 {
     if (!clientModel) return;
-    connect(clientModel, &ClientModel::numBlocksChanged, this, [this](int) {
-        scheduleOverviewRefresh();
-    }, Qt::UniqueConnection);
-    connect(clientModel, &ClientModel::numConnectionsChanged, this, [this](int) {
-        scheduleOverviewRefresh();
-    }, Qt::UniqueConnection);
+    connect(clientModel, &ClientModel::numBlocksChanged, this, &DashboardWidget::scheduleOverviewRefresh, Qt::UniqueConnection);
+    connect(clientModel, &ClientModel::numConnectionsChanged, this, &DashboardWidget::scheduleOverviewRefresh, Qt::UniqueConnection);
     scheduleOverviewRefresh();
 }
 
@@ -953,9 +949,7 @@ void DashboardWidget::loadWalletModel()
     connect(filter, &QAbstractItemModel::rowsRemoved, this, [this]() { showList(); });
     connect(txModel, &TransactionTableModel::rowsInserted, this, &DashboardWidget::processNewTransaction, Qt::UniqueConnection);
 
-    connect(walletModel, &WalletModel::balanceChanged, this, [this](const interfaces::WalletBalances&) {
-        scheduleOverviewRefresh();
-    }, Qt::UniqueConnection);
+    connect(walletModel, &WalletModel::balanceChanged, this, &DashboardWidget::scheduleOverviewRefresh, Qt::UniqueConnection);
     connect(walletModel->getOptionsModel(), &OptionsModel::displayUnitChanged,
             this, &DashboardWidget::updateDisplayUnit, Qt::UniqueConnection);
 

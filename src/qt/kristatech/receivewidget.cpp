@@ -627,10 +627,7 @@ void ReceiveWidget::loadWalletModel()
     tableDirty = true;
     updateAmountPlaceholder();
     if (walletModel->getOptionsModel()) {
-        connect(walletModel->getOptionsModel(), &OptionsModel::displayUnitChanged, this, [this](int) {
-            updateAmountPlaceholder();
-            updateQrFromFields();
-        }, Qt::UniqueConnection);
+        connect(walletModel->getOptionsModel(), &OptionsModel::displayUnitChanged, this, &ReceiveWidget::onDisplayUnitChanged, Qt::UniqueConnection);
     }
 
     connect(this->addressTableModel, &AddressTableModel::dataChanged, this,
@@ -641,15 +638,23 @@ void ReceiveWidget::loadWalletModel()
     connect(this->filter, &QAbstractItemModel::rowsRemoved,  this, [this]() { scheduleTableRebuild(false); });
     connect(this->filter, &QAbstractItemModel::modelReset,   this, [this]() { scheduleTableRebuild(false); });
     connect(this->filter, &QAbstractItemModel::layoutChanged,this, [this]() { scheduleTableRebuild(false); });
-    connect(walletModel, &WalletModel::balanceChanged, this,
-            [this](const interfaces::WalletBalances&) {
-                scheduleTableRebuild(true);
-            }, Qt::UniqueConnection);
+    connect(walletModel, &WalletModel::balanceChanged, this, &ReceiveWidget::onWalletBalanceChanged, Qt::UniqueConnection);
 
     refreshView();
     if (isVisible()) {
         flushPendingRefresh();
     }
+}
+
+void ReceiveWidget::onDisplayUnitChanged()
+{
+    updateAmountPlaceholder();
+    updateQrFromFields();
+}
+
+void ReceiveWidget::onWalletBalanceChanged()
+{
+    scheduleTableRebuild(true);
 }
 
 void ReceiveWidget::updateAmountPlaceholder()

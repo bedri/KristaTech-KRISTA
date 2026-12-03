@@ -729,13 +729,16 @@ void SendWidget::refreshAmounts()
     updateActiveOptionsUi();
 }
 
+void SendWidget::onNumBlocksChanged()
+{
+    if (customFeeDialog) customFeeDialog->updateFee();
+    refreshAmounts();
+}
+
 void SendWidget::loadClientModel()
 {
     if (clientModel) {
-        connect(clientModel, &ClientModel::numBlocksChanged, this, [this]() {
-            if (customFeeDialog) customFeeDialog->updateFee();
-            refreshAmounts();
-        }, Qt::UniqueConnection);
+        connect(clientModel, &ClientModel::numBlocksChanged, this, &SendWidget::onNumBlocksChanged, Qt::UniqueConnection);
     }
 }
 
@@ -746,11 +749,11 @@ void SendWidget::loadWalletModel()
         if (walletModel->getOptionsModel()) {
             nDisplayUnit = walletModel->getOptionsModel()->getDisplayUnit();
             connect(walletModel->getOptionsModel(), &OptionsModel::displayUnitChanged,
-                    this, [this](int) { refreshAmounts(); }, Qt::UniqueConnection);
+                    this, &SendWidget::refreshAmounts, Qt::UniqueConnection);
         }
 
         connect(walletModel, &WalletModel::balanceChanged,
-                this, [this](const interfaces::WalletBalances&) { refreshAmounts(); }, Qt::UniqueConnection);
+                this, &SendWidget::refreshAmounts, Qt::UniqueConnection);
 
         for (SendMultiRow *entry : entries) {
             if (entry) {

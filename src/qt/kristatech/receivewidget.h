@@ -136,6 +136,8 @@ private:
     void updateLabel();
     void updateActiveAddressMeta();
     void updateAmountPlaceholder();
+    void onDisplayUnitChanged();
+    void onWalletBalanceChanged();
     void rebuildAddressTable();
     void editLabelForAddress(const QString& address);
     void showAddressGenerationDialog();
