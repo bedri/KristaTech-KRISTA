@@ -1480,6 +1480,22 @@ void MinerHubWidget::refreshMinerHubStatus()
     std::vector<CPubKey> vElectedMiners, vStandbyMiners;
     CPubKey coordinatorKey;
     SelectAdamNodes(nextSeed, Params().GetConsensus(), vElectedMiners, coordinatorKey, nNextHeight, nullptr, &vStandbyMiners);
+    const llmq::CQuorum activeQuorum = llmq::GetActiveQuorum(nNextHeight, chainActive.Tip());
+    const int nQuorumSize = static_cast<int>(activeQuorum.members.size());
+    std::map<CPubKey, int> mapQuorumSeatByKey;
+    for (size_t qi = 0; qi < activeQuorum.members.size(); ++qi) {
+        if (activeQuorum.members[qi].pubKeyMasternode.IsValid()) {
+            mapQuorumSeatByKey[activeQuorum.members[qi].pubKeyMasternode] = static_cast<int>(qi) + 1;
+        }
+    }
+    const std::vector<CPubKey> vFallbackCoords = GetAdamFallbackCoordinatorCandidates(
+        nNextHeight, coordinatorKey, vElectedMiners, chainActive.Tip());
+    std::map<CPubKey, int> mapFallbackCoordRank;
+    for (size_t fi = 0; fi < vFallbackCoords.size(); ++fi) {
+        if (vFallbackCoords[fi].IsValid()) {
+            mapFallbackCoordRank[vFallbackCoords[fi]] = static_cast<int>(fi) + 1;
+        }
+    }
     cachedElectedSeatsCount = (int)vElectedMiners.size();
     cachedActiveMnCount = (int)setMNKeys.size();
     updateLiveAdamSolLabel(chainActive.Tip(), nTipHeight, vElectedMiners.size(), (int)setMNKeys.size());
@@ -1536,7 +1552,9 @@ void MinerHubWidget::refreshMinerHubStatus()
             }
         }
         if (e.inActivePool &&
-            (e.pubKey == coordinatorKey || std::find(vElectedMiners.begin(), vElectedMiners.end(), e.pubKey) != vElectedMiners.end())) {
+            (e.pubKey == coordinatorKey ||
+             mapQuorumSeatByKey.count(e.pubKey) > 0 ||
+             std::find(vElectedMiners.begin(), vElectedMiners.end(), e.pubKey) != vElectedMiners.end())) {
             nElectedNowCount++;
         }
     }
@@ -2076,6 +2094,7 @@ void MinerHubWidget::refreshMinerHubStatus()
         const QColor colCoord(light ? "#B45309" : "#FBBF24");
         const QColor colSeatLocal(light ? "#047857" : "#4ADE80");
         const QColor colSeatExt(light ? "#1D4ED8" : "#7DD3FC");
+        const QColor colMnLlmq(light ? "#3B5998" : "#93C5FD");
         const QColor colUnregCpu(light ? "#3E5B94" : "#93C5FD");
         const QColor colUnregGpu(light ? "#C94A3E" : "#FCA5A5");
 
@@ -2090,19 +2109,37 @@ void MinerHubWidget::refreshMinerHubStatus()
             roleColor = (e.extKind == ExternalMinerKind::CCMINER) ? colUnregGpu : colUnregCpu;
             roleTooltip = tr("<qt><b>External RPC Miner Connected (%1):</b> Actively polling RPC for this address, not yet registered in an ADAM track.</qt>").arg(kindName);
         } else if (e.pubKey.IsValid() && e.inActivePool) {
+            const auto itQuorum = mapQuorumSeatByKey.find(e.pubKey);
+            const auto itFb = mapFallbackCoordRank.find(e.pubKey);
             if (e.pubKey == coordinatorKey) {
                 if (isRemoteMN) {
-                    roleStr = tr("● VPS • ★ COORD (X11KVS)");
                     roleColor = colCoord;
-                    roleTooltip = tr("<qt><b>Remote Masternode Coordinator:</b> Running 24/7 on its remote VPS server (independent of local wallet CPU mining).</qt>");
+                    if (itQuorum != mapQuorumSeatByKey.end()) {
+                        roleStr = tr("● VPS • ★ COORD • LLMQ #%1").arg(itQuorum->second);
+                        roleTooltip = tr("<qt><b>Remote Masternode Coordinator:</b> Running 24/7 on its remote VPS server (independent of local wallet CPU mining).<br/><b>LLMQ Quorum:</b> Also active as LLMQ Seat #%1/%2 (40% signer pool).</qt>")
+                            .arg(itQuorum->second).arg(nQuorumSize);
+                    } else {
+                        roleStr = tr("● VPS • ★ COORD (X11KVS)");
+                        roleTooltip = tr("<qt><b>Remote Masternode Coordinator:</b> Running 24/7 on its remote VPS server (independent of local wallet CPU mining).</qt>");
+                    }
                 } else if (isExtActive) {
                     roleStr = tr("● %1 • ★ COORD (X11KVS)").arg(extLabel);
                     roleColor = colCoord;
                     roleTooltip = tr("<qt><b>External Miner Active (%1):</b> Local wallet is coordinating Block #%2 while external RPC miner solves puzzles.</qt>").arg(extLabel).arg(nNextHeight);
+                    if (e.track == TRACK_MASTERNODE && itQuorum != mapQuorumSeatByKey.end()) {
+                        roleStr = tr("● %1 • ★ COORD • LLMQ #%2").arg(extLabel).arg(itQuorum->second);
+                        roleTooltip.chop(5);
+                        roleTooltip += tr("<br/><b>LLMQ Quorum:</b> Also active as LLMQ Seat #%1/%2 (40% signer pool).</qt>").arg(itQuorum->second).arg(nQuorumSize);
+                    }
                 } else if (fGenerating) {
                     roleStr = tr("★ COORD (X11KVS)");
                     roleColor = colCoord;
                     roleTooltip = tr("<qt><b>Active Local Coordinator:</b> Assembling and signing Block #%1 via local CPU mining.</qt>").arg(nNextHeight);
+                    if (e.track == TRACK_MASTERNODE && itQuorum != mapQuorumSeatByKey.end()) {
+                        roleStr = tr("★ COORD • LLMQ #%1").arg(itQuorum->second);
+                        roleTooltip.chop(5);
+                        roleTooltip += tr("<br/><b>LLMQ Quorum:</b> Also active as LLMQ Seat #%1/%2 (40% signer pool).</qt>").arg(itQuorum->second).arg(nQuorumSize);
+                    }
                 } else {
                     roleStr = tr("Stopped (COORD idle)");
                     roleColor = mutedRowColor;
@@ -2164,6 +2201,30 @@ void MinerHubWidget::refreshMinerHubStatus()
                             roleTooltip = tr("<qt><b>Local Mining Stopped:</b> Ranked Standby #%1 for Block #%2, currently idle because local mining is stopped.</qt>")
                                 .arg(standbyRank).arg(nNextHeight);
                         }
+                    } else if (e.track == TRACK_MASTERNODE) {
+                        const QString mnPrefix = isRemoteMN ? tr("● VPS • ") : tr("● ");
+                        if (itQuorum != mapQuorumSeatByKey.end()) {
+                            roleColor = colMnLlmq;
+                            if (itFb != mapFallbackCoordRank.end()) {
+                                roleStr = mnPrefix + tr("LLMQ #%1 (FB #%2)").arg(itQuorum->second).arg(itFb->second);
+                                roleTooltip = tr("<qt><b>Active Masternode (LLMQ Quorum Seat #%1/%2):</b> Co-signing Block #%3 in the 40% LLMQ signer pool + earning the 10% Passive MN share.<br/><b>Fallback Coordinator #%4:</b> Ready to coordinate PoBLS blocks on &gt;=45s timeout. (Under KTIP-0016, Masternodes do not occupy ADAM miner seats.)</qt>")
+                                    .arg(itQuorum->second).arg(nQuorumSize).arg(nNextHeight).arg(itFb->second);
+                            } else {
+                                roleStr = mnPrefix + tr("LLMQ #%1").arg(itQuorum->second);
+                                roleTooltip = tr("<qt><b>Active Masternode (LLMQ Quorum Seat #%1/%2):</b> Co-signing Block #%3 in the 40% LLMQ signer pool + earning the 10% Passive MN share. (Under KTIP-0016, Masternodes do not occupy ADAM miner seats.)</qt>")
+                                    .arg(itQuorum->second).arg(nQuorumSize).arg(nNextHeight);
+                            }
+                        } else {
+                            if (itFb != mapFallbackCoordRank.end()) {
+                                roleStr = mnPrefix + tr("Passive MN (FB #%1)").arg(itFb->second);
+                                roleTooltip = tr("<qt><b>Active Masternode (Passive MN Pool):</b> Earning in the 10% Passive MN pool while outside Block #%1's rotated LLMQ quorum.<br/><b>Fallback Coordinator #%2:</b> Ready to coordinate PoBLS blocks on &gt;=45s timeout.</qt>")
+                                    .arg(nNextHeight).arg(itFb->second);
+                            } else {
+                                roleStr = mnPrefix + tr("Passive MN");
+                                roleTooltip = tr("<qt><b>Active Masternode (Passive MN Pool):</b> Earning in the 10% Passive MN pool for Block #%1; joins upcoming LLMQ rotations.</qt>")
+                                    .arg(nNextHeight);
+                            }
+                        }
                     }
                 }
             }
@@ -2173,9 +2234,10 @@ void MinerHubWidget::refreshMinerHubStatus()
         }
         QTableWidgetItem* itemRole = new MinerTableItem(roleStr);
         const qlonglong roleSort = roleStr.startsWith(tr("Stopped")) ? 1
-            : (roleStr.contains(tr("COORD")) ? 4
-            : (roleStr.contains(tr("Seat")) ? 3
-            : (roleStr.contains(tr("Standby")) || roleStr.contains(tr("Unregistered")) ? 2 : 0)));
+            : (roleStr.contains(tr("COORD")) ? 5
+            : (roleStr.contains(tr("Seat")) ? 4
+            : (roleStr.contains(tr("LLMQ")) ? 3
+            : ((roleStr.contains(tr("Standby")) || roleStr.contains(tr("Passive MN")) || roleStr.contains(tr("Unregistered"))) ? 2 : 0))));
         itemRole->setData(Qt::UserRole + 10, roleSort);
         itemRole->setForeground(QBrush(roleColor));
         QFont roleFont = itemRole->font();
