@@ -533,7 +533,7 @@ DashboardWidget::DashboardWidget(KRISTATECHGUI* parent) :
     initSplitRow(3, tr("Mining Rewards"), lblSplitAdamDot, lblSplitAdamKey, lblSplitAdamVal);
     lblSplitPosKey->setToolTip(tr("Proof-of-Stake (PoS) coinstake block rewards"));
     lblSplitMnKey->setToolTip(tr("Masternode Passive Pool (10%) & PoBLS Coordinator (3% PoS) rewards"));
-    lblSplitLlmqKey->setToolTip(tr("LLMQ Finality Quorum (40% signer-only) rewards"));
+    lblSplitLlmqKey->setToolTip(tr("LLMQ Finality Quorum (up to 35% signer-only) rewards"));
     lblSplitAdamKey->setToolTip(tr("Cooperative ADAM puzzle & Proof-of-Work mining rewards"));
     splitGrid->setColumnStretch(1, 1);
     earnLayout->addLayout(splitGrid);

@@ -83,10 +83,10 @@ struct Params {
     int64_t nTargetSpacing;
     int nTimeSlotLength;
 
-    // ADAM consensus parameters (KTIP-0016 3-tier role separation: 10-seat miner committee = 6 Coin-Lock + 4 Free; MNs in LLMQ/Passive/Coord only)
+    // ADAM consensus parameters (KTIP-0016 3-tier role separation: 10-seat miner committee = 5 Coin-Lock + 5 Free; MNs in LLMQ/Passive/Coord only)
     static constexpr int ADAM_MODELD_MINERS_COUNT = 10;
-    static constexpr int ADAM_MODELD_COIN_LOCK_TRACK_QUOTA = 6;
-    static constexpr int ADAM_MODELD_FREE_TRACK_QUOTA = 4;
+    static constexpr int ADAM_MODELD_COIN_LOCK_TRACK_QUOTA = 5;
+    static constexpr int ADAM_MODELD_FREE_TRACK_QUOTA = 5;
     static constexpr int64_t ADAM_COMMITTEE_FALLBACK_TIMEOUT_SECS = Consensus::AdamStateMachine::COMMITTEE_FALLBACK_TIMEOUT_SECS;
     static constexpr int64_t ADAM_COMMITTEE_FALLBACK_SLOT_SECS = Consensus::AdamStateMachine::COMMITTEE_FALLBACK_SLOT_SECS;
     static constexpr int64_t ADAM_THRESHOLD_RELAXATION_TIMEOUT_SECS = Consensus::AdamStateMachine::THRESHOLD_RELAXATION_TIMEOUT_SECS;

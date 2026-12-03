@@ -25,6 +25,9 @@ namespace dip3 { class CDeterministicMNList; }
 namespace llmq { class CQuorumSignature; }
 
 static constexpr uint8_t PROTOCOL_BURN_TAG[5] = {'K', 'T', 'B', 'R', 'N'};
+static constexpr size_t MODEL_D_LLMQ_RAMP_MNS = 25;
+
+void ComputeModelDNetSplits(CAmount nBlockVal, size_t nActiveMNs, CAmount& nMNSplitOut, CAmount& nLLMQSplitOut, CAmount& nPartSplitOut);
 
 struct CModelDBlockAccounting {
     bool fRewardLedgerActive{false};

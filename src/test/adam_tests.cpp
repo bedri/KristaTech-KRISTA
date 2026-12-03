@@ -1442,18 +1442,18 @@ BOOST_AUTO_TEST_CASE(rev45_hardening_v2_zerocoin_sybil_defense_test)
                     nSybilCoordinators++;
                 }
 
-                // Under 0-MN cold-start, 1 Coin-Lock is coordinator leaving 7 Coin-Locks for 6 dedicated Coin-Lock seats!
+                // Under 0-MN cold-start, 1 Coin-Lock is coordinator leaving 7 Coin-Locks for 5 dedicated Coin-Lock seats!
                 int nCoinLockInCommittee = 0;
                 for (const CPubKey& pk : vElected) {
                     if (coinLockSet.count(pk)) nCoinLockInCommittee++;
                 }
-                BOOST_CHECK_GE(nCoinLockInCommittee, 6);
+                BOOST_CHECK_GE(nCoinLockInCommittee, 5);
             }
             BOOST_CHECK_EQUAL(nFundedCoordinators, 50);
             BOOST_CHECK_EQUAL(nSybilCoordinators, 0);
 
             // (2e) Rule 1 Sybil Defense: Test ElectDualTrackValidators with 6 Coin-Locks + 16 Zero-Coin Sybils ->
-            //      ALL 6 Coin-Locks win dedicated seats and Sybils NEVER displace any Coin-Lock!
+            //      5 Coin-Locks win all dedicated Coin-Lock seats and Sybils NEVER displace any Coin-Lock quota seat!
             std::set<CPubKey> r1CLs;
             std::vector<CPubKey> r1Pool;
             std::vector<CKey> tmpKeys(6);
@@ -1478,8 +1478,8 @@ BOOST_AUTO_TEST_CASE(rev45_hardening_v2_zerocoin_sybil_defense_test)
                     if (r1CLs.count(pk)) ++clCount;
                     else if (sybilPubKeySet.count(pk)) ++sybilCount;
                 }
-                BOOST_CHECK_EQUAL(clCount, 6);
-                BOOST_CHECK_EQUAL(sybilCount, 4);
+                BOOST_CHECK_EQUAL(clCount, 5);
+                BOOST_CHECK_EQUAL(sybilCount, 5);
                 BOOST_CHECK_EQUAL(vStandbyR1.size(), 12U);
             }
 
@@ -1545,8 +1545,8 @@ BOOST_AUTO_TEST_CASE(adam_fairness_overflow_and_weighted_coordinator_test)
                 if (clSet.count(pk)) nClSeats++;
                 else nFreeSeats++;
             }
-            BOOST_CHECK_EQUAL(nClSeats, 6);
-            BOOST_CHECK_EQUAL(nFreeSeats, 4);
+            BOOST_CHECK_EQUAL(nClSeats, 5);
+            BOOST_CHECK_EQUAL(nFreeSeats, 5);
         }
 
         // Spillover Check: 8 Coin-Locks + 2 Free Entry -> 8 Coin-Locks + 2 Free Entry (fills all 10 seats without leaving any empty!)
@@ -1573,7 +1573,7 @@ BOOST_AUTO_TEST_CASE(adam_fairness_overflow_and_weighted_coordinator_test)
         BOOST_CHECK_EQUAL(nCl2, 8);
         BOOST_CHECK_EQUAL(nFree2, 2);
 
-        // 1b. KTIP-0016 Model D 10-seat Miner Quota Test (6 Coin-Lock + 4 Free Entry)
+        // 1b. KTIP-0016 Model D 10-seat Miner Quota Test (5 Coin-Lock + 5 Free Entry)
         {
             std::set<CPubKey> mdClSet, mdZeroSet;
             std::vector<CPubKey> mdPool;
@@ -1597,8 +1597,8 @@ BOOST_AUTO_TEST_CASE(adam_fairness_overflow_and_weighted_coordinator_test)
                 if (mdClSet.count(pk)) ++cCl;
                 else if (mdZeroSet.count(pk)) ++cZero;
             }
-            BOOST_CHECK_EQUAL(cCl, 6);
-            BOOST_CHECK_EQUAL(cZero, 4);
+            BOOST_CHECK_EQUAL(cCl, 5);
+            BOOST_CHECK_EQUAL(cZero, 5);
         }
     }
 
@@ -3959,15 +3959,15 @@ BOOST_AUTO_TEST_CASE(adaptive_pow_curve_and_consensus_test)
 {
     // 1. Exact step boundaries for Zero-Coin (fZeroCoin parameter ignored under KTIP-0016 single curve)
     BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(0, true), 0);
-    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(19, true), 0);
-    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(20, true), 1);
-    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(39, true), 1);
-    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(40, true), 2);
-    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(79, true), 2);
-    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(80, true), 3);
-    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(159, true), 3);
-    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(160, true), 4);
-    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(240, true), 4);
+    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(14, true), 0);
+    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(15, true), 1);
+    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(34, true), 1);
+    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(35, true), 2);
+    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(69, true), 2);
+    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(70, true), 3);
+    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(109, true), 3);
+    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(110, true), 4);
+    BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(150, true), 4);
     BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(1000, true), 4);
 
     BOOST_CHECK_EQUAL(GetAdaptivePoWExtraBits(0, false), 0);
@@ -3995,16 +3995,37 @@ BOOST_AUTO_TEST_CASE(adaptive_pow_curve_and_consensus_test)
     BOOST_CHECK_EQUAL(ComputeAdaptivePoWTarget("regtest", 40, true).GetHex(),
                       uint256S("003fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff").GetHex());
 
-    // 3. Challenge window and Model D track economy math (KTIP-0016: 4 Free Entry seats, 3.00% = 0.4743 KRISTA/seat)
+    // 3. Challenge window, Model D track economy math, and early-MN M < 25 LLMQ ramp-in
+    //    (v2.3.1.0: 5 Coin-Lock + 5 Free Entry seats, Free Cap 150, steady 3.50% = 0.55335 KRISTA/seat)
     {
         ScopedChainParams mainCheck(CBaseChainParams::MAIN);
+        BOOST_CHECK_EQUAL(MAX_ZEROCOIN_BOOTSTRAP_MINERS_FAIRNESS, 150U);
         BOOST_CHECK_EQUAL(GetZeroCoinChallengeWindow(0), 10);
         BOOST_CHECK_EQUAL(GetZeroCoinChallengeWindow(1), 20);
-        BOOST_CHECK_EQUAL(GetModelDValidatorSeatPayout(200), 47430000);
-        const CAdamTrackEstimate floorEst = EstimateAdamTrackEconomy(240, 4, 200, 30);
-        BOOST_CHECK_EQUAL(floorEst.nSeatPayout, 47430000);
-        BOOST_CHECK_CLOSE(floorEst.dSelectionProb * 100.0, 400.0 / 240.0, 1e-6);
-        BOOST_CHECK_EQUAL(floorEst.nEstDailyReward, (CAmount)47430000 * 48);
+        BOOST_CHECK_EQUAL(GetModelDValidatorSeatPayout(200), 55335000);
+        const CAdamTrackEstimate floorEst = EstimateAdamTrackEconomy(150, 5, 200, 30);
+        BOOST_CHECK_EQUAL(floorEst.nSeatPayout, 55335000);
+        BOOST_CHECK_CLOSE(floorEst.dSelectionProb * 100.0, 500.0 / 150.0, 1e-6);
+        BOOST_CHECK_EQUAL(floorEst.nEstDailyReward, (CAmount)55335000 * 96);
+
+        // Verify ComputeModelDNetSplits conservation (80% MN+LLMQ+ADAM) across M = 0, 1, 5, 10, 24, 25, 100
+        const CAmount nNet = 1581000000LL;
+        const size_t vTestMNs[] = {0, 1, 5, 10, 24, 25, 100};
+        for (size_t m : vTestMNs) {
+            CAmount nMn = 0, nLlmq = 0, nPart = 0;
+            ComputeModelDNetSplits(nNet, m, nMn, nLlmq, nPart);
+            BOOST_CHECK_EQUAL(nMn, 158100000LL);
+            BOOST_CHECK_EQUAL(nMn + nLlmq + nPart, (nNet * 10 / 100) + (nNet * 35 / 100) + (nNet * 35 / 100));
+            if (m >= 25) {
+                BOOST_CHECK_EQUAL(nLlmq, 553350000LL);
+                BOOST_CHECK_EQUAL(nPart, 553350000LL);
+            } else {
+                const size_t eff = std::max<size_t>(1, m);
+                const CAmount expLlmq = (553350000LL * static_cast<CAmount>(eff)) / 25LL;
+                BOOST_CHECK_EQUAL(nLlmq, expLlmq);
+                BOOST_CHECK_EQUAL(nPart, 553350000LL + (553350000LL - expLlmq));
+            }
+        }
     }
 
     // 4. Parallel registration solver (nThreads = 2) meets 10-bit Regtest target

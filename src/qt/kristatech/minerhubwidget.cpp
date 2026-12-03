@@ -238,7 +238,7 @@ void MinerHubWidget::initMinerHub()
     lblMinerHubTitle->setFont(titleFont);
 
     lblMinerHubSubtitle = new QLabel(tr("Cooperative CPU & GPU Mining — validators sleep idle until VRF-elected (no 24/7 CPU burn): 0 → 250 KRISTA."), minerHubCard);
-    lblMinerHubSubtitle->setToolTip(tr("<qt><b>3-Tier Role-Separated ADAM Consensus (Model D — 10 miner seats):</b> 6 Coin-Lock (250 KRISTA) + 4 Free Entry (0 KRISTA), each earning <b>3.00%</b> net per solved puzzle (30% total).<br/><b>Masternodes (4,200 KRISTA):</b> Dedicated to LLMQ Finality (40%), Passive MN Queue (10%), and PoBLS Coordinator (3% PoS) — MNs do not compete for miner seats.<br/><b>Idle-Until-Elected CPU Model:</b> Registered miners burn zero CPU while waiting and solve only 1 short puzzle per elected block.<br/><b>Progression Ladder:</b> 0 KRISTA (Free Entry) &rarr; PoS Staking / 250 KRISTA (Coin-Lock) &rarr; 4,200 KRISTA (Masternode).</qt>"));
+    lblMinerHubSubtitle->setToolTip(tr("<qt><b>3-Tier Role-Separated ADAM Consensus (Model D — 10 miner seats):</b> 5 Coin-Lock (250 KRISTA) + 5 Free Entry (0 KRISTA), each earning <b>3.50%+</b> net per solved puzzle (35% base + early-MN ramp surplus when active MNs &lt; 25).<br/><b>Masternodes (4,200 KRISTA):</b> Dedicated to LLMQ Finality (up to 35%), Passive MN Queue (10%), and PoBLS Coordinator (3% PoS) — MNs do not compete for miner seats.<br/><b>Idle-Until-Elected CPU Model:</b> Registered miners burn zero CPU while waiting and solve only 1 short puzzle per elected block.<br/><b>Progression Ladder:</b> 0 KRISTA (Free Entry) &rarr; PoS Staking / 250 KRISTA (Coin-Lock) &rarr; 4,200 KRISTA (Masternode).</qt>"));
     titleCol->addWidget(lblMinerHubTitle);
     titleCol->addWidget(lblMinerHubSubtitle);
 
@@ -322,7 +322,7 @@ void MinerHubWidget::initMinerHub()
     QHBoxLayout* vrfLayout = new QHBoxLayout(coordVrfStripFrame);
     vrfLayout->setContentsMargins(14, 8, 14, 8);
     vrfLayout->setSpacing(14);
-    lblCoordVrfSummary = new QLabel(tr("Idle-until-elected CPU model (0 → 250 → 4,200 KRISTA ladder) • Role Separation: Miners (6 Coin-Lock + 4 Free = 30%) | Masternodes (LLMQ 40% + Passive 10% + Coord)"), coordVrfStripFrame);
+    lblCoordVrfSummary = new QLabel(tr("Idle-until-elected CPU model (0 → 250 → 4,200 KRISTA ladder) • Role Separation: Miners (5 Coin-Lock + 5 Free = 35%+) | Masternodes (LLMQ up to 35% + Passive 10% + Coord)"), coordVrfStripFrame);
     lblCoordVrfSummary->setWordWrap(true);
     lblMatureUtxoSummary = new QLabel(tr("Mature Balance (100+ conf): —"), coordVrfStripFrame);
     lblMatureUtxoSummary->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
@@ -408,21 +408,21 @@ void MinerHubWidget::initMinerHub()
     buildTrackCard(cardTrackCoinLock,
                    "cardTrackCoinLock",
                    tr("Dedicated Seat — Coin-Lock (250 KRISTA)"),
-                   tr("3.00% net reward per solved puzzle (Model D) • 6 dedicated slots (18% net)"),
+                   tr("3.50%+ net reward per solved puzzle (Model D) • 5 dedicated slots (17.5%+ net)"),
                    lblTrackCoinLockMeta,
                    btnRegCoinLock,
                    tr("Register Coin-Lock (250 KRISTA)"),
-                   tr("<qt><b>Dedicated Coin-Lock Miner Seat</b> (6 dedicated slots under Model D • Equal 1/10 miner share: 3.00% net per solved puzzle)<br/>"
+                   tr("<qt><b>Dedicated Coin-Lock Miner Seat</b> (5 dedicated slots under Model D • Equal 1/10 miner share: 3.50%+ net per solved puzzle)<br/>"
                       "Locks 250 KRISTA (100+ conf UTXO) inside your own wallet via refundable CLTV for 2,880 blocks (2,900 wallet buffer); renewable in the final 240 blocks.</qt>"));
 
     buildTrackCard(cardTrackZeroPoW,
                    "cardTrackZeroPoW",
                    tr("Free Entry — Zero-Coin PoW (0 KRISTA)"),
-                   tr("Start with 0 KRISTA • 3.00% net reward per solved puzzle (4 permanent open slots, 12% net)"),
+                   tr("Start with 0 KRISTA • 3.50%+ net reward per solved puzzle (5 permanent open slots, 17.5%+ net)"),
                    lblTrackZeroPoWMeta,
                    btnRegZeroPoW,
                    tr("Register Free Entry (0 KRISTA)"),
-                   tr("<qt><b>Free Entry Zero-Coin Seat</b> (4 permanent slots under Model D for 0-KRISTA newcomers, cap 240 • Equal 1/10 miner share: 3.00% net per solved puzzle)<br/>"
+                   tr("<qt><b>Free Entry Zero-Coin Seat</b> (5 permanent slots under Model D for 0-KRISTA newcomers, cap 150 • Equal 1/10 miner share: 3.50%+ net per solved puzzle)<br/>"
                       "Requires 0 KRISTA collateral (only a 240-block adaptive HashX11KVS registration PoW puzzle).</qt>"));
 
     cardLayout->addWidget(minerRegRowWidget);
@@ -1818,7 +1818,7 @@ void MinerHubWidget::refreshMinerHubStatus()
                      formatDailyEst(estZeroPoW));
             lblTrackZeroPoWMeta->setText(walletLine + "\n" + econLine);
             if (cardTrackZeroPoW) {
-                cardTrackZeroPoW->setToolTip(tr("<qt><b>Free Entry Zero-Coin (0 KRISTA):</b> 240-block (~2h) zero-collateral seat.<br/>• Active Pool: <b>%1 / %2</b> miners sharing <b>%3</b> permanent seats.<br/>• Current Reg Difficulty: <b>%4</b> (%5, %6-block challenge window).<br/>• Est. Selection Chance: <b>%7%</b>/block (%8).<br/>• <b>Starter Track:</b> Ideal for 0 KRISTA — save 250 KRISTA to upgrade to Coin-Lock (6 dedicated seats + 24h lock).</qt>")
+                cardTrackZeroPoW->setToolTip(tr("<qt><b>Free Entry Zero-Coin (0 KRISTA):</b> 240-block (~2h) zero-collateral seat.<br/>• Active Pool: <b>%1 / %2</b> miners sharing <b>%3</b> permanent seats.<br/>• Current Reg Difficulty: <b>%4</b> (%5, %6-block challenge window).<br/>• Est. Selection Chance: <b>%7%</b>/block (%8).<br/>• <b>Starter Track:</b> Ideal for 0 KRISTA — save 250 KRISTA to upgrade to Coin-Lock (5 dedicated seats + 24h lock).</qt>")
                     .arg(loc.toString((qulonglong)powStats.nZeroCoinCount),
                          loc.toString((qulonglong)MAX_ZEROCOIN_BOOTSTRAP_MINERS_FAIRNESS),
                          QString::number(nFreeSeats),
@@ -2116,7 +2116,7 @@ void MinerHubWidget::refreshMinerHubStatus()
                     roleColor = colCoord;
                     if (itQuorum != mapQuorumSeatByKey.end()) {
                         roleStr = tr("● VPS • ★ COORD • LLMQ #%1").arg(itQuorum->second);
-                        roleTooltip = tr("<qt><b>Remote Masternode Coordinator:</b> Running 24/7 on its remote VPS server (independent of local wallet CPU mining).<br/><b>LLMQ Quorum:</b> Also active as LLMQ Seat #%1/%2 (40% signer pool).</qt>")
+                        roleTooltip = tr("<qt><b>Remote Masternode Coordinator:</b> Running 24/7 on its remote VPS server (independent of local wallet CPU mining).<br/><b>LLMQ Quorum:</b> Also active as LLMQ Seat #%1/%2 (up to 35% signer pool).</qt>")
                             .arg(itQuorum->second).arg(nQuorumSize);
                     } else {
                         roleStr = tr("● VPS • ★ COORD (X11KVS)");
@@ -2129,7 +2129,7 @@ void MinerHubWidget::refreshMinerHubStatus()
                     if (e.track == TRACK_MASTERNODE && itQuorum != mapQuorumSeatByKey.end()) {
                         roleStr = tr("● %1 • ★ COORD • LLMQ #%2").arg(extLabel).arg(itQuorum->second);
                         roleTooltip.chop(5);
-                        roleTooltip += tr("<br/><b>LLMQ Quorum:</b> Also active as LLMQ Seat #%1/%2 (40% signer pool).</qt>").arg(itQuorum->second).arg(nQuorumSize);
+                        roleTooltip += tr("<br/><b>LLMQ Quorum:</b> Also active as LLMQ Seat #%1/%2 (up to 35% signer pool).</qt>").arg(itQuorum->second).arg(nQuorumSize);
                     }
                 } else if (fGenerating) {
                     roleStr = tr("★ COORD (X11KVS)");
@@ -2138,7 +2138,7 @@ void MinerHubWidget::refreshMinerHubStatus()
                     if (e.track == TRACK_MASTERNODE && itQuorum != mapQuorumSeatByKey.end()) {
                         roleStr = tr("★ COORD • LLMQ #%1").arg(itQuorum->second);
                         roleTooltip.chop(5);
-                        roleTooltip += tr("<br/><b>LLMQ Quorum:</b> Also active as LLMQ Seat #%1/%2 (40% signer pool).</qt>").arg(itQuorum->second).arg(nQuorumSize);
+                        roleTooltip += tr("<br/><b>LLMQ Quorum:</b> Also active as LLMQ Seat #%1/%2 (up to 35% signer pool).</qt>").arg(itQuorum->second).arg(nQuorumSize);
                     }
                 } else {
                     roleStr = tr("Stopped (COORD idle)");
@@ -2207,11 +2207,11 @@ void MinerHubWidget::refreshMinerHubStatus()
                             roleColor = colMnLlmq;
                             if (itFb != mapFallbackCoordRank.end()) {
                                 roleStr = mnPrefix + tr("LLMQ #%1 (FB #%2)").arg(itQuorum->second).arg(itFb->second);
-                                roleTooltip = tr("<qt><b>Active Masternode (LLMQ Quorum Seat #%1/%2):</b> Co-signing Block #%3 in the 40% LLMQ signer pool + earning the 10% Passive MN share.<br/><b>Fallback Coordinator #%4:</b> Ready to coordinate PoBLS blocks on &gt;=45s timeout. (Under KTIP-0016, Masternodes do not occupy ADAM miner seats.)</qt>")
+                                roleTooltip = tr("<qt><b>Active Masternode (LLMQ Quorum Seat #%1/%2):</b> Co-signing Block #%3 in the up-to-35% LLMQ signer pool + earning the 10% Passive MN share.<br/><b>Fallback Coordinator #%4:</b> Ready to coordinate PoBLS blocks on &gt;=45s timeout. (Under KTIP-0016, Masternodes do not occupy ADAM miner seats.)</qt>")
                                     .arg(itQuorum->second).arg(nQuorumSize).arg(nNextHeight).arg(itFb->second);
                             } else {
                                 roleStr = mnPrefix + tr("LLMQ #%1").arg(itQuorum->second);
-                                roleTooltip = tr("<qt><b>Active Masternode (LLMQ Quorum Seat #%1/%2):</b> Co-signing Block #%3 in the 40% LLMQ signer pool + earning the 10% Passive MN share. (Under KTIP-0016, Masternodes do not occupy ADAM miner seats.)</qt>")
+                                roleTooltip = tr("<qt><b>Active Masternode (LLMQ Quorum Seat #%1/%2):</b> Co-signing Block #%3 in the up-to-35% LLMQ signer pool + earning the 10% Passive MN share. (Under KTIP-0016, Masternodes do not occupy ADAM miner seats.)</qt>")
                                     .arg(itQuorum->second).arg(nQuorumSize).arg(nNextHeight);
                             }
                         } else {
@@ -2655,9 +2655,9 @@ void MinerHubWidget::startPoWRegistration(const QString& targetAddress)
                 ? QString()
                 : tr("<br/>• <b>Target Miner Address:</b> <code>%1</code>").arg(targetAddress.toHtmlEscaped());
             QString summary = tr("<b>Register Free Entry Zero-Coin Seat (0 KRISTA)</b>%1<br/><br/>"
-                                 "• <b>Block Share &amp; CPU Model:</b> Equal 1/10 miner share (3.00% net Model D) per solved puzzle (4 permanent Free Entry seats/block). Validators <b>sleep idle</b> until VRF-elected — no 24/7 CPU burn.<br/>"
+                                 "• <b>Block Share &amp; CPU Model:</b> Equal 1/10 miner share (3.50%+ net Model D, up to 6.86% during early-MN ramp-in) per solved puzzle (5 permanent Free Entry seats/block). Validators <b>sleep idle</b> until VRF-elected — no 24/7 CPU burn.<br/>"
                                  "• <b>Zero-Collateral Entry:</b> <b>0 KRISTA</b> collateral (240-block lease, %2-block challenge window) • Current PoW: <b>%3-bit (%4x)</b> (~%5s on %6t).<br/>"
-                                 "• <b>Progression Ladder:</b> 0 KRISTA (Free Entry) &rarr; PoS / 250 KRISTA (Coin-Lock, 6 seats) &rarr; 4,200 KRISTA (MN: LLMQ + Passive + Coord).<br/><br/>"
+                                 "• <b>Progression Ladder:</b> 0 KRISTA (Free Entry) &rarr; PoS / 250 KRISTA (Coin-Lock, 5 seats) &rarr; 4,200 KRISTA (MN: LLMQ + Passive + Coord).<br/><br/>"
                                  "Solve registration puzzle and broadcast now?")
                 .arg(targetLine)
                 .arg(powStats.nZeroCoinChallengeWindow)
@@ -2758,8 +2758,8 @@ void MinerHubWidget::startCoinLockRegistration(const QString& targetAddress)
             : tr("<br/>• <b>Target Miner Address:</b> <code>%1</code>").arg(targetAddress.toHtmlEscaped());
         QString summary = tr("<b>Register Dedicated Coin-Lock Seat (250 KRISTA)</b>%1<br/><br/>"
                              "• <b>Refundable Self-Lock:</b> <b>250 KRISTA</b> (requires a 100+ conf UTXO) stays 100% inside your own wallet under a BIP-65 CLTV time-lock for ~2,900 blocks (~24 hours).<br/>"
-                             "• <b>Miner Share:</b> Competes for one of <b>6 dedicated Coin-Lock slots</b> (under Model D) earning equal 1/10 miner share (3.00% net Model D / ~6.82% Pre-Model D) per solved puzzle.<br/>"
-                             "• <b>Role Separation:</b> Miners solve ADAM puzzles (30% total across 6 Coin-Lock + 4 Free Entry seats), while Masternodes handle LLMQ finality (40%), Passive MN (10%), and PoBLS Coordinator duties.<br/>"
+                             "• <b>Miner Share:</b> Competes for one of <b>5 dedicated Coin-Lock slots</b> (under Model D) earning equal 1/10 miner share (3.50%+ net Model D / ~6.82% Pre-Model D) per solved puzzle.<br/>"
+                             "• <b>Role Separation:</b> Miners solve ADAM puzzles (35%+ total across 5 Coin-Lock + 5 Free Entry seats, boosted when active MNs &lt; 25), while Masternodes handle LLMQ finality (up to 35%), Passive MN (10%), and PoBLS Coordinator duties.<br/>"
                              "• <b>Network Fee:</b> Standard transaction fee (&lt; 0.01 KRISTA).<br/><br/>"
                              "Lock 250 KRISTA in your wallet and register now?").arg(targetLine);
         dialog->setText(tr("Confirm 250 KRISTA Coin-Lock"), summary, tr("LOCK && REGISTER"), tr("CANCEL"), true);

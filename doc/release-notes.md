@@ -1,3 +1,13 @@
+# Release Notes - `v2.3.1.0` (`PROTOCOL_VERSION = 71009`: KTIP-0016 Late-Joiner Balance & Early-MN Ramp-In)
+
+- **Protocol Version Bump (`71008` -> `71009`):** `PROTOCOL_VERSION` and `MIN_PEER_PROTO_VERSION` bumped to `71009` in [src/version.h](../src/version.h) (`_CLIENT_VERSION_REVISION = 1` in [configure.ac](../configure.ac)), strictly preserving genesis (`00000d7b...`), `pszTimestamp`, `pchMessageStart`, and `strTreasuryPubKey`.
+- **Rebalanced `45 / 35 / 20` Model D Steady-State Split (`0%` Inflation):** After `7%` Base Treasury (`15.81 KRISTA` Period 0 net): `10%` Passive MN (`1.5810 KRISTA`) + up to `35%` Signer-Only LLMQ (`5.5335 KRISTA`) + `35%` base ADAM Miner Committee (`5.5335 KRISTA`, `3.50%` = `0.55335 KRISTA`/seat) + `20%` Producer (`3.1620 KRISTA`; PoS `17%` Staker + `3%` Coordinator).
+- **Zero-Inflation Early-MN LLMQ Ramp-In (`M < 25`):** When valid active KTDIP3 Masternodes `M < 25` (`MODEL_D_LLMQ_RAMP_MNS = 25` in [src/masternode-payments.h](../src/masternode-payments.h)), the LLMQ pool scales linearly as `35% * max(1, M) / 25` and transfers the unused share 1:1 into the ADAM 10-seat miner pool via `ComputeModelDNetSplits`.
+- **`5 Coin-Lock + 5 Free Entry` Quotas & `150` Free Entry Cap:** `ADAM_MODELD_COIN_LOCK_TRACK_QUOTA = 5`, `ADAM_MODELD_FREE_TRACK_QUOTA = 5` ([src/consensus/params.h](../src/consensus/params.h)), `MAX_ZEROCOIN_BOOTSTRAP_MINERS_FAIRNESS = 150` ([src/adam.h](../src/adam.h)), and tighter `HashX11KVS` adaptive PoW thresholds (`15 / 35 / 70 / 110`) in [src/adam/adam_registration.cpp](../src/adam/adam_registration.cpp).
+- **Qt 6.10.3 & `getadammininginfo` Alignment:** Updated live `statswidget.cpp`, `transactionrecord.cpp` (`LlmqReward` across ramp-in & steady-state), `getadammininginfo` (`active_mns`, `llmq_ramp_target_mns`, `llmq_effective_pct`, `adam_effective_pct`), Miner Hub, and FAQ.
+
+---
+
 # Release Notes - `v2.3.0.0` (`PROTOCOL_VERSION = 71008`: KTIP-0016 3-Tier Role Separation & Simplification)
 
 - **Protocol Version Bump (`71007` -> `71008`):** `PROTOCOL_VERSION` and `MIN_PEER_PROTO_VERSION` bumped to `71008` in [src/version.h](../src/version.h) (`_CLIENT_VERSION_MAJOR = 2`, `_CLIENT_VERSION_MINOR = 3`, `_CLIENT_VERSION_REVISION = 0`, `_CLIENT_VERSION_BUILD = 0` in [configure.ac](../configure.ac)), strictly preserving genesis (`00000d7b...`), `pszTimestamp`, `pchMessageStart`, and `strTreasuryPubKey`.

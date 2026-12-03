@@ -123,7 +123,7 @@ static_assert(ADAM_MODELD_COIN_LOCK_TRACK_QUOTA + ADAM_MODELD_FREE_TRACK_QUOTA =
               "Model D miner track quotas must sum to ADAM_MODELD_MINERS_COUNT");
 static const int ADAM_COIN_LOCK_MIN_INPUT_DEPTH = 100;
 static const int ADAM_MAX_COIN_LOCK_TX_PER_BLOCK = 1;
-static const size_t MAX_ZEROCOIN_BOOTSTRAP_MINERS_FAIRNESS = 240;
+static const size_t MAX_ZEROCOIN_BOOTSTRAP_MINERS_FAIRNESS = 150;
 static const int ADAM_ZEROCOIN_POW_REG_PERIOD_V2 = 240;
 static const int ADAM_ZEROCOIN_CHALLENGE_WINDOW_V2 = 10;
 static const int ADAM_ZEROCOIN_CHALLENGE_WINDOW_V3 = 20;
@@ -392,8 +392,8 @@ struct CAdamTrackEstimate {
     CAmount nEstDailyReward = 0;
 };
 
-CAmount GetModelDValidatorSeatPayout(int nHeight);
-CAdamTrackEstimate EstimateAdamTrackEconomy(size_t nActivePool, int nSeats, int nRefHeight, int64_t nTargetSpacingSecs);
+CAmount GetModelDValidatorSeatPayout(int nHeight, int nActiveMNs = -1);
+CAdamTrackEstimate EstimateAdamTrackEconomy(size_t nActivePool, int nSeats, int nRefHeight, int64_t nTargetSpacingSecs, int nActiveMNs = -1);
 CAdamAdaptivePoWStats GetAdamAdaptivePoWStats(int nTipHeight = -1);
 bool SolveMinerRegistrationPoW(const unsigned char prefix76[76], const uint256& target, int nThreads, uint32_t& nonceOut, uint256& hashOut, const std::function<bool()>& fnShouldAbort);
 void BuildZeroCoinRegistrationHeaderPrefix(const uint256& challenge, const CPubKey& pubkey, unsigned char outPrefix76[76], const CBLSPubKey& blsPubKey);

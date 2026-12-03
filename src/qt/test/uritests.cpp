@@ -15,6 +15,7 @@
 #include "key_io.h"
 #include "main.h"
 #include "masternode.h"
+#include "masternode-payments.h"
 #include "adam.h"
 #include "pubkey.h"
 #include "random.h"
@@ -181,16 +182,17 @@ void URITests::transactionRecordTests()
     QCOMPARE(regRecords[0].credit, MINER_REGISTRATION_LOCK_AMOUNT);
     QCOMPARE(QString::fromStdString(regRecords[0].address), QString::fromStdString(EncodeDestination(pubkey.GetID())));
 
-    // 2. Test KTIP-0016 Model D reward classification (AdamReward 3%, MNReward 10%, LlmqReward 40%/N, StakeMint 17%/20%) in CoinStake
+    // 2. Test KTIP-0016 Model D reward classification (AdamReward 3.5%+, MNReward 10%, LlmqReward 35%/N, StakeMint 17%/20%) in CoinStake
     const int nTestHeight = 50000;
     CAmount nBlockValActual = CMasternode::GetBlockValue(nTestHeight);
     CAmount nTreasurySplit = nBlockValActual * 7 / 100;
     CAmount nBlockVal = nBlockValActual - nTreasurySplit;
-    CAmount nMNSplit = nBlockVal * 10 / 100;
-    CAmount nLLMQSplitTotal = nBlockVal * 40 / 100;
+    CAmount nMNSplit = 0;
+    CAmount nLLMQSplitTotal = 0;
+    CAmount nParticipantSplit = 0;
+    ComputeModelDNetSplits(nBlockVal, MODEL_D_LLMQ_RAMP_MNS, nMNSplit, nLLMQSplitTotal, nParticipantSplit);
     CAmount llmqBase = nLLMQSplitTotal / 5;
-    CAmount nParticipantSplit = nBlockVal * 30 / 100;
-    CAmount adamSeatShare = nParticipantSplit / 10; // 3.00% equal share across 10 seats
+    CAmount adamSeatShare = nParticipantSplit / 10; // 3.50% equal share across 10 seats
 
     CScript p2pkhScript = GetScriptForDestination(pubkey.GetID());
     CMutableTransaction mtxStake;
@@ -425,19 +427,23 @@ void URITests::transactionRecordTests()
             QCOMPARE((int)preRecs[1].type, (int)TransactionRecord::MNReward);
             QCOMPARE((int)preRecs[2].type, (int)TransactionRecord::AdamReward);
 
-            // 4b. Model D (height 50000): CoinStake with qSize=3 LLMQ split + MN ADAM seat
+            // 4b. Model D (height 50000): CoinStake verifying MN flush, LLMQ qSize=3, MN 10-signer 3.50% LLMQ, and non-MN 3.50% ADAM seat
             const CAmount llmqBase3 = nLLMQSplitTotal / 3;
             CMutableTransaction mtxModelD;
             mtxModelD.vin.push_back(CTxIn(COutPoint(uint256S("bbbb"), 0)));
             mtxModelD.vout.push_back(CTxOut(0, CScript()));
-            mtxModelD.vout.push_back(CTxOut(adamSeatShare, mnScript));
+            mtxModelD.vout.push_back(CTxOut(450 * CENT, mnScript));
             mtxModelD.vout.push_back(CTxOut(llmqBase3, minerScript));
+            mtxModelD.vout.push_back(CTxOut(adamSeatShare, mnScript));
+            mtxModelD.vout.push_back(CTxOut(adamSeatShare, minerScript));
             CWalletTx wtxModelD(&mnWallet, CTransaction(mtxModelD));
             wtxModelD.hashBlock = modelDHash;
             QList<TransactionRecord> modelDRecs = TransactionRecord::decomposeTransaction(&mnWallet, wtxModelD);
-            QCOMPARE(modelDRecs.size(), 2);
+            QCOMPARE(modelDRecs.size(), 4);
             QCOMPARE((int)modelDRecs[0].type, (int)TransactionRecord::MNReward);
             QCOMPARE((int)modelDRecs[1].type, (int)TransactionRecord::LlmqReward);
+            QCOMPARE((int)modelDRecs[2].type, (int)TransactionRecord::LlmqReward);
+            QCOMPARE((int)modelDRecs[3].type, (int)TransactionRecord::AdamReward);
 
             // 4c. WalletActivitySummary counts unique wallet txs (not outputs) and captures SendToSelf fee without inflating sent
             CMutableTransaction mtxFundSelf;

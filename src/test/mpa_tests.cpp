@@ -1373,8 +1373,8 @@ BOOST_AUTO_TEST_CASE(mpa_security_hardening_test)
             if (clSet.count(pk)) nColElected++;
             else nPowElected++;
         }
-        BOOST_CHECK_EQUAL(nColElected, Consensus::Params::ADAM_MODELD_COIN_LOCK_TRACK_QUOTA); // 6
-        BOOST_CHECK_EQUAL(nPowElected, Consensus::Params::ADAM_MODELD_FREE_TRACK_QUOTA);       // 4
+        BOOST_CHECK_EQUAL(nColElected, Consensus::Params::ADAM_MODELD_COIN_LOCK_TRACK_QUOTA); // 5
+        BOOST_CHECK_EQUAL(nPowElected, Consensus::Params::ADAM_MODELD_FREE_TRACK_QUOTA);       // 5
 
         // Case B: 12 Coin-Locks + 2 Free Entry keys -> 8 Coin-Lock (spillover) + 2 Free Entry (both Free keys elected!)
         std::vector<CPubKey> poolTwoPoW = vClKeys;
@@ -1419,8 +1419,8 @@ BOOST_AUTO_TEST_CASE(mpa_security_hardening_test)
             if (clSet.count(pk)) nCoinLockElected++;
             else nFreeElected++;
         }
-        BOOST_CHECK_EQUAL(nCoinLockElected, Consensus::Params::ADAM_MODELD_COIN_LOCK_TRACK_QUOTA); // 6 Coin-Lock (250 KRISTA)
-        BOOST_CHECK_EQUAL(nFreeElected, Consensus::Params::ADAM_MODELD_FREE_TRACK_QUOTA);          // 4 Free Entry (0 KRISTA)
+        BOOST_CHECK_EQUAL(nCoinLockElected, Consensus::Params::ADAM_MODELD_COIN_LOCK_TRACK_QUOTA); // 5 Coin-Lock (250 KRISTA)
+        BOOST_CHECK_EQUAL(nFreeElected, Consensus::Params::ADAM_MODELD_FREE_TRACK_QUOTA);          // 5 Free Entry (0 KRISTA)
 
         // Case E & F: Standby substitution & threshold liveness (RAII-guarded Regtest scope)
         struct ScopedMpaChainParams {
@@ -1439,7 +1439,7 @@ BOOST_AUTO_TEST_CASE(mpa_security_hardening_test)
             BOOST_CHECK_EQUAL(nPostBootstrapThreshold, 5);
             BOOST_CHECK_EQUAL(Params().GetConsensus().GetAdamThreshold(nPostBootstrapHeight), 5);
 
-            // Elect a 10-seat Model D primary miner committee (6 Coin-Lock + 4 Free Entry)
+            // Elect a 10-seat Model D primary miner committee (5 Coin-Lock + 5 Free Entry)
             std::vector<CPubKey> electedModelDTrack, standbyModelDTrack;
             ElectDualTrackValidators(seed, poolSybil, clSet, CPubKey(), Consensus::Params::ADAM_MODELD_MINERS_COUNT,
                                      electedModelDTrack, &standbyModelDTrack,
@@ -1473,7 +1473,7 @@ BOOST_AUTO_TEST_CASE(mpa_security_hardening_test)
                 return std::vector<unsigned char>(ssSol.begin(), ssSol.end());
             };
 
-            // Case E: All 4 Free Entry seats withhold solutions, 6 Coin-Locks online -> 6 >= 5
+            // Case E: All 5 Free Entry seats withhold solutions, 5 Coin-Locks online -> 5 >= 5
             std::vector<std::vector<unsigned char>> vSolutions(electedModelDTrack.size());
             int nWithheldFreeSeats = 0;
             for (size_t idx = 0; idx < electedModelDTrack.size(); ++idx) {
@@ -1492,11 +1492,11 @@ BOOST_AUTO_TEST_CASE(mpa_security_hardening_test)
                     nValidSolutions++;
                 }
             }
-            BOOST_CHECK_EQUAL(nWithheldFreeSeats, Consensus::Params::ADAM_MODELD_FREE_TRACK_QUOTA);        // 4 withheld
-            BOOST_CHECK_EQUAL(nValidSolutions, Consensus::Params::ADAM_MODELD_COIN_LOCK_TRACK_QUOTA);   // 6 valid Coin-Lock solutions
-            BOOST_CHECK_GE(nValidSolutions, nPostBootstrapThreshold);                                   // 6 >= 5 quorum met!
+            BOOST_CHECK_EQUAL(nWithheldFreeSeats, Consensus::Params::ADAM_MODELD_FREE_TRACK_QUOTA);        // 5 withheld
+            BOOST_CHECK_EQUAL(nValidSolutions, Consensus::Params::ADAM_MODELD_COIN_LOCK_TRACK_QUOTA);   // 5 valid Coin-Lock solutions
+            BOOST_CHECK_GE(nValidSolutions, nPostBootstrapThreshold);                                   // 5 >= 5 quorum met!
 
-            // Case F: 6 seats are silent (2 Coin-Locks offline + 4 Free Entry seats withholding -> only 4 primary solutions < 5).
+            // Case F: 6 seats are silent (1 Coin-Lock offline + 5 Free Entry seats withholding -> only 4 primary solutions < 5).
             // Verify standby Coin-Lock substitution at t = 60s restores 5 >= 5, cross-track and skipped-standby are rejected,
             // and Model D relaxed floor holds at 3 (5 -> 4 at 120s -> 3 at >= 180s).
             std::map<CPubKey, std::vector<unsigned char>> mapFourPrimarySols;
@@ -1511,7 +1511,7 @@ BOOST_AUTO_TEST_CASE(mpa_security_hardening_test)
                     }
                     continue;
                 }
-                if (nDroppedCl < 2) {
+                if (nDroppedCl < 1) {
                     if (droppedClSeatIdx < 0) {
                         droppedClSeatIdx = (int)idx;
                     }
@@ -1676,9 +1676,10 @@ BOOST_AUTO_TEST_CASE(mpa_security_hardening_test)
                 CAmount nEpochTreasury = GetEpochBaseTreasuryPayout(nModelDTestHeight);
                 BOOST_CHECK_EQUAL(nEpochTreasury, 10LL * nTreasurySplit);
                 CAmount nBlockVal = nBlockValActual - nTreasurySplit;
-                CAmount nMNSplit = nBlockVal * 10 / 100;
-                CAmount nLLMQSplitTotal = nBlockVal * 40 / 100;
-                CAmount nPartSplitTotal = nBlockVal * 30 / 100;
+                const auto modelDDip3Ptr = (deterministicMNManager && pindexPrevTest) ? deterministicMNManager->GetListForBlockPtr(pindexPrevTest) : nullptr;
+                const size_t nActiveMNsModelD = modelDDip3Ptr ? modelDDip3Ptr->GetValidMNsCount() : 0;
+                CAmount nMNSplit = 0, nLLMQSplitTotal = 0, nPartSplitTotal = 0;
+                ComputeModelDNetSplits(nBlockVal, nActiveMNsModelD, nMNSplit, nLLMQSplitTotal, nPartSplitTotal);
                 CAmount nSeatBase = nPartSplitTotal / 10;
                 CAmount nPaidPartTotal = 5 * nSeatBase;
                 CAmount nExpectedUnclaimed = (nPartSplitTotal - nPaidPartTotal);
@@ -1786,7 +1787,7 @@ BOOST_AUTO_TEST_CASE(modeld_adam_validator_split_and_tier_payout_test)
         return CKey();
     };
 
-    // 1. Model D V12 Block (h = 250) enforces 20% Producer + 10% Passive MN + 40% LLMQ + 30% ADAM Miners (10 seats) + 50/50 Unclaimed Burn/Treasury
+    // 1. Model D V12 Block (h = 250) enforces 20% Producer + 10% Passive MN + up to 35% LLMQ + 35%+ ADAM Miners (10 seats) + 50/50 Unclaimed Burn/Treasury
     {
         const int nTestHeight = 250;
         CBlockIndex* pindexPrev = new CBlockIndex();
@@ -1857,9 +1858,10 @@ BOOST_AUTO_TEST_CASE(modeld_adam_validator_split_and_tier_payout_test)
         const CAmount nEpochTreasury = GetEpochBaseTreasuryPayout(nTestHeight);
         BOOST_CHECK_EQUAL(nEpochTreasury, 10LL * nTreasurySplit);
         const CAmount nBlockVal = nBlockValActual - nTreasurySplit;
-        const CAmount nMNSplit = nBlockVal * 10 / 100;
-        const CAmount nLLMQSplitTotal = nBlockVal * 40 / 100;
-        const CAmount nPartSplitTotal = nBlockVal * 30 / 100;
+        const auto v12Dip3Ptr = (deterministicMNManager && pindexPrev) ? deterministicMNManager->GetListForBlockPtr(pindexPrev) : nullptr;
+        const size_t nActiveMNsV12 = v12Dip3Ptr ? v12Dip3Ptr->GetValidMNsCount() : 0;
+        CAmount nMNSplit = 0, nLLMQSplitTotal = 0, nPartSplitTotal = 0;
+        ComputeModelDNetSplits(nBlockVal, nActiveMNsV12, nMNSplit, nLLMQSplitTotal, nPartSplitTotal);
         const CAmount nExpectedProducer = nBlockVal - nMNSplit - nLLMQSplitTotal - nPartSplitTotal; // 20% of Net Pool under Model D
         const CAmount nSeatBase = nPartSplitTotal / 10;
         const CAmount nPaidPartTotal = 5 * nSeatBase;
@@ -1918,7 +1920,7 @@ BOOST_AUTO_TEST_CASE(modeld_adam_validator_split_and_tier_payout_test)
         delete pindexPrev;
     }
 
-    // 2. KTIP-0016: Equal-Work Equal-Pay (30% / 10 = 3.00% per seat across 6 Coin-Lock + 4 Free Entry), deprecate 10 KRISTA PoW-Lock, and cap LLMQ fallback Coin-Locks at 2!
+    // 2. KTIP-0016: Equal-Work Equal-Pay (35%+ / 10 = 3.50%+ per seat across 5 Coin-Lock + 5 Free Entry), deprecate 10 KRISTA PoW-Lock, and cap LLMQ fallback Coin-Locks at 2!
     {
         LOCK(cs_main);
         CBlockIndex* pOrigTip = chainActive.Tip();
@@ -2007,11 +2009,11 @@ BOOST_AUTO_TEST_CASE(modeld_adam_validator_split_and_tier_payout_test)
             return pIdx;
         };
 
-        while (pPrev->nHeight < 243) {
+        while (pPrev->nHeight < 242) {
             appendBlock({});
         }
 
-        // Blocks 244..250: Register 7 Coin-Locks (250 KRISTA each -> 6 active + 1 standby)
+        // Blocks 243..249: Register 7 Coin-Locks (250 KRISTA each -> 5 active + 1 coord + 1 standby)
         std::set<CPubKey> clSet, zcSet;
         std::map<CPubKey, CKey> mapMinerKeys;
         for (int i = 0; i < 7; ++i) {
@@ -2031,10 +2033,10 @@ BOOST_AUTO_TEST_CASE(modeld_adam_validator_split_and_tier_payout_test)
             appendBlock({ctx});
         }
 
-        // Blocks 251..254: Register 4 Free Entry Zero-Coin PoW miners (0 KRISTA each) AND verify non-zero PoW-Lock (10 KRISTA) fails CheckTransaction with bad-txns-powlock-deprecated!
+        // Blocks 250..254: Register 5 Free Entry Zero-Coin PoW miners (0 KRISTA each) AND verify non-zero PoW-Lock (10 KRISTA) fails CheckTransaction with bad-txns-powlock-deprecated!
         const uint256 targetReg = GetZeroCoinPoWLimit(Params().NetworkIDString());
         static const COutPoint zeroCoinSentinel(uint256S("0000000000000000000000000000000000000000000000000000000000000001"), 0);
-        for (int i = 0; i < 4; ++i) {
+        for (int i = 0; i < 5; ++i) {
             const int hZc = pPrev->nHeight + 1;
             const uint256 chZc = pPrev->GetBlockHash();
             CKey k;
@@ -2067,7 +2069,7 @@ BOOST_AUTO_TEST_CASE(modeld_adam_validator_split_and_tier_payout_test)
         BOOST_REQUIRE_EQUAL(nEvalHeight, 255);
 
         // Choose a seed where a Coin-Lock miner is cold-start Coordinator:
-        // KTIP-0016 committee MUST contain 6 Coin-Locks + 4 Free Entry/Bootstrap = 10 seats!
+        // KTIP-0016 committee MUST contain 5 Coin-Locks + 5 Free Entry/Bootstrap = 10 seats!
         std::vector<CPubKey> vElected;
         CPubKey coord;
         bool foundClCoordSeed = false;
@@ -2086,11 +2088,11 @@ BOOST_AUTO_TEST_CASE(modeld_adam_validator_split_and_tier_payout_test)
             if (clSet.count(pk)) vClSolved.push_back(pk);
             else vFreeSolved.push_back(pk);
         }
-        BOOST_REQUIRE_EQUAL(vClSolved.size(), 6U);
-        BOOST_REQUIRE_EQUAL(vFreeSolved.size(), 4U);
+        BOOST_REQUIRE_EQUAL(vClSolved.size(), 5U);
+        BOOST_REQUIRE_EQUAL(vFreeSolved.size(), 5U);
 
         // Now elect using actualSeed = GetAdamSeed(pPrev) at nEvalHeight = 255 and verify Equal Work -> Equal Pay
-        // via ComputeBlockRewardLedgerAccounting across all 6 Coin-Lock + 4 Free Entry seats!
+        // via ComputeBlockRewardLedgerAccounting across all 5 Coin-Lock + 5 Free Entry seats!
         const uint256 actualSeed = GetAdamSeed(pPrev);
         std::vector<CPubKey> vElectedActual;
         CPubKey coordActual;
@@ -2101,8 +2103,8 @@ BOOST_AUTO_TEST_CASE(modeld_adam_validator_split_and_tier_payout_test)
             if (clSet.count(pk)) ++nActualCl;
             else ++nActualFree;
         }
-        BOOST_CHECK_EQUAL(nActualCl, 6U);
-        BOOST_CHECK_EQUAL(nActualFree, 4U);
+        BOOST_CHECK_EQUAL(nActualCl, 5U);
+        BOOST_CHECK_EQUAL(nActualFree, 5U);
 
         CBlock blkNone;
         blkNone.nVersion = 12;
@@ -2167,7 +2169,10 @@ BOOST_AUTO_TEST_CASE(modeld_adam_validator_split_and_tier_payout_test)
 
         const CAmount nBlockValActual = CMasternode::GetBlockValue(nEvalHeight);
         const CAmount nBlockVal = nBlockValActual - (nBlockValActual * 7 / 100);
-        const CAmount nPartSplitTotal = nBlockVal * 30 / 100;
+        const auto actualDip3Ptr = (deterministicMNManager && pPrev) ? deterministicMNManager->GetListForBlockPtr(pPrev) : nullptr;
+        const size_t nActiveMNsActual = actualDip3Ptr ? actualDip3Ptr->GetValidMNsCount() : 0;
+        CAmount nDummyMnActual = 0, nDummyLlmqActual = 0, nPartSplitTotal = 0;
+        ComputeModelDNetSplits(nBlockVal, nActiveMNsActual, nDummyMnActual, nDummyLlmqActual, nPartSplitTotal);
         const CAmount nSeatBase = nPartSplitTotal / 10;
         const CAmount nSeatRem = nPartSplitTotal % 10;
 
@@ -2708,9 +2713,10 @@ BOOST_AUTO_TEST_CASE(llmq_signer_only_payout_and_pose_test)
     const CAmount nVal510 = CMasternode::GetBlockValue(510);
     const CAmount nTreasurySplit510 = GetBlockBaseTreasurySplit(510);
     const CAmount nNet510 = nVal510 - nTreasurySplit510;
-    const CAmount nMNSplit510 = nNet510 * 10 / 100;
-    const CAmount nLlmqPool = nNet510 * 40 / 100;
-    const CAmount nPartPool = nNet510 * 30 / 100;
+    const auto dip3Ptr510 = deterministicMNManager ? deterministicMNManager->GetListForBlockPtr(pIdx509) : nullptr;
+    const size_t nActiveMNs510 = dip3Ptr510 ? dip3Ptr510->GetValidMNsCount() : 0;
+    CAmount nMNSplit510 = 0, nLlmqPool = 0, nPartPool = 0;
+    ComputeModelDNetSplits(nNet510, nActiveMNs510, nMNSplit510, nLlmqPool, nPartPool);
     const CAmount nBaseProd20 = nNet510 - nMNSplit510 - nLlmqPool - nPartPool;
     const CScript coordScr510 = GetScriptForDestination(coord510.GetID());
 
@@ -3077,7 +3083,7 @@ BOOST_AUTO_TEST_CASE(pos_coordinator_share_and_fees_test)
     const CScript stakerScript = GetScriptForDestination(stakerKey.GetPubKey().GetID());
     const CAmount nStakeIn = 1000 * COIN;
 
-    // Balanced Model D PoS (height 505 on Regtest): 17% Staker (+ symmetric nFees) / 3% Coordinator / 10% Passive MN / 40% LLMQ / 30% ADAM Miners + lag-1 KTLQ receipt in coinstake
+    // Balanced Model D PoS (height 505 on Regtest): 17% Staker (+ symmetric nFees) / 3% Coordinator / 10% Passive MN / up to 35% LLMQ / 35%+ ADAM Miners + lag-1 KTLQ receipt in coinstake
     advanceTo(504);
     InitializeAdamMinerRegCache(true);
     {
@@ -3104,8 +3110,12 @@ BOOST_AUTO_TEST_CASE(pos_coordinator_share_and_fees_test)
         const CAmount nValActual = CMasternode::GetBlockValue(h);
         const CAmount nTreasury = nValActual * 7 / 100;
         const CAmount nNet = nValActual - nTreasury;
+        const auto dip3Ptr505 = deterministicMNManager ? deterministicMNManager->GetListForBlockPtr(pIdx504) : nullptr;
+        const size_t nActiveMNs505 = dip3Ptr505 ? dip3Ptr505->GetValidMNsCount() : 0;
+        CAmount nMn505 = 0, nLlmq505 = 0, nPart505 = 0;
+        ComputeModelDNetSplits(nNet, nActiveMNs505, nMn505, nLlmq505, nPart505);
         const CAmount nExpectedCoordShare = nNet * 3 / 100;
-        const CAmount nExpectedStakerReward = nNet - (nNet * 10 / 100) - (nNet * 40 / 100) - (nNet * 30 / 100) - nExpectedCoordShare; // 17% of Net
+        const CAmount nExpectedStakerReward = nNet - nMn505 - nLlmq505 - nPart505 - nExpectedCoordShare; // 17% of Net
         const CAmount nSimFees = 50000000; // 0.5 KRISTA tx fees
 
         CMutableTransaction mtxCs;

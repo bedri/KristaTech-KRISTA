@@ -15,6 +15,7 @@
 #include "main.h"
 #include "miner.h"
 #include "masternode.h"
+#include "masternode-payments.h"
 #include "messagesigner.h"
 
 #include "adam.h"
@@ -1516,8 +1517,12 @@ UniValue getadammininginfo(const JSONRPCRequest& request)
             "  \"blocks\": n,                        (numeric) Current tip block height\n"
             "  \"next_height\": n,                   (numeric) Next block height being evaluated\n"
             "  \"model_d_active\": true|false,       (boolean) Whether Model D validator split is active at next_height\n"
+            "  \"active_mns\": n,                    (numeric) Active valid KTDIP3 Masternodes\n"
+            "  \"llmq_ramp_target_mns\": n,          (numeric) Active MN count for full 35% LLMQ pool (25)\n"
+            "  \"llmq_effective_pct\": x.xx,         (numeric) Effective net LLMQ pool % at next_height\n"
+            "  \"adam_effective_pct\": x.xx,         (numeric) Effective net ADAM miner pool % at next_height\n"
             "  \"block_reward\": x.xxxxxxxx,         (numeric) Total gross block reward at next_height\n"
-            "  \"validator_share_per_seat\": x.xxxx, (numeric) Model D payout per solved committee seat (3.00% of net reward)\n"
+            "  \"validator_share_per_seat\": x.xxxx, (numeric) Model D payout per solved committee seat (3.50%+ of net reward)\n"
             "  \"blocks_per_day\": n,                (numeric) Target blocks per 24h day\n"
             "  \"adaptive_pow\": { ... },            (object) Current adaptive registration PoW status for Zero-Coin Free Entry\n"
             "  \"tracks\": { ... }                   (object) Per-tier/track pool count, seats, selection %, and estimated daily KRISTA\n"
@@ -1535,7 +1540,14 @@ UniValue getadammininginfo(const JSONRPCRequest& request)
     const int nModelDHeight = consensus.vUpgrades[Consensus::UPGRADE_MODELD].nActivationHeight;
     const int nRefRewardHeight = fModelDActive ? nEvalHeight : std::max(nEvalHeight, nModelDHeight);
     const CAmount nEvalBlockReward = CMasternode::GetBlockValue(nEvalHeight);
-    const CAmount nSeatPayout = GetModelDValidatorSeatPayout(nRefRewardHeight);
+    const int nActiveMNs = static_cast<int>(stats.nMasternodeCount);
+    const CAmount nSeatPayout = GetModelDValidatorSeatPayout(nRefRewardHeight, nActiveMNs);
+    const CAmount nRefTreasury = (nRefRewardHeight > 1) ? (CMasternode::GetBlockValue(nRefRewardHeight) * 7 / 100) : 0;
+    const CAmount nRefNetReward = std::max<CAmount>(1, CMasternode::GetBlockValue(nRefRewardHeight) - nRefTreasury);
+    CAmount nRefMnSplit = 0, nRefLlmqSplit = 0, nRefPartSplit = 0;
+    ComputeModelDNetSplits(nRefNetReward, stats.nMasternodeCount, nRefMnSplit, nRefLlmqSplit, nRefPartSplit);
+    const double dLlmqEffPct = std::round((100.0 * static_cast<double>(nRefLlmqSplit) / static_cast<double>(nRefNetReward)) * 100.0) / 100.0;
+    const double dAdamEffPct = std::round((100.0 * static_cast<double>(nRefPartSplit) / static_cast<double>(nRefNetReward)) * 100.0) / 100.0;
     const int64_t nBlocksPerDay = 86400 / std::max<int64_t>(1, consensus.nTargetSpacing);
 
     int nCoinLockSeats = 0;
@@ -1589,7 +1601,7 @@ UniValue getadammininginfo(const JSONRPCRequest& request)
 
     UniValue tracksObj(UniValue::VOBJ);
     for (const TrackSpec& spec : trackSpecs) {
-        const CAdamTrackEstimate est = EstimateAdamTrackEconomy(spec.activePool, spec.seats, nRefRewardHeight, consensus.nTargetSpacing);
+        const CAdamTrackEstimate est = EstimateAdamTrackEconomy(spec.activePool, spec.seats, nRefRewardHeight, consensus.nTargetSpacing, nActiveMNs);
         UniValue tObj(UniValue::VOBJ);
         tObj.pushKV("active_pool", (uint64_t)spec.activePool);
         tObj.pushKV("seats", spec.seats);
@@ -1597,7 +1609,7 @@ UniValue getadammininginfo(const JSONRPCRequest& request)
             tObj.pushKV("pool_cap", (uint64_t)spec.poolCap);
         }
         if (std::string(spec.key) == "masternode") {
-            tObj.pushKV("role", "LLMQ (40%) + Passive MN (10%) + PoBLS Coordinator (3% PoS)");
+            tObj.pushKV("role", "LLMQ (up to 35%, M/25 ramp) + Passive MN (10%) + PoBLS Coordinator (3% PoS)");
         }
         tObj.pushKV("est_selection_pct", std::round(est.dSelectionProb * 10000.0) / 100.0);
         tObj.pushKV("est_daily_hits", std::round(est.dEstDailyHits * 100.0) / 100.0);
@@ -1609,6 +1621,10 @@ UniValue getadammininginfo(const JSONRPCRequest& request)
     result.pushKV("blocks", stats.nTipHeight);
     result.pushKV("next_height", nEvalHeight);
     result.pushKV("model_d_active", fModelDActive);
+    result.pushKV("active_mns", (uint64_t)stats.nMasternodeCount);
+    result.pushKV("llmq_ramp_target_mns", (uint64_t)MODEL_D_LLMQ_RAMP_MNS);
+    result.pushKV("llmq_effective_pct", dLlmqEffPct);
+    result.pushKV("adam_effective_pct", dAdamEffPct);
     result.pushKV("block_reward", ValueFromAmount(nEvalBlockReward));
     result.pushKV("validator_share_per_seat", ValueFromAmount(nSeatPayout));
     result.pushKV("blocks_per_day", (int64_t)nBlocksPerDay);
@@ -1755,7 +1771,7 @@ UniValue registerminer(const JSONRPCRequest& request)
                     const int64_t nRem = (info.nUnlockHeight > nTipNow) ? (info.nUnlockHeight - nTipNow) : 2880;
                     if (nRem > nFundedRenewWindow) {
                         throw JSONRPCError(RPC_MISC_ERROR,
-                            strprintf("This wallet already holds an active 250-KRISTA Coin-Lock seat (%s, %d blocks remaining). Coin-Lock has 6 dedicated seats; early renewal opens in the final %d blocks, or register a 0-KRISTA Free Entry seat / 4,200-KRISTA Masternode.",
+                            strprintf("This wallet already holds an active 250-KRISTA Coin-Lock seat (%s, %d blocks remaining). Coin-Lock has 5 dedicated seats; early renewal opens in the final %d blocks, or register a 0-KRISTA Free Entry seat / 4,200-KRISTA Masternode.",
                                       EncodeDestination(info.pubkey.GetID()), (int)nRem, nFundedRenewWindow));
                     }
                 }

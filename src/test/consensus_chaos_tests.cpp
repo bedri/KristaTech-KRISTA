@@ -249,15 +249,16 @@ BOOST_AUTO_TEST_CASE(property_dualtrack_and_modeld_conservation_test)
 
         const CAmount nTreasurySplit = nBlockValActual * 7 / 100;
         const CAmount nNet = nBlockValActual - nTreasurySplit;
-        const CAmount nMN = nNet * 10 / 100;
-        const CAmount nLLMQ = nNet * 40 / 100;
-        const CAmount nPart = nNet * 30 / 100;
-        const CAmount nPoWCoord = nNet - (nMN + nLLMQ + nPart);
-        const CAmount nPoSCoord = nNet * 3 / 100;
-        const CAmount nPoSStaker = nNet - (nMN + nLLMQ + nPart + nPoSCoord);
+        for (size_t m : std::vector<size_t>{0, 1, 5, 10, 24, 25, 100}) {
+            CAmount nMN = 0, nLLMQ = 0, nPart = 0;
+            ComputeModelDNetSplits(nNet, m, nMN, nLLMQ, nPart);
+            const CAmount nPoWCoord = nNet - (nMN + nLLMQ + nPart);
+            const CAmount nPoSCoord = nNet * 3 / 100;
+            const CAmount nPoSStaker = nNet - (nMN + nLLMQ + nPart + nPoSCoord);
 
-        BOOST_CHECK_EQUAL(nTreasurySplit + nMN + nLLMQ + nPart + nPoWCoord, nBlockValActual);
-        BOOST_CHECK_EQUAL(nTreasurySplit + nMN + nLLMQ + nPart + nPoSCoord + nPoSStaker, nBlockValActual);
+            BOOST_CHECK_EQUAL(nTreasurySplit + nMN + nLLMQ + nPart + nPoWCoord, nBlockValActual);
+            BOOST_CHECK_EQUAL(nTreasurySplit + nMN + nLLMQ + nPart + nPoSCoord + nPoSStaker, nBlockValActual);
+        }
         BOOST_CHECK(IsBlockValueValid(h, nBlockValActual, nBlockValActual));
         BOOST_CHECK(!IsBlockValueValid(h, nBlockValActual, nBlockValActual + 1));
     }

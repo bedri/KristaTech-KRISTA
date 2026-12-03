@@ -13,6 +13,7 @@
 #include "wallet/wallet.h"
 #include "main.h"
 #include "masternode.h"
+#include "masternode-payments.h"
 #include "adam.h"
 #include "evo/deterministicmns.h"
 #include "key_io.h"
@@ -123,17 +124,73 @@ static TransactionRecord::Type ClassifyRewardType(int nHeight, const CAmount& nV
         return TransactionRecord::MNReward;
     }
 
-    CAmount nLLMQSplitTotal = nBlockVal * 40 / 100;
-    for (int qSize = 3; qSize <= 15; ++qSize) {
-        CAmount llmqBase = nLLMQSplitTotal / qSize;
-        CAmount llmqRem = nLLMQSplitTotal % qSize;
-        if (nValue == llmqBase || (llmqRem > 0 && nValue == llmqBase + llmqRem)) {
+    auto matchesLlmqSplit = [nValue](CAmount nLlmqTotal) {
+        if (nLlmqTotal <= 0) return false;
+        for (int qSize = 3; qSize <= 15; ++qSize) {
+            CAmount llmqBase = nLlmqTotal / qSize;
+            CAmount llmqRem = nLlmqTotal % qSize;
+            if (nValue == llmqBase || (llmqRem > 0 && nValue == llmqBase + llmqRem)) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    auto matchesAdamSeat = [nValue](CAmount nPartTotal) {
+        if (nPartTotal <= 0) return false;
+        const int seats = Consensus::Params::ADAM_MODELD_MINERS_COUNT;
+        const CAmount seatBase = nPartTotal / seats;
+        const CAmount seatRem = nPartTotal % seats;
+        return (nValue == seatBase || (seatRem > 0 && nValue == seatBase + seatRem));
+    };
+
+    const bool isMnPayout = (pOutScript != nullptr) && IsKnownMasternodePayoutScript(wallet, *pOutScript);
+
+    // KTIP-0016 strict 3-tier role separation: Masternodes never earn ADAM miner seats,
+    // so check MN/LLMQ payouts first for MN scripts (resolving overlaps like 35%/10 == ADAM 3.50%).
+    if (isMnPayout) {
+        CAmount nDummyMn = 0, nLlmqSteady = 0, nDummyPart = 0;
+        ComputeModelDNetSplits(nBlockVal, MODEL_D_LLMQ_RAMP_MNS, nDummyMn, nLlmqSteady, nDummyPart);
+        if (matchesLlmqSplit(nLlmqSteady)) {
+            return TransactionRecord::LlmqReward;
+        }
+        for (size_t nMNs = 1; nMNs < MODEL_D_LLMQ_RAMP_MNS; ++nMNs) {
+            CAmount nLlmqRamp = 0;
+            ComputeModelDNetSplits(nBlockVal, nMNs, nDummyMn, nLlmqRamp, nDummyPart);
+            if (matchesLlmqSplit(nLlmqRamp)) {
+                return TransactionRecord::LlmqReward;
+            }
+        }
+        return TransactionRecord::MNReward;
+    }
+
+    // For non-MN scripts, match ADAM committee seat payouts (steady and M < 25 ramp-in)
+    // before general LLMQ split matching so ramp-in LLMQ quotients cannot shadow ADAM seats.
+    CAmount nDummyMn = 0, nLlmqSteady = 0, nPartSteady = 0;
+    ComputeModelDNetSplits(nBlockVal, MODEL_D_LLMQ_RAMP_MNS, nDummyMn, nLlmqSteady, nPartSteady);
+    if (matchesAdamSeat(nPartSteady)) {
+        return TransactionRecord::AdamReward;
+    }
+    for (size_t nMNs = 1; nMNs < MODEL_D_LLMQ_RAMP_MNS; ++nMNs) {
+        CAmount nLlmqRamp = 0, nPartRamp = 0;
+        ComputeModelDNetSplits(nBlockVal, nMNs, nDummyMn, nLlmqRamp, nPartRamp);
+        if (matchesAdamSeat(nPartRamp)) {
+            return TransactionRecord::AdamReward;
+        }
+    }
+
+    if (matchesLlmqSplit(nLlmqSteady)) {
+        return TransactionRecord::LlmqReward;
+    }
+    for (size_t nMNs = 1; nMNs < MODEL_D_LLMQ_RAMP_MNS; ++nMNs) {
+        CAmount nLlmqRamp = 0, nPartRamp = 0;
+        ComputeModelDNetSplits(nBlockVal, nMNs, nDummyMn, nLlmqRamp, nPartRamp);
+        if (matchesLlmqSplit(nLlmqRamp)) {
             return TransactionRecord::LlmqReward;
         }
     }
 
-    const bool isMnPayout = (pOutScript != nullptr) && IsKnownMasternodePayoutScript(wallet, *pOutScript);
-    return isMnPayout ? TransactionRecord::MNReward : TransactionRecord::AdamReward;
+    return TransactionRecord::AdamReward;
 }
 
 bool TransactionRecord::decomposeCoinStake(const CWallet* wallet, const CWalletTx& wtx,

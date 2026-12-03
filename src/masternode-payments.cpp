@@ -258,6 +258,28 @@ static void ComputeModelDValidatorSeatPayments(
     }
 }
 
+void ComputeModelDNetSplits(
+    CAmount nBlockVal,
+    size_t nActiveMNs,
+    CAmount& nMNSplitOut,
+    CAmount& nLLMQSplitOut,
+    CAmount& nPartSplitOut)
+{
+    nMNSplitOut = nBlockVal * 10 / 100;
+    const CAmount nLlmqFull = nBlockVal * 35 / 100;
+    const CAmount nPartBase = nBlockVal * 35 / 100;
+
+    // Early-MN LLMQ ramp-in: when active KTDIP3 MNs < MODEL_D_LLMQ_RAMP_MNS (25),
+    // scale the 35% LLMQ pool linearly as M/25 (floor at 1) and shift the unused share to ADAM miners.
+    const size_t nEffRampMNs = std::max<size_t>(1, std::min<size_t>(nActiveMNs, MODEL_D_LLMQ_RAMP_MNS));
+    if (nEffRampMNs >= MODEL_D_LLMQ_RAMP_MNS) {
+        nLLMQSplitOut = nLlmqFull;
+    } else {
+        nLLMQSplitOut = (nLlmqFull * static_cast<CAmount>(nEffRampMNs)) / static_cast<CAmount>(MODEL_D_LLMQ_RAMP_MNS);
+    }
+    nPartSplitOut = nPartBase + (nLlmqFull - nLLMQSplitOut);
+}
+
 static CScript ResolveCollateralOrPubKeyScript(
     const CPubKey& pubKey,
     const COutPoint* pPreferOutpoint,
@@ -482,16 +504,6 @@ bool EvaluateBlockModelDSplits(
     out.nBlockValActual = CMasternode::GetBlockValue(nBlockHeight);
     out.nTreasurySplit = (nBlockHeight > 1) ? (out.nBlockValActual * 7 / 100) : 0;
     out.nBlockVal = out.nBlockValActual - out.nTreasurySplit;
-    out.nMNSplit = out.nBlockVal * 10 / 100;
-    out.nLLMQSplitTotal = out.nBlockVal * 40 / 100;
-    out.nPartSplitTotal = out.nBlockVal * 30 / 100;
-
-    CScript expectedMnPayee;
-    CPubKey passiveWinnerOwner;
-    out.hasModelDPayment = IsModelDActive(nBlockHeight) &&
-        (g_fAdamStateInitialized || Params().IsRegTestNet()) &&
-        out.pindexPrev &&
-        GetModelDPassiveMasternodePayee(nBlockHeight, out.pindexPrev, expectedMnPayee, coinsView, &passiveWinnerOwner);
 
     dip3::CDeterministicMNListCPtr dip3ListPtr;
     const dip3::CDeterministicMNList* pDip3List = nullptr;
@@ -499,6 +511,15 @@ bool EvaluateBlockModelDSplits(
         dip3ListPtr = deterministicMNManager->GetListForBlockPtr(out.pindexPrev);
         pDip3List = dip3ListPtr.get();
     }
+    const size_t nActiveMNs = pDip3List ? pDip3List->GetValidMNsCount() : 0;
+    ComputeModelDNetSplits(out.nBlockVal, nActiveMNs, out.nMNSplit, out.nLLMQSplitTotal, out.nPartSplitTotal);
+
+    CScript expectedMnPayee;
+    CPubKey passiveWinnerOwner;
+    out.hasModelDPayment = IsModelDActive(nBlockHeight) &&
+        (g_fAdamStateInitialized || Params().IsRegTestNet()) &&
+        out.pindexPrev &&
+        GetModelDPassiveMasternodePayee(nBlockHeight, out.pindexPrev, expectedMnPayee, coinsView, &passiveWinnerOwner);
 
     if (out.hasModelDPayment) {
         CAmount nPaidLlmqTotal = 0;
@@ -938,17 +959,18 @@ void FillBlockPayee(CMutableTransaction& txNew, const CBlockIndex* pindexPrev, b
 
         if (IsModelDActive(nHeight)) {
             CAmount nBlockVal = nBlockValActual - nTreasurySplit;
-            CAmount nMNSplit = nBlockVal * 10 / 100; // Masternode passive winner gets 10%
-            CAmount nLLMQSplitTotal = nBlockVal * 40 / 100; // LLMQ members share 40%
-            CAmount nPartSplitTotal = nBlockVal * 30 / 100; // ADAM miner participants share 30% (3.00% equal share across 10 seats: 6 Coin-Lock + 4 Free)
-            CAmount totalMasternodePayments = nMNSplit;
-
             dip3::CDeterministicMNListCPtr dip3ListPtr;
             const dip3::CDeterministicMNList* pDip3List = nullptr;
             if (deterministicMNManager && pindexPrev) {
                 dip3ListPtr = deterministicMNManager->GetListForBlockPtr(pindexPrev);
                 pDip3List = dip3ListPtr.get();
             }
+            const size_t nActiveMNs = pDip3List ? pDip3List->GetValidMNsCount() : 0;
+            CAmount nMNSplit = 0; // Masternode passive winner gets 10%
+            CAmount nLLMQSplitTotal = 0; // LLMQ members share up to 35% (M/25 ramp when M < 25)
+            CAmount nPartSplitTotal = 0; // ADAM miner participants share 35% + early-MN LLMQ surplus across 10 seats (5 Coin-Lock + 5 Free)
+            ComputeModelDNetSplits(nBlockVal, nActiveMNs, nMNSplit, nLLMQSplitTotal, nPartSplitTotal);
+            CAmount totalMasternodePayments = nMNSplit;
 
             std::vector<std::pair<CScript, CAmount>> vAllModelDPayments;
 

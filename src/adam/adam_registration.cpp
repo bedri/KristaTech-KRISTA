@@ -13,6 +13,7 @@
 #include "llmq.h"
 #include "main.h"
 #include "masternode.h"
+#include "masternode-payments.h"
 #include "primitives/block.h"
 #include "script/standard.h"
 #include "sync.h"
@@ -92,10 +93,10 @@ int GetBasePoWLeadingZeroBits(const std::string& networkId, bool /*fZeroCoin*/) 
 }
 
 int GetAdaptivePoWExtraBits(size_t nActiveTrackCount, bool /*fZeroCoin*/) {
-    if (nActiveTrackCount < 20) return 0;
-    if (nActiveTrackCount < 40) return 1;
-    if (nActiveTrackCount < 80) return 2;
-    if (nActiveTrackCount < 160) return 3;
+    if (nActiveTrackCount < 15) return 0;
+    if (nActiveTrackCount < 35) return 1;
+    if (nActiveTrackCount < 70) return 2;
+    if (nActiveTrackCount < 110) return 3;
     return 4;
 }
 
@@ -130,7 +131,7 @@ uint256 GetAdaptiveZeroCoinPoWLimit(int nSpendHeight, const CBlockIndex* pindexC
     return ComputeAdaptivePoWTarget(netId, nActiveCount, true);
 }
 
-CAmount GetModelDValidatorSeatPayout(int nHeight) {
+CAmount GetModelDValidatorSeatPayout(int nHeight, int nActiveMNs) {
     if (nHeight < 2) {
         return 0;
     }
@@ -140,15 +141,19 @@ CAmount GetModelDValidatorSeatPayout(int nHeight) {
     }
     const CAmount nTreasurySplit = nBlockValActual * 7 / 100;
     const CAmount nNetBlockVal = nBlockValActual - nTreasurySplit;
-    const CAmount nPartSplitTotal = nNetBlockVal * 30 / 100;
+    const size_t nEffMNs = (nActiveMNs >= 0) ? static_cast<size_t>(nActiveMNs) : MODEL_D_LLMQ_RAMP_MNS;
+    CAmount nMNSplit = 0;
+    CAmount nLLMQSplitTotal = 0;
+    CAmount nPartSplitTotal = 0;
+    ComputeModelDNetSplits(nNetBlockVal, nEffMNs, nMNSplit, nLLMQSplitTotal, nPartSplitTotal);
     return nPartSplitTotal / Consensus::Params::ADAM_MODELD_MINERS_COUNT;
 }
 
-CAdamTrackEstimate EstimateAdamTrackEconomy(size_t nActivePool, int nSeats, int nRefHeight, int64_t nTargetSpacingSecs) {
+CAdamTrackEstimate EstimateAdamTrackEconomy(size_t nActivePool, int nSeats, int nRefHeight, int64_t nTargetSpacingSecs, int nActiveMNs) {
     CAdamTrackEstimate est;
     est.nSeats = std::max(0, nSeats);
     est.nActivePool = nActivePool;
-    est.nSeatPayout = GetModelDValidatorSeatPayout(nRefHeight);
+    est.nSeatPayout = GetModelDValidatorSeatPayout(nRefHeight, nActiveMNs);
     const int64_t nSpacing = std::max<int64_t>(1, nTargetSpacingSecs);
     est.nBlocksPerDay = 86400 / nSpacing;
     if (est.nSeats > 0) {
