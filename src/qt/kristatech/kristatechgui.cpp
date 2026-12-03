@@ -26,6 +26,8 @@
 #include "init.h"
 #include "util.h"
 
+#include <boost/bind/bind.hpp>
+
 #include <QApplication>
 #include <QColor>
 #include <QHBoxLayout>
@@ -37,6 +39,8 @@
 #include <QTimer>
 #include <QToolTip>
 #include <QWindowStateChangeEvent>
+
+using namespace boost::placeholders;
 
 namespace {
 void syncToolTipPalette(bool lightTheme)

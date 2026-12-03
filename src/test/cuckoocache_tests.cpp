@@ -8,6 +8,7 @@
 #include "script/sigcache.h"
 #include "test/test_kristatech.h"
 #include "random.h"
+#include <deque>
 #include <thread>
 #include <boost/thread.hpp>
 

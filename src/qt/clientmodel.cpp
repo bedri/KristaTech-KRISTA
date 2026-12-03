@@ -26,9 +26,13 @@
 
 #include <stdint.h>
 
+#include <boost/bind/bind.hpp>
+
 #include <QDateTime>
 #include <QDebug>
 #include <QTimer>
+
+using namespace boost::placeholders;
 
 static const int64_t nClientStartupTime = GetTime();
 // Last tip update notification

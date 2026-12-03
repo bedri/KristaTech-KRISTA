@@ -44,6 +44,7 @@
 #include <random>
 #include <algorithm>
 #include <unordered_map>
+#include <boost/bind/bind.hpp>
 
 // Dump addresses to peers.dat and banlist.dat every 15 minutes (900s)
 #define DUMP_ADDRESSES_INTERVAL 900

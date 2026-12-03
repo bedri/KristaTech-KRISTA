@@ -56,6 +56,7 @@
 #include "netmessagemaker.h"
 
 
+#include <boost/bind/bind.hpp>
 #include <boost/thread.hpp>
 #include <boost/tuple/tuple.hpp>
 

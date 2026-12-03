@@ -24,6 +24,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <boost/bind/bind.hpp>
 
 #include <QColor>
 #include <QDateTime>
@@ -32,6 +33,8 @@
 #include <QList>
 #include <QtConcurrent/QtConcurrent>
 #include <QFuture>
+
+using namespace boost::placeholders;
 
 // Amount column is right-aligned it contains numbers
 static int column_alignments[] = {

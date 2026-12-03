@@ -30,9 +30,13 @@
 #include <stdint.h>
 #include <iostream>
 
+#include <boost/bind/bind.hpp>
+
 #include <QDebug>
 #include <QSet>
 #include <QTimer>
+
+using namespace boost::placeholders;
 
 
 WalletModel::WalletModel(CWallet* wallet, OptionsModel* optionsModel, QObject* parent) : QObject(parent), wallet(wallet), walletWrapper(*wallet),
