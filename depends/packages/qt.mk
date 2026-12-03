@@ -1,9 +1,9 @@
 PACKAGE=qt
-$(package)_version=5.15.16
+$(package)_version=5.15.19
 $(package)_download_path=https://download.qt.io/archive/qt/5.15/$($(package)_version)/submodules
 $(package)_suffix=everywhere-opensource-src-$($(package)_version).tar.xz
 $(package)_file_name=qtbase-$($(package)_suffix)
-$(package)_sha256_hash=b04815058c18058b6ba837206756a2c87d1391f07a0dcb0dd314f970fd041592
+$(package)_sha256_hash=51e91c73abacab81e64efd01bf95794e79c0e605ad80947a024769f0dd620a32
 $(package)_dependencies=openssl zlib
 $(package)_linux_dependencies=freetype fontconfig libxcb libxkbcommon xcb_util xcb_util_wm xcb_util_image xcb_util_keysyms xcb_util_renderutil libX11 xproto libXext
 $(package)_build_subdir=qtbase
@@ -11,16 +11,16 @@ $(package)_qt_libs=corelib dbus network widgets gui plugins testlib concurrent
 $(package)_patches=fix_qt_pkgconfig.patch mac-qmake.conf fix_no_printer.patch
 
 $(package)_qttranslations_file_name=qttranslations-$($(package)_suffix)
-$(package)_qttranslations_sha256_hash=415dbbb82a75dfc9a7be969e743bee54c0e6867be37bce4cf8f03da39f20112a
+$(package)_qttranslations_sha256_hash=967e0d259af13f47e853f183cffc9671cc054380188fee28402f6425132a2c7b
 
 $(package)_qttools_file_name=qttools-$($(package)_suffix)
-$(package)_qttools_sha256_hash=1cab11887faca54af59f4995ee435c9ad98d194e9e6889c846692c8b6815fc1c
+$(package)_qttools_sha256_hash=2694af886130d63b8a42bcd138f4035fd8108273ebd16781f87300da352f1aa6
 
 $(package)_qtsvg_file_name=qtsvg-$($(package)_suffix)
-$(package)_qtsvg_sha256_hash=cc4e320084bc2882dc6e55229045ce99469946deab8c075aae06413e27100bc1
+$(package)_qtsvg_sha256_hash=cabc95fc12fa84c92e95f08660742a0ce297e6db3deadbefbe7fbec4769b8c13
 
 $(package)_qtcharts_file_name=qtcharts-$($(package)_suffix)
-$(package)_qtcharts_sha256_hash=27baa5ed31e013d8edf4f56118a086e4ee5e3bd8e4dfea96a90a3e7959cab8e1
+$(package)_qtcharts_sha256_hash=6cbe053a3127f6b6092c2a055cd468e7c9a1484bdc8320da564034c160a943f1
 
 $(package)_extra_sources  = $($(package)_qttranslations_file_name)
 $(package)_extra_sources += $($(package)_qttools_file_name)

@@ -1,9 +1,8 @@
 package=freetype
-$(package)_version=2.7.1
-# $(package)_download_path=https://download.savannah.gnu.org/releases/$(package)
-$(package)_download_path=https://cloudflare-ipfs.com/ipfs/QmYv9wHqKa5gZE1kL4ZpcVqKp1coS5tS9cYKGe4mUxxrqL
-$(package)_file_name=$(package)-$($(package)_version).tar.bz2
-$(package)_sha256_hash=3a3bb2c4e15ffb433f2032f50a5b5a92558206822e22bfe8cbe339af4aa82f88
+$(package)_version=2.15.0
+$(package)_download_path=https://download.savannah.gnu.org/releases/$(package)
+$(package)_file_name=$(package)-$($(package)_version).tar.xz
+$(package)_sha256_hash=93cd47eb719c325107f2d3cf087d06299e944c3b48a40b55537302304dea1dd5
 
 define $(package)_set_vars
   $(package)_config_opts=--without-zlib --without-png --without-harfbuzz --without-bzip2 --disable-static
