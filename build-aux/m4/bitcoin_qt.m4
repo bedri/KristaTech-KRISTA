@@ -366,11 +366,30 @@ EOF
       qt6_extract_cflags() {
         sed -n -e 's/^CXX_DEFINES = //p' -e 's/^CXX_INCLUDES = //p' "[$]1" | tr '\n' ' ' | sed -e 's/-DQT_NO_DEBUG//g' -e 's/-DQT_TESTCASE_@<:@^ @:>@*//g' -e 's/-isystem /-I/g'
       }
+      qt6_normalize_libtool_libs() {
+        while IFS= read -r _tok; do
+          case "$_tok" in
+            *.so.*)
+              _base="${_tok%%.so.*}.so"
+              if test -e "$_base"; then
+                printf '%s ' "$_base"
+              else
+                _dir=`dirname "$_tok"`
+                _file=`basename "$_tok"`
+                printf '%s %s ' "-L$_dir" "-l:$_file"
+              fi
+              ;;
+            *)
+              printf '%s ' "$_tok"
+              ;;
+          esac
+        done
+      }
       qt6_extract_libs_with_objs() {
-        sed -e 's/^.* -o probe_@<:@^ @:>@* *//' "[$]1" | tr ' ' '\n' | grep -v '^$' | tr '\n' ' '
+        sed -e 's/^.* -o probe_@<:@^ @:>@* *//' "[$]1" | tr ' ' '\n' | grep -v '^$' | qt6_normalize_libtool_libs
       }
       qt6_extract_libs_only() {
-        sed -e 's/^.* -o probe_@<:@^ @:>@* *//' "[$]1" | tr ' ' '\n' | grep -v '^$' | grep -v '\.o$' | tr '\n' ' '
+        sed -e 's/^.* -o probe_@<:@^ @:>@* *//' "[$]1" | tr ' ' '\n' | grep -v '^$' | grep -v '\.o$' | qt6_normalize_libtool_libs
       }
 
       QT_INCLUDES=`qt6_extract_cflags conftest_qt6/build/CMakeFiles/probe_base.dir/flags.make`
