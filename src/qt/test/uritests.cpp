@@ -34,6 +34,7 @@
 #include "qt/kristatech/topbar.h"
 #include "qt/kristatech/visualdesignerdialog.h"
 #include "optionsmodel.h"
+#include "paymentserver.h"
 #include <univalue.h>
 
 #include <QAction>
@@ -111,6 +112,35 @@ void URITests::uriTests()
 
     uri.setUrl(QString("kristatech:D72dLgywmL73JyTwQBfuU29CADz9yCJ99v?amount=1,000.0&label=Some Example"));
     QVERIFY(!GUIUtil::parseBitcoinURI(uri, &rv));
+
+    // BIP70 ?r= URI must be rejected cleanly with a warning, while valid BIP21 URI is emitted
+    SelectParams(CBaseChainParams::MAIN);
+    PaymentServer server(nullptr, false);
+    server.uiReady();
+    int msgCount = 0;
+    QString lastMsg;
+    int reqCount = 0;
+    SendCoinsRecipient receivedRcp;
+    QObject::connect(&server, &PaymentServer::message, [&](const QString&, const QString& msg, unsigned int) {
+        ++msgCount;
+        lastMsg = msg;
+    });
+    QObject::connect(&server, &PaymentServer::receivedPaymentRequest, [&](SendCoinsRecipient rcp) {
+        ++reqCount;
+        receivedRcp = rcp;
+    });
+    server.handleURIOrFile(QStringLiteral("kristatech:?r=https://merchant.example/pay"));
+    QCOMPARE(msgCount, 1);
+    QCOMPARE(reqCount, 0);
+    QVERIFY(lastMsg.contains(QStringLiteral("BIP70")));
+
+    const QString mainAddr = QString::fromStdString(EncodeDestination(CKeyID(uint160S("0101010101010101010101010101010101010101"))));
+    server.handleURIOrFile(QString("kristatech:%1?amount=1.5&label=BIP21Test").arg(mainAddr));
+    QCOMPARE(reqCount, 1);
+    QCOMPARE(msgCount, 1);
+    QCOMPARE(receivedRcp.address, mainAddr);
+    QCOMPARE(receivedRcp.amount, CAmount(150000000));
+    QCOMPARE(receivedRcp.label, QStringLiteral("BIP21Test"));
 }
 
 void URITests::transactionRecordTests()

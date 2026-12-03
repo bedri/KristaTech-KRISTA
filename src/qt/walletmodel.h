@@ -9,8 +9,8 @@
 #ifndef KRISTATECH_QT_WALLETMODEL_H
 #define KRISTATECH_QT_WALLETMODEL_H
 
+#include "amount.h"
 #include "askpassphrasedialog.h"
-#include "paymentrequestplus.h"
 #include "walletmodeltransaction.h"
 
 #include "interface/wallet.h"
@@ -66,9 +66,7 @@ public:
     // Subtract transaction fee from this recipient's amount
     bool fSubtractFeeFromAmount;
 
-    // If from a payment request, paymentRequest.IsInitialized() will be true
-    PaymentRequestPlus paymentRequest;
-    // Empty if no authentication or invalid signature/cert/etc.
+    // Empty if no authentication (legacy wallet.dat compatibility field)
     QString authenticatedMerchant;
 
     static const int CURRENT_VERSION = 1;
@@ -82,9 +80,7 @@ public:
         std::string sAddress = address.toStdString();
         std::string sLabel = label.toStdString();
         std::string sMessage = message.toStdString();
-        std::string sPaymentRequest;
-        if (!ser_action.ForRead() && paymentRequest.IsInitialized())
-            paymentRequest.SerializeToString(&sPaymentRequest);
+        std::string sPaymentRequest; // Deprecated BIP70 field kept empty for wallet.dat compatibility
         std::string sAuthenticatedMerchant = authenticatedMerchant.toStdString();
 
         READWRITE(this->nVersion);
@@ -99,8 +95,6 @@ public:
             address = QString::fromStdString(sAddress);
             label = QString::fromStdString(sLabel);
             message = QString::fromStdString(sMessage);
-            if (!sPaymentRequest.empty())
-                paymentRequest.parse(QByteArray::fromRawData(sPaymentRequest.data(), sPaymentRequest.size()));
             authenticatedMerchant = QString::fromStdString(sAuthenticatedMerchant);
         }
     }

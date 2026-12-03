@@ -498,7 +498,6 @@ void BitcoinApplication::initializeResult(int retval)
     returnValue = retval ? 0 : 1;
     if (retval) {
 #ifdef ENABLE_WALLET
-        PaymentServer::LoadRootCAs();
         paymentServer->setOptionsModel(optionsModel);
         LogPrintf("==== DASHBOARD TRANSITION: PaymentServer ready ====\n");
 #endif
@@ -516,9 +515,6 @@ void BitcoinApplication::initializeResult(int retval)
             LogPrintf("==== DASHBOARD TRANSITION: addWallet DONE ====\n");
             window->setCurrentWallet(KRISTATECHGUI::DEFAULT_WALLET);
             LogPrintf("==== DASHBOARD TRANSITION: setCurrentWallet DONE ====\n");
-
-            connect(walletModel, &WalletModel::coinsSent,
-                    paymentServer, &PaymentServer::fetchPaymentACK);
         }
 #endif
 

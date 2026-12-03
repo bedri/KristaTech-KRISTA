@@ -525,9 +525,6 @@ bool SendMultiRow::validate()
     if (!walletModel)
         return false;
 
-    if (recipient.paymentRequest.IsInitialized())
-        return true;
-
     bool retval = true;
     const QString address = lineEditAddress->text().trimmed();
     if (address.isEmpty()) {
@@ -552,9 +549,6 @@ bool SendMultiRow::validate()
 
 SendCoinsRecipient SendMultiRow::getValue()
 {
-    if (recipient.paymentRequest.IsInitialized())
-        return recipient;
-
     recipient.address = getAddress();
     recipient.label = lineEditDescription->text();
     recipient.amount = getAmountValue();

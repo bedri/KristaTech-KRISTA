@@ -52,8 +52,6 @@ jobs:
             libminiupnpc-dev \
             libzmq3-dev \
             libqrencode-dev \
-            libprotobuf-dev \
-            protobuf-compiler \
             qtbase5-dev \
             qttools5-dev \
             qttools5-dev-tools \

@@ -313,44 +313,27 @@ WalletModel::SendCoinsReturn WalletModel::prepareTransaction(WalletModelTransact
     // Pre-check input data for validity
     unsigned int nSubtractFeeCount = 0;
     Q_FOREACH (const SendCoinsRecipient& rcp, recipients) {
-        if (rcp.paymentRequest.IsInitialized()) { // PaymentRequest...
-            CAmount subtotal = 0;
-            const payments::PaymentDetails& details = rcp.paymentRequest.getDetails();
-            for (int i = 0; i < details.outputs_size(); i++) {
-                const payments::Output& out = details.outputs(i);
-                if (out.amount() <= 0) continue;
-                subtotal += out.amount();
-                const unsigned char* scriptStr = (const unsigned char*)out.script().data();
-                CScript scriptPubKey(scriptStr, scriptStr + out.script().size());
-                vecSend.push_back(CRecipient{scriptPubKey, static_cast<CAmount>(out.amount()), false});
-            }
-            if (subtotal <= 0) {
-                return InvalidAmount;
-            }
-            total += subtotal;
-        } else { // User-entered KRISTA address / amount:
-            if (!validateAddress(rcp.address)) {
-                return InvalidAddress;
-            }
-            if (rcp.amount <= 0) {
-                return InvalidAmount;
-            }
-            setAddress.insert(rcp.address);
-            ++nAddresses;
-
-            CScript scriptPubKey;
-            CTxDestination out = DecodeDestination(rcp.address.toStdString());
-
-            // Regular P2PK or P2PKH
-            scriptPubKey = GetScriptForDestination(out);
-
-            vecSend.push_back(CRecipient{scriptPubKey, rcp.amount, rcp.fSubtractFeeFromAmount});
-            if (rcp.fSubtractFeeFromAmount) {
-                ++nSubtractFeeCount;
-            }
-
-            total += rcp.amount;
+        if (!validateAddress(rcp.address)) {
+            return InvalidAddress;
         }
+        if (rcp.amount <= 0) {
+            return InvalidAmount;
+        }
+        setAddress.insert(rcp.address);
+        ++nAddresses;
+
+        CScript scriptPubKey;
+        CTxDestination out = DecodeDestination(rcp.address.toStdString());
+
+        // Regular P2PK or P2PKH
+        scriptPubKey = GetScriptForDestination(out);
+
+        vecSend.push_back(CRecipient{scriptPubKey, rcp.amount, rcp.fSubtractFeeFromAmount});
+        if (rcp.fSubtractFeeFromAmount) {
+            ++nSubtractFeeCount;
+        }
+
+        total += rcp.amount;
     }
     if (setAddress.size() != nAddresses) {
         return DuplicateAddress;
@@ -418,7 +401,7 @@ WalletModel::SendCoinsReturn WalletModel::prepareTransaction(WalletModelTransact
                     }
                 }
                 for (int i = 0; i < adjustedRecipients.size() && !fTooSmall; ++i) {
-                    if (!adjustedRecipients[i].paymentRequest.IsInitialized() && adjustedRecipients[i].fSubtractFeeFromAmount) {
+                    if (adjustedRecipients[i].fSubtractFeeFromAmount) {
                         // Match adjusted amount back onto corresponding recipient entry
                         while (rcpIdx < static_cast<int>(vecSendAdjusted.size()) && !vecSendAdjusted[rcpIdx].fSubtractFeeFromAmount) {
                             ++rcpIdx;
@@ -529,14 +512,8 @@ WalletModel::SendCoinsReturn WalletModel::sendCoins(WalletModelTransaction& tran
         CWalletTx* newTx = transaction.getTransaction();
         QList<SendCoinsRecipient> recipients = transaction.getRecipients();
 
-        // Store PaymentRequests in wtx.vOrderForm in wallet.
         Q_FOREACH (const SendCoinsRecipient& rcp, recipients) {
-            if (rcp.paymentRequest.IsInitialized()) {
-                std::string key("PaymentRequest");
-                std::string value;
-                rcp.paymentRequest.SerializeToString(&value);
-                newTx->vOrderForm.push_back(std::make_pair(key, value));
-            } else if (!rcp.message.isEmpty()) // Message from normal kristatech:URI (kristatech:XyZ...?message=example)
+            if (!rcp.message.isEmpty()) // Message from normal kristatech:URI (kristatech:XyZ...?message=example)
             {
                 newTx->vOrderForm.push_back(std::make_pair("Message", rcp.message.toStdString()));
             }
@@ -557,14 +534,11 @@ WalletModel::SendCoinsReturn WalletModel::sendCoins(WalletModelTransaction& tran
     // Add addresses / update labels that we've sent to to the address book,
     // and emit coinsSent signal for each recipient
     Q_FOREACH (const SendCoinsRecipient& rcp, transaction.getRecipients()) {
-        // Don't touch the address book when we have a payment request
-        if (!rcp.paymentRequest.IsInitialized()) {
-            CTxDestination address = DecodeDestination(rcp.address.toStdString());
-            std::string purpose = AddressBook::AddressBookPurpose::SEND;
-            std::string strLabel = rcp.label.trimmed().toStdString();
-            if (!strLabel.empty()) {
-                updateAddressBookLabels(address, strLabel, purpose);
-            }
+        CTxDestination address = DecodeDestination(rcp.address.toStdString());
+        std::string purpose = AddressBook::AddressBookPurpose::SEND;
+        std::string strLabel = rcp.label.trimmed().toStdString();
+        if (!strLabel.empty()) {
+            updateAddressBookLabels(address, strLabel, purpose);
         }
         Q_EMIT coinsSent(wallet, rcp, transaction_array);
     }
