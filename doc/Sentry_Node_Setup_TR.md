@@ -1,8 +1,8 @@
 # Sentry Node (Sınır Düğümü) Kurulum Kılavuzu
 
-Sentry Node mimarisi, KristaTech (**v2.3.0.0**, `PROTOCOL_VERSION = 71008`, `MIN_PEER_PROTO_VERSION = 71008`) üzerinde gerçek `4.200 KRISTA` KTDIP3 Masternode'unuzu (ve operatör BLS korum/koordinatör imzalama anahtarlarınızı) hedefli DDoS/DoS saldırılarından korumak için tasarlanmış gelişmiş bir altyapı çözümüdür.
+Sentry Node mimarisi, KristaTech (**v2.3.1.0**, `PROTOCOL_VERSION = 71009`, `MIN_PEER_PROTO_VERSION = 71009`) üzerinde gerçek `4.200 KRISTA` KTDIP3 Masternode'unuzu (ve operatör BLS korum/koordinatör imzalama anahtarlarınızı) hedefli DDoS/DoS saldırılarından korumak için tasarlanmış gelişmiş bir altyapı çözümüdür.
 
-Bu mimaride, gerçek masternode'unuz dış dünyaya tamamen kapatılır (gizli IP'de çalışır veya tüm gelen bağlantıları reddeder) ve P2P ağıyla yalnızca DDoS korumalı public proxy düğümleri (Sentry Node) üzerinden BIP-324 v2 şifreli aktarımıyla (`v2transport=1` varsayılan olarak etkindir; hem Sentry hem de Masternode düğümleri `>= 71008` protokolünü çalıştırmalıdır) haberleşir.
+Bu mimaride, gerçek masternode'unuz dış dünyaya tamamen kapatılır (gizli IP'de çalışır veya tüm gelen bağlantıları reddeder) ve P2P ağıyla yalnızca DDoS korumalı public proxy düğümleri (Sentry Node) üzerinden BIP-324 v2 şifreli aktarımıyla (`v2transport=1` varsayılan olarak etkindir; hem Sentry hem de Masternode düğümleri `>= 71009` protokolünü çalıştırmalıdır) haberleşir.
 
 ---
 
@@ -27,7 +27,7 @@ Sentry sunucusunda standart `kristatechd` daemon'ını kurun. Bu düğümün tem
 
 `kristatech.conf` dosyasını yalnızca aktarım (relay) izolasyonu sağlayan standart parametrelerle (yüksek bağlantı kapasitesi; cüzdan, staking ve masternode imzalama kapalı) düzenleyin:
 ```ini
-# Sentry Node Yapılandırması (Durumsuz Açık Aktarım Düğümü, Protokol 71008 / BIP-324)
+# Sentry Node Yapılandırması (Durumsuz Açık Aktarım Düğümü, Protokol 71009 / BIP-324)
 server=1
 daemon=1
 listen=1
@@ -66,7 +66,7 @@ masternode=1
 ```
 
 > [!NOTE]
-> Masternode anahtarları, tek IP üzerinde çoklu masternode (multi-masternode) desteği için `activemasternode.conf` üzerinden yönetilir (`kristatech.conf` içine `masternodeprivkey` yazılmaz). KRISTA konsensüsü aktif Masternode'ları **KTDIP3** (`BASE_NETWORK` kalıcı Blok `1` kuralları, Mainnet, Testnet & Regtest: `evodb`, harcanmamış `4.200 KRISTA` teminatlı `ProRegTx` v2 ve saf operatör `blsPubKeyOperator` konsensüs imzası) ve `UPGRADE_MODELD` (Blok `200`; Blok `201`'de 1-blok gecikmeli `"KTLQ"` makbuzları) üzerinden %100 zincir üstü deterministik olarak takip ederken KTIP-0016 Masternode'ları `10` koltuklu ADAM madenci komitesinden kesin olarak hariç tutar (`SelectAdamNodes`, `masternodeKeys` anahtarlarını `minerPool` havuzundan çıkarır). Gizli Masternode'unuz gerçek IP adresini hiç ifşa etmeden dışa doğru Sentry bağlantısı üzerinden **dinamik 2/3 BFT LLMQ kurullarına** (`5 -> 9 -> 11 -> 15` üye ölçeğinde `4-of-5`..`11-of-15`, yalnızca imzacıya `%40` net havuz), **Pasif MN kuyruğu (`%10`)** ödemelerine ve **PoBLS Koordinatör** görevlerine (`Primary` çekilişi olgunlaşmış Aktif MN'ler arasından `SHA256D(adamSeed || "ADAM_MN_COORD_V6")` ile tekdüze, `45 sn` XOR sıralamalı yedek `GetAdamFallbackCoordinatorCandidates`, `%3` PoS payı) kesintisiz katılır. Tüm MN ödülleri KTIP-0015 `rewarddb` üzerinde birikir (Dönem 0 aktarım eşiği `4,20000000 KRISTA`; `getwalletaccruedrewards` ile izlenir) ve `v2.3.0.0` PoSe puanlaması doğrulanmış `"KTLQ"` imzacıları ile aktif imzacı Koordinatör için **`-5`** iyileşme, **YALNIZCA** zincir üstünde yedek tarafından ikame edilen kaçırılmış birincil Koordinatör için **`+5`** ceza ve LLMQ imzalamayanlar için **`0`** ceza uygular (Mainnet'te `nPoseReviveCooldownBlocks = 120`).
+> Masternode anahtarları, tek IP üzerinde çoklu masternode (multi-masternode) desteği için `activemasternode.conf` üzerinden yönetilir (`kristatech.conf` içine `masternodeprivkey` yazılmaz). KRISTA konsensüsü aktif Masternode'ları **KTDIP3** (`BASE_NETWORK` kalıcı Blok `1` kuralları, Mainnet, Testnet & Regtest: `evodb`, harcanmamış `4.200 KRISTA` teminatlı `ProRegTx` v2 ve saf operatör `blsPubKeyOperator` konsensüs imzası) ve `UPGRADE_MODELD` (Blok `200`; Blok `201`'de 1-blok gecikmeli `"KTLQ"` makbuzları) üzerinden %100 zincir üstü deterministik olarak takip ederken KTIP-0016 Masternode'ları `10` koltuklu ADAM madenci komitesinden kesin olarak hariç tutar (`SelectAdamNodes`, `masternodeKeys` anahtarlarını `minerPool` havuzundan çıkarır). Gizli Masternode'unuz gerçek IP adresini hiç ifşa etmeden dışa doğru Sentry bağlantısı üzerinden **dinamik 2/3 BFT LLMQ kurullarına** (`5 -> 9 -> 11 -> 15` üye ölçeğinde `4-of-5`..`11-of-15`, yalnızca imzacıya `%35`'e kadar net havuz), **Pasif MN kuyruğu (`%10`)** ödemelerine ve **PoBLS Koordinatör** görevlerine (`Primary` çekilişi olgunlaşmış Aktif MN'ler arasından `SHA256D(adamSeed || "ADAM_MN_COORD_V6")` ile tekdüze, `45 sn` XOR sıralamalı yedek `GetAdamFallbackCoordinatorCandidates`, `%3` PoS payı) kesintisiz katılır. Tüm MN ödülleri KTIP-0015 `rewarddb` üzerinde birikir (Dönem 0 aktarım eşiği `4,20000000 KRISTA`; `getwalletaccruedrewards` ile izlenir) ve `v2.3.1.0` PoSe puanlaması doğrulanmış `"KTLQ"` imzacıları ile aktif imzacı Koordinatör için **`-5`** iyileşme, **YALNIZCA** zincir üstünde yedek tarafından ikame edilen kaçırılmış birincil Koordinatör için **`+5`** ceza ve LLMQ imzalamayanlar için **`0`** ceza uygular (Mainnet'te `nPoseReviveCooldownBlocks = 120`).
 
 Düğümü başlatın:
 ```bash

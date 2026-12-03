@@ -1,8 +1,8 @@
 # Sentry Node (Proxy Relay) Setup Guide
 
-Sentry Node architecture is an advanced infrastructure pattern designed to protect your real `4,200 KRISTA` KTDIP3 Masternode (and its operator BLS quorum/coordinator signing keys) from targeted DoS/DDoS attacks on KristaTech (**v2.3.0.0**, `PROTOCOL_VERSION = 71008`, `MIN_PEER_PROTO_VERSION = 71008`).
+Sentry Node architecture is an advanced infrastructure pattern designed to protect your real `4,200 KRISTA` KTDIP3 Masternode (and its operator BLS quorum/coordinator signing keys) from targeted DoS/DDoS attacks on KristaTech (**v2.3.1.0**, `PROTOCOL_VERSION = 71009`, `MIN_PEER_PROTO_VERSION = 71009`).
 
-In this layout, your active Masternode is completely shielded from the public internet (runs behind a private subnetwork or rejects all direct inbound connections) and communicates with the P2P network exclusively via DDoS-protected relay servers (Sentry Nodes) using BIP-324 v2 encrypted transport (`v2transport=1` enabled by default; both Sentry and Masternode must run protocol `>= 71008`).
+In this layout, your active Masternode is completely shielded from the public internet (runs behind a private subnetwork or rejects all direct inbound connections) and communicates with the P2P network exclusively via DDoS-protected relay servers (Sentry Nodes) using BIP-324 v2 encrypted transport (`v2transport=1` enabled by default; both Sentry and Masternode must run protocol `>= 71009`).
 
 ---
 
@@ -27,7 +27,7 @@ Set up a standard `kristatechd` daemon on your public DDoS-protected Sentry serv
 
 Edit your `kristatech.conf` file using explicit relay-only isolation flags (high inbound capacity with wallet, staking, and masternode signing disabled):
 ```ini
-# Sentry Node Config (Stateless Public Relay, Protocol 71008 / BIP-324)
+# Sentry Node Config (Stateless Public Relay, Protocol 71009 / BIP-324)
 server=1
 daemon=1
 listen=1
@@ -66,7 +66,7 @@ masternode=1
 ```
 
 > [!NOTE]
-> Masternode keys are managed via `activemasternode.conf` to support single-IP multi-masternode setups (`masternodeprivkey` is never placed in `kristatech.conf`). Because KRISTA consensus tracks active Masternodes 100% deterministically on-chain via **KTDIP3** (`BASE_NETWORK` permanent Block-1 rules on Mainnet, Testnet & Regtest: `evodb`, `ProRegTx` v2 with `4,200 KRISTA` unspent collateral, and pure operator `blsPubKeyOperator` consensus signing) alongside `UPGRADE_MODELD` (Block `200`; lag-1 `"KTLQ"` receipts at `201`), KTIP-0016 strictly excludes Masternodes from the `10`-seat ADAM miner committee (`SelectAdamNodes` excludes `masternodeKeys` from `minerPool`). Over its outbound Sentry link(s), your hidden Masternode participates seamlessly in **dynamic 2/3 BFT LLMQ quorum signing** (`4-of-5`..`11-of-15` scaling across `5->9->11->15` members, `40%` net pool signer-only), **Passive MN queue payouts (`10%`)**, and **PoBLS Coordinator duties** (`Primary` uniformly over matured Active MNs via `SHA256D(adamSeed || "ADAM_MN_COORD_V6")`, `45s` XOR-ranked fallback `GetAdamFallbackCoordinatorCandidates`, `3%` PoS share) without exposing its real IP. All MN rewards accrue in KTIP-0015 `rewarddb` (`4.20000000 KRISTA` Period 0 flush threshold; check via `getwalletaccruedrewards`), and `v2.3.0.0` PoSe scoring applies **`-5`** recovery to verified `"KTLQ"` signers & the active signing Coordinator, **`+5`** penalty **ONLY** to a missed primary Coordinator replaced on-chain, and **`0`** penalty to LLMQ non-signers (`nPoseReviveCooldownBlocks = 120` Mainnet).
+> Masternode keys are managed via `activemasternode.conf` to support single-IP multi-masternode setups (`masternodeprivkey` is never placed in `kristatech.conf`). Because KRISTA consensus tracks active Masternodes 100% deterministically on-chain via **KTDIP3** (`BASE_NETWORK` permanent Block-1 rules on Mainnet, Testnet & Regtest: `evodb`, `ProRegTx` v2 with `4,200 KRISTA` unspent collateral, and pure operator `blsPubKeyOperator` consensus signing) alongside `UPGRADE_MODELD` (Block `200`; lag-1 `"KTLQ"` receipts at `201`), KTIP-0016 strictly excludes Masternodes from the `10`-seat ADAM miner committee (`SelectAdamNodes` excludes `masternodeKeys` from `minerPool`). Over its outbound Sentry link(s), your hidden Masternode participates seamlessly in **dynamic 2/3 BFT LLMQ quorum signing** (`4-of-5`..`11-of-15` scaling across `5->9->11->15` members, `35%` net pool signer-only), **Passive MN queue payouts (`10%`)**, and **PoBLS Coordinator duties** (`Primary` uniformly over matured Active MNs via `SHA256D(adamSeed || "ADAM_MN_COORD_V6")`, `45s` XOR-ranked fallback `GetAdamFallbackCoordinatorCandidates`, `3%` PoS share) without exposing its real IP. All MN rewards accrue in KTIP-0015 `rewarddb` (`4.20000000 KRISTA` Period 0 flush threshold; check via `getwalletaccruedrewards`), and `v2.3.1.0` PoSe scoring applies **`-5`** recovery to verified `"KTLQ"` signers & the active signing Coordinator, **`+5`** penalty **ONLY** to a missed primary Coordinator replaced on-chain, and **`0`** penalty to LLMQ non-signers (`nPoseReviveCooldownBlocks = 120` Mainnet).
 
 Start your daemon:
 ```bash
