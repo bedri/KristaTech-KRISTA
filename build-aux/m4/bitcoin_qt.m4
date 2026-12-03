@@ -369,13 +369,15 @@ EOF
       qt6_normalize_libtool_libs() {
         while IFS= read -r _tok; do
           case "$_tok" in
-            *.so.*)
-              _base="${_tok%%.so.*}.so"
+            */lib*.so|*/lib*.so.*)
+              _dir=`dirname "$_tok"`
+              _file=`basename "$_tok"`
+              _base="${_tok%%.so*}.so"
               if test -e "$_base"; then
-                printf '%s ' "$_base"
+                _lib="${_file#lib}"
+                _lib="${_lib%%.so*}"
+                printf '%s %s ' "-L$_dir" "-l$_lib"
               else
-                _dir=`dirname "$_tok"`
-                _file=`basename "$_tok"`
                 printf '%s %s ' "-L$_dir" "-l:$_file"
               fi
               ;;
