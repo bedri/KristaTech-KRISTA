@@ -3006,6 +3006,7 @@ bool static ConnectTip(CValidationState& state, CBlockIndex* pindexNew, const CB
     mempool.removeForBlock(pblock->vtx, pindexNew->nHeight, txConflicted, !IsInitialBlockDownload());
     // Update chainActive & related variables.
     UpdateTip(pindexNew);
+    ProcessOrphanAdamSolutions(pindexNew->GetBlockHash());
 
     // Evict any stale or superseded Zero-Coin PoW registration from mempool so sentinel 0x01:0 never clogs
     {
@@ -3596,7 +3597,6 @@ CBlockIndex* AddToBlockIndex(const CBlock& block)
         pindexBestHeader = pindexNew;
 
     setDirtyBlockIndex.insert(pindexNew);
-    ProcessOrphanAdamSolutions(hash);
 
     return pindexNew;
 }

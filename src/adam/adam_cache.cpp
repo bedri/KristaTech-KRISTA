@@ -473,6 +473,18 @@ uint256 GetAdamSeed(const CBlockIndex* pindex) {
 }
 
 void ProcessOrphanAdamSolutions(const uint256& hash) {
+    CBlockIndex* pindexPrev = nullptr;
+    {
+        LOCK(cs_main);
+        auto itIdx = mapBlockIndex.find(hash);
+        if (itIdx != mapBlockIndex.end() && itIdx->second &&
+            (itIdx->second->nStatus & BLOCK_HAVE_DATA) &&
+            chainActive.Contains(itIdx->second)) {
+            pindexPrev = itIdx->second;
+        }
+    }
+    if (!pindexPrev) return;
+
     std::vector<CAdamSolutionMsg> vOrphans;
     {
         LOCK(cs_adam_solutions);
@@ -484,21 +496,12 @@ void ProcessOrphanAdamSolutions(const uint256& hash) {
         mapOrphanAdamSolutions.erase(it);
     }
 
-    CBlockIndex* pindexPrev = nullptr;
-    {
-        LOCK(cs_main);
-        if (mapBlockIndex.count(hash)) {
-            pindexPrev = mapBlockIndex[hash];
-        }
-    }
-    if (!pindexPrev) return;
-
     uint256 adamSeed = GetAdamSeed(pindexPrev);
     const Consensus::Params& consensus = Params().GetConsensus();
     std::vector<CPubKey> vExpectedMiners;
     std::vector<CPubKey> vStandbyMiners;
     CPubKey expectedCoordinator;
-    if (!SelectAdamNodes(adamSeed, consensus, vExpectedMiners, expectedCoordinator, pindexPrev->nHeight + 1, nullptr, &vStandbyMiners)) {
+    if (!SelectAdamNodes(adamSeed, consensus, vExpectedMiners, expectedCoordinator, pindexPrev->nHeight + 1, nullptr, &vStandbyMiners, pindexPrev)) {
         return;
     }
 

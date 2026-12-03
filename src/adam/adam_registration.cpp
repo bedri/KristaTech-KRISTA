@@ -361,9 +361,12 @@ static const std::vector<CCachedBlockRegEntry>* FindBlockRegCacheLocked(const ui
     return &it->second.first;
 }
 
-static const std::vector<CCachedBlockRegEntry>& InsertBlockRegCacheLocked(const uint256& blockHash, std::vector<CCachedBlockRegEntry>&& vecEntries) {
+static const std::vector<CCachedBlockRegEntry>& InsertBlockRegCacheLocked(const uint256& blockHash, std::vector<CCachedBlockRegEntry>&& vecEntries, bool fOverwrite = false) {
     auto it = mapBlockRegCache.find(blockHash);
     if (it != mapBlockRegCache.end()) {
+        if (fOverwrite) {
+            it->second.first = std::move(vecEntries);
+        }
         listBlockRegCacheOrder.splice(listBlockRegCacheOrder.begin(), listBlockRegCacheOrder, it->second.second);
         return it->second.first;
     }
@@ -494,11 +497,13 @@ void CacheConnectedBlockMinerRegs(const CBlock& block, int nHeight) {
             mapBootstrapBlockKeyCache.emplace(blockHash, bootPk);
         }
     }
-    if (!FindBlockRegCacheLocked(blockHash)) {
-        std::vector<CCachedBlockRegEntry> vecEntries;
-        ExtractBlockMinerRegEntries(block, nHeight, vecEntries);
-        InsertBlockRegCacheLocked(blockHash, std::move(vecEntries));
+    std::vector<CCachedBlockRegEntry> vecEntries;
+    ExtractBlockMinerRegEntries(block, nHeight, vecEntries);
+    const std::vector<CCachedBlockRegEntry>* pExisting = FindBlockRegCacheLocked(blockHash);
+    if (!pExisting || pExisting->size() != vecEntries.size()) {
+        ClearMinerPoolMemoryCaches();
     }
+    InsertBlockRegCacheLocked(blockHash, std::move(vecEntries), /*fOverwrite=*/true);
 }
 
 } // namespace AdamInternal
@@ -741,6 +746,7 @@ CAdamMinerPoolSnapshotCPtr GetAdamMinerPoolSnapshot(int nHeight, const CCoinsVie
 
     std::set<CPubKey> zeroCoinKeys;
     std::vector<CPubKey> zeroCoinKeysOrdered;
+    bool fIncompleteScan = false;
     if (pindexTip) {
         int nTipHeight = pindexTip->nHeight;
         int nRegPeriod = 2880;
@@ -781,12 +787,20 @@ CAdamMinerPoolSnapshotCPtr GetAdamMinerPoolSnapshot(int nHeight, const CCoinsVie
             const uint256 blockHash = pindex->GetBlockHash();
             const std::vector<CCachedBlockRegEntry>* pEntries = FindBlockRegCacheLocked(blockHash);
             if (!pEntries) {
-                std::vector<CCachedBlockRegEntry> vecEntries;
                 CBlock block;
                 if (ReadBlockFromDisk(block, pindex)) {
+                    std::vector<CCachedBlockRegEntry> vecEntries;
                     ExtractBlockMinerRegEntries(block, pindex->nHeight, vecEntries);
+                    pEntries = &InsertBlockRegCacheLocked(blockHash, std::move(vecEntries));
+                } else {
+                    fIncompleteScan = true;
                 }
-                pEntries = &InsertBlockRegCacheLocked(blockHash, std::move(vecEntries));
+            }
+            if (!pEntries) {
+                pindex = pindex->pprev
+                    ? pindex->pprev
+                    : ((h > 1 && (h - 1) <= chainActive.Height()) ? chainActive[h - 1] : nullptr);
+                continue;
             }
 
             for (const auto& entry : *pEntries) {
@@ -988,7 +1002,7 @@ CAdamMinerPoolSnapshotCPtr GetAdamMinerPoolSnapshot(int nHeight, const CCoinsVie
         ? (snap->vPool.size() - snap->setMasternodeKeys.size())
         : 0;
     CAdamMinerPoolSnapshotCPtr resultSnap(snap);
-    if (fCanPopulatePoolCache && nNonMnMiners >= (size_t)Params().GetConsensus().GetAdamThreshold(pindexTip->nHeight)) {
+    if (fCanPopulatePoolCache && !fIncompleteScan && nNonMnMiners >= (size_t)Params().GetConsensus().GetAdamThreshold(pindexTip->nHeight)) {
         TouchMinerPoolSnapshotLocked(pindexTip->GetBlockHash(), resultSnap);
     }
     return resultSnap;

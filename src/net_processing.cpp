@@ -2505,6 +2505,8 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
 
         CBlockIndex* pindexPrev = nullptr;
         uint256 activeTipHash;
+        int activeHeight = 0;
+        bool fPrevConnected = false;
         {
             LOCK(cs_main);
             if (mapBlockIndex.count(prevBlockHash)) {
@@ -2512,10 +2514,23 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             }
             if (chainActive.Tip()) {
                 activeTipHash = chainActive.Tip()->GetBlockHash();
+                activeHeight = chainActive.Height();
             }
+            fPrevConnected = pindexPrev &&
+                (pindexPrev->nStatus & BLOCK_HAVE_DATA) &&
+                chainActive.Contains(pindexPrev);
         }
 
-        if (!pindexPrev) {
+        if (pindexPrev && !activeTipHash.IsNull() &&
+            (pindexPrev->nHeight + 2 < activeHeight ||
+             pindexPrev->nHeight > activeHeight + 2)) {
+            return true;
+        }
+        if (pindexPrev && !fPrevConnected && !activeTipHash.IsNull() && pindexPrev->nHeight < activeHeight) {
+            return true;
+        }
+
+        if (!pindexPrev || !fPrevConnected) {
             if (!HasExactAdamSolutionEncoding(msg.vchSolution)) {
                 LogPrintf("ProcessMessage: adamsol: Invalid orphan solution encoding from peer %d\n", pfrom->GetId());
                 LOCK(cs_main);
@@ -2528,7 +2543,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
                     return true;
                 }
             }
-            LogPrint(BCLog::MASTERNODE, "ProcessMessage: adamsol: Predecessor index not found for hash %s, caching as orphan.\n", prevBlockHash.ToString());
+            LogPrint(BCLog::MASTERNODE, "ProcessMessage: adamsol: Predecessor block not yet connected/available for hash %s, caching as orphan.\n", prevBlockHash.ToString());
             LOCK(cs_adam_solutions);
             if (mapOrphanAdamSolutions.size() >= 20 && !mapOrphanAdamSolutions.count(prevBlockHash)) {
                 mapOrphanAdamSolutions.erase(mapOrphanAdamSolutions.begin());
@@ -2546,15 +2561,6 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             return true;
         }
 
-        {
-            LOCK(cs_main);
-            if (chainActive.Tip() &&
-                (pindexPrev->nHeight + 2 < chainActive.Height() ||
-                 pindexPrev->nHeight > chainActive.Height() + 2)) {
-                return true;
-            }
-        }
-
         uint256 adamSeed = GetAdamSeed(pindexPrev);
         const Consensus::Params& consensus = Params().GetConsensus();
         int nNextHeight = pindexPrev->nHeight + 1;
@@ -2562,7 +2568,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         std::vector<CPubKey> vExpectedMiners;
         std::vector<CPubKey> vStandbyMiners;
         CPubKey expectedCoordinator;
-        if (!SelectAdamNodes(adamSeed, consensus, vExpectedMiners, expectedCoordinator, nNextHeight, nullptr, &vStandbyMiners)) {
+        if (!SelectAdamNodes(adamSeed, consensus, vExpectedMiners, expectedCoordinator, nNextHeight, nullptr, &vStandbyMiners, pindexPrev)) {
             LogPrintf("ProcessMessage: adamsol: SelectAdamNodes failed for seed %s\n", adamSeed.ToString());
             return true;
         }

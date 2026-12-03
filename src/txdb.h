@@ -146,13 +146,13 @@ public:
     template <typename AdamRegCacheType>
     bool WriteAdamMinerRegCache(const AdamRegCacheType& regCache)
     {
-        return Write(std::make_pair('U', std::string("adamregcache_v4")), regCache);
+        return Write(std::make_pair('U', std::string("adamregcache_v5")), regCache);
     }
 
     template <typename AdamRegCacheType>
     bool ReadAdamMinerRegCache(AdamRegCacheType& regCache)
     {
-        return Read(std::make_pair('U', std::string("adamregcache_v4")), regCache);
+        return Read(std::make_pair('U', std::string("adamregcache_v5")), regCache);
     }
 };
 

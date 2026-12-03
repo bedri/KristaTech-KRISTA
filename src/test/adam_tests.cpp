@@ -4324,7 +4324,7 @@ BOOST_AUTO_TEST_CASE(bootstrap_cache_reorg_determinism_test)
     // Check immediately in memory after reorg
     verifyCanonicalPools();
 
-    // Flush to LevelDB ("adamregcache_v4"), wipe in-memory caches via InitializeAdamMinerRegCache(false), and verify again!
+    // Flush to LevelDB ("adamregcache_v5"), wipe in-memory caches via InitializeAdamMinerRegCache(false), and verify again!
     BOOST_CHECK(FlushAdamMinerRegCacheToDisk(pCanon18->GetBlockHash()));
     InitializeAdamMinerRegCache(false);
     verifyCanonicalPools();
@@ -4882,6 +4882,164 @@ BOOST_AUTO_TEST_CASE(s4_coinbase_coinstake_reg_and_solution_trailing_bytes_test)
         BOOST_CHECK(!HasExactAdamSolutionEncoding(vchTrailing));
         BOOST_CHECK(!VerifyAdamSolution(hashPrevBlock, hashAdamSeed, electedMinerPubKey, vchTrailing, 0x207fffff, 12, 500));
     }
+}
+
+BOOST_AUTO_TEST_CASE(adam_header_only_reg_cache_no_poison_test)
+{
+    ScopedChainParams regtestParams(CBaseChainParams::REGTEST);
+    LOCK(cs_main);
+
+    CBlockIndex* const pOrigTip = chainActive.Tip();
+    BOOST_REQUIRE(pOrigTip != nullptr);
+    const uint256 origBestBlock = pcoinsTip->GetBestBlock();
+    std::unique_ptr<dip3::CDeterministicMNManager> origMgr = std::move(deterministicMNManager);
+    const bool fOrigInit = g_fAdamStateInitialized;
+    std::vector<uint256> vHashes;
+    std::vector<CBlockIndex*> vIndices;
+
+    struct Cleanup {
+        CBlockIndex* origTip;
+        uint256 origBest;
+        std::unique_ptr<dip3::CDeterministicMNManager> origM;
+        bool origInit;
+        std::vector<uint256>& hashes;
+        std::vector<CBlockIndex*>& indices;
+        ~Cleanup() {
+            g_fAdamStateInitialized = origInit;
+            BumpAdamStateGen();
+            pcoinsTip->SetBestBlock(origBest);
+            for (const uint256& h : hashes) {
+                mapBlockIndex.erase(h);
+            }
+            chainActive.SetTip(origTip);
+            for (CBlockIndex* p : indices) delete p;
+            deterministicMNManager = std::move(origM);
+            InitializeAdamMinerRegCache(true);
+            llmq::ClearQuorumCache();
+        }
+    } cleanup{pOrigTip, origBestBlock, std::move(origMgr), fOrigInit, vHashes, vIndices};
+
+    deterministicMNManager.reset(new dip3::CDeterministicMNManager(1 << 20, true, true));
+    BumpAdamStateGen();
+    InitializeAdamMinerRegCache(true);
+    llmq::ClearQuorumCache();
+    g_fAdamStateInitialized = true;
+
+    CBlockIndex* pPrev = pOrigTip;
+    auto pushConnectedBlock = [&](const std::vector<CTransaction>& extraTxs) -> CBlockIndex* {
+        const int h = pPrev->nHeight + 1;
+        CBlock blk;
+        blk.nVersion = 12;
+        blk.hashPrevBlock = pPrev->GetBlockHash();
+        blk.nTime = pPrev->nTime + 30;
+        blk.nNonce = static_cast<uint32_t>(h);
+        CMutableTransaction cb;
+        cb.vin.push_back(CTxIn(COutPoint(), CScript() << h << OP_0));
+        cb.vout.push_back(CTxOut(0, CScript()));
+        blk.vtx.push_back(CTransaction(cb));
+        for (const auto& tx : extraTxs) blk.vtx.push_back(tx);
+        blk.hashMerkleRoot = BlockMerkleRoot(blk);
+        const uint256 bh = blk.GetHash();
+        vHashes.push_back(bh);
+        CBlockIndex* pIdx = new CBlockIndex(blk);
+        pIdx->nHeight = h;
+        pIdx->pprev = pPrev;
+        auto ins = mapBlockIndex.insert(std::make_pair(vHashes.back(), pIdx));
+        pIdx->phashBlock = &(ins.first->first);
+        pIdx->BuildSkip();
+        CDiskBlockPos pos;
+        WriteBlockToDisk(blk, pos);
+        pIdx->nFile = pos.nFile;
+        pIdx->nDataPos = pos.nPos;
+        pIdx->nStatus |= BLOCK_HAVE_DATA | BLOCK_VALID_TRANSACTIONS;
+        vIndices.push_back(pIdx);
+        chainActive.SetTip(pIdx);
+        pcoinsTip->SetBestBlock(bh);
+        CValidationState stDip3;
+        BOOST_REQUIRE(deterministicMNManager->ProcessBlock(blk, pIdx, stDip3, *pcoinsTip, false));
+        RegisterBlockAdamActivity(blk, h, pcoinsTip);
+        pPrev = pIdx;
+        return pIdx;
+    };
+
+    while (pPrev->nHeight < 204) {
+        pushConnectedBlock({});
+    }
+    BOOST_REQUIRE_EQUAL(pPrev->nHeight, 204);
+
+    // Prepare block 205 containing a valid Zero-Coin PoW registration
+    const int hTarget = 205;
+    CKey zeroKey;
+    zeroKey.MakeNewKey(true);
+    const CPubKey zeroPubKey = zeroKey.GetPubKey();
+    const CBLSPubKey zeroBls = DeriveTestBlsPubKey(zeroKey);
+    const uint256 ch204 = pPrev->GetBlockHash();
+    const uint32_t zNonce = SolveZeroCoinPoWForTest(zeroPubKey, ch204, GetZeroCoinPoWLimit("regtest"), zeroBls);
+
+    static const COutPoint zeroCoinSentinel(uint256S("0000000000000000000000000000000000000000000000000000000000000001"), 0);
+    CMutableTransaction mtxZero;
+    mtxZero.vin.push_back(CTxIn(zeroCoinSentinel));
+    mtxZero.vout.push_back(CTxOut(0, BuildTestPoWLockScript(zeroKey, ch204, zNonce, hTarget + GetZeroCoinRegPeriod(hTarget) + 50)));
+
+    CBlock blk205;
+    blk205.nVersion = 12;
+    blk205.hashPrevBlock = ch204;
+    blk205.nTime = pPrev->nTime + 30;
+    blk205.nNonce = static_cast<uint32_t>(hTarget);
+    CMutableTransaction cb205;
+    cb205.vin.push_back(CTxIn(COutPoint(), CScript() << hTarget << OP_0));
+    cb205.vout.push_back(CTxOut(0, CScript()));
+    blk205.vtx.push_back(CTransaction(cb205));
+    blk205.vtx.push_back(CTransaction(mtxZero));
+    blk205.hashMerkleRoot = BlockMerkleRoot(blk205);
+    const uint256 bh205 = blk205.GetHash();
+
+    // 1. Insert header-only CBlockIndex (no BLOCK_HAVE_DATA, not yet connected) and query snapshot.
+    // This MUST NOT poison mapBlockRegCache or mapMinerPoolSnapshotCache.
+    vHashes.push_back(bh205);
+    CBlockIndex* pIdx205 = new CBlockIndex(blk205);
+    pIdx205->nHeight = hTarget;
+    pIdx205->pprev = pPrev;
+    auto ins205 = mapBlockIndex.insert(std::make_pair(vHashes.back(), pIdx205));
+    pIdx205->phashBlock = &(ins205.first->first);
+    pIdx205->BuildSkip();
+    pIdx205->nStatus |= BLOCK_VALID_TREE;
+    vIndices.push_back(pIdx205);
+
+    CAdamMinerPoolSnapshotCPtr snapHeaderOnly = GetAdamMinerPoolSnapshot(hTarget, pcoinsTip, pIdx205);
+    BOOST_REQUIRE(snapHeaderOnly != nullptr);
+    BOOST_CHECK(std::find(snapHeaderOnly->vPool.begin(), snapHeaderOnly->vPool.end(), zeroPubKey) == snapHeaderOnly->vPool.end());
+
+    // Even if pIdx205 temporarily sits on chainActive without BLOCK_HAVE_DATA, snapshot cache must not lock in an incomplete scan.
+    chainActive.SetTip(pIdx205);
+    pcoinsTip->SetBestBlock(bh205);
+    CValidationState stDip3HeaderOnly;
+    BOOST_REQUIRE(deterministicMNManager->ProcessBlock(blk205, pIdx205, stDip3HeaderOnly, *pcoinsTip, false));
+    CAdamMinerPoolSnapshotCPtr snapHeaderActive = GetAdamMinerPoolSnapshot(hTarget, pcoinsTip, pIdx205);
+    BOOST_REQUIRE(snapHeaderActive != nullptr);
+    BOOST_CHECK(std::find(snapHeaderActive->vPool.begin(), snapHeaderActive->vPool.end(), zeroPubKey) == snapHeaderActive->vPool.end());
+
+    // 2. Now connect block 205 with disk data and RegisterBlockAdamActivity -> miner must appear immediately.
+    CDiskBlockPos pos205;
+    WriteBlockToDisk(blk205, pos205);
+    pIdx205->nFile = pos205.nFile;
+    pIdx205->nDataPos = pos205.nPos;
+    pIdx205->nStatus |= BLOCK_HAVE_DATA | BLOCK_VALID_TRANSACTIONS;
+    RegisterBlockAdamActivity(blk205, hTarget, pcoinsTip);
+
+    std::vector<CPubKey> poolConnected = GetAdamMinerPool(hTarget, pcoinsTip);
+    BOOST_CHECK(std::find(poolConnected.begin(), poolConnected.end(), zeroPubKey) != poolConnected.end());
+
+    CAdamMinerPoolSnapshotCPtr snapConnected = GetAdamMinerPoolSnapshot(hTarget, pcoinsTip, pIdx205);
+    BOOST_REQUIRE(snapConnected != nullptr);
+    BOOST_CHECK(std::find(snapConnected->vPool.begin(), snapConnected->vPool.end(), zeroPubKey) != snapConnected->vPool.end());
+    BOOST_CHECK_EQUAL(snapConnected->nZeroCoinCount, 1U);
+
+    // 3. Flush to LevelDB ("adamregcache_v5") and reload -> Zero-Coin miner must remain present.
+    BOOST_CHECK(FlushAdamMinerRegCacheToDisk(bh205));
+    InitializeAdamMinerRegCache(false);
+    std::vector<CPubKey> poolReloaded = GetAdamMinerPool(hTarget, pcoinsTip);
+    BOOST_CHECK(std::find(poolReloaded.begin(), poolReloaded.end(), zeroPubKey) != poolReloaded.end());
 }
 
 BOOST_AUTO_TEST_SUITE_END()
