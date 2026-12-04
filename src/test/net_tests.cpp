@@ -374,4 +374,89 @@ BOOST_AUTO_TEST_CASE(p2p_limited_vector_and_bls_point_validation)
     }
 }
 
+BOOST_AUTO_TEST_CASE(half_open_socket_keepalive_and_stall_timeout)
+{
+    BOOST_CHECK_EQUAL(PING_INTERVAL, 60);
+    BOOST_CHECK_EQUAL(PING_TIMEOUT_INTERVAL, 60);
+    BOOST_CHECK_EQUAL(TIMEOUT_INTERVAL, 20 * 60);
+
+    const int64_t now = 1796370000;
+    const int64_t nowUsec = now * 1000000;
+    std::string reason;
+
+    // 1. Healthy peer with recent traffic & active ping: never stalled
+    BOOST_CHECK(!IsPeerPingOrSendStalled(now, nowUsec, now - 5, now - 5, 12345ULL, (now - 10) * 1000000, 128, &reason));
+
+    // 2. IBD protection: ping unanswered > 60s while blocks/bytes still arriving (lastrecv 2s ago) -> NOT stalled
+    BOOST_CHECK(!IsPeerPingOrSendStalled(now, nowUsec, now - 10, now - 2, 12345ULL, (now - 90) * 1000000, 0, &reason));
+
+    // 3. Idle peer with empty send queue and no pending ping -> NOT stalled until TIMEOUT_INTERVAL
+    BOOST_CHECK(!IsPeerPingOrSendStalled(now, nowUsec, now - 120, now - 120, 0ULL, (now - 30) * 1000000, 0, &reason));
+
+    // 4. Active outbound upload (queued bytes, send 1s ago) -> NOT stalled
+    BOOST_CHECK(!IsPeerPingOrSendStalled(now, nowUsec, now - 1, now - 90, 0ULL, 0, 4096, &reason));
+
+    // 5. Silent peer with unanswered ping > 60s and no recv for >= 60s -> stalled
+    reason.clear();
+    BOOST_CHECK(IsPeerPingOrSendStalled(now, nowUsec, now - 30, now - 60, 12345ULL, (now - 61) * 1000000, 0, &reason));
+    BOOST_CHECK(reason.find("ping timeout (silent peer") != std::string::npos);
+
+    // 6. Send/recv stall: queued bytes + send > 60s ago + recv >= 60s ago -> stalled even without ping nonce
+    reason.clear();
+    BOOST_CHECK(IsPeerPingOrSendStalled(now, nowUsec, now - 61, now - 60, 0ULL, 0, 4096, &reason));
+    BOOST_CHECK(reason.find("socket send/recv stall") != std::string::npos);
+
+    // 7. OS-level TCP keepalive / user timeout applied by ConnectSocket -> SetSocketKeepAlive
+    SOCKET listenSock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    BOOST_REQUIRE(listenSock != INVALID_SOCKET);
+    SOCKET clientSock = INVALID_SOCKET;
+    SOCKET acceptedSock = INVALID_SOCKET;
+    struct SockPairGuard {
+        SOCKET& l;
+        SOCKET& c;
+        SOCKET& a;
+        ~SockPairGuard() {
+            if (l != INVALID_SOCKET) CloseSocket(l);
+            if (c != INVALID_SOCKET) CloseSocket(c);
+            if (a != INVALID_SOCKET) CloseSocket(a);
+        }
+    } guard{listenSock, clientSock, acceptedSock};
+
+    struct sockaddr_in addr;
+    std::memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    BOOST_REQUIRE_EQUAL(bind(listenSock, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)), 0);
+    BOOST_REQUIRE_EQUAL(listen(listenSock, 4), 0);
+    socklen_t addrLen = sizeof(addr);
+    BOOST_REQUIRE_EQUAL(getsockname(listenSock, reinterpret_cast<struct sockaddr*>(&addr), &addrLen), 0);
+
+    const CService dest(LookupNumeric("127.0.0.1", ntohs(addr.sin_port)));
+    BOOST_REQUIRE(ConnectSocket(dest, clientSock, 2000));
+    BOOST_REQUIRE(clientSock != INVALID_SOCKET);
+    acceptedSock = accept(listenSock, nullptr, nullptr);
+    BOOST_REQUIRE(acceptedSock != INVALID_SOCKET);
+
+    int optVal = 0;
+    socklen_t optLen = sizeof(optVal);
+    BOOST_REQUIRE_EQUAL(getsockopt(clientSock, SOL_SOCKET, SO_KEEPALIVE, reinterpret_cast<char*>(&optVal), &optLen), 0);
+    BOOST_CHECK_NE(optVal, 0);
+
+    BOOST_CHECK(SetSocketKeepAlive(acceptedSock));
+    optVal = 0;
+    optLen = sizeof(optVal);
+    BOOST_REQUIRE_EQUAL(getsockopt(acceptedSock, SOL_SOCKET, SO_KEEPALIVE, reinterpret_cast<char*>(&optVal), &optLen), 0);
+    BOOST_CHECK_NE(optVal, 0);
+
+#ifndef WIN32
+#ifdef TCP_USER_TIMEOUT
+    unsigned int userTimeout = 0;
+    socklen_t utLen = sizeof(userTimeout);
+    BOOST_REQUIRE_EQUAL(getsockopt(clientSock, IPPROTO_TCP, TCP_USER_TIMEOUT, &userTimeout, &utLen), 0);
+    BOOST_CHECK_EQUAL(userTimeout, 60000U);
+#endif
+#endif
+}
+
 BOOST_AUTO_TEST_SUITE_END()

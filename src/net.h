@@ -51,7 +51,9 @@ class thread_group;
 } // namespace boost
 
 /** Time between pings automatically sent out for latency probing and keepalive (in seconds). */
-static const int PING_INTERVAL = 2 * 60;
+static const int PING_INTERVAL = 60;
+/** Time after which to disconnect a silent peer waiting on a ping/pong or stalled outbound queue (in seconds). */
+static const int PING_TIMEOUT_INTERVAL = 60;
 /** Time after which to disconnect, after waiting for a ping response (or inactivity). */
 static const int TIMEOUT_INTERVAL = 20 * 60;
 /** Run the feeler connection loop once every 2 minutes or 120 seconds. **/
@@ -858,5 +860,10 @@ public:
 
 /** Return a timestamp in the future (in microseconds) for exponentially distributed events. */
 int64_t PoissonNextSend(int64_t nNow, int average_interval_seconds);
+
+/** Return true if a peer socket appears half-open (silent ping timeout or silent outbound send stall). */
+bool IsPeerPingOrSendStalled(int64_t nTime, int64_t nNowUsec, int64_t nLastSend, int64_t nLastRecv,
+                             uint64_t nPingNonceSent, int64_t nPingUsecStart, size_t nSendSize,
+                             std::string* pReasonOut = nullptr);
 
 #endif // BITCOIN_NET_H

@@ -1435,6 +1435,8 @@ void CConnman::AcceptConnection(const ListenSocket& hListenSocket) {
         LogPrint(BCLog::NET, "1 connection evicted\n");
     }
 
+    SetSocketKeepAlive(hSocket);
+
     NodeId id = GetNewNodeId();
     uint64_t nonce = GetDeterministicRandomizer(RANDOMIZER_ID_LOCALHOSTNONCE).Write(id).Finalize();
 
@@ -1822,6 +1824,18 @@ void CConnman::ThreadSocketHandler()
                 } else if (pnode->nPingNonceSent && pnode->nPingUsecStart + TIMEOUT_INTERVAL * 1000000 < GetTimeMicros()) {
                     LogPrintf("ping timeout: %fs\n", 0.000001 * (GetTimeMicros() - pnode->nPingUsecStart));
                     pnode->fDisconnect = true;
+                } else {
+                    size_t nPendingSend = 0;
+                    {
+                        LOCK(pnode->cs_vSend);
+                        nPendingSend = pnode->nSendSize;
+                    }
+                    std::string strStallReason;
+                    if (IsPeerPingOrSendStalled(nTime, GetTimeMicros(), pnode->nLastSend, pnode->nLastRecv,
+                                                pnode->nPingNonceSent, pnode->nPingUsecStart, nPendingSend, &strStallReason)) {
+                        LogPrintf("%s peer=%d\n", strStallReason, pnode->id);
+                        pnode->fDisconnect = true;
+                    }
                 }
             }
         }
@@ -3107,6 +3121,31 @@ bool validateMasternodeIP(const std::string& addrStr)
 
 int64_t PoissonNextSend(int64_t nNow, int average_interval_seconds) {
     return nNow + (int64_t)(log1p(GetRand(1ULL << 48) * -0.0000000000000035527136788 /* -1/2^48 */) * average_interval_seconds * -1000000.0 + 0.5);
+}
+
+bool IsPeerPingOrSendStalled(int64_t nTime, int64_t nNowUsec, int64_t nLastSend, int64_t nLastRecv,
+                             uint64_t nPingNonceSent, int64_t nPingUsecStart, size_t nSendSize,
+                             std::string* pReasonOut)
+{
+    const int64_t nRecvSilentSecs = nTime - nLastRecv;
+    if (nPingNonceSent != 0 && nPingUsecStart > 0 &&
+        nPingUsecStart + static_cast<int64_t>(PING_TIMEOUT_INTERVAL) * 1000000 < nNowUsec &&
+        nRecvSilentSecs >= PING_TIMEOUT_INTERVAL) {
+        if (pReasonOut) {
+            *pReasonOut = strprintf("ping timeout (silent peer %is): %fs", nRecvSilentSecs,
+                                    0.000001 * (nNowUsec - nPingUsecStart));
+        }
+        return true;
+    }
+    if (nSendSize > 0 && (nTime - nLastSend) > PING_TIMEOUT_INTERVAL &&
+        nRecvSilentSecs >= PING_TIMEOUT_INTERVAL) {
+        if (pReasonOut) {
+            *pReasonOut = strprintf("socket send/recv stall (send=%is recv=%is queued=%u)",
+                                    nTime - nLastSend, nRecvSilentSecs, static_cast<unsigned int>(nSendSize));
+        }
+        return true;
+    }
+    return false;
 }
 
 CSipHasher CConnman::GetDeterministicRandomizer(uint64_t id)

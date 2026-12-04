@@ -23,6 +23,7 @@
 
 #ifndef WIN32
 #include <fcntl.h>
+#include <netinet/tcp.h>
 #endif
 
 #include <boost/algorithm/string/case_conv.hpp> // for to_lower()
@@ -603,6 +604,7 @@ bool static ConnectSocketDirectly(const CService& addrConnect, SOCKET& hSocketRe
         }
     }
 
+    SetSocketKeepAlive(hSocket);
     hSocketRet = hSocket;
     return true;
 }
@@ -828,6 +830,40 @@ bool SetSocketNonBlocking(SOCKET& hSocket, bool fNonBlocking)
             return false;
         }
     }
+
+    return true;
+}
+
+bool SetSocketKeepAlive(SOCKET hSocket)
+{
+    if (hSocket == INVALID_SOCKET)
+        return false;
+
+    int nKeepAlive = 1;
+    if (setsockopt(hSocket, SOL_SOCKET, SO_KEEPALIVE, reinterpret_cast<const char*>(&nKeepAlive), sizeof(nKeepAlive)) == SOCKET_ERROR) {
+        return false;
+    }
+
+#ifndef WIN32
+    int nKeepIdle = 60;
+#ifdef TCP_KEEPIDLE
+    (void)setsockopt(hSocket, IPPROTO_TCP, TCP_KEEPIDLE, &nKeepIdle, sizeof(nKeepIdle));
+#elif defined(TCP_KEEPALIVE)
+    (void)setsockopt(hSocket, IPPROTO_TCP, TCP_KEEPALIVE, &nKeepIdle, sizeof(nKeepIdle));
+#endif
+    int nKeepIntvl = 15;
+#ifdef TCP_KEEPINTVL
+    (void)setsockopt(hSocket, IPPROTO_TCP, TCP_KEEPINTVL, &nKeepIntvl, sizeof(nKeepIntvl));
+#endif
+    int nKeepCnt = 4;
+#ifdef TCP_KEEPCNT
+    (void)setsockopt(hSocket, IPPROTO_TCP, TCP_KEEPCNT, &nKeepCnt, sizeof(nKeepCnt));
+#endif
+    unsigned int nUserTimeoutMs = 60000U;
+#ifdef TCP_USER_TIMEOUT
+    (void)setsockopt(hSocket, IPPROTO_TCP, TCP_USER_TIMEOUT, &nUserTimeoutMs, sizeof(nUserTimeoutMs));
+#endif
+#endif
 
     return true;
 }

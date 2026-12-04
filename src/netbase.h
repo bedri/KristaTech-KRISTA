@@ -62,6 +62,8 @@ std::string NetworkErrorString(int err);
 bool CloseSocket(SOCKET& hSocket);
 /** Disable or enable blocking-mode for a socket */
 bool SetSocketNonBlocking(SOCKET& hSocket, bool fNonBlocking);
+/** Enable TCP keepalive and user timeout (when supported) so half-open sockets fail fast. */
+bool SetSocketKeepAlive(SOCKET hSocket);
 /**
  * Convert milliseconds to a struct timeval for e.g. select.
  */
