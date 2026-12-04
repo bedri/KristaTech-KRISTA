@@ -7,10 +7,12 @@
 
 #include "masternode-payments.h"
 #include "adam.h"
+#include "init.h"
 #include "llmq.h"
 #include "chainparams.h"
 #include "base58.h"
 #include "evo/deterministicmns.h"
+#include "main.h"
 #include "masternode.h"
 #include "masternode-sync.h"
 #include "sync.h"
@@ -20,6 +22,8 @@
 
 #include <limits>
 #include <map>
+#include <set>
+#include <tuple>
 
 bool IsBlockValueValid(int nHeight, CAmount nExpectedValue, CAmount nMinted)
 {
@@ -475,7 +479,8 @@ bool EvaluateBlockModelDSplits(
     const CCoinsViewCache* pView,
     EvaluatedModelDBlock& out,
     bool fLogErrors,
-    std::string* pStrErrOut)
+    std::string* pStrErrOut,
+    bool fSkipLlmqSigVerify = false)
 {
     LOCK(cs_main);
     const CCoinsViewCache* coinsView = pView ? pView : pcoinsTip;
@@ -544,7 +549,8 @@ bool EvaluateBlockModelDSplits(
             }
             const llmq::CQuorum quorumPrev = llmq::GetActiveQuorum(nBlockHeight - 1, out.pindexPrev->pprev, nullptr);
             if (quorumPrev.members.empty() ||
-                !qsigReceipt.Verify(out.pindexPrev->GetBlockHash(), quorumPrev, out.pindexPrev->pprev, BLSDomain::LLMQ_BLOCK, out.pindexPrev->nHeight)) {
+                (!fSkipLlmqSigVerify &&
+                 !qsigReceipt.Verify(out.pindexPrev->GetBlockHash(), quorumPrev, out.pindexPrev->pprev, BLSDomain::LLMQ_BLOCK, out.pindexPrev->nHeight))) {
                 if (fLogErrors) {
                     LogPrintf("%s : Invalid KTLQ receipt quorum signature in block %s (height %d)\n",
                               __func__, block.GetHash().ToString().c_str(), nBlockHeight);
@@ -688,11 +694,12 @@ bool ComputeBlockRewardLedgerAccounting(
     CModelDBlockAccounting& out,
     const rewardledger::CRewardLedgerManager* pLedger,
     bool fIncludeFlushes,
-    std::string* pStrErrOut)
+    std::string* pStrErrOut,
+    bool fSkipLlmqSigVerify)
 {
     out = CModelDBlockAccounting();
     EvaluatedModelDBlock eval;
-    if (!EvaluateBlockModelDSplits(block, nBlockHeight, pindexPrev, pView, eval, false, pStrErrOut)) {
+    if (!EvaluateBlockModelDSplits(block, nBlockHeight, pindexPrev, pView, eval, false, pStrErrOut, fSkipLlmqSigVerify)) {
         return false;
     }
 
@@ -709,19 +716,31 @@ bool ComputeBlockRewardLedgerAccounting(
 
     if (eval.fRewardLedgerActive && eval.hasModelDPayment) {
         std::vector<std::pair<CScript, CAmount>> vRawCredits;
-        vRawCredits.insert(vRawCredits.end(), eval.vPassiveMnPayments.begin(), eval.vPassiveMnPayments.end());
-        vRawCredits.insert(vRawCredits.end(), eval.vLlmqPayments.begin(), eval.vLlmqPayments.end());
-        vRawCredits.insert(vRawCredits.end(), eval.vExpectedPartPayments.begin(), eval.vExpectedPartPayments.end());
+        auto accumulateRaw = [&](const std::vector<std::pair<CScript, CAmount>>& src,
+                                 CAmount rewardledger::CRewardBreakdown::*field) {
+            for (const auto& item : src) {
+                vRawCredits.push_back(item);
+                if (!item.first.empty() && item.second > 0) {
+                    out.mapCreditBreakdowns[item.first].*field += item.second;
+                }
+            }
+        };
+        accumulateRaw(eval.vPassiveMnPayments, &rewardledger::CRewardBreakdown::nPassiveMn);
+        accumulateRaw(eval.vLlmqPayments, &rewardledger::CRewardBreakdown::nLlmq);
+        accumulateRaw(eval.vExpectedPartPayments, &rewardledger::CRewardBreakdown::nAdam);
         if (eval.fPoS && eval.fRequireCoordPosPayment) {
             if (eval.vEligibleCoordPayOptions.empty()) {
                 if (pStrErrOut) *pStrErrOut = "missing-pos-coordinator-signature";
                 return false;
             }
-            vRawCredits.insert(vRawCredits.end(), eval.vEligibleCoordPayOptions[0].begin(), eval.vEligibleCoordPayOptions[0].end());
+            accumulateRaw(eval.vEligibleCoordPayOptions[0], &rewardledger::CRewardBreakdown::nCoordPos);
         }
         if (out.nUnclaimedTreasurySplit > 0) {
             const CScript treasuryScript = GetScriptForDestination(DecodeDestination(Params().DeveloperFundAddress()));
             vRawCredits.emplace_back(treasuryScript, out.nUnclaimedTreasurySplit);
+            if (!treasuryScript.empty()) {
+                out.mapCreditBreakdowns[treasuryScript].nTreasury += out.nUnclaimedTreasurySplit;
+            }
         }
         CoalescePayments(vRawCredits, out.vCreditedPayments);
         for (const auto& item : out.vCreditedPayments) {
@@ -1138,6 +1157,179 @@ void FillBlockPayee(CMutableTransaction& txNew, const CBlockIndex* pindexPrev, b
 
     if (fHaveLlmqReceipt) {
         txNew.vout.emplace_back(0, llmq::BuildLlmqReceiptScript(qsigLlmqReceipt));
+    }
+}
+
+void BackfillRewardBreakdownHistory()
+{
+    LOCK(cs_main);
+    if (!chainActive.Tip() || chainActive.Height() <= 0 ||
+        !rewardLedgerManager || !rewardledger::IsRewardLedgerActive(chainActive.Height())) {
+        return;
+    }
+
+    const uint256 tipHash = chainActive.Tip()->GetBlockHash();
+    if (rewardLedgerManager->GetTipBlockHash() != tipHash) {
+        return;
+    }
+    if (rewardLedgerManager->GetAttrTipBlockHash() == tipHash) {
+        return;
+    }
+
+    const int tipHeight = chainActive.Height();
+    auto canEvaluate = [&](int h) -> bool {
+        if (h < 1 || h > tipHeight) return false;
+        const CBlockIndex* pIdx = chainActive[h];
+        const CBlockIndex* pPrev = chainActive[h - 1];
+        if (!pIdx || !pIdx->phashBlock || !pPrev || !pPrev->phashBlock) return false;
+        if (deterministicMNManager) {
+            if (pPrev->nHeight > 0 && !deterministicMNManager->HasListForBlock(pPrev->GetBlockHash())) {
+                return false;
+            }
+            if (pPrev->pprev && pPrev->pprev->nHeight > 0 &&
+                !deterministicMNManager->HasListForBlock(pPrev->pprev->GetBlockHash())) {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    int hStart = tipHeight;
+    while (hStart > 1 && canEvaluate(hStart - 1)) {
+        --hStart;
+    }
+    if (!canEvaluate(hStart)) {
+        rewardLedgerManager->ApplyBackfill(tipHash, {}, {});
+        LogPrintf("BackfillRewardBreakdownHistory: no evaluable history at height %d; marked attr_tip\n", tipHeight);
+        return;
+    }
+
+    const int64_t tStartMs = GetTimeMillis();
+    const CScript treasuryScript = GetScriptForDestination(DecodeDestination(Params().DeveloperFundAddress()));
+    std::map<CScript, rewardledger::CRewardBreakdown> running;
+    std::vector<std::tuple<uint256, CScript, rewardledger::CRewardBreakdown>> vFlushed;
+
+    for (int h = hStart; h <= tipHeight; ++h) {
+        if (ShutdownRequested()) {
+            LogPrintf("BackfillRewardBreakdownHistory: shutdown requested at height %d/%d\n", h, tipHeight);
+            return;
+        }
+        const CBlockIndex* pIdx = chainActive[h];
+        if (!pIdx || !pIdx->pprev) {
+            LogPrintf("BackfillRewardBreakdownHistory: missing block index at height %d\n", h);
+            return;
+        }
+        CBlock block;
+        if (!ReadBlockFromDisk(block, pIdx)) {
+            LogPrintf("BackfillRewardBreakdownHistory: failed to read block %d from disk\n", h);
+            return;
+        }
+
+        CModelDBlockAccounting acct;
+        std::string strErr;
+        if (!ComputeBlockRewardLedgerAccounting(block, h, pIdx->pprev, pcoinsTip, acct, nullptr, false, &strErr, /*fSkipLlmqSigVerify=*/true)) {
+            LogPrintf("BackfillRewardBreakdownHistory: accounting failed at height %d (%s)\n", h, strErr);
+            return;
+        }
+
+        const bool fPoS = block.IsProofOfStake();
+        if (block.vtx.size() >= (fPoS ? 2U : 1U)) {
+            const CTransaction& txPayee = fPoS ? block.vtx[1] : block.vtx[0];
+            const CAmount nBlockValActual = CMasternode::GetBlockValue(h);
+            const CAmount nTreasurySplit = GetBlockBaseTreasurySplit(h);
+            const CAmount nBlockVal = nBlockValActual - nTreasurySplit;
+            const CAmount nEpochTreas = GetEpochBaseTreasuryPayout(h);
+            const CAmount nFlushThresh = rewardledger::GetRewardFlushThreshold(h);
+            const uint256 blkHash = pIdx->GetBlockHash();
+
+            std::vector<std::pair<CScript, CAmount>> vDetectedFlushes;
+            std::set<CScript> setDetectedScripts;
+
+            size_t startIdx = 1;
+            if (fPoS) {
+                startIdx = 2;
+                while (startIdx < txPayee.vout.size() &&
+                       txPayee.vout[startIdx].scriptPubKey == txPayee.vout[1].scriptPubKey &&
+                       txPayee.vout[startIdx].nValue > nBlockValActual) {
+                    auto runIt = running.find(txPayee.vout[startIdx].scriptPubKey);
+                    if (runIt != running.end() &&
+                        runIt->second.Total() >= nFlushThresh &&
+                        txPayee.vout[startIdx].nValue == runIt->second.Total()) {
+                        break;
+                    }
+                    ++startIdx;
+                }
+            }
+
+            bool fSkippedTreas = false;
+            for (size_t oi = startIdx; oi < txPayee.vout.size(); ++oi) {
+                const CTxOut& out = txPayee.vout[oi];
+                if (out.scriptPubKey.IsUnspendable() || out.nValue <= 0) {
+                    continue;
+                }
+                if (nEpochTreas > 0 && !fSkippedTreas &&
+                    out.scriptPubKey == treasuryScript && out.nValue == nEpochTreas) {
+                    fSkippedTreas = true;
+                    continue;
+                }
+                vDetectedFlushes.emplace_back(out.scriptPubKey, out.nValue);
+                setDetectedScripts.insert(out.scriptPubKey);
+            }
+
+            if (!fPoS && !txPayee.vout.empty()) {
+                CAmount nBaseProducer = nBlockValActual - nTreasurySplit;
+                if (acct.fHasModelDPayment) {
+                    dip3::CDeterministicMNListCPtr dip3Ptr;
+                    size_t nActiveMNs = 0;
+                    if (deterministicMNManager) {
+                        dip3Ptr = deterministicMNManager->GetListForBlockPtr(pIdx->pprev);
+                        nActiveMNs = dip3Ptr ? dip3Ptr->GetValidMNsCount() : 0;
+                    }
+                    CAmount nMNSplit = 0, nLLMQSplitTotal = 0, nPartSplitTotal = 0;
+                    ComputeModelDNetSplits(nBlockVal, nActiveMNs, nMNSplit, nLLMQSplitTotal, nPartSplitTotal);
+                    nBaseProducer = nBlockVal - (nMNSplit + nLLMQSplitTotal + nPartSplitTotal);
+                }
+
+                const CScript& prodScript = txPayee.vout[0].scriptPubKey;
+                const CAmount prodOutVal = txPayee.vout[0].nValue;
+                if (!prodScript.empty() && setDetectedScripts.count(prodScript) == 0 && prodOutVal > nBaseProducer) {
+                    auto runIt = running.find(prodScript);
+                    if (runIt != running.end()) {
+                        const CAmount runTot = runIt->second.Total();
+                        if (runTot >= nFlushThresh && prodOutVal >= nBaseProducer + runTot) {
+                            vDetectedFlushes.emplace_back(prodScript, runTot);
+                        } else if (block.vtx.size() == 1) {
+                            vDetectedFlushes.emplace_back(prodScript, prodOutVal - nBaseProducer);
+                        }
+                    }
+                }
+            }
+
+            for (const auto& fl : vDetectedFlushes) {
+                auto runIt = running.find(fl.first);
+                if (runIt != running.end()) {
+                    if (!runIt->second.IsZero() && !runIt->second.HasNegative() &&
+                        runIt->second.Total() <= fl.second) {
+                        vFlushed.emplace_back(blkHash, fl.first, runIt->second);
+                    }
+                    running.erase(runIt);
+                }
+            }
+        }
+
+        for (const auto& kv : acct.mapCreditBreakdowns) {
+            if (!kv.second.HasNegative()) {
+                running[kv.first].Add(kv.second);
+            }
+        }
+    }
+
+    if (rewardLedgerManager->ApplyBackfill(tipHash, running, vFlushed)) {
+        LogPrintf("BackfillRewardBreakdownHistory: completed heights %d..%d in %lldms (flushes=%zu, activeAccounts=%zu)\n",
+                  hStart, tipHeight, (long long)(GetTimeMillis() - tStartMs),
+                  vFlushed.size(), running.size());
+    } else {
+        LogPrintf("BackfillRewardBreakdownHistory: ApplyBackfill skipped (tip changed concurrently)\n");
     }
 }
 

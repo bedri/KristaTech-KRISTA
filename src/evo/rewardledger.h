@@ -47,6 +47,88 @@ public:
     bool operator!=(const CAccruedRewardEntry& o) const { return !(*this == o); }
 };
 
+/** Non-consensus per-category reward attribution tracked alongside rewarddb accruals/flushes. */
+struct CRewardBreakdown {
+    CAmount nPassiveMn{0};
+    CAmount nLlmq{0};
+    CAmount nAdam{0};
+    CAmount nCoordPos{0};
+    CAmount nTreasury{0};
+
+    ADD_SERIALIZE_METHODS;
+    template <typename Stream, typename Operation>
+    inline void SerializationOp(Stream& s, Operation ser_action) {
+        READWRITE(nPassiveMn);
+        READWRITE(nLlmq);
+        READWRITE(nAdam);
+        READWRITE(nCoordPos);
+        READWRITE(nTreasury);
+    }
+
+    CAmount Total() const {
+        return nPassiveMn + nLlmq + nAdam + nCoordPos + nTreasury;
+    }
+    bool IsZero() const {
+        return nPassiveMn == 0 && nLlmq == 0 && nAdam == 0 && nCoordPos == 0 && nTreasury == 0;
+    }
+    bool HasNegative() const {
+        return nPassiveMn < 0 || nLlmq < 0 || nAdam < 0 || nCoordPos < 0 || nTreasury < 0;
+    }
+    void Add(const CRewardBreakdown& o) {
+        nPassiveMn += o.nPassiveMn;
+        nLlmq += o.nLlmq;
+        nAdam += o.nAdam;
+        nCoordPos += o.nCoordPos;
+        nTreasury += o.nTreasury;
+    }
+    bool operator==(const CRewardBreakdown& o) const {
+        return nPassiveMn == o.nPassiveMn &&
+               nLlmq == o.nLlmq &&
+               nAdam == o.nAdam &&
+               nCoordPos == o.nCoordPos &&
+               nTreasury == o.nTreasury;
+    }
+    bool operator!=(const CRewardBreakdown& o) const { return !(*this == o); }
+};
+
+class CRewardBreakdownUndoEntry {
+public:
+    CScript scriptPubKey;
+    bool fHadPrevious{false};
+    CRewardBreakdown prevBreakdown;
+
+    ADD_SERIALIZE_METHODS;
+    template <typename Stream, typename Operation>
+    inline void SerializationOp(Stream& s, Operation ser_action) {
+        READWRITE(*(CScriptBase*)(&scriptPubKey));
+        READWRITE(fHadPrevious);
+        if (fHadPrevious) {
+            READWRITE(prevBreakdown);
+        }
+    }
+};
+
+class CRewardBreakdownUndo {
+public:
+    uint256 prevAttrTipBlockHash;
+    std::vector<CRewardBreakdownUndoEntry> vEntries;
+    std::vector<CScript> vFlushedScripts;
+
+    ADD_SERIALIZE_METHODS;
+    template <typename Stream, typename Operation>
+    inline void SerializationOp(Stream& s, Operation ser_action) {
+        READWRITE(prevAttrTipBlockHash);
+        READWRITE(vEntries);
+        READWRITE(vFlushedScripts);
+    }
+};
+
+struct CRewardBreakdownChange {
+    CScript scriptPubKey;
+    bool fWrite{false};
+    CRewardBreakdown newBreakdown;
+};
+
 struct CRewardFlushSelection {
     std::vector<std::pair<CScript, CAmount>> vFlushes;
     std::vector<std::pair<CScript, CAmount>> vDustPrunes;
@@ -100,6 +182,12 @@ struct CRewardLedgerDiff {
     CAmount nNewTotalAccrued{0};
     std::vector<CRewardLedgerChange> vChanges;
     CRewardLedgerUndo undo;
+
+    // Non-consensus reward breakdown updates applied alongside consensus diff
+    bool fHasBreakdownUpdates{false};
+    std::vector<CRewardBreakdownChange> vBreakdownChanges;
+    std::vector<std::pair<CScript, CRewardBreakdown>> vFlushedBreakdowns;
+    CRewardBreakdownUndo breakdownUndo;
 };
 
 struct CRewardLedgerTipMeta {
@@ -125,8 +213,10 @@ private:
     int tipHeight{-1};
     CAmount nTotalAccrued{0};
     CAmount nIndexedThreshold{0};
+    uint256 attrTipBlockHash;
 
     std::map<CScript, CAccruedRewardEntry> mapEntries;
+    std::map<CScript, CRewardBreakdown> mapBreakdowns;
     std::set<std::pair<int, CScript>> setThresholdReady;
     std::set<std::tuple<CAmount, int, CScript>> setBelowThresholdByBalance;
     std::set<std::pair<int, CScript>> setByLastCreditSpendable;
@@ -134,6 +224,8 @@ private:
 
     // Ephemeral undo records used strictly during VerifyDB (fMemoryOnly = true)
     std::map<uint256, CRewardLedgerUndo> mapMemoryVerifyUndos;
+    std::map<uint256, CRewardBreakdownUndo> mapMemoryVerifyBreakdownUndos;
+    std::map<std::pair<uint256, CScript>, CRewardBreakdown> mapMemoryVerifyFlushedBreakdowns;
     bool fVerifyDirty{false};
 
     void ClearInMemoryState();
@@ -143,16 +235,20 @@ private:
     void RealignThresholdIndex(CAmount nNewThreshold);
     void ApplyChangesInMemory(const CRewardLedgerDiff& diff);
     void ApplyUndoInMemory(const CRewardLedgerUndo& undo);
+    void ApplyBreakdownUndoInMemory(const CRewardBreakdownUndo& bUndo, const uint256& undoneBlockHash);
 
 public:
     CRewardLedgerManager(size_t nCacheSize = 4 << 20, bool fMemory = false, bool fWipe = false);
 
     uint256 GetTipBlockHash() const;
     int GetTipHeight() const;
+    uint256 GetAttrTipBlockHash() const;
     bool IsTipAlignedForParent(int nHeight, const uint256& prevBlockHash) const;
     CAmount GetTotalAccrued() const;
     size_t GetAccountCount() const;
     bool GetEntry(const CScript& scriptPubKey, CAccruedRewardEntry& entryOut) const;
+    bool GetAccruedBreakdown(const CScript& scriptPubKey, CRewardBreakdown& out) const;
+    bool GetFlushBreakdown(const uint256& blockHash, const CScript& scriptPubKey, CRewardBreakdown& out) const;
     void ForEachEntry(const std::function<void(const CScript&, const CAccruedRewardEntry&)>& fn) const;
     void GetPendingQueueCounts(int nNextHeight, size_t& nThresholdReadyOut, size_t& nInactivityReadyOut) const;
 
@@ -164,7 +260,12 @@ public:
                       const std::vector<std::pair<CScript, CAmount>>& vCredits,
                       const CRewardFlushSelection& flushes,
                       CRewardLedgerDiff& diffOut,
-                      std::string* pStrErr = nullptr) const;
+                      std::string* pStrErr = nullptr,
+                      const std::map<CScript, CRewardBreakdown>* pCreditBreakdowns = nullptr) const;
+
+    bool ApplyBackfill(const uint256& expectedTipHash,
+                       const std::map<CScript, CRewardBreakdown>& liveBreakdowns,
+                       const std::vector<std::tuple<uint256, CScript, CRewardBreakdown>>& flushedBreakdowns);
 
     bool CommitBlock(const CRewardLedgerDiff& diff, bool fSync, bool fMemoryOnly = false);
     bool UndoBlock(const uint256& blockHash, const uint256& expectedPrevHash, bool fMemoryOnly = false);

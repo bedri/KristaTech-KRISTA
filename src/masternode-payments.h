@@ -15,6 +15,7 @@
 #include "pubkey.h"
 
 #include <cstdint>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -38,6 +39,7 @@ struct CModelDBlockAccounting {
     CAmount nUnclaimedTreasurySplit{0};
     CAmount nTotalDeferredCredits{0};
     std::vector<std::pair<CScript, CAmount>> vCreditedPayments;
+    std::map<CScript, rewardledger::CRewardBreakdown> mapCreditBreakdowns;
     rewardledger::CRewardFlushSelection flushes;
     CAmount nTotalProtocolBurn{0};
 };
@@ -57,7 +59,10 @@ bool ComputeBlockRewardLedgerAccounting(
     CModelDBlockAccounting& out,
     const rewardledger::CRewardLedgerManager* pLedger = nullptr,
     bool fIncludeFlushes = true,
-    std::string* pStrErrOut = nullptr);
+    std::string* pStrErrOut = nullptr,
+    bool fSkipLlmqSigVerify = false);
+
+void BackfillRewardBreakdownHistory();
 
 bool IsLlmqReceiptRequired(int nBlockHeight, const CBlockIndex* pindexPrev, dip3::CDeterministicMNList* pPrevDip3Out = nullptr);
 bool IsBlockPayeeValid(const CBlock& block, int nBlockHeight, const CCoinsViewCache* pView = nullptr);

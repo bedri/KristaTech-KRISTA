@@ -16,6 +16,7 @@
 #include "masternode-payments.h"
 #include "adam.h"
 #include "evo/deterministicmns.h"
+#include "evo/rewardledger.h"
 #include "key_io.h"
 
 #include <algorithm>
@@ -193,6 +194,125 @@ static TransactionRecord::Type ClassifyRewardType(int nHeight, const CAmount& nV
     return TransactionRecord::AdamReward;
 }
 
+static bool AppendRewardLedgerSplitRecords(
+    const CWallet* wallet,
+    const CWalletTx& wtx,
+    unsigned int nOut,
+    const CTxOut& txout,
+    isminetype mine,
+    const std::string& addressStr,
+    int blockHeight,
+    bool fIsPoWProducerOut,
+    QList<TransactionRecord>& parts)
+{
+    if (!rewardLedgerManager || wtx.hashBlock.IsNull()) {
+        return false;
+    }
+
+    rewardledger::CRewardBreakdown bd;
+    if (!rewardLedgerManager->GetFlushBreakdown(wtx.hashBlock, txout.scriptPubKey, bd)) {
+        return false;
+    }
+    const CAmount nAttributed = bd.Total();
+    if (nAttributed <= 0 || nAttributed > txout.nValue) {
+        return false;
+    }
+
+    if (fIsPoWProducerOut) {
+        for (unsigned int k = 1; k < wtx.vout.size(); ++k) {
+            if (wtx.vout[k].scriptPubKey == txout.scriptPubKey && wtx.vout[k].nValue == nAttributed) {
+                return false;
+            }
+        }
+    }
+
+    CAmount nGenAmt = 0;
+    CAmount nMnAmt = bd.nPassiveMn + bd.nCoordPos;
+    CAmount nLlmqAmt = bd.nLlmq;
+    CAmount nAdamAmt = bd.nAdam;
+    CAmount nTreasuryAmt = bd.nTreasury;
+
+    const CAmount nRemainder = txout.nValue - nAttributed;
+    if (nRemainder > 0) {
+        if (fIsPoWProducerOut) {
+            if (IsKnownMasternodePayoutScript(wallet, txout.scriptPubKey)) {
+                nMnAmt += nRemainder;
+            } else {
+                nGenAmt += nRemainder;
+            }
+        } else {
+            const TransactionRecord::Type fallbackType = (blockHeight >= 0)
+                ? ClassifyRewardType(blockHeight, txout.nValue, &txout.scriptPubKey, wallet)
+                : TransactionRecord::MNReward;
+            if (fallbackType == TransactionRecord::LlmqReward) {
+                nLlmqAmt += nRemainder;
+            } else if (fallbackType == TransactionRecord::AdamReward) {
+                nAdamAmt += nRemainder;
+            } else {
+                nMnAmt += nRemainder;
+            }
+        }
+    }
+
+    const uint256& hash = wtx.GetHash();
+    const qint64 txTime = wtx.GetTxTime();
+    const unsigned int txSize = wtx.GetTotalSize();
+    const bool fWatch = (mine & ISMINE_WATCH_ONLY) != 0;
+    int nextSubIdx = 0;
+
+    auto pushPart = [&](TransactionRecord::Type partType, CAmount amt) {
+        if (amt <= 0) {
+            return;
+        }
+        TransactionRecord sub(hash, txTime, txSize);
+        sub.idx = static_cast<int>(nOut);
+        sub.subIdx = nextSubIdx++;
+        sub.fLedgerAttributed = true;
+        sub.type = partType;
+        sub.credit = amt;
+        sub.involvesWatchAddress = fWatch;
+        sub.address = addressStr;
+        parts.append(sub);
+    };
+
+    pushPart(TransactionRecord::Generated, nGenAmt);
+    pushPart(TransactionRecord::MNReward, nMnAmt);
+    pushPart(TransactionRecord::LlmqReward, nLlmqAmt);
+    pushPart(TransactionRecord::AdamReward, nAdamAmt);
+    pushPart(TransactionRecord::RecvWithAddress, nTreasuryAmt);
+
+    return nextSubIdx > 0;
+}
+
+static void AppendCoinStakeSplitOutput(
+    const CWallet* wallet,
+    const CWalletTx& wtx,
+    unsigned int nOut,
+    const CTxOut& txout,
+    isminetype mine,
+    int blockHeight,
+    QList<TransactionRecord>& parts)
+{
+    std::string addressStr;
+    CTxDestination address;
+    if (ExtractDestination(txout.scriptPubKey, address)) {
+        addressStr = EncodeDestination(address);
+    }
+    if (AppendRewardLedgerSplitRecords(wallet, wtx, nOut, txout, mine, addressStr, blockHeight, false, parts)) {
+        return;
+    }
+
+    TransactionRecord sub(wtx.GetHash(), wtx.GetTxTime(), wtx.GetTotalSize());
+    sub.idx = static_cast<int>(nOut);
+    sub.involvesWatchAddress = mine & ISMINE_WATCH_ONLY;
+    sub.address = addressStr;
+    sub.type = (blockHeight >= 0)
+        ? ClassifyRewardType(blockHeight, txout.nValue, &txout.scriptPubKey, wallet)
+        : TransactionRecord::MNReward;
+    sub.credit = txout.nValue;
+    parts.append(sub);
+}
+
 bool TransactionRecord::decomposeCoinStake(const CWallet* wallet, const CWalletTx& wtx,
         const CAmount& nCredit, const CAmount& nDebit, bool fZSpendFromMe,
         QList<TransactionRecord>& parts)
@@ -204,6 +324,17 @@ bool TransactionRecord::decomposeCoinStake(const CWallet* wallet, const CWalletT
 
     const uint256& hash = wtx.GetHash();
     bool foundMine = false;
+
+    int blockHeight = -1;
+    {
+        TRY_LOCK(cs_main, lockMain);
+        if (lockMain) {
+            BlockMap::iterator mi = mapBlockIndex.find(wtx.hashBlock);
+            if (mi != mapBlockIndex.end() && mi->second != nullptr) {
+                blockHeight = mi->second->nHeight;
+            }
+        }
+    }
 
     if (nDebit > 0 && wtx.vout.size() > 1 && wallet->IsMine(wtx.vout[1])) {
         // Staker's own stake output(s) start at vout[1] (and may span consecutive equal-script split outputs)
@@ -230,64 +361,16 @@ bool TransactionRecord::decomposeCoinStake(const CWallet* wallet, const CWalletT
         parts.append(stakeSub);
         foundMine = true;
 
-        int blockHeight = -1;
-        {
-            TRY_LOCK(cs_main, lockMain);
-            if (lockMain) {
-                BlockMap::iterator mi = mapBlockIndex.find(wtx.hashBlock);
-                if (mi != mapBlockIndex.end() && mi->second != nullptr) {
-                    blockHeight = mi->second->nHeight;
-                }
-            }
-        }
-
         for (unsigned int nOut = nStakeOutEnd + 1; nOut < wtx.vout.size(); ++nOut) {
             const isminetype mine = wallet->IsMine(wtx.vout[nOut]);
             if (!mine) continue;
-
-            TransactionRecord sub(hash, wtx.GetTxTime(), wtx.GetTotalSize());
-            sub.idx = static_cast<int>(nOut);
-            sub.involvesWatchAddress = mine & ISMINE_WATCH_ONLY;
-            CTxDestination address;
-            if (ExtractDestination(wtx.vout[nOut].scriptPubKey, address)) {
-                sub.address = EncodeDestination(address);
-            }
-            sub.type = (blockHeight >= 0)
-                ? ClassifyRewardType(blockHeight, wtx.vout[nOut].nValue, &wtx.vout[nOut].scriptPubKey, wallet)
-                : TransactionRecord::MNReward;
-            sub.credit = wtx.vout[nOut].nValue;
-            parts.append(sub);
+            AppendCoinStakeSplitOutput(wallet, wtx, nOut, wtx.vout[nOut], mine, blockHeight, parts);
         }
     } else {
-        int blockHeight = -1;
-        {
-            TRY_LOCK(cs_main, lockMain);
-            if (lockMain) {
-                BlockMap::iterator mi = mapBlockIndex.find(wtx.hashBlock);
-                if (mi != mapBlockIndex.end() && mi->second != nullptr) {
-                    blockHeight = mi->second->nHeight;
-                }
-            }
-        }
-
         for (unsigned int nOut = 1; nOut < wtx.vout.size(); nOut++) {
             isminetype mine = wallet->IsMine(wtx.vout[nOut]);
             if (mine) {
-                TransactionRecord sub(hash, wtx.GetTxTime(), wtx.GetTotalSize());
-                sub.idx = (int)nOut;
-                sub.involvesWatchAddress = mine & ISMINE_WATCH_ONLY;
-
-                CTxDestination address;
-                if (ExtractDestination(wtx.vout[nOut].scriptPubKey, address)) {
-                    sub.address = EncodeDestination(address);
-                }
-
-                // Received a split masternode, LLMQ quorum, or ADAM miner reward output
-                sub.type = (blockHeight >= 0)
-                    ? ClassifyRewardType(blockHeight, wtx.vout[nOut].nValue, &wtx.vout[nOut].scriptPubKey, wallet)
-                    : TransactionRecord::MNReward;
-                sub.credit = wtx.vout[nOut].nValue;
-                parts.append(sub);
+                AppendCoinStakeSplitOutput(wallet, wtx, nOut, wtx.vout[nOut], mine, blockHeight, parts);
                 foundMine = true;
             }
         }
@@ -318,21 +401,36 @@ bool TransactionRecord::decomposeCoinBase(const CWallet* wallet, const CWalletTx
     }
 
     const uint256& hash = wtx.GetHash();
-    
+    int blockHeight = -1;
+    {
+        TRY_LOCK(cs_main, lockMain);
+        if (lockMain) {
+            BlockMap::iterator mi = mapBlockIndex.find(wtx.hashBlock);
+            if (mi != mapBlockIndex.end() && mi->second != nullptr) {
+                blockHeight = mi->second->nHeight;
+            }
+        }
+    }
+
     for (unsigned int nOut = 0; nOut < wtx.vout.size(); nOut++) {
         const CTxOut& txout = wtx.vout[nOut];
         isminetype mine = wallet->IsMine(txout);
         if (mine) {
+            std::string addressStr;
+            CTxDestination address;
+            if (ExtractDestination(txout.scriptPubKey, address) && IsMine(*wallet, address)) {
+                addressStr = EncodeDestination(address);
+            }
+            if (AppendRewardLedgerSplitRecords(wallet, wtx, nOut, txout, mine, addressStr, blockHeight, (nOut == 0), parts)) {
+                continue;
+            }
+
             TransactionRecord sub(hash, wtx.GetTxTime(), wtx.GetTotalSize());
             sub.idx = (int) nOut; // vout index
             sub.credit = txout.nValue;
             sub.involvesWatchAddress = mine & ISMINE_WATCH_ONLY;
-            
-            CTxDestination address;
-            if (ExtractDestination(txout.scriptPubKey, address) && IsMine(*wallet, address)) {
-                sub.address = EncodeDestination(address);
-            }
-            
+            sub.address = addressStr;
+
             if (nOut == 0) {
                 // Miner reward or MN Coordinator reward
                 sub.type = IsKnownMasternodePayoutScript(wallet, txout.scriptPubKey)
@@ -340,20 +438,14 @@ bool TransactionRecord::decomposeCoinBase(const CWallet* wallet, const CWalletTx
                     : TransactionRecord::Generated;
             } else {
                 // Masternode or other block reward splits
-                sub.type = TransactionRecord::MNReward;
-
-                TRY_LOCK(cs_main, lockMain);
-                if (lockMain) {
-                    BlockMap::iterator mi = mapBlockIndex.find(wtx.hashBlock);
-                    if (mi != mapBlockIndex.end() && mi->second != nullptr) {
-                        sub.type = ClassifyRewardType(mi->second->nHeight, txout.nValue, &txout.scriptPubKey, wallet);
-                    }
-                }
+                sub.type = (blockHeight >= 0)
+                    ? ClassifyRewardType(blockHeight, txout.nValue, &txout.scriptPubKey, wallet)
+                    : TransactionRecord::MNReward;
             }
             parts.append(sub);
         }
     }
-    
+
     return true;
 }
 
@@ -632,7 +724,7 @@ void TransactionRecord::updateStatus(const CWalletTx& wtx)
     const CScript* pOutScript = (idx >= 0 && static_cast<size_t>(idx) < wtx.vout.size())
         ? &wtx.vout[idx].scriptPubKey
         : nullptr;
-    if (pindex != nullptr) {
+    if (pindex != nullptr && !fLedgerAttributed) {
         if (wtx.IsCoinBase() && idx == 0 &&
             (type == TransactionRecord::Generated || type == TransactionRecord::MNReward)) {
             type = (pOutScript && IsKnownMasternodePayoutScript(pwalletMain, *pOutScript))
@@ -652,11 +744,12 @@ void TransactionRecord::updateStatus(const CWalletTx& wtx)
     if (time != nTxTime) time = nTxTime;
 
     // Sort order, unrecorded transactions sort to the top (abandoned transactions sort to the bottom)
-    status.sortKey = strprintf("%010d-%01d-%010u-%03d",
+    status.sortKey = strprintf("%010d-%01d-%010u-%03d-%02d",
         (pindex ? pindex->nHeight : (wtx.isAbandoned() ? 0 : std::numeric_limits<int>::max())),
         (wtx.IsCoinBase() ? 1 : 0),
         time,
-        idx);
+        idx,
+        subIdx);
 
     bool fConflicted = false;
     int depth = 0;

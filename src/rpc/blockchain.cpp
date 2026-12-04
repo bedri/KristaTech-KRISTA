@@ -1888,6 +1888,18 @@ UniValue getaccruedreward(const JSONRPCRequest& request)
     obj.pushKV("blocksSinceLastCredit", nBlocksSince);
     obj.pushKV("blocksUntilInactivityFlush", nBlocksUntilInact);
     obj.pushKV("eligibleForNextFlush", UniValue(fEligibleNext));
+    if (fHasEntry && rewardLedgerManager) {
+        rewardledger::CRewardBreakdown bd;
+        if (rewardLedgerManager->GetAccruedBreakdown(script, bd)) {
+            UniValue bdObj(UniValue::VOBJ);
+            bdObj.pushKV("passiveMn", ValueFromAmount(bd.nPassiveMn));
+            bdObj.pushKV("llmq", ValueFromAmount(bd.nLlmq));
+            bdObj.pushKV("adam", ValueFromAmount(bd.nAdam));
+            bdObj.pushKV("coordPos", ValueFromAmount(bd.nCoordPos));
+            bdObj.pushKV("treasury", ValueFromAmount(bd.nTreasury));
+            obj.pushKV("breakdown", bdObj);
+        }
+    }
     return obj;
 }
 

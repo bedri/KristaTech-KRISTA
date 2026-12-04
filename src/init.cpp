@@ -35,6 +35,7 @@
 #include "main.h"
 #include "kernel.h"
 #include "masternode.h"
+#include "masternode-payments.h"
 #include "messagesigner.h"
 #include "miner.h"
 #include "netbase.h"
@@ -1724,6 +1725,10 @@ bool AppInit2()
                         strLoadError = _("Corrupted block database detected");
                         fVerifyingBlocks = false;
                         break;
+                    }
+
+                    if (!ShutdownRequested()) {
+                        BackfillRewardBreakdownHistory();
                     }
                 }
             } catch (const std::exception& e) {

@@ -3355,6 +3355,16 @@ UniValue getwalletaccruedrewards(const JSONRPCRequest& request)
             item.pushKV("progressPct", dProgress);
             item.pushKV("firstCreditHeight", entry.nFirstCreditHeight);
             item.pushKV("lastCreditHeight", entry.nLastCreditHeight);
+            rewardledger::CRewardBreakdown bd;
+            if (rewardLedgerManager && rewardLedgerManager->GetAccruedBreakdown(script, bd)) {
+                UniValue bdObj(UniValue::VOBJ);
+                bdObj.pushKV("passiveMn", ValueFromAmount(bd.nPassiveMn));
+                bdObj.pushKV("llmq", ValueFromAmount(bd.nLlmq));
+                bdObj.pushKV("adam", ValueFromAmount(bd.nAdam));
+                bdObj.pushKV("coordPos", ValueFromAmount(bd.nCoordPos));
+                bdObj.pushKV("treasury", ValueFromAmount(bd.nTreasury));
+                item.pushKV("breakdown", bdObj);
+            }
             entriesArr.push_back(item);
         });
     }

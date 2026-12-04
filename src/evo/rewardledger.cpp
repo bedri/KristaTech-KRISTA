@@ -48,12 +48,16 @@ void CRewardLedgerManager::ClearInMemoryState()
     tipHeight = -1;
     nTotalAccrued = 0;
     nIndexedThreshold = GetRewardFlushThreshold(1);
+    attrTipBlockHash.SetNull();
     mapEntries.clear();
+    mapBreakdowns.clear();
     setThresholdReady.clear();
     setBelowThresholdByBalance.clear();
     setByLastCreditSpendable.clear();
     setByLastCreditDust.clear();
     mapMemoryVerifyUndos.clear();
+    mapMemoryVerifyBreakdownUndos.clear();
+    mapMemoryVerifyFlushedBreakdowns.clear();
     fVerifyDirty = false;
 }
 
@@ -162,6 +166,27 @@ void CRewardLedgerManager::LoadFromDB()
                   (long long)nTotalAccrued, (long long)nScannedSum);
         nTotalAccrued = nScannedSum;
     }
+
+    // Non-consensus reward breakdown state (optional; backfilled if missing)
+    if (!db->Read(std::make_pair('A', std::string("attr_tip")), attrTipBlockHash)) {
+        attrTipBlockHash.SetNull();
+    }
+    std::unique_ptr<CDBIterator> itBd(db->NewIterator());
+    itBd->Seek('B');
+    while (itBd->Valid()) {
+        std::pair<char, CScript> key;
+        if (!itBd->GetKey(key) || key.first != 'B') {
+            break;
+        }
+        CRewardBreakdown bd;
+        if (itBd->GetValue(bd) && !bd.IsZero() && !bd.HasNegative()) {
+            auto entryIt = mapEntries.find(key.second);
+            if (entryIt != mapEntries.end() && bd.Total() <= entryIt->second.nBalance) {
+                mapBreakdowns[key.second] = bd;
+            }
+        }
+        itBd->Next();
+    }
 }
 
 CRewardLedgerManager::CRewardLedgerManager(size_t nCacheSize, bool fMemory, bool fWipe)
@@ -181,6 +206,12 @@ int CRewardLedgerManager::GetTipHeight() const
 {
     LOCK(cs);
     return tipHeight;
+}
+
+uint256 CRewardLedgerManager::GetAttrTipBlockHash() const
+{
+    LOCK(cs);
+    return attrTipBlockHash;
 }
 
 bool CRewardLedgerManager::IsTipAlignedForParent(int nHeight, const uint256& prevBlockHash) const
@@ -216,6 +247,43 @@ bool CRewardLedgerManager::GetEntry(const CScript& scriptPubKey, CAccruedRewardE
     }
     entryOut = it->second;
     return true;
+}
+
+bool CRewardLedgerManager::GetAccruedBreakdown(const CScript& scriptPubKey, CRewardBreakdown& out) const
+{
+    LOCK(cs);
+    auto it = mapBreakdowns.find(scriptPubKey);
+    if (it == mapBreakdowns.end() || it->second.IsZero() || it->second.HasNegative()) {
+        return false;
+    }
+    out = it->second;
+    return true;
+}
+
+bool CRewardLedgerManager::GetFlushBreakdown(const uint256& blockHash, const CScript& scriptPubKey, CRewardBreakdown& out) const
+{
+    out = CRewardBreakdown();
+    if (blockHash.IsNull() || scriptPubKey.empty()) {
+        return false;
+    }
+    LOCK(cs);
+    if (fVerifyDirty) {
+        auto memIt = mapMemoryVerifyFlushedBreakdowns.find(std::make_pair(blockHash, scriptPubKey));
+        if (memIt != mapMemoryVerifyFlushedBreakdowns.end()) {
+            if (memIt->second.IsZero() || memIt->second.HasNegative()) {
+                return false;
+            }
+            out = memIt->second;
+            return true;
+        }
+    }
+    if (db && db->Read(std::make_pair('F', std::make_pair(blockHash, scriptPubKey)), out)) {
+        if (!out.IsZero() && !out.HasNegative()) {
+            return true;
+        }
+    }
+    out = CRewardBreakdown();
+    return false;
 }
 
 void CRewardLedgerManager::ForEachEntry(const std::function<void(const CScript&, const CAccruedRewardEntry&)>& fn) const
@@ -392,7 +460,8 @@ bool CRewardLedgerManager::PrepareBlock(const uint256& blockHash,
                                         const std::vector<std::pair<CScript, CAmount>>& vCredits,
                                         const CRewardFlushSelection& flushes,
                                         CRewardLedgerDiff& diffOut,
-                                        std::string* pStrErr) const
+                                        std::string* pStrErr,
+                                        const std::map<CScript, CRewardBreakdown>* pCreditBreakdowns) const
 {
     LOCK(cs);
     diffOut = CRewardLedgerDiff();
@@ -470,6 +539,20 @@ bool CRewardLedgerManager::PrepareBlock(const uint256& blockHash,
     diffOut.vChanges.reserve(setTouched.size());
     diffOut.undo.vEntries.reserve(setTouched.size());
 
+    diffOut.fHasBreakdownUpdates = true;
+    diffOut.breakdownUndo.prevAttrTipBlockHash = attrTipBlockHash;
+    diffOut.breakdownUndo.vEntries.reserve(setTouched.size());
+    for (const auto& fl : flushes.vFlushes) {
+        auto bdIt = mapBreakdowns.find(fl.first);
+        if (bdIt != mapBreakdowns.end() &&
+            !bdIt->second.IsZero() &&
+            !bdIt->second.HasNegative() &&
+            bdIt->second.Total() <= fl.second) {
+            diffOut.vFlushedBreakdowns.emplace_back(fl.first, bdIt->second);
+            diffOut.breakdownUndo.vFlushedScripts.push_back(fl.first);
+        }
+    }
+
     for (const CScript& script : setTouched) {
         auto prevIt = mapEntries.find(script);
         const bool fHadPrev = (prevIt != mapEntries.end());
@@ -504,6 +587,58 @@ bool CRewardLedgerManager::PrepareBlock(const uint256& blockHash,
             chg.fWrite = false;
         }
         diffOut.vChanges.push_back(std::move(chg));
+
+        // Non-consensus category breakdown update for this script
+        auto prevBdIt = mapBreakdowns.find(script);
+        const bool fHadPrevBd = (prevBdIt != mapBreakdowns.end());
+
+        CRewardBreakdownUndoEntry bdUndoEntry;
+        bdUndoEntry.scriptPubKey = script;
+        bdUndoEntry.fHadPrevious = fHadPrevBd;
+        if (fHadPrevBd) {
+            bdUndoEntry.prevBreakdown = prevBdIt->second;
+        }
+        diffOut.breakdownUndo.vEntries.push_back(std::move(bdUndoEntry));
+
+        CRewardBreakdown newBd;
+        if (fHadPrevBd && !fWasCleared) {
+            newBd = prevBdIt->second;
+        }
+        if (pCreditBreakdowns != nullptr) {
+            auto credBdIt = pCreditBreakdowns->find(script);
+            if (credBdIt != pCreditBreakdowns->end() && !credBdIt->second.HasNegative()) {
+                const __int128 passive128 = (__int128)newBd.nPassiveMn + credBdIt->second.nPassiveMn;
+                const __int128 llmq128 = (__int128)newBd.nLlmq + credBdIt->second.nLlmq;
+                const __int128 adam128 = (__int128)newBd.nAdam + credBdIt->second.nAdam;
+                const __int128 coord128 = (__int128)newBd.nCoordPos + credBdIt->second.nCoordPos;
+                const __int128 treas128 = (__int128)newBd.nTreasury + credBdIt->second.nTreasury;
+                const __int128 maxCAmount = (__int128)std::numeric_limits<CAmount>::max();
+                if (passive128 <= maxCAmount && llmq128 <= maxCAmount &&
+                    adam128 <= maxCAmount && coord128 <= maxCAmount && treas128 <= maxCAmount) {
+                    newBd.nPassiveMn = (CAmount)passive128;
+                    newBd.nLlmq = (CAmount)llmq128;
+                    newBd.nAdam = (CAmount)adam128;
+                    newBd.nCoordPos = (CAmount)coord128;
+                    newBd.nTreasury = (CAmount)treas128;
+                } else {
+                    newBd = CRewardBreakdown();
+                }
+            }
+        }
+
+        const __int128 bdTotal128 = (__int128)newBd.nPassiveMn + newBd.nLlmq +
+                                    newBd.nAdam + newBd.nCoordPos + newBd.nTreasury;
+        const bool fWriteBd = (nFinalBal > 0 && !newBd.IsZero() && !newBd.HasNegative() &&
+                               bdTotal128 > 0 && bdTotal128 <= (__int128)nFinalBal);
+        if (fWriteBd || fHadPrevBd) {
+            CRewardBreakdownChange bdChg;
+            bdChg.scriptPubKey = script;
+            bdChg.fWrite = fWriteBd;
+            if (fWriteBd) {
+                bdChg.newBreakdown = newBd;
+            }
+            diffOut.vBreakdownChanges.push_back(std::move(bdChg));
+        }
     }
 
     return true;
@@ -528,6 +663,17 @@ void CRewardLedgerManager::ApplyChangesInMemory(const CRewardLedgerDiff& diff)
     tipHeight = diff.nHeight;
     nTotalAccrued = diff.nNewTotalAccrued;
     RealignThresholdIndex(GetRewardFlushThreshold(std::max(1, tipHeight)));
+
+    if (diff.fHasBreakdownUpdates) {
+        for (const auto& bdChg : diff.vBreakdownChanges) {
+            if (bdChg.fWrite) {
+                mapBreakdowns[bdChg.scriptPubKey] = bdChg.newBreakdown;
+            } else {
+                mapBreakdowns.erase(bdChg.scriptPubKey);
+            }
+        }
+        attrTipBlockHash = diff.blockHash;
+    }
 }
 
 void CRewardLedgerManager::ApplyUndoInMemory(const CRewardLedgerUndo& undo)
@@ -549,11 +695,38 @@ void CRewardLedgerManager::ApplyUndoInMemory(const CRewardLedgerUndo& undo)
     RealignThresholdIndex(GetRewardFlushThreshold(std::max(1, tipHeight)));
 }
 
+void CRewardLedgerManager::ApplyBreakdownUndoInMemory(const CRewardBreakdownUndo& bUndo, const uint256& undoneBlockHash)
+{
+    for (const auto& bdUndoEntry : bUndo.vEntries) {
+        mapBreakdowns.erase(bdUndoEntry.scriptPubKey);
+        if (bdUndoEntry.fHadPrevious &&
+            !bdUndoEntry.prevBreakdown.IsZero() &&
+            !bdUndoEntry.prevBreakdown.HasNegative()) {
+            auto entryIt = mapEntries.find(bdUndoEntry.scriptPubKey);
+            if (entryIt != mapEntries.end() && bdUndoEntry.prevBreakdown.Total() <= entryIt->second.nBalance) {
+                mapBreakdowns[bdUndoEntry.scriptPubKey] = bdUndoEntry.prevBreakdown;
+            }
+        }
+    }
+    if (fVerifyDirty) {
+        for (const CScript& flScript : bUndo.vFlushedScripts) {
+            mapMemoryVerifyFlushedBreakdowns.erase(std::make_pair(undoneBlockHash, flScript));
+        }
+    }
+    attrTipBlockHash = bUndo.prevAttrTipBlockHash;
+}
+
 bool CRewardLedgerManager::CommitBlock(const CRewardLedgerDiff& diff, bool fSync, bool fMemoryOnly)
 {
     LOCK(cs);
     if (fMemoryOnly) {
         mapMemoryVerifyUndos[diff.blockHash] = diff.undo;
+        if (diff.fHasBreakdownUpdates) {
+            mapMemoryVerifyBreakdownUndos[diff.blockHash] = diff.breakdownUndo;
+            for (const auto& fb : diff.vFlushedBreakdowns) {
+                mapMemoryVerifyFlushedBreakdowns[std::make_pair(diff.blockHash, fb.first)] = fb.second;
+            }
+        }
         fVerifyDirty = true;
         ApplyChangesInMemory(diff);
         return true;
@@ -574,6 +747,22 @@ bool CRewardLedgerManager::CommitBlock(const CRewardLedgerDiff& diff, bool fSync
         meta.tipHeight = diff.nHeight;
         meta.nTotalAccrued = diff.nNewTotalAccrued;
         batch.Write(std::make_pair('M', std::string("tip")), meta);
+
+        if (diff.fHasBreakdownUpdates) {
+            for (const auto& bdChg : diff.vBreakdownChanges) {
+                if (bdChg.fWrite) {
+                    batch.Write(std::make_pair('B', bdChg.scriptPubKey), bdChg.newBreakdown);
+                } else {
+                    batch.Erase(std::make_pair('B', bdChg.scriptPubKey));
+                }
+            }
+            for (const auto& fb : diff.vFlushedBreakdowns) {
+                batch.Write(std::make_pair('F', std::make_pair(diff.blockHash, fb.first)), fb.second);
+            }
+            batch.Write(std::make_pair('V', diff.blockHash), diff.breakdownUndo);
+            batch.Write(std::make_pair('A', std::string("attr_tip")), diff.blockHash);
+        }
+
         if (!db->WriteBatch(batch, fSync)) {
             return false;
         }
@@ -619,10 +808,36 @@ bool CRewardLedgerManager::UndoBlock(const uint256& blockHash, const uint256& ex
                      resolvedPrevHash.ToString(), expectedPrevHash.ToString());
     }
 
+    CRewardBreakdownUndo bUndo;
+    bool fFoundBreakdownUndo = false;
+    auto memBdIt = mapMemoryVerifyBreakdownUndos.find(blockHash);
+    if (memBdIt != mapMemoryVerifyBreakdownUndos.end()) {
+        bUndo = memBdIt->second;
+        fFoundBreakdownUndo = true;
+    } else if (db && db->Read(std::make_pair('V', blockHash), bUndo)) {
+        fFoundBreakdownUndo = true;
+    }
+
     if (fMemoryOnly) {
         mapMemoryVerifyUndos.erase(blockHash);
+        mapMemoryVerifyBreakdownUndos.erase(blockHash);
         fVerifyDirty = true;
         ApplyUndoInMemory(undo);
+        if (fFoundBreakdownUndo) {
+            ApplyBreakdownUndoInMemory(bUndo, blockHash);
+        } else {
+            for (const auto& undoEntry : undo.vEntries) {
+                auto bdIt = mapBreakdowns.find(undoEntry.scriptPubKey);
+                if (bdIt != mapBreakdowns.end() &&
+                    (!undoEntry.fHadPrevious || undoEntry.prevEntry.nBalance <= 0 ||
+                     bdIt->second.Total() > undoEntry.prevEntry.nBalance)) {
+                    mapBreakdowns.erase(bdIt);
+                }
+            }
+            if (attrTipBlockHash == blockHash) {
+                attrTipBlockHash.SetNull();
+            }
+        }
         return true;
     }
 
@@ -641,12 +856,116 @@ bool CRewardLedgerManager::UndoBlock(const uint256& blockHash, const uint256& ex
         meta.tipHeight = undo.prevTipHeight;
         meta.nTotalAccrued = undo.prevTotalAccrued;
         batch.Write(std::make_pair('M', std::string("tip")), meta);
+
+        if (fFoundBreakdownUndo) {
+            for (const auto& bdUndoEntry : bUndo.vEntries) {
+                auto entryIt = std::find_if(undo.vEntries.begin(), undo.vEntries.end(),
+                    [&](const CRewardLedgerUndoEntry& ue) { return ue.scriptPubKey == bdUndoEntry.scriptPubKey; });
+                const bool fEntryValid = (entryIt != undo.vEntries.end() && entryIt->fHadPrevious &&
+                                          bdUndoEntry.prevBreakdown.Total() <= entryIt->prevEntry.nBalance);
+                if (bdUndoEntry.fHadPrevious &&
+                    !bdUndoEntry.prevBreakdown.IsZero() &&
+                    !bdUndoEntry.prevBreakdown.HasNegative() &&
+                    fEntryValid) {
+                    batch.Write(std::make_pair('B', bdUndoEntry.scriptPubKey), bdUndoEntry.prevBreakdown);
+                } else {
+                    batch.Erase(std::make_pair('B', bdUndoEntry.scriptPubKey));
+                }
+            }
+            for (const CScript& flScript : bUndo.vFlushedScripts) {
+                batch.Erase(std::make_pair('F', std::make_pair(blockHash, flScript)));
+            }
+            batch.Erase(std::make_pair('V', blockHash));
+            if (!bUndo.prevAttrTipBlockHash.IsNull()) {
+                batch.Write(std::make_pair('A', std::string("attr_tip")), bUndo.prevAttrTipBlockHash);
+            } else {
+                batch.Erase(std::make_pair('A', std::string("attr_tip")));
+            }
+        } else {
+            for (const auto& undoEntry : undo.vEntries) {
+                auto bdIt = mapBreakdowns.find(undoEntry.scriptPubKey);
+                if (bdIt != mapBreakdowns.end() &&
+                    (!undoEntry.fHadPrevious || undoEntry.prevEntry.nBalance <= 0 ||
+                     bdIt->second.Total() > undoEntry.prevEntry.nBalance)) {
+                    batch.Erase(std::make_pair('B', undoEntry.scriptPubKey));
+                }
+            }
+            if (attrTipBlockHash == blockHash) {
+                batch.Erase(std::make_pair('A', std::string("attr_tip")));
+            }
+        }
+
         if (!db->WriteBatch(batch, true)) {
             return false;
         }
     }
 
     ApplyUndoInMemory(undo);
+    if (fFoundBreakdownUndo) {
+        ApplyBreakdownUndoInMemory(bUndo, blockHash);
+    } else {
+        for (const auto& undoEntry : undo.vEntries) {
+            auto bdIt = mapBreakdowns.find(undoEntry.scriptPubKey);
+            if (bdIt != mapBreakdowns.end() &&
+                (!undoEntry.fHadPrevious || undoEntry.prevEntry.nBalance <= 0 ||
+                 bdIt->second.Total() > undoEntry.prevEntry.nBalance)) {
+                mapBreakdowns.erase(bdIt);
+            }
+        }
+        if (attrTipBlockHash == blockHash) {
+            attrTipBlockHash.SetNull();
+        }
+    }
+    return true;
+}
+
+bool CRewardLedgerManager::ApplyBackfill(
+    const uint256& expectedTipHash,
+    const std::map<CScript, CRewardBreakdown>& liveBreakdowns,
+    const std::vector<std::tuple<uint256, CScript, CRewardBreakdown>>& flushedBreakdowns)
+{
+    LOCK(cs);
+    if (tipBlockHash != expectedTipHash) {
+        return false;
+    }
+
+    std::map<CScript, CRewardBreakdown> validatedLive;
+    for (const auto& kv : liveBreakdowns) {
+        if (kv.second.IsZero() || kv.second.HasNegative()) {
+            continue;
+        }
+        auto entryIt = mapEntries.find(kv.first);
+        if (entryIt != mapEntries.end() && kv.second.Total() <= entryIt->second.nBalance) {
+            validatedLive.emplace(kv.first, kv.second);
+        }
+    }
+
+    if (db) {
+        CDBBatch batch;
+        for (const auto& oldKv : mapBreakdowns) {
+            if (validatedLive.count(oldKv.first) == 0) {
+                batch.Erase(std::make_pair('B', oldKv.first));
+            }
+        }
+        for (const auto& kv : validatedLive) {
+            batch.Write(std::make_pair('B', kv.first), kv.second);
+        }
+        for (const auto& item : flushedBreakdowns) {
+            const uint256& blkHash = std::get<0>(item);
+            const CScript& scr = std::get<1>(item);
+            const CRewardBreakdown& bd = std::get<2>(item);
+            if (!blkHash.IsNull() && !scr.empty() && !bd.IsZero() && !bd.HasNegative()) {
+                batch.Write(std::make_pair('F', std::make_pair(blkHash, scr)), bd);
+            }
+        }
+        batch.Write(std::make_pair('A', std::string("attr_tip")), tipBlockHash);
+        if (!db->WriteBatch(batch, true)) {
+            return false;
+        }
+    }
+
+    mapBreakdowns = std::move(validatedLive);
+    attrTipBlockHash = tipBlockHash;
     return true;
 }
 
@@ -664,6 +983,7 @@ bool CRewardLedgerManager::PruneUndos(const std::vector<uint256>& vPruneHashes)
     for (const uint256& h : vPruneHashes) {
         if (!h.IsNull() && h != tipBlockHash) {
             batch.Erase(std::make_pair('U', h));
+            batch.Erase(std::make_pair('V', h));
             fAny = true;
         }
     }

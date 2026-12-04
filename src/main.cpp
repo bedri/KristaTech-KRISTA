@@ -2397,7 +2397,8 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
             fUseRewardAccountingForMint = true;
             if (rewardLedgerManager) {
                 if (!rewardLedgerManager->PrepareBlock(blockHash, prevHash, pindex->nHeight,
-                        rewardAccounting.vCreditedPayments, rewardAccounting.flushes, preparedRewardDiff, &strLedgerErr)) {
+                        rewardAccounting.vCreditedPayments, rewardAccounting.flushes, preparedRewardDiff,
+                        &strLedgerErr, &rewardAccounting.mapCreditBreakdowns)) {
                     return state.Error(strprintf("ConnectBlock() : reward ledger PrepareBlock failed: %s", strLedgerErr));
                 }
                 fHasPreparedRewardDiff = true;

@@ -17,6 +17,7 @@
 #include "masternode.h"
 #include "masternode-payments.h"
 #include "adam.h"
+#include "evo/rewardledger.h"
 #include "pubkey.h"
 #include "random.h"
 #include "transactionrecord.h"
@@ -479,6 +480,154 @@ void URITests::transactionRecordTests()
             mapBlockIndex.erase(preBlockHash);
             mapBlockIndex.erase(modelDHash);
             chainActive.SetTip(nullptr);
+        }
+
+        // 5. KTIP-0015 rewarddb flush breakdown decomposition (PoS flush & folded PoW vout[0] flush)
+        {
+            LOCK(cs_main);
+            std::unique_ptr<rewardledger::CRewardLedgerManager> origReward = std::move(rewardLedgerManager);
+            struct RewardMgrRestore {
+                std::unique_ptr<rewardledger::CRewardLedgerManager>& cur;
+                std::unique_ptr<rewardledger::CRewardLedgerManager> saved;
+                ~RewardMgrRestore() {
+                    cur = std::move(saved);
+                    chainActive.SetTip(nullptr);
+                }
+            } rewardRestore{rewardLedgerManager, std::move(origReward)};
+
+            rewardLedgerManager.reset(new rewardledger::CRewardLedgerManager(1 << 20, true, true));
+
+            CKey ledgerMnKey;
+            ledgerMnKey.MakeNewKey(true);
+            const CPubKey ledgerMnPub = ledgerMnKey.GetPubKey();
+            const CScript ledgerMnScript = GetScriptForDestination(ledgerMnPub.GetID());
+
+            CWallet ledgerWallet;
+            LOCK(ledgerWallet.cs_wallet);
+            QVERIFY(ledgerWallet.AddKeyPubKey(ledgerMnKey, ledgerMnPub));
+            CMasternodeWalletRecord ledgerMeta;
+            ledgerMeta.collateralOutpoint = COutPoint(uint256S("d1d2d3d4"), 0);
+            ledgerMeta.strAlias = "ledger_test_mn";
+            ledgerMeta.strPayoutAddress = EncodeDestination(ledgerMnPub.GetID());
+            QVERIFY(ledgerWallet.LoadMasternodeMeta(ledgerMeta.collateralOutpoint, ledgerMeta));
+
+            CBlockIndex idxAccrue, idxPosFlush, idxPowFlush;
+            const uint256 hashH1 = uint256S("1111111111111111111111111111111111111111111111111111111111110001");
+            const uint256 hashH2 = uint256S("1111111111111111111111111111111111111111111111111111111111110002");
+            const uint256 hashPosFlush = uint256S("1111111111111111111111111111111111111111111111111111111111110003");
+            const uint256 hashPowFlush = uint256S("1111111111111111111111111111111111111111111111111111111111110004");
+
+            idxAccrue.nHeight = 2;
+            idxAccrue.nTime = 1796000060;
+            idxPosFlush.nHeight = 3100;
+            idxPosFlush.nTime = 1796093000;
+            idxPosFlush.pprev = &idxAccrue;
+            idxPowFlush.nHeight = 3101;
+            idxPowFlush.nTime = 1796093030;
+            idxPowFlush.pprev = &idxPosFlush;
+
+            auto insPos = mapBlockIndex.insert(std::make_pair(hashPosFlush, &idxPosFlush));
+            idxPosFlush.phashBlock = &(insPos.first->first);
+            auto insPow = mapBlockIndex.insert(std::make_pair(hashPowFlush, &idxPowFlush));
+            idxPowFlush.phashBlock = &(insPow.first->first);
+            chainActive.SetTip(&idxPowFlush);
+
+            const CAmount passivePart = 158100000LL; // 1.5810 KRISTA
+            const CAmount llmqPart = 268770000LL;    // 2.6877 KRISTA
+            const CAmount flushTotal = passivePart + llmqPart; // 4.2687 KRISTA (>= 4.20 threshold)
+            const CAmount powCoordShare = 316200000LL; // 3.1620 KRISTA
+
+            auto stepLedger = [&](const uint256& bh, const uint256& prevH, int h,
+                                  const std::vector<std::pair<CScript, CAmount>>& credits,
+                                  const rewardledger::CRewardFlushSelection& flushes,
+                                  const std::map<CScript, rewardledger::CRewardBreakdown>* pBd) {
+                rewardledger::CRewardLedgerDiff diff;
+                std::string strErr;
+                QVERIFY2(rewardLedgerManager->PrepareBlock(bh, prevH, h, credits, flushes, diff, &strErr, pBd),
+                         strErr.c_str());
+                QVERIFY(rewardLedgerManager->CommitBlock(diff, false, false));
+            };
+
+            stepLedger(hashH1, uint256(), 1, {}, rewardledger::CRewardFlushSelection(), nullptr);
+
+            std::map<CScript, rewardledger::CRewardBreakdown> bdStep2;
+            bdStep2[ledgerMnScript].nPassiveMn = passivePart;
+            bdStep2[ledgerMnScript].nLlmq = llmqPart;
+            stepLedger(hashH2, hashH1, 2, {{ledgerMnScript, flushTotal}}, rewardledger::CRewardFlushSelection(), &bdStep2);
+
+            // Commit PoS flush at height 3 AND re-credit flushTotal for subsequent PoW flush test
+            rewardledger::CRewardFlushSelection selPos;
+            rewardLedgerManager->SelectFlushesForHeight(3, selPos);
+            QCOMPARE(selPos.vFlushes.size(), static_cast<size_t>(1));
+            stepLedger(hashPosFlush, hashH2, 3, {{ledgerMnScript, flushTotal}}, selPos, &bdStep2);
+
+            rewardledger::CRewardFlushSelection selPow;
+            rewardLedgerManager->SelectFlushesForHeight(4, selPow);
+            QCOMPARE(selPow.vFlushes.size(), static_cast<size_t>(1));
+            stepLedger(hashPowFlush, hashPosFlush, 4, {}, selPow, nullptr);
+
+            // 5a. PoS CoinStake flush UTXO (4.2687 KRISTA) splits into MNReward + LlmqReward and survives updateStatus
+            CMutableTransaction mtxPosFlush;
+            mtxPosFlush.vin.push_back(CTxIn(COutPoint(uint256S("eeee"), 0)));
+            mtxPosFlush.vout.push_back(CTxOut(0, CScript()));
+            mtxPosFlush.vout.push_back(CTxOut(flushTotal, ledgerMnScript));
+            CWalletTx wtxPosFlush(&ledgerWallet, CTransaction(mtxPosFlush));
+            wtxPosFlush.hashBlock = hashPosFlush;
+            wtxPosFlush.nIndex = 1;
+            QVERIFY(ledgerWallet.LoadToWallet(wtxPosFlush));
+
+            QList<TransactionRecord> posRecs = TransactionRecord::decomposeTransaction(&ledgerWallet, wtxPosFlush);
+            QCOMPARE(posRecs.size(), 2);
+            QCOMPARE((int)posRecs[0].type, (int)TransactionRecord::MNReward);
+            QCOMPARE(posRecs[0].credit, passivePart);
+            QCOMPARE(posRecs[0].subIdx, 0);
+            QVERIFY(posRecs[0].fLedgerAttributed);
+            QCOMPARE((int)posRecs[1].type, (int)TransactionRecord::LlmqReward);
+            QCOMPARE(posRecs[1].credit, llmqPart);
+            QCOMPARE(posRecs[1].subIdx, 1);
+            QVERIFY(posRecs[1].fLedgerAttributed);
+
+            posRecs[0].updateStatus(wtxPosFlush);
+            posRecs[1].updateStatus(wtxPosFlush);
+            QCOMPARE((int)posRecs[0].type, (int)TransactionRecord::MNReward);
+            QCOMPARE((int)posRecs[1].type, (int)TransactionRecord::LlmqReward);
+            QVERIFY(posRecs[0].status.sortKey != posRecs[1].status.sortKey);
+
+            // 5b. Folded PoW CoinBase vout[0] flush (3.1620 + 4.2687 = 7.4307 KRISTA) splits cleanly without double-counting
+            CMutableTransaction mtxPowFold;
+            mtxPowFold.vin.push_back(CTxIn(COutPoint(), CScript() << 3101 << OP_0));
+            mtxPowFold.vout.push_back(CTxOut(powCoordShare + flushTotal, ledgerMnScript));
+            CWalletTx wtxPowFold(&ledgerWallet, CTransaction(mtxPowFold));
+            wtxPowFold.hashBlock = hashPowFlush;
+            wtxPowFold.nIndex = 0;
+            QVERIFY(ledgerWallet.LoadToWallet(wtxPowFold));
+
+            QList<TransactionRecord> powRecs = TransactionRecord::decomposeTransaction(&ledgerWallet, wtxPowFold);
+            QCOMPARE(powRecs.size(), 2);
+            QCOMPARE((int)powRecs[0].type, (int)TransactionRecord::MNReward);
+            QCOMPARE(powRecs[0].credit, powCoordShare + passivePart);
+            QVERIFY(powRecs[0].fLedgerAttributed);
+            QCOMPARE((int)powRecs[1].type, (int)TransactionRecord::LlmqReward);
+            QCOMPARE(powRecs[1].credit, llmqPart);
+            QVERIFY(powRecs[1].fLedgerAttributed);
+            QCOMPARE(powRecs[0].credit + powRecs[1].credit, powCoordShare + flushTotal);
+
+            // 5c. WalletModel::getWalletActivitySummary aggregates both MNReward and LlmqReward accurately
+            OptionsModel ledgerOpts;
+            WalletModel ledgerModel(&ledgerWallet, &ledgerOpts);
+            WalletModel::WalletActivitySummary ledgerAct;
+            QVERIFY(ledgerModel.getWalletActivitySummary(ledgerAct, false));
+            CAmount sumMn = 0;
+            CAmount sumLlmq = 0;
+            for (const auto& entry : ledgerAct.rewards) {
+                if (entry.type == TransactionRecord::MNReward) sumMn += entry.amount;
+                else if (entry.type == TransactionRecord::LlmqReward) sumLlmq += entry.amount;
+            }
+            QCOMPARE(sumMn, passivePart + powCoordShare + passivePart);
+            QCOMPARE(sumLlmq, llmqPart * 2);
+
+            mapBlockIndex.erase(hashPosFlush);
+            mapBlockIndex.erase(hashPowFlush);
         }
     }
 

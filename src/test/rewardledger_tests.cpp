@@ -1094,4 +1094,179 @@ BOOST_AUTO_TEST_CASE(rpc_reward_ledger_test)
     BOOST_CHECK_EQUAL(find_value(rlObj, "flushedOutputs").get_int(), 0);
 }
 
+BOOST_AUTO_TEST_CASE(reward_ledger_breakdown_flush_undo_prune_backfill)
+{
+    ScopedRewardChainParams regScope(CBaseChainParams::REGTEST);
+    LOCK(cs_main);
+
+    std::unique_ptr<rewardledger::CRewardLedgerManager> origReward = std::move(rewardLedgerManager);
+    CBlockIndex* const pOrigTip = chainActive.Tip();
+    BOOST_REQUIRE(pOrigTip != nullptr);
+    struct Cleanup {
+        CBlockIndex* origTip;
+        std::unique_ptr<rewardledger::CRewardLedgerManager>& curReward;
+        std::unique_ptr<rewardledger::CRewardLedgerManager> savedReward;
+        ~Cleanup() {
+            chainActive.SetTip(origTip);
+            curReward = std::move(savedReward);
+        }
+    } cleanup{pOrigTip, rewardLedgerManager, std::move(origReward)};
+
+    rewardLedgerManager.reset(new rewardledger::CRewardLedgerManager(1 << 20, true, true));
+    rewardledger::CRewardLedgerManager& mgr = *rewardLedgerManager;
+
+    CKey kMn;
+    const CScript scrMn = MakeKeyScript(901, &kMn);
+    const std::string strMnAddr = EncodeDestination(kMn.GetPubKey().GetID());
+
+    const uint256 h1 = MakeSyntheticHash(99, 1);
+    const uint256 h2 = MakeSyntheticHash(99, 2);
+    const uint256 h3 = MakeSyntheticHash(99, 3);
+    const uint256 h4 = MakeSyntheticHash(99, 4);
+    const uint256 h5 = MakeSyntheticHash(99, 5);
+
+    auto commitWithBreakdown = [&](const uint256& bh,
+                                   const uint256& prevH,
+                                   int height,
+                                   const std::vector<std::pair<CScript, CAmount>>& credits,
+                                   const rewardledger::CRewardFlushSelection& flushes,
+                                   const std::map<CScript, rewardledger::CRewardBreakdown>* pBreakdowns,
+                                   bool fMemOnly = false) {
+        rewardledger::CRewardLedgerDiff diff;
+        std::string strErr;
+        BOOST_REQUIRE_MESSAGE(
+            mgr.PrepareBlock(bh, prevH, height, credits, flushes, diff, &strErr, pBreakdowns),
+            strErr);
+        BOOST_REQUIRE(mgr.CommitBlock(diff, false, fMemOnly));
+    };
+
+    // 1. Block 1 activation, then accumulate across blocks 2 and 3 to reach >= 1.70 KRISTA
+    commitWithBreakdown(h1, uint256(), 1, {}, rewardledger::CRewardFlushSelection(), nullptr);
+
+    std::map<CScript, rewardledger::CRewardBreakdown> bdMap2;
+    bdMap2[scrMn].nPassiveMn = 60000000LL;
+    bdMap2[scrMn].nLlmq = 40000000LL;
+    bdMap2[scrMn].nCoordPos = 10000000LL;
+    commitWithBreakdown(h2, h1, 2, {{scrMn, 110000000LL}}, rewardledger::CRewardFlushSelection(), &bdMap2);
+
+    std::map<CScript, rewardledger::CRewardBreakdown> bdMap3;
+    bdMap3[scrMn].nPassiveMn = 50000000LL;
+    bdMap3[scrMn].nLlmq = 30000000LL;
+    commitWithBreakdown(h3, h2, 3, {{scrMn, 80000000LL}}, rewardledger::CRewardFlushSelection(), &bdMap3);
+
+    BOOST_CHECK(mgr.GetAttrTipBlockHash() == h3);
+    rewardledger::CRewardBreakdown liveBd;
+    BOOST_REQUIRE(mgr.GetAccruedBreakdown(scrMn, liveBd));
+    BOOST_CHECK_EQUAL(liveBd.nPassiveMn, 110000000LL);
+    BOOST_CHECK_EQUAL(liveBd.nLlmq, 70000000LL);
+    BOOST_CHECK_EQUAL(liveBd.nCoordPos, 10000000LL);
+    BOOST_CHECK_EQUAL(liveBd.nAdam, 0);
+    BOOST_CHECK_EQUAL(liveBd.nTreasury, 0);
+    BOOST_CHECK_EQUAL(liveBd.Total(), 190000000LL);
+
+    // 2. Threshold flush at block 4 (1.90 KRISTA flushed) + fresh LLMQ credit (0.25 KRISTA)
+    rewardledger::CRewardFlushSelection sel4;
+    mgr.SelectFlushesForHeight(4, sel4);
+    BOOST_REQUIRE_EQUAL(sel4.vFlushes.size(), 1U);
+    BOOST_CHECK_EQUAL(sel4.vFlushes[0].second, 190000000LL);
+
+    std::map<CScript, rewardledger::CRewardBreakdown> bdMap4;
+    bdMap4[scrMn].nLlmq = 25000000LL;
+    commitWithBreakdown(h4, h3, 4, {{scrMn, 25000000LL}}, sel4, &bdMap4);
+
+    rewardledger::CRewardBreakdown flushedBd4;
+    BOOST_REQUIRE(mgr.GetFlushBreakdown(h4, scrMn, flushedBd4));
+    BOOST_CHECK_EQUAL(flushedBd4.nPassiveMn, 110000000LL);
+    BOOST_CHECK_EQUAL(flushedBd4.nLlmq, 70000000LL);
+    BOOST_CHECK_EQUAL(flushedBd4.nCoordPos, 10000000LL);
+    BOOST_CHECK_EQUAL(flushedBd4.Total(), 190000000LL);
+
+    BOOST_REQUIRE(mgr.GetAccruedBreakdown(scrMn, liveBd));
+    BOOST_CHECK_EQUAL(liveBd.nPassiveMn, 0);
+    BOOST_CHECK_EQUAL(liveBd.nLlmq, 25000000LL);
+    BOOST_CHECK_EQUAL(liveBd.nCoordPos, 0);
+
+    // Verify getaccruedreward RPC exposes live "breakdown"
+    UniValue addrParams(UniValue::VARR);
+    addrParams.push_back(strMnAddr);
+    UniValue rpcRes = InvokeLedgerRPC("getaccruedreward", addrParams);
+    UniValue rpcBd = find_value(rpcRes, "breakdown");
+    BOOST_REQUIRE(rpcBd.isObject());
+    BOOST_CHECK_CLOSE(find_value(rpcBd, "llmq").get_real(), 0.25, 1e-6);
+    BOOST_CHECK_CLOSE(find_value(rpcBd, "passiveMn").get_real(), 0.0, 1e-6);
+
+    // 3. Ephemeral fMemoryOnly Commit + Undo + ReloadFromDiskIfDirty must preserve disk h4 state
+    std::map<CScript, rewardledger::CRewardBreakdown> bdMap5;
+    bdMap5[scrMn].nPassiveMn = 5000000LL;
+    commitWithBreakdown(h5, h4, 5, {{scrMn, 5000000LL}}, rewardledger::CRewardFlushSelection(), &bdMap5, /*fMemOnly=*/true);
+    BOOST_REQUIRE(mgr.GetAccruedBreakdown(scrMn, liveBd));
+    BOOST_CHECK_EQUAL(liveBd.nPassiveMn, 5000000LL);
+    BOOST_CHECK_EQUAL(liveBd.nLlmq, 25000000LL);
+    BOOST_REQUIRE(mgr.UndoBlock(h5, h4, /*fMemoryOnly=*/true));
+    BOOST_CHECK(mgr.GetAttrTipBlockHash() == h4);
+    BOOST_REQUIRE(mgr.ReloadFromDiskIfDirty());
+    BOOST_CHECK(mgr.GetAttrTipBlockHash() == h4);
+    BOOST_REQUIRE(mgr.GetAccruedBreakdown(scrMn, liveBd));
+    BOOST_CHECK_EQUAL(liveBd.nPassiveMn, 0);
+    BOOST_CHECK_EQUAL(liveBd.nLlmq, 25000000LL);
+
+    // 4. Real disk UndoBlock(h4 -> h3) erases flush breakdown at h4 and restores pre-flush live breakdown
+    BOOST_REQUIRE(mgr.UndoBlock(h4, h3, /*fMemoryOnly=*/false));
+    rewardledger::CRewardBreakdown erasedFlush;
+    BOOST_CHECK(!mgr.GetFlushBreakdown(h4, scrMn, erasedFlush));
+    BOOST_CHECK(mgr.GetAttrTipBlockHash() == h3);
+    BOOST_REQUIRE(mgr.GetAccruedBreakdown(scrMn, liveBd));
+    BOOST_CHECK_EQUAL(liveBd.nPassiveMn, 110000000LL);
+    BOOST_CHECK_EQUAL(liveBd.nLlmq, 70000000LL);
+    BOOST_CHECK_EQUAL(liveBd.nCoordPos, 10000000LL);
+
+    // 5. Re-commit h4, advance to h5, then PruneUndos(h1..h4): permanent 'F' flush record at h4 MUST survive
+    commitWithBreakdown(h4, h3, 4, {{scrMn, 25000000LL}}, sel4, &bdMap4);
+    commitWithBreakdown(h5, h4, 5, {}, rewardledger::CRewardFlushSelection(), nullptr);
+    BOOST_REQUIRE(mgr.PruneUndos({h1, h2, h3, h4}));
+    rewardledger::CRewardBreakdown survivedFlush;
+    BOOST_REQUIRE(mgr.GetFlushBreakdown(h4, scrMn, survivedFlush));
+    BOOST_CHECK_EQUAL(survivedFlush.nPassiveMn, 110000000LL);
+    BOOST_CHECK_EQUAL(survivedFlush.nLlmq, 70000000LL);
+    BOOST_CHECK_EQUAL(survivedFlush.nCoordPos, 10000000LL);
+
+    // 6. ApplyBackfill populates live & flush breakdowns on a legacy manager and validates tip + balance cap
+    rewardledger::CRewardLedgerManager legacyMgr(1 << 20, true, true);
+    auto commitLegacy = [&](const uint256& bh, const uint256& prevH, int height,
+                            const std::vector<std::pair<CScript, CAmount>>& credits,
+                            const rewardledger::CRewardFlushSelection& flushes) {
+        CommitLedgerStep(legacyMgr, bh, prevH, height, credits, flushes);
+    };
+    commitLegacy(h1, uint256(), 1, {}, rewardledger::CRewardFlushSelection());
+    commitLegacy(h2, h1, 2, {{scrMn, 110000000LL}}, rewardledger::CRewardFlushSelection());
+    commitLegacy(h3, h2, 3, {{scrMn, 80000000LL}}, rewardledger::CRewardFlushSelection());
+    commitLegacy(h4, h3, 4, {{scrMn, 25000000LL}}, sel4);
+
+    // Mismatched tip hash is rejected
+    BOOST_CHECK(!legacyMgr.ApplyBackfill(h3, {}, {}));
+
+    rewardledger::CRewardBreakdown overshootBd;
+    overshootBd.nLlmq = 999999999LL; // exceeds 25000000 balance -> dropped by ApplyBackfill invariant
+    const CScript scrUnknown = MakeKeyScript(902);
+    std::map<CScript, rewardledger::CRewardBreakdown> backfillLive;
+    backfillLive[scrMn] = bdMap4[scrMn];
+    backfillLive[scrUnknown] = overshootBd;
+
+    std::vector<std::tuple<uint256, CScript, rewardledger::CRewardBreakdown>> backfillFlushed;
+    backfillFlushed.emplace_back(h4, scrMn, flushedBd4);
+    BOOST_REQUIRE(legacyMgr.ApplyBackfill(h4, backfillLive, backfillFlushed));
+    BOOST_CHECK(legacyMgr.GetAttrTipBlockHash() == h4);
+
+    rewardledger::CRewardBreakdown backfilledLive;
+    BOOST_REQUIRE(legacyMgr.GetAccruedBreakdown(scrMn, backfilledLive));
+    BOOST_CHECK_EQUAL(backfilledLive.nLlmq, 25000000LL);
+    BOOST_CHECK(!legacyMgr.GetAccruedBreakdown(scrUnknown, backfilledLive));
+
+    rewardledger::CRewardBreakdown backfilledFlush;
+    BOOST_REQUIRE(legacyMgr.GetFlushBreakdown(h4, scrMn, backfilledFlush));
+    BOOST_CHECK_EQUAL(backfilledFlush.nPassiveMn, 110000000LL);
+    BOOST_CHECK_EQUAL(backfilledFlush.nLlmq, 70000000LL);
+    BOOST_CHECK_EQUAL(backfilledFlush.nCoordPos, 10000000LL);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
