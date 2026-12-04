@@ -7,13 +7,13 @@
     <x>0</x>
     <y>0</y>
     <width>720</width>
-    <height>660</height>
+    <height>680</height>
    </rect>
   </property>
   <property name="minimumSize">
    <size>
     <width>720</width>
-    <height>660</height>
+    <height>680</height>
    </size>
   </property>
   <property name="windowTitle">
@@ -655,13 +655,13 @@
         <property name="minimumSize">
          <size>
           <width>0</width>
-          <height>350</height>
+          <height>440</height>
          </size>
         </property>
         <property name="maximumSize">
          <size>
           <width>16777215</width>
-          <height>350</height>
+          <height>16777215</height>
          </size>
         </property>
         <widget class="QWidget" name="page_1">
@@ -887,7 +887,7 @@
             </property>
            </widget>
           </item>
-          <item alignment="Qt::AlignHCenter">
+          <item>
            <widget class="QLabel" name="labelSubtitleAddressIp">
             <property name="text">
              <string>Address of the node that must always be online running the actual master node.</string>

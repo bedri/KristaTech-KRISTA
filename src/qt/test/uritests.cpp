@@ -793,6 +793,21 @@ void URITests::wizardAndConsolidationTests()
         QCOMPARE(stack->currentIndex(), 2);
         QCOMPARE(btnNext->text(), QStringLiteral("CREATE"));
 
+        // Step 3 subtitle must never clip vertically inside stackedWidget
+        QLabel* lblAddrSub = dlg.findChild<QLabel*>(QStringLiteral("labelSubtitleAddressIp"));
+        QVERIFY(lblAddrSub != nullptr);
+        QVERIFY(stack->maximumHeight() >= 440);
+        dlg.show();
+        dlg.adjustSize();
+        if (dlg.layout()) dlg.layout()->activate();
+        QCoreApplication::processEvents();
+        QVERIFY(lblAddrSub->width() > 200);
+        QVERIFY(lblAddrSub->height() >= lblAddrSub->fontMetrics().height());
+        if (lblAddrSub->hasHeightForWidth()) {
+            QVERIFY(lblAddrSub->height() >= lblAddrSub->heightForWidth(lblAddrSub->width()));
+        }
+        dlg.hide();
+
         // Reject invalid IP and stay on Step 3
         editIp->setText(QStringLiteral("not_an_ip"));
         btnNext->click();

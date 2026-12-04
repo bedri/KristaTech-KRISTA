@@ -94,7 +94,7 @@ MasterNodeWizardDialog::MasterNodeWizardDialog(WalletModel *model, QWidget *pare
     setCssProperty({ui->labelSubtitleIp, ui->labelSubtitlePort}, "text-title");
     setCssSubtitleScreen(ui->labelSubtitleAddressIp);
     ui->labelSubtitleAddressIp->setWordWrap(true);
-    ui->labelSubtitleAddressIp->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    ui->labelSubtitleAddressIp->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
     ui->verticalLayout_5->setSpacing(6);
 
     initCssEditLine(ui->lineEditIpAddress);
@@ -111,6 +111,7 @@ MasterNodeWizardDialog::MasterNodeWizardDialog(WalletModel *model, QWidget *pare
 
     labelNameStatus = new QLabel(this);
     labelNameStatus->setWordWrap(true);
+    labelNameStatus->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
     labelNameStatus->setAlignment(Qt::AlignCenter);
     labelNameStatus->setStyleSheet(WizardStatusCss(WizardStatusTone::Neutral));
     ui->verticalLayout_4->insertWidget(3, labelNameStatus);
@@ -118,6 +119,8 @@ MasterNodeWizardDialog::MasterNodeWizardDialog(WalletModel *model, QWidget *pare
     QLabel* labelSubtitlePrivKey = new QLabel(
         tr("Operator BLS Public Key (optional)"),
         this);
+    labelSubtitlePrivKey->setWordWrap(true);
+    labelSubtitlePrivKey->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
     labelSubtitlePrivKey->setAlignment(Qt::AlignCenter);
     setCssSubtitleScreen(labelSubtitlePrivKey);
     lineEditPrivKey = new QLineEdit(this);
@@ -128,6 +131,7 @@ MasterNodeWizardDialog::MasterNodeWizardDialog(WalletModel *model, QWidget *pare
 
     labelAddressStatus = new QLabel(this);
     labelAddressStatus->setWordWrap(true);
+    labelAddressStatus->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
     labelAddressStatus->setAlignment(Qt::AlignCenter);
     labelAddressStatus->setStyleSheet(WizardStatusCss(WizardStatusTone::Neutral));
 
