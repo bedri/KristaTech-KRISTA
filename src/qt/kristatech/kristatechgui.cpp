@@ -195,6 +195,46 @@ void KRISTATECHGUI::createActions(const NetworkStyle* networkStyle)
     toggleHideAction = new QAction(networkStyle->getAppIcon(), tr("&Show / Hide"), this);
     toggleHideAction->setStatusTip(tr("Show or hide the main Window"));
 
+    auto addWindowAction = [this](const QString& text, const QString& tip, auto slot) -> QAction* {
+        QAction* act = new QAction(text, this);
+        act->setStatusTip(tip);
+        connect(act, &QAction::triggered, this, [this, slot]() {
+            showNormalIfMinimized();
+            (this->*slot)();
+        });
+        return act;
+    };
+    auto addDirectAction = [this](const QString& text, const QString& tip, auto slot) -> QAction* {
+        QAction* act = new QAction(text, this);
+        act->setStatusTip(tip);
+        connect(act, &QAction::triggered, this, slot);
+        return act;
+    };
+
+    if (enableWallet) {
+        sendAction = addWindowAction(tr("&Send"), tr("Send coins to a KristaTech address"), &KRISTATECHGUI::goToSend);
+        receiveAction = addWindowAction(tr("&Receive"), tr("Request payments and manage receiving addresses"), &KRISTATECHGUI::goToReceive);
+        minerHubAction = addWindowAction(tr("&Miner Hub"), tr("Open ADAM Miner Hub and mining controls"), &KRISTATECHGUI::goToMinerHub);
+        smartContractsAction = addWindowAction(tr("Smart &Contracts"), tr("Open Visual MESCAL Taproot Contract Designer"), &KRISTATECHGUI::goToSmartContract);
+        masternodesAction = addWindowAction(tr("Masternodes"), tr("Manage deterministic KTDIP3 Masternodes"), &KRISTATECHGUI::goToMasterNodes);
+
+        signMessageAction = addWindowAction(tr("Sign &message..."), tr("Sign messages with your KristaTech addresses to prove you own them"), &KRISTATECHGUI::goToSignMessage);
+        verifyMessageAction = addWindowAction(tr("&Verify message..."), tr("Verify messages to ensure they were signed with specified KristaTech addresses"), &KRISTATECHGUI::goToVerifyMessage);
+
+        optionsAction = addWindowAction(tr("&Options..."), tr("Modify configuration options for KristaTech Core"), &KRISTATECHGUI::goToOptions);
+        walletRepairAction = addWindowAction(tr("&Wallet Repair"), tr("Show wallet repair options"), &KRISTATECHGUI::goToWalletRepair);
+    }
+
+    infoAction = addWindowAction(tr("&Information"), tr("Show general overview of node and blockchain state"), &KRISTATECHGUI::goToSettingsInfo);
+    debugConsoleAction = addWindowAction(tr("&Debug console"), tr("Open RPC debugging and diagnostic console"), &KRISTATECHGUI::goToDebugConsole);
+    networkMonitorAction = addDirectAction(tr("&Network Monitor"), tr("Show network traffic and P2P bandwidth monitor"), &KRISTATECHGUI::openNetworkMonitor);
+    peersListAction = addDirectAction(tr("&Peers list"), tr("Show connected network peers"), &KRISTATECHGUI::showPeers);
+
+    openDebugLogAction = addDirectAction(tr("Open debug &log file"), tr("Open debug.log from the current data directory"), &KRISTATECHGUI::openDebugLogfile);
+    openConfigAction = addDirectAction(tr("Open wallet &configuration file"), tr("Open kristatech.conf in an external editor"), &KRISTATECHGUI::openConfigfile);
+    openActiveMnConfigAction = addDirectAction(tr("Open &activemasternode.conf (Hot)"), tr("Open or initialize activemasternode.conf for VPS multi-masternode"), &KRISTATECHGUI::openActiveMNConfigfile);
+    showBackupsAction = addDirectAction(tr("Show Automatic &Backups"), tr("Open folder containing automatic wallet backups"), &KRISTATECHGUI::showBackups);
+
     quitAction = new QAction(QIcon(":/icons/quit"), tr("E&xit"), this);
     quitAction->setStatusTip(tr("Quit application"));
     quitAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_Q));
@@ -362,22 +402,65 @@ void KRISTATECHGUI::createTrayIconMenu()
     if (!trayIcon)
         return;
 
-    trayIconMenu = new QMenu(this);
-    trayIcon->setContextMenu(trayIconMenu);
-
-    connect(trayIcon, &QSystemTrayIcon::activated, this, &KRISTATECHGUI::trayIconActivated);
+    if (!trayIconMenu) {
+        trayIconMenu = new QMenu(this);
+        trayIcon->setContextMenu(trayIconMenu);
+        connect(trayIcon, &QSystemTrayIcon::activated, this, &KRISTATECHGUI::trayIconActivated, Qt::UniqueConnection);
+    } else {
+        trayIconMenu->clear();
+    }
 #else
     // Note: On macOS, the Dock icon is used to provide the tray's functionality.
     MacDockIconHandler* dockIconHandler = MacDockIconHandler::instance();
-    connect(dockIconHandler, &MacDockIconHandler::dockIconClicked, this, &KRISTATECHGUI::macosDockIconActivated);
+    connect(dockIconHandler, &MacDockIconHandler::dockIconClicked, this, &KRISTATECHGUI::macosDockIconActivated, Qt::UniqueConnection);
 
-    trayIconMenu = new QMenu(this);
-    trayIconMenu->setAsDockMenu();
+    if (!trayIconMenu) {
+        trayIconMenu = new QMenu(this);
+        trayIconMenu->setAsDockMenu();
+    } else {
+        trayIconMenu->clear();
+    }
 #endif
 
     // Configuration of the tray icon (or Dock icon) icon menu
-    trayIconMenu->addAction(toggleHideAction);
+    if (toggleHideAction) {
+        toggleHideAction->setEnabled(true);
+        trayIconMenu->addAction(toggleHideAction);
+    }
+
+    if (enableWallet) {
+        trayIconMenu->addSeparator();
+        trayIconMenu->addAction(sendAction);
+        trayIconMenu->addAction(receiveAction);
+        trayIconMenu->addAction(minerHubAction);
+        trayIconMenu->addAction(smartContractsAction);
+        trayIconMenu->addAction(masternodesAction);
+
+        trayIconMenu->addSeparator();
+        trayIconMenu->addAction(signMessageAction);
+        trayIconMenu->addAction(verifyMessageAction);
+    }
+
     trayIconMenu->addSeparator();
+    if (enableWallet) {
+        trayIconMenu->addAction(optionsAction);
+        trayIconMenu->addAction(infoAction);
+        trayIconMenu->addAction(debugConsoleAction);
+        trayIconMenu->addAction(networkMonitorAction);
+        trayIconMenu->addAction(peersListAction);
+        trayIconMenu->addAction(walletRepairAction);
+    } else if (rpcConsole) {
+        trayIconMenu->addAction(infoAction);
+        trayIconMenu->addAction(debugConsoleAction);
+        trayIconMenu->addAction(networkMonitorAction);
+        trayIconMenu->addAction(peersListAction);
+    }
+
+    trayIconMenu->addSeparator();
+    trayIconMenu->addAction(openDebugLogAction);
+    trayIconMenu->addAction(openConfigAction);
+    trayIconMenu->addAction(openActiveMnConfigAction);
+    trayIconMenu->addAction(showBackupsAction);
 
 #ifndef Q_OS_MAC // This is built-in on macOS
     trayIconMenu->addSeparator();
@@ -590,18 +673,58 @@ void KRISTATECHGUI::goToSettings(){
     showTop(settingsWidget);
 }
 
+void KRISTATECHGUI::openSettingsSection(const std::function<void(SettingsWidget*)>& openFn,
+                                        const std::function<void(RPCConsole*)>& consoleFallbackFn)
+{
+    if (settingsWidget) {
+        if (topBar) topBar->selectTab("settings");
+        openFn(settingsWidget);
+        goToSettings();
+    } else if (rpcConsole && consoleFallbackFn) {
+        consoleFallbackFn(rpcConsole);
+        GUIUtil::bringToFront(rpcConsole);
+    }
+}
+
+void KRISTATECHGUI::openDesktopResource(bool (*openFn)(), const QString& errMsg)
+{
+    if (!openFn()) {
+        message(tr("Warning"), errMsg, CClientUIInterface::MSG_WARNING);
+    }
+}
+
 void KRISTATECHGUI::goToSettingsInfo()
 {
-    if (topBar) topBar->selectTab("settings");
-    settingsWidget->showInformation();
-    goToSettings();
+    openSettingsSection(
+        [](SettingsWidget* sw) { sw->showInformation(); },
+        [](RPCConsole* rc) { rc->showInfo(); });
 }
 
 void KRISTATECHGUI::goToDebugConsole()
 {
-    if (topBar) topBar->selectTab("settings");
-    settingsWidget->showDebugConsole();
-    goToSettings();
+    openSettingsSection(
+        [](SettingsWidget* sw) { sw->showDebugConsole(); },
+        [](RPCConsole* rc) { rc->showConsole(); });
+}
+
+void KRISTATECHGUI::goToSignMessage()
+{
+    openSettingsSection([](SettingsWidget* sw) { sw->showSignMessage(true); });
+}
+
+void KRISTATECHGUI::goToVerifyMessage()
+{
+    openSettingsSection([](SettingsWidget* sw) { sw->showSignMessage(false); });
+}
+
+void KRISTATECHGUI::goToOptions()
+{
+    openSettingsSection([](SettingsWidget* sw) { sw->showOptions(); });
+}
+
+void KRISTATECHGUI::goToWalletRepair()
+{
+    openSettingsSection([](SettingsWidget* sw) { sw->showWalletRepair(); });
 }
 
 void KRISTATECHGUI::goToReceive()
@@ -635,12 +758,42 @@ void KRISTATECHGUI::goToTelemetry()
 
 void KRISTATECHGUI::openNetworkMonitor()
 {
-    settingsWidget->openNetworkMonitor();
+    if (settingsWidget) {
+        settingsWidget->openNetworkMonitor();
+    } else if (rpcConsole) {
+        rpcConsole->showNetwork();
+        GUIUtil::bringToFront(rpcConsole);
+    }
 }
 
 void KRISTATECHGUI::showPeers()
 {
-    settingsWidget->showPeers();
+    if (settingsWidget) {
+        settingsWidget->showPeers();
+    } else if (rpcConsole) {
+        rpcConsole->showPeers();
+        GUIUtil::bringToFront(rpcConsole);
+    }
+}
+
+void KRISTATECHGUI::openDebugLogfile()
+{
+    openDesktopResource(GUIUtil::openDebugLogfile, tr("Unable to open debug.log with default application"));
+}
+
+void KRISTATECHGUI::openConfigfile()
+{
+    openDesktopResource(GUIUtil::openConfigfile, tr("Unable to open kristatech.conf with default application"));
+}
+
+void KRISTATECHGUI::openActiveMNConfigfile()
+{
+    openDesktopResource(GUIUtil::openActiveMNConfigfile, tr("Unable to open activemasternode.conf with default application"));
+}
+
+void KRISTATECHGUI::showBackups()
+{
+    openDesktopResource(GUIUtil::showBackups, tr("Unable to open backups folder"));
 }
 
 void KRISTATECHGUI::showTop(QWidget* view)

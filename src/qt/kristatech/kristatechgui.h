@@ -11,6 +11,8 @@
 #include "config/kristatech-config.h"
 #endif
 
+#include <functional>
+
 #include <QMainWindow>
 #include <QStackedWidget>
 #include <QSystemTrayIcon>
@@ -81,8 +83,24 @@ public Q_SLOTS:
     void goToSettings();
     void goToSettingsInfo();
     void goToDebugConsole();
+    /** Open Settings -> Sign Message mode. */
+    void goToSignMessage();
+    /** Open Settings -> Verify Message mode. */
+    void goToVerifyMessage();
+    /** Open Settings -> Main Options. */
+    void goToOptions();
+    /** Open Settings -> Wallet Repair. */
+    void goToWalletRepair();
     void openNetworkMonitor();
 	void showPeers();
+    /** Open debug.log in the default desktop viewer. */
+    void openDebugLogfile();
+    /** Open kristatech.conf in the default desktop editor. */
+    void openConfigfile();
+    /** Open or initialize activemasternode.conf in the default desktop editor. */
+    void openActiveMNConfigfile();
+    /** Open the automatic wallet backups folder. */
+    void showBackups();
 
     void connectActions();
 
@@ -132,6 +150,23 @@ private:
     // Actions
     QAction* quitAction = nullptr;
     QAction* toggleHideAction = nullptr;
+    QAction* sendAction = nullptr;
+    QAction* receiveAction = nullptr;
+    QAction* minerHubAction = nullptr;
+    QAction* smartContractsAction = nullptr;
+    QAction* masternodesAction = nullptr;
+    QAction* signMessageAction = nullptr;
+    QAction* verifyMessageAction = nullptr;
+    QAction* optionsAction = nullptr;
+    QAction* infoAction = nullptr;
+    QAction* debugConsoleAction = nullptr;
+    QAction* networkMonitorAction = nullptr;
+    QAction* peersListAction = nullptr;
+    QAction* walletRepairAction = nullptr;
+    QAction* openDebugLogAction = nullptr;
+    QAction* openConfigAction = nullptr;
+    QAction* openActiveMnConfigAction = nullptr;
+    QAction* showBackupsAction = nullptr;
 
 
     // Frame
@@ -171,6 +206,9 @@ private:
     void createTrayIconMenu();
 
     void showTop(QWidget *view);
+    void openSettingsSection(const std::function<void(SettingsWidget*)>& openFn,
+                             const std::function<void(RPCConsole*)>& consoleFallbackFn = {});
+    void openDesktopResource(bool (*openFn)(), const QString& errMsg);
     bool openStandardDialog(QString title = "", QString body = "", QString okBtn = "OK", QString cancelBtn = "CANCEL");
 
     /** Connect core signals to GUI client */

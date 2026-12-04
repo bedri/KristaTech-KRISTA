@@ -1556,6 +1556,158 @@ Emin misiniz?</translation>
         <translation>Ana pencereyi göster veya gizle</translation>
     </message>
     <message>
+        <source>&amp;Send</source>
+        <translation>&amp;Gönder</translation>
+    </message>
+    <message>
+        <source>Send coins to a KristaTech address</source>
+        <translation>Bir KristaTech adresine coin gönder</translation>
+    </message>
+    <message>
+        <source>&amp;Receive</source>
+        <translation>&amp;Al</translation>
+    </message>
+    <message>
+        <source>Request payments and manage receiving addresses</source>
+        <translation>Ödeme talep et ve alım adreslerini yönet</translation>
+    </message>
+    <message>
+        <source>&amp;Miner Hub</source>
+        <translation>&amp;Madenci Merkezi</translation>
+    </message>
+    <message>
+        <source>Open ADAM Miner Hub and mining controls</source>
+        <translation>ADAM Madenci Merkezini ve madencilik kontrollerini aç</translation>
+    </message>
+    <message>
+        <source>Smart &amp;Contracts</source>
+        <translation>Akıllı &amp;Sözleşmeler</translation>
+    </message>
+    <message>
+        <source>Open Visual MESCAL Taproot Contract Designer</source>
+        <translation>Görsel MESCAL Taproot Sözleşme Tasarımcısını aç</translation>
+    </message>
+    <message>
+        <source>Masternodes</source>
+        <translation>Masternode&apos;lar</translation>
+    </message>
+    <message>
+        <source>Manage deterministic KTDIP3 Masternodes</source>
+        <translation>Deterministik KTDIP3 Masternode&apos;ları yönet</translation>
+    </message>
+    <message>
+        <source>Sign &amp;message...</source>
+        <translation>Mesaj &amp;İmzala...</translation>
+    </message>
+    <message>
+        <source>Sign messages with your KristaTech addresses to prove you own them</source>
+        <translation>Sahipliğini kanıtlamak için KristaTech adreslerinizle mesaj imzalayın</translation>
+    </message>
+    <message>
+        <source>&amp;Verify message...</source>
+        <translation>Mesaj &amp;Doğrula...</translation>
+    </message>
+    <message>
+        <source>Verify messages to ensure they were signed with specified KristaTech addresses</source>
+        <translation>Belirtilen KristaTech adresleriyle imzalandıklarından emin olmak için mesajları doğrulayın</translation>
+    </message>
+    <message>
+        <source>&amp;Options...</source>
+        <translation>&amp;Seçenekler...</translation>
+    </message>
+    <message>
+        <source>Modify configuration options for KristaTech Core</source>
+        <translation>KristaTech Core yapılandırma seçeneklerini düzenle</translation>
+    </message>
+    <message>
+        <source>&amp;Information</source>
+        <translation>&amp;Bilgi</translation>
+    </message>
+    <message>
+        <source>Show general overview of node and blockchain state</source>
+        <translation>Düğüm ve blokzinciri durumunun genel özetini göster</translation>
+    </message>
+    <message>
+        <source>&amp;Debug console</source>
+        <translation>&amp;Hata ayıklama konsolu</translation>
+    </message>
+    <message>
+        <source>Open RPC debugging and diagnostic console</source>
+        <translation>RPC hata ayıklama ve tanılama konsolunu aç</translation>
+    </message>
+    <message>
+        <source>&amp;Network Monitor</source>
+        <translation>&amp;Ağ İzleyici</translation>
+    </message>
+    <message>
+        <source>Show network traffic and P2P bandwidth monitor</source>
+        <translation>Ağ trafiğini ve P2P bant genişliği izleyicisini göster</translation>
+    </message>
+    <message>
+        <source>&amp;Peers list</source>
+        <translation>&amp;Eşler listesi</translation>
+    </message>
+    <message>
+        <source>Show connected network peers</source>
+        <translation>Bağlı ağ eşlerini göster</translation>
+    </message>
+    <message>
+        <source>&amp;Wallet Repair</source>
+        <translation>&amp;Cüzdan Onarımı</translation>
+    </message>
+    <message>
+        <source>Show wallet repair options</source>
+        <translation>Cüzdan onarım seçeneklerini göster</translation>
+    </message>
+    <message>
+        <source>Open debug &amp;log file</source>
+        <translation>Hata ayıklama &amp;günlük dosyasını aç</translation>
+    </message>
+    <message>
+        <source>Open debug.log from the current data directory</source>
+        <translation>Geçerli veri dizininden debug.log dosyasını aç</translation>
+    </message>
+    <message>
+        <source>Open wallet &amp;configuration file</source>
+        <translation>Cüzdan &amp;yapılandırma dosyasını aç</translation>
+    </message>
+    <message>
+        <source>Open kristatech.conf in an external editor</source>
+        <translation>kristatech.conf dosyasını harici düzenleyicide aç</translation>
+    </message>
+    <message>
+        <source>Open &amp;activemasternode.conf (Hot)</source>
+        <translation>&amp;activemasternode.conf Aç (Hot)</translation>
+    </message>
+    <message>
+        <source>Open or initialize activemasternode.conf for VPS multi-masternode</source>
+        <translation>VPS çoklu-masternode için activemasternode.conf dosyasını aç veya oluştur</translation>
+    </message>
+    <message>
+        <source>Show Automatic &amp;Backups</source>
+        <translation>Otomatik &amp;Yedekleri Göster</translation>
+    </message>
+    <message>
+        <source>Open folder containing automatic wallet backups</source>
+        <translation>Otomatik cüzdan yedeklerini içeren klasörü aç</translation>
+    </message>
+    <message>
+        <source>Unable to open debug.log with default application</source>
+        <translation>debug.log varsayılan uygulama ile açılamadı</translation>
+    </message>
+    <message>
+        <source>Unable to open kristatech.conf with default application</source>
+        <translation>kristatech.conf varsayılan uygulama ile açılamadı</translation>
+    </message>
+    <message>
+        <source>Unable to open activemasternode.conf with default application</source>
+        <translation>activemasternode.conf varsayılan uygulama ile açılamadı</translation>
+    </message>
+    <message>
+        <source>Unable to open backups folder</source>
+        <translation>Yedekler klasörü açılamadı</translation>
+    </message>
+    <message>
         <source>E&amp;xit</source>
         <translation>Çıkış</translation>
     </message>

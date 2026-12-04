@@ -473,6 +473,19 @@ void SettingsWidget::showWalletRepair()
     onWalletRepairClicked();
 }
 
+void SettingsWidget::showSignMessage(bool isSign)
+{
+    onSignMessageClicked();
+    if (settingsSingMessageWidgets) {
+        settingsSingMessageWidgets->onModeSelected(isSign);
+    }
+}
+
+void SettingsWidget::showOptions()
+{
+    onMainOptionsClicked();
+}
+
 void SettingsWidget::onFaqClicked()
 {
     if (settingsFaqWidget) {

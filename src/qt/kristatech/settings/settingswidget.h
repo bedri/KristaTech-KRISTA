@@ -48,6 +48,10 @@ public:
     void showFaq(int section = 0);
     void showBackupWallet();
     void showWalletRepair();
+    /** Open the Sign / Verify Message view in the requested mode. */
+    void showSignMessage(bool isSign = true);
+    /** Open the Main Options preferences view. */
+    void showOptions();
     void showInformation();
     void openNetworkMonitor();
 	void showPeers();

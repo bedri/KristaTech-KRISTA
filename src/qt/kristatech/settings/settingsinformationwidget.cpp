@@ -194,6 +194,7 @@ void SettingsInformationWidget::openNetworkMonitor()
         rpcConsole->setClientModel(clientModel);
     }
     rpcConsole->showNetwork();
+    GUIUtil::bringToFront(rpcConsole);
 }
 
 void SettingsInformationWidget::showPeers()
@@ -203,6 +204,7 @@ void SettingsInformationWidget::showPeers()
         rpcConsole->setClientModel(clientModel);
     }
     rpcConsole->showPeers();
+    GUIUtil::bringToFront(rpcConsole);
 }
 
 void SettingsInformationWidget::detachRpcConsole()
