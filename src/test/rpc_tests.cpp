@@ -8,6 +8,7 @@
 #include "rpc/server.h"
 #include "rpc/client.h"
 
+#include "activemasternodeman.h"
 #include "adam.h"
 #include "base58.h"
 #include "chainparams.h"
@@ -21,6 +22,7 @@
 #include "evo/rewardledger.h"
 #include "evo/sharedmn.h"
 #include "httpserver.h"
+#include "llmq.h"
 #include "main.h"
 #include "masternode.h"
 #include "netbase.h"
@@ -32,6 +34,7 @@
 #include "script/standard.h"
 #include "txmempool.h"
 #include "util.h"
+#include "validation_treasury.h"
 
 #include "test/test_kristatech.h"
 #ifdef ENABLE_WALLET
@@ -2002,6 +2005,402 @@ BOOST_AUTO_TEST_CASE(rpc_security_audit_h5_h6_m1_m3_regression_test)
             authCol.push_back(Pair("signature", sign2(HexStr(colMsgHash.begin(), colMsgHash.end()))));
             BOOST_CHECK_THROW(CallRPCParams("protx", makeRegParams(authCol)), std::runtime_error);
         }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(rpc_treasury_llmq_governance_e2e)
+{
+    BOOST_REQUIRE(pwalletMain != nullptr);
+
+    CBaseChainParams::Network origNet = Params().NetworkID();
+    CBlockIndex* pOrigTip = nullptr;
+    {
+        LOCK(cs_main);
+        pOrigTip = chainActive.Tip();
+    }
+    BOOST_REQUIRE(pOrigTip != nullptr);
+
+    std::vector<uint256> vHashes;
+    std::vector<CBlockIndex*> vIdxs;
+    std::vector<COutPoint> vCoinsAdded;
+    std::unique_ptr<dip3::CDeterministicMNManager> origMgr = std::move(deterministicMNManager);
+    std::unique_ptr<rewardledger::CRewardLedgerManager> origReward = std::move(rewardLedgerManager);
+    std::vector<CActiveMasternode> origActiveMns = amnodeman.GetActiveMasternodes();
+
+    struct TreasuryRpcCleanup {
+        CBaseChainParams::Network origNet;
+        CBlockIndex* origTip;
+        std::unique_ptr<dip3::CDeterministicMNManager> origMgr;
+        std::unique_ptr<rewardledger::CRewardLedgerManager> origReward;
+        std::vector<CActiveMasternode> origActiveMns;
+        std::vector<uint256>& hashes;
+        std::vector<CBlockIndex*>& idxs;
+        std::vector<COutPoint>& coins;
+        ~TreasuryRpcCleanup()
+        {
+            {
+                LOCK(cs_main);
+                mempool.clear();
+                rewardLedgerManager = std::move(origReward);
+                deterministicMNManager = std::move(origMgr);
+                chainActive.SetTip(origTip);
+                if (origTip && origTip->phashBlock && pcoinsTip) {
+                    pcoinsTip->SetBestBlock(origTip->GetBlockHash());
+                }
+                {
+                    LOCK(cs_recent_vrf_proofs);
+                    for (const uint256& h : hashes) {
+                        mapBlockIndex.erase(h);
+                        mapRecentVRFProofs.erase(h);
+                    }
+                }
+                if (pcoinsTip) {
+                    for (const COutPoint& out : coins) {
+                        pcoinsTip->SpendCoin(out);
+                    }
+                }
+                for (CBlockIndex* p : idxs) {
+                    delete p;
+                }
+            }
+            amnodeman.GetActiveMasternodes() = std::move(origActiveMns);
+            llmq::ClearQuorumCache();
+            llmq::ClearBlockQuorumSigCache();
+            SelectParams(origNet);
+        }
+    } cleanup{origNet, pOrigTip, std::move(origMgr), std::move(origReward), std::move(origActiveMns), vHashes, vIdxs, vCoinsAdded};
+
+    SelectParams(CBaseChainParams::REGTEST);
+    llmq::ClearQuorumCache();
+    llmq::ClearBlockQuorumSigCache();
+    deterministicMNManager.reset(new dip3::CDeterministicMNManager(1 << 20, /*fMemory=*/true, /*fWipe=*/true));
+    rewardLedgerManager.reset(new rewardledger::CRewardLedgerManager(1 << 20, /*fMemory=*/true, /*fWipe=*/true));
+    amnodeman.GetActiveMasternodes().clear();
+
+    // 1. Seed 5 KTDIP3 MN collaterals + fee inputs and build synthetic Regtest chain up to height 210
+    const int startH = pOrigTip->nHeight + 1;
+    const int regHeight = std::max(startH + 20, 70);
+    const int tipHeight = 210;
+    const CAmount colAmt = CMasternode::GetMasternodeNodeCollateral(regHeight);
+
+    std::vector<CKey> ownerKeys(5);
+    std::vector<CBLSSecretKey> opBlsKeys(5);
+    std::vector<COutPoint> colOuts(5), feeOuts(5);
+    for (size_t i = 0; i < 5; ++i) {
+        ownerKeys[i].MakeNewKey(true);
+        opBlsKeys[i].MakeNewKey();
+        colOuts[i] = COutPoint(GetRandHash(), 0);
+        feeOuts[i] = COutPoint(GetRandHash(), 1);
+        LOCK(cs_main);
+        pcoinsTip->AddCoin(colOuts[i], Coin(CTxOut(colAmt, GetScriptForDestination(ownerKeys[i].GetPubKey().GetID())), 1, false, false), true);
+        pcoinsTip->AddCoin(feeOuts[i], Coin(CTxOut(1 * COIN, GetScriptForDestination(ownerKeys[i].GetPubKey().GetID())), 1, false, false), true);
+        vCoinsAdded.push_back(colOuts[i]);
+        vCoinsAdded.push_back(feeOuts[i]);
+    }
+
+    auto makeDisklessBlock = [&](CBlock& blk, CBlockIndex* pParent, int h) -> CBlockIndex* {
+        LOCK(cs_main);
+        vHashes.push_back(blk.GetHash());
+        CBlockIndex* idx = new CBlockIndex(blk);
+        idx->nHeight = h;
+        idx->pprev = pParent;
+        auto ins = mapBlockIndex.insert(std::make_pair(vHashes.back(), idx));
+        idx->phashBlock = &(ins.first->first);
+        idx->BuildSkip();
+        vIdxs.push_back(idx);
+        chainActive.SetTip(idx);
+        pcoinsTip->SetBestBlock(vHashes.back());
+        CValidationState st;
+        BOOST_REQUIRE_MESSAGE(deterministicMNManager->ProcessBlock(blk, idx, st, *pcoinsTip, false), st.GetRejectReason());
+        return idx;
+    };
+
+    CBlockIndex* pCursor = pOrigTip;
+    for (int h = startH; h <= tipHeight; ++h) {
+        CBlock blk;
+        blk.nVersion = 12;
+        blk.hashPrevBlock = pCursor->GetBlockHash();
+        blk.nTime = pCursor->nTime + 30;
+        blk.nNonce = static_cast<uint32_t>(h);
+        if (h == regHeight) {
+            for (size_t i = 0; i < 5; ++i) {
+                CMutableTransaction mtx;
+                mtx.vin.emplace_back(feeOuts[i]);
+                dip3::CProRegTx ptx;
+                ptx.nVersion = 2;
+                ptx.collateralOutpoint = colOuts[i];
+                ptx.addr = LookupNumeric("192.168.10.50", static_cast<int>(27999 + i));
+                ptx.pubKeyOwner = ownerKeys[i].GetPubKey();
+                ptx.blsPubKeyOperator = CBLSPubKey(opBlsKeys[i]);
+                BOOST_REQUIRE(ptx.blsPoP.SignPoP(opBlsKeys[i]));
+                ptx.keyIDVoting = ownerKeys[i].GetPubKey().GetID();
+                ptx.nOperatorReward = 0;
+                ptx.scriptPayout = GetScriptForDestination(ownerKeys[i].GetPubKey().GetID());
+                ptx.inputsHash = dip3::CalcProTxInputsHash(CTransaction(mtx));
+                BOOST_REQUIRE(ownerKeys[i].Sign(ptx.GetSignHash(), ptx.vchSig));
+                mtx.vout.emplace_back(0, dip3::BuildProTxScript(dip3::PROTX_REG, ptx));
+                blk.vtx.push_back(CTransaction(mtx));
+            }
+            blk.hashMerkleRoot = BlockMerkleRoot(blk);
+        }
+        pCursor = makeDisklessBlock(blk, pCursor, h);
+    }
+
+    // Load all 5 operator BLS keys into local amnodeman (Single-IP Multi-MN hot-node simulation)
+    for (size_t i = 0; i < 5; ++i) {
+        CActiveMasternode amn;
+        amn.blsKeyMasternode = opBlsKeys[i];
+        amn.pubKeyMasternode = ownerKeys[i].GetPubKey();
+        amnodeman.Add(amn);
+    }
+
+    // 2. Fund 2 mature DeveloperFundAddress UTXOs (500 KRISTA each) and accrue 12 KRISTA in rewarddb
+    const std::string devAddr = Params().DeveloperFundAddress();
+    const CScript devFundScript = GetScriptForDestination(DecodeDestination(devAddr));
+    const COutPoint treasOut0(GetRandHash(), 0);
+    const COutPoint treasOut1(GetRandHash(), 1);
+    {
+        LOCK(cs_main);
+        pcoinsTip->AddCoin(treasOut0, Coin(CTxOut(500 * COIN, devFundScript), 1, false, false), true);
+        pcoinsTip->AddCoin(treasOut1, Coin(CTxOut(500 * COIN, devFundScript), 1, false, false), true);
+        vCoinsAdded.push_back(treasOut0);
+        vCoinsAdded.push_back(treasOut1);
+    }
+    {
+        rewardledger::CRewardLedgerDiff diff;
+        std::string errLedger;
+        std::vector<std::pair<CScript, CAmount>> credits = {{devFundScript, 12 * COIN}};
+        std::map<CScript, rewardledger::CRewardBreakdown> bds;
+        bds[devFundScript].nTreasury = 12 * COIN;
+        BOOST_REQUIRE_MESSAGE(
+            rewardLedgerManager->PrepareBlock(GetRandHash(), uint256(), 1, credits,
+                                              rewardledger::CRewardFlushSelection(), diff, &errLedger, &bds),
+            errLedger);
+        BOOST_REQUIRE(rewardLedgerManager->CommitBlock(diff, false, true));
+    }
+
+    // 3. Test "treasury info"
+    const UniValue infoRes = CallRPC("treasury info");
+    BOOST_CHECK_EQUAL(find_value(infoRes, "developerFundAddress").get_str(), devAddr);
+    BOOST_CHECK(find_value(infoRes, "governanceActive").get_bool());
+    BOOST_CHECK_EQUAL(find_value(infoRes, "targetSpendHeight").get_int(), 211);
+    BOOST_CHECK_EQUAL(find_value(infoRes, "quorumSize").get_int(), 5);
+    BOOST_CHECK_EQUAL(find_value(infoRes, "threshold").get_int(), 4);
+    BOOST_CHECK_EQUAL(find_value(infoRes, "quorumEpochInterval").get_int(), 10);
+    BOOST_CHECK_EQUAL(find_value(infoRes, "localEligibleSignerCount").get_int(), 5);
+    BOOST_CHECK_EQUAL(AmountFromValue(find_value(infoRes, "accruedRewardDbBalance")), 12 * COIN);
+
+    // 4. Create an unsigned 2-input proposal spending both treasury UTXOs with OP_RETURN memo
+    CKey recipientKey;
+    recipientKey.MakeNewKey(true);
+    const std::string recipientAddr = EncodeDestination(recipientKey.GetPubKey().GetID());
+    const std::string memoText = "KT-TREASURY:AUDIT-2026";
+
+    CMutableTransaction mtxUnsigned;
+    mtxUnsigned.nVersion = 2;
+    mtxUnsigned.vin.emplace_back(treasOut0);
+    mtxUnsigned.vin.emplace_back(treasOut1);
+    mtxUnsigned.vout.emplace_back(600 * COIN, GetScriptForDestination(DecodeDestination(recipientAddr)));
+    mtxUnsigned.vout.emplace_back(39999000000LL, devFundScript);
+    mtxUnsigned.vout.emplace_back(0, CScript() << OP_RETURN << std::vector<unsigned char>(memoText.begin(), memoText.end()));
+    const std::string unsignedHex = EncodeHexTx(CTransaction(mtxUnsigned));
+
+    // Inspect unsigned proposal: ecdsaVerified must be false, OP_RETURN text decoded
+    {
+        UniValue p(UniValue::VARR);
+        p.push_back("inspect");
+        p.push_back(unsignedHex);
+        const UniValue insp = CallRPCParams("treasury", p);
+        BOOST_CHECK(!find_value(insp, "ecdsaVerified").get_bool());
+        BOOST_CHECK_EQUAL(find_value(insp, "treasuryInputCount").get_int(), 2);
+        BOOST_CHECK_EQUAL(AmountFromValue(find_value(insp, "treasuryInputAmount")), 1000 * COIN);
+        BOOST_CHECK_EQUAL(AmountFromValue(find_value(insp, "fee")), 1000000LL);
+        BOOST_CHECK(find_value(insp, "canonicalSigningHash").isNull());
+        const UniValue outs = find_value(insp, "outputs").get_array();
+        BOOST_REQUIRE_EQUAL(outs.size(), 3U);
+        BOOST_CHECK_EQUAL(find_value(outs[2], "opReturnText").get_str(), memoText);
+    }
+
+    // Refuse signshare on unsigned proposal
+    {
+        UniValue p(UniValue::VARR);
+        p.push_back("signshare");
+        p.push_back(unsignedHex);
+        BOOST_CHECK_THROW(CallRPCParams("treasury", p), std::runtime_error);
+    }
+
+    // 5. Load Regtest's public test treasury key (from chainparams.cpp) & run "treasury signproposal"
+    {
+        const std::vector<unsigned char> regTestSkBytes =
+            ParseHex("bd4960dcbd9e7f2223f24e7164ecb6f1fe96fc3a416f5d3a830ba5720c84b8ca");
+        CKey regTestTreasKey;
+        regTestTreasKey.Set(regTestSkBytes.begin(), regTestSkBytes.end(), /*fCompressed=*/false);
+        BOOST_REQUIRE(regTestTreasKey.IsValid());
+        BOOST_REQUIRE(HexStr(regTestTreasKey.GetPubKey()) == Params().GetConsensus().strTreasuryPubKey);
+        LOCK(pwalletMain->cs_wallet);
+        BOOST_REQUIRE(pwalletMain->AddKeyPubKey(regTestTreasKey, regTestTreasKey.GetPubKey()));
+    }
+
+    std::string proposalHex;
+    std::string canonicalHashHex;
+    {
+        UniValue p(UniValue::VARR);
+        p.push_back("signproposal");
+        p.push_back(unsignedHex);
+        const UniValue signedRes = CallRPCParams("treasury", p);
+        BOOST_CHECK(find_value(signedRes, "ecdsaVerified").get_bool());
+        BOOST_CHECK_EQUAL(find_value(signedRes, "treasuryInputCount").get_int(), 2);
+        BOOST_CHECK_EQUAL(find_value(signedRes, "signedInputs").get_array().size(), 2U);
+        proposalHex = find_value(signedRes, "hex").get_str();
+        canonicalHashHex = find_value(signedRes, "canonicalSigningHash").get_str();
+        BOOST_REQUIRE_EQUAL(canonicalHashHex.size(), 64U);
+    }
+
+    // Inspect ECDSA-signed proposal
+    {
+        UniValue p(UniValue::VARR);
+        p.push_back("inspect");
+        p.push_back(proposalHex);
+        const UniValue insp = CallRPCParams("treasury", p);
+        BOOST_CHECK(find_value(insp, "ecdsaVerified").get_bool());
+        BOOST_CHECK(!find_value(insp, "hasQuorumSignature").get_bool());
+        BOOST_CHECK_EQUAL(find_value(insp, "canonicalSigningHash").get_str(), canonicalHashHex);
+    }
+
+    // 6. Test "treasury signshare" (both filtered single-MN and full Multi-MN)
+    const UniValue quorumMembers = find_value(infoRes, "members").get_array();
+    BOOST_REQUIRE_EQUAL(quorumMembers.size(), 5U);
+    {
+        UniValue p(UniValue::VARR);
+        p.push_back("signshare");
+        p.push_back(proposalHex);
+        p.push_back(211);
+        p.push_back(find_value(quorumMembers[0], "txhash").get_str());
+        p.push_back(find_value(quorumMembers[0], "outidx").get_int());
+        const UniValue singleShareRes = CallRPCParams("treasury", p);
+        const UniValue sharesArr = find_value(singleShareRes, "shares").get_array();
+        BOOST_REQUIRE_EQUAL(sharesArr.size(), 1U);
+        BOOST_CHECK_EQUAL(find_value(sharesArr[0], "txhash").get_str(), find_value(quorumMembers[0], "txhash").get_str());
+    }
+
+    UniValue allShares;
+    {
+        UniValue p(UniValue::VARR);
+        p.push_back("signshare");
+        p.push_back(proposalHex);
+        p.push_back(211);
+        const UniValue multiShareRes = CallRPCParams("treasury", p);
+        BOOST_CHECK_EQUAL(find_value(multiShareRes, "canonicalSigningHash").get_str(), canonicalHashHex);
+        allShares = find_value(multiShareRes, "shares").get_array();
+        BOOST_REQUIRE_EQUAL(allShares.size(), 5U);
+    }
+
+    // 7. Test "treasury combine" with 3 valid shares + 1 forged wrong-domain share + 1 duplicate -> incomplete
+    {
+        UniValue mixedShares(UniValue::VARR);
+        for (size_t i = 0; i < 3; ++i) {
+            mixedShares.push_back(allShares[i]);
+        }
+        // Duplicate of member 0
+        mixedShares.push_back(allShares[0]);
+
+        // Forged wrong-domain (LLMQ_BLOCK instead of LLMQ_TREASURY) signature for member 4
+        const std::string m4Txhash = find_value(allShares[4], "txhash").get_str();
+        const uint32_t m4Outidx = static_cast<uint32_t>(find_value(allShares[4], "outidx").get_int());
+        CBLSSecretKey m4Sk;
+        for (size_t k = 0; k < 5; ++k) {
+            if (colOuts[k].hash.ToString() == m4Txhash && colOuts[k].n == m4Outidx) {
+                m4Sk = opBlsKeys[k];
+                break;
+            }
+        }
+        BOOST_REQUIRE(m4Sk.IsValid());
+        std::vector<unsigned char> wrongDomainSig;
+        BOOST_REQUIRE(SignBLSOperatorOnly(uint256S(canonicalHashHex), m4Sk, wrongDomainSig,
+                                            GetBLSDomainTag(BLSDomain::LLMQ_BLOCK)));
+        UniValue forgedObj(UniValue::VOBJ);
+        forgedObj.pushKV("txhash", m4Txhash);
+        forgedObj.pushKV("outidx", static_cast<int>(m4Outidx));
+        forgedObj.pushKV("sig", HexStr(wrongDomainSig.begin(), wrongDomainSig.end()));
+        mixedShares.push_back(forgedObj);
+
+        UniValue p(UniValue::VARR);
+        p.push_back("combine");
+        p.push_back(proposalHex);
+        p.push_back(mixedShares);
+        p.push_back(211);
+        const UniValue partialRes = CallRPCParams("treasury", p);
+        BOOST_CHECK(!find_value(partialRes, "complete").get_bool());
+        BOOST_CHECK_EQUAL(find_value(partialRes, "validShareCount").get_int(), 3);
+        BOOST_CHECK_EQUAL(find_value(partialRes, "threshold").get_int(), 4);
+        BOOST_CHECK_EQUAL(find_value(partialRes, "missingSignatures").get_int(), 1);
+        BOOST_CHECK_EQUAL(find_value(partialRes, "rejectedShares").get_array().size(), 2U);
+    }
+
+    // 8. Test "treasury combine" with 4 valid shares -> finalized 99B compact O(1) qsig & full consensus validation
+    std::string finalHex;
+    {
+        UniValue fourShares(UniValue::VARR);
+        for (size_t i = 0; i < 4; ++i) {
+            fourShares.push_back(allShares[i]);
+        }
+        UniValue p(UniValue::VARR);
+        p.push_back("combine");
+        p.push_back(proposalHex);
+        p.push_back(fourShares);
+        p.push_back(211);
+        const UniValue finalRes = CallRPCParams("treasury", p);
+        BOOST_CHECK(find_value(finalRes, "complete").get_bool());
+        BOOST_CHECK(find_value(finalRes, "verified").get_bool());
+        BOOST_CHECK_EQUAL(find_value(finalRes, "quorumSigFormat").get_int(), static_cast<int>(llmq::CQuorumSignature::FORMAT_COMPACT_AGG_BLS));
+        BOOST_CHECK_EQUAL(find_value(finalRes, "quorumSigBytes").get_int(), 99);
+        finalHex = find_value(finalRes, "hex").get_str();
+    }
+
+    // 9. Verify finalized tx via "treasury verify", "treasury inspect", and real consensus CheckInputs/AreInputsStandard
+    {
+        UniValue pv(UniValue::VARR);
+        pv.push_back("verify");
+        pv.push_back(finalHex);
+        pv.push_back(211);
+        const UniValue vRes = CallRPCParams("treasury", pv);
+        BOOST_CHECK(find_value(vRes, "valid").get_bool());
+        BOOST_CHECK_EQUAL(find_value(vRes, "signerCount").get_int(), 4);
+        BOOST_CHECK_EQUAL(find_value(vRes, "threshold").get_int(), 4);
+
+        UniValue pi(UniValue::VARR);
+        pi.push_back("inspect");
+        pi.push_back(finalHex);
+        pi.push_back(211);
+        const UniValue fInsp = CallRPCParams("treasury", pi);
+        BOOST_CHECK(find_value(fInsp, "ecdsaVerified").get_bool());
+        BOOST_CHECK(find_value(fInsp, "hasQuorumSignature").get_bool());
+        BOOST_CHECK(find_value(fInsp, "quorumSignatureValid").get_bool());
+        BOOST_CHECK_EQUAL(find_value(fInsp, "quorumSignerCount").get_int(), 4);
+    }
+
+    // Real consensus check on finalized multi-input transaction
+    CTransaction finalTx;
+    BOOST_REQUIRE(DecodeHexTx(finalTx, finalHex));
+    {
+        LOCK(cs_main);
+        PrecomputedTransactionData precomFinal(finalTx);
+        CValidationState stateFinal;
+        BOOST_CHECK_MESSAGE(CheckInputs(finalTx, stateFinal, *pcoinsTip, true, STANDARD_SCRIPT_VERIFY_FLAGS, false, precomFinal),
+                            FormatStateMessage(stateFinal));
+        BOOST_CHECK(AreInputsStandard(finalTx, *pcoinsTip));
+    }
+
+    // Tampering output by 1 satoshi must fail "treasury verify"
+    {
+        CMutableTransaction mtxTamper(finalTx);
+        mtxTamper.vout[0].nValue -= 1;
+        UniValue pt(UniValue::VARR);
+        pt.push_back("verify");
+        pt.push_back(EncodeHexTx(CTransaction(mtxTamper)));
+        pt.push_back(211);
+        const UniValue tRes = CallRPCParams("treasury", pt);
+        BOOST_CHECK(!find_value(tRes, "valid").get_bool());
     }
 }
 

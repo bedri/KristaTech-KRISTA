@@ -2612,4 +2612,194 @@ BOOST_AUTO_TEST_CASE(mescal_h10_small_locktime_and_m12_tapscript_solver_test)
     }
 }
 
+BOOST_AUTO_TEST_CASE(mescal_treasury_vault_templates_test)
+{
+    // Exact compiler verification of the 3 public MESCAL Treasury Vault JSON templates in doc/Treasury_Governance.md
+    const std::string numsInternalPubKey = "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0";
+
+    const std::string vaultAJson = R"({
+      "basic": {
+        "ReserveUnlockHeight": {
+          "role": "lock-time",
+          "inputs": [
+            { "name": "Lock-Until", "type": "timestamp-or-block-height", "value": 131400 }
+          ]
+        },
+        "ReserveCommittee3of5": {
+          "role": "multi-signature",
+          "inputs": [
+            { "name": "m", "type": "number", "value": 3 },
+            { "name": "n", "type": "number", "value": 5 },
+            {
+              "name": "Signatures",
+              "type": "array",
+              "value": [
+                "031b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+                "024d4b6cd1361032ca9bd2aeb9d900aa4d45d9ead80ac9423374c451a7254d0766",
+                "02531fe6068134503d2723133227c867ac8fa6c83c537e9a44c3c5bdbdcb1fe337",
+                "03462779ad4aad39514614751a71085f2f10e1c7a593e4e030efb5b8721ce55b0b",
+                "0362c0a046dacce86ddd0343c6d3c7c79c2208ba0d9c9cf24a6d046d21d21f90f7"
+              ]
+            }
+          ]
+        }
+      },
+      "contract": {
+        "TreasuryReserveVault": {
+          "actions": [
+            { "type": "basic", "name": "ReserveUnlockHeight" },
+            { "type": "basic", "name": "ReserveCommittee3of5" }
+          ]
+        }
+      },
+      "active_contract": "TreasuryReserveVault"
+    })";
+
+    const std::string vaultBJson = R"({
+      "basic": {
+        "SelectEscrowBranch": {
+          "role": "stack-input"
+        },
+        "BountyAward2of3": {
+          "role": "multi-signature",
+          "inputs": [
+            { "name": "m", "type": "number", "value": 2 },
+            { "name": "n", "type": "number", "value": 3 },
+            {
+              "name": "Signatures",
+              "type": "array",
+              "value": [
+                "031b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+                "024d4b6cd1361032ca9bd2aeb9d900aa4d45d9ead80ac9423374c451a7254d0766",
+                "02531fe6068134503d2723133227c867ac8fa6c83c537e9a44c3c5bdbdcb1fe337"
+              ]
+            }
+          ]
+        },
+        "ClawbackLockHeight": {
+          "role": "lock-time",
+          "inputs": [
+            { "name": "Lock-Until", "type": "timestamp-or-block-height", "value": 262800 }
+          ]
+        },
+        "TreasuryClawback2of2": {
+          "role": "multi-signature",
+          "inputs": [
+            { "name": "m", "type": "number", "value": 2 },
+            { "name": "n", "type": "number", "value": 2 },
+            {
+              "name": "Signatures",
+              "type": "array",
+              "value": [
+                "03462779ad4aad39514614751a71085f2f10e1c7a593e4e030efb5b8721ce55b0b",
+                "0362c0a046dacce86ddd0343c6d3c7c79c2208ba0d9c9cf24a6d046d21d21f90f7"
+              ]
+            }
+          ]
+        }
+      },
+      "condition": {
+        "BountyReleaseOrClawback": {
+          "role": "if-condition",
+          "expressions": [
+            { "type": "basic", "name": "SelectEscrowBranch" }
+          ],
+          "true": [
+            { "type": "basic", "name": "BountyAward2of3" }
+          ],
+          "false": [
+            { "type": "basic", "name": "ClawbackLockHeight" },
+            { "type": "basic", "name": "TreasuryClawback2of2" }
+          ]
+        }
+      },
+      "contract": {
+        "BugBountyAuditEscrow": {
+          "actions": [
+            { "type": "condition", "name": "BountyReleaseOrClawback" }
+          ]
+        }
+      },
+      "active_contract": "BugBountyAuditEscrow"
+    })";
+
+    const std::string vaultCJson = R"({
+      "basic": {
+        "TrancheMaturity": {
+          "role": "lock-time",
+          "inputs": [
+            { "name": "Lock-Until", "type": "timestamp-or-block-height", "value": 259200 }
+          ]
+        },
+        "MilestoneSignoff2of3": {
+          "role": "multi-signature",
+          "inputs": [
+            { "name": "m", "type": "number", "value": 2 },
+            { "name": "n", "type": "number", "value": 3 },
+            {
+              "name": "Signatures",
+              "type": "array",
+              "value": [
+                "031b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+                "024d4b6cd1361032ca9bd2aeb9d900aa4d45d9ead80ac9423374c451a7254d0766",
+                "03462779ad4aad39514614751a71085f2f10e1c7a593e4e030efb5b8721ce55b0b"
+              ]
+            }
+          ]
+        }
+      },
+      "contract": {
+        "QuarterlyTrancheVault": {
+          "actions": [
+            { "type": "basic", "name": "TrancheMaturity" },
+            { "type": "basic", "name": "MilestoneSignoff2of3" }
+          ]
+        }
+      },
+      "active_contract": "QuarterlyTrancheVault"
+    })";
+
+    const std::vector<std::string> templates = {vaultAJson, vaultBJson, vaultCJson};
+    for (size_t i = 0; i < templates.size(); ++i) {
+        std::string err;
+        // 1. Legacy P2SH compilation + Decompile round-trip
+        const CScript legacyScript = CMescal::Compile(templates[i], err, MescalCompileTarget::LEGACY);
+        BOOST_REQUIRE_MESSAGE(err.empty(), err);
+        BOOST_CHECK(!legacyScript.empty());
+        const UniValue legacyDec = CMescal::Decompile(legacyScript, err);
+        BOOST_REQUIRE_MESSAGE(err.empty(), err);
+        BOOST_CHECK(CMescal::Compile(legacyDec.write(), err) == legacyScript);
+        BOOST_REQUIRE_MESSAGE(err.empty(), err);
+
+        // 2. BIP-342 Tapscript compilation + Decompile round-trip + size/opcode checks
+        const CScript tapScript = CMescal::Compile(templates[i], err, MescalCompileTarget::TAPSCRIPT);
+        BOOST_REQUIRE_MESSAGE(err.empty(), err);
+        BOOST_CHECK(tapScript.size() >= 1 && tapScript.size() <= MAX_SCRIPT_ELEMENT_SIZE);
+        CScript::const_iterator pc = tapScript.begin();
+        opcodetype op;
+        while (pc < tapScript.end()) {
+            BOOST_REQUIRE(tapScript.GetOp(pc, op));
+            BOOST_CHECK(op != OP_CHECKMULTISIG && op != OP_CHECKMULTISIGVERIFY);
+        }
+        const UniValue tapDec = CMescal::Decompile(tapScript, err);
+        BOOST_REQUIRE_MESSAGE(err.empty(), err);
+        BOOST_CHECK_EQUAL(tapDec["target"].get_str(), "tapscript");
+        BOOST_CHECK(CMescal::Compile(tapDec.write(), err, MescalCompileTarget::TAPSCRIPT) == tapScript);
+        BOOST_REQUIRE_MESSAGE(err.empty(), err);
+
+        // 3. compilemescaltotaproot P2TR derivation (Mainnet kt1p...)
+        JSONRPCRequest rpcReq;
+        rpcReq.params = UniValue(UniValue::VARR);
+        rpcReq.params.push_back(templates[i]);
+        rpcReq.params.push_back(numsInternalPubKey);
+        const UniValue res = compilemescaltotaproot(rpcReq);
+        BOOST_REQUIRE(res.isObject());
+        const std::string addr = find_value(res, "address").get_str();
+        BOOST_CHECK_EQUAL(addr.substr(0, 4), "kt1p");
+        BOOST_CHECK(!find_value(res, "scriptPubKey").get_str().empty());
+        BOOST_CHECK_EQUAL(find_value(res, "leafScript").get_str(), HexStr(tapScript));
+        BOOST_CHECK_EQUAL(find_value(res, "controlBlock").get_str().size(), 66U); // 33 bytes
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()
