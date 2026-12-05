@@ -12,9 +12,12 @@
 - **BIP-371 / BIP-373 PSBT, Shared Vaults & RPCs ([src/psbt.cpp](../src/psbt.cpp), [src/evo/sharedmn.cpp](../src/evo/sharedmn.cpp), [src/rpc/sharedmn.cpp](../src/rpc/sharedmn.cpp), [src/rpc/masternode.cpp](../src/rpc/masternode.cpp)):**
   - Added full BIP-371 Taproot and BIP-373 MuSig2 PSBT input/output fields, serialization, `Merge`, `finalizepsbt`, and `decodepsbt` inspection.
   - Added `sharedmn` (`create_vault`, `verify_vault`, `sign_protx_leaf`, `build_ctv_exit`), `musig2` (`keyagg`, `nonce_gen`, `partial_sign`, `aggregate`), `protx register_shared`, `protx update_registrar_shared`, and `protx info` / `list detailed` shared metadata fields.
-- **Qt Multi-Payee Attribution & Backward Compatibility ([src/qt/transactionrecord.cpp](../src/qt/transactionrecord.cpp), [src/qt/kristatech/mnmodel.cpp](../src/qt/kristatech/mnmodel.cpp)):**
-  - Updated `IsKnownMasternodePayoutScript`, `MNModel`, `DashboardWidget`, `TopBar`, and `MinerHubWidget` so all shared MN co-owners see their MN rewards and active-MN status.
+- **Qt Multi-Payee Attribution, PoSe Revive & Snackbar Polish ([src/qt/transactionrecord.cpp](../src/qt/transactionrecord.cpp), [src/qt/kristatech/mnmodel.cpp](../src/qt/kristatech/mnmodel.cpp), [src/qt/kristatech/masternodeswidget.cpp](../src/qt/kristatech/masternodeswidget.cpp), [src/qt/kristatech/snackbar.cpp](../src/qt/kristatech/snackbar.cpp)):**
+  - Updated `IsKnownMasternodePayoutScript`, `MNModel`, `MNRow`, `DashboardWidget`, `TopBar`, and `MinerHubWidget` so all shared MN co-owners see their MN rewards and active-MN status.
+  - Added in-wallet **PoSe Revive** dialog (`ReviveMNDialog`) with strict IPv4/IPv6:port validation and dark-theme styling, and fixed multi-line `SnackBar` clipping.
   - All single-owner **KTDIP3 v2** registrations and updates remain 100% compatible.
+- **Reproducible 5-Node Live Demo, Narrated Videos & Guides ([contrib/demos/trustless_shared_mn_demo.py](../contrib/demos/trustless_shared_mn_demo.py), [doc/Trustless_Shared_Masternode_Demo.md](./Trustless_Shared_Masternode_Demo.md)):**
+  - Added an automated ~11s 5-daemon Regtest verification demo (`OP_CTV` + `MuSig2` + BIP-371 PSBT + 4-of-5 offline unilateral rescue), Piper TTS narrated 1080p EN/TR MP4 + GIF showcases under [doc/media/](./media/), and EN/TR Mainnet CLI guides.
 
 ---
 

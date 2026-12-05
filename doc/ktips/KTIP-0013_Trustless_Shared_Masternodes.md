@@ -3,10 +3,11 @@
 - **KTIP**: 0013
 - **Title**: Trustless Shared Masternodes via Taproot, `OP_CTV` (BIP-119), `MuSig2` (BIP-327), BIP-371 PSBT & KTDIP3 Multi-Payee Consensus (Rev 3)
 - **Author**: KristaTech Core Developers
-- **Status**: Finalized Specification (Target: `v2.4.0.0` / `BASE_NETWORK`, `PROTOCOL_VERSION = 71010`)
+- **Status**: Implemented & Active (`v2.4.0.0` / `BASE_NETWORK`, `PROTOCOL_VERSION = 71010`)
 - **Type**: Standard Track (Consensus / Script / KTDIP3 / Reward Ledger / Wallet)
 - **Created**: 2026-11-17
 - **Updated**: 2026-12-05
+- **Live Demo & CLI Guide**: [Trustless_Shared_Masternode_Demo.md](../Trustless_Shared_Masternode_Demo.md) ([5-Node Regtest Script](../../contrib/demos/trustless_shared_mn_demo.py))
 - **Requires**: [KTIP-0005](./KTIP-0005_PoBLS.md), [KTIP-0006](./KTIP-0006_Model_D.md), [KTIP-0008](./KTIP-0008_MESCAL.md), [KTIP-0012](./KTIP-0012_Security_BIP324_HeadersSync_PSBT.md), [KTIP-0014](./KTIP-0014_Deterministic_Masternodes.md), [KTIP-0015](./KTIP-0015_Reward_Ledger.md), [KTIP-0016](./KTIP-0016_Role_Separation_Simplification.md)
 
 ---

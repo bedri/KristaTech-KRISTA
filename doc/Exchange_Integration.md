@@ -1,6 +1,6 @@
 # KristaTech (KRISTA) — Exchange & Atomic Swap Integration Guide
 
-**Target Node Version:** `v2.3.1.0` (`PROTOCOL_VERSION = 71009`, `MIN_PEER_PROTO_VERSION = 71009`, `NODE_WITNESS = (1 << 3)`; consolidated 3-enum `Consensus::UpgradeIndex` architecture with `BASE_NETWORK` permanent Block-1 SegWit/Taproot, UTXO Hygiene, Adaptive Registration PoW, KTDIP3, and KTIP-0015 `rewarddb`, `UPGRADE_MODELD` at height `200`, KTIP-0016 strict 3-tier role separation with `10`-seat ADAM [`5` Coin-Lock + `5` Free Entry] and `45/35/20` steady-state + `M < 25` LLMQ ramp-in, BIP-152 v2 `wtxid` compact blocks, and O(1) 99-byte LLMQ BLS quorums across Mainnet, Testnet, and Regtest — strictly preserving Genesis, `pszTimestamp`, `pchMessageStart`, and `strTreasuryPubKey`)
+**Target Node Version:** `v2.4.0.0` (`PROTOCOL_VERSION = 71010`, `MIN_PEER_PROTO_VERSION = 71010`, `NODE_WITNESS = (1 << 3)`; consolidated 3-enum `Consensus::UpgradeIndex` architecture with `BASE_NETWORK` permanent Block-1 SegWit/Taproot, `OP_CTV` BIP-119, `MuSig2` BIP-327, BIP-371/373 PSBT, KTDIP3 v3 Trustless Shared Masternodes [`KTIP-0013`], UTXO Hygiene, Adaptive Registration PoW, and KTIP-0015 `rewarddb`, `UPGRADE_MODELD` at height `200`, KTIP-0016 strict 3-tier role separation with `10`-seat ADAM [`5` Coin-Lock + `5` Free Entry] and `45/35/20` steady-state + `M < 25` LLMQ ramp-in, BIP-152 v2 `wtxid` compact blocks, and O(1) 99-byte LLMQ BLS quorums across Mainnet, Testnet, and Regtest — strictly preserving Genesis, `pszTimestamp`, `pchMessageStart`, and `strTreasuryPubKey`)
 **Scope:** Centralized Exchange (CEX) Custody/Daemon Integration & Non-Custodial Atomic Swap / DEX Integration (`Komodo DeFi Framework` & `BasicSwap DEX`)
 
 ---
@@ -29,13 +29,13 @@
 | **Max Standard Tx Weight / Base Size** | `600,000` weight units (`MAX_STANDARD_TX_WEIGHT`) / `150,000` bytes (`MAX_STANDARD_TX_SIZE`) | `src/policy/policy.h`, `src/main.h` |
 | **Max Block SigOp Cost** | `160,000` (`MAX_BLOCK_SIGOPS_COST`) | `src/consensus/consensus.h` |
 
-### Consolidated Upgrade Schedule (`Consensus::UpgradeIndex`, `v2.3.1.0`)
+### Consolidated Upgrade Schedule (`Consensus::UpgradeIndex`, `v2.4.0.0`)
 
-Since `v2.3.0.0` (refined at **`v2.3.1.0`**, `PROTOCOL_VERSION = 71009`), `Consensus::UpgradeIndex` contains **3** canonical entries across Mainnet, Testnet, and Regtest with zero consensus drift:
+Since `v2.3.0.0` (extended in **`v2.4.0.0`**, `PROTOCOL_VERSION = 71010`), `Consensus::UpgradeIndex` contains **3** canonical entries across Mainnet, Testnet, and Regtest with zero consensus drift:
 
 | `UpgradeIndex` Enum | Name | Activation Height (Mainnet / Testnet / Regtest) | Impact on Exchanges / Integrators |
 |---|---|---|---|
-| `BASE_NETWORK` | `"Base"` | `ALWAYS_ACTIVE` (`0`) | Base network plus permanent Block-1 rules (`nHeight >= 1` directly): full BIP-141/143/144/173/341/350 SegWit & native witness Taproot (`CURRENT_VERSION = 2`, `NODE_WITNESS`, Bech32 v0 `kt1q...`, Bech32m v1 `kt1p...`, `wtxid`, `SCRIPT_VERIFY_WITNESS`, Non-SegWit `scriptSig` Taproot removed), strict DER ECDSA, UTXO Hygiene (`OP_RETURN <"KTBRN">` zero-UTXO burn, `240`-block epoch base treasury), Adaptive Registration PoW (`HashX11KVS`, `15–19 bit` Mainnet / `12–16 bit` Testnet / `8–12 bit` Regtest at `15 / 35 / 70 / 110`, `20`-block challenge freshness, `240`-block lease, cap `150`), KTDIP3 BLS masternodes (`protx`, `100`-block `ProUpRegTx` cooldown), and KTIP-0015 Deterministic Accrued Reward Ledger (`rewarddb`, `4.20000000 KRISTA` Period 0 flush threshold, `2,880`-block inactivity flush, `259,200`-block dust prune, `16`/block FIFO). |
+| `BASE_NETWORK` | `"Base"` | `ALWAYS_ACTIVE` (`0`) | Base network plus permanent Block-1 rules (`nHeight >= 1` directly): full BIP-141/143/144/173/341/350 SegWit & native witness Taproot (`CURRENT_VERSION = 2`, `NODE_WITNESS`, Bech32 v0 `kt1q...`, Bech32m v1 `kt1p...`, `wtxid`, `SCRIPT_VERIFY_WITNESS`, Non-SegWit `scriptSig` Taproot removed), `OP_CHECKTEMPLATEVERIFY` (BIP-119) & `MuSig2` (BIP-327) with BIP-371/373 PSBT, strict DER ECDSA, UTXO Hygiene (`OP_RETURN <"KTBRN">` zero-UTXO burn, `240`-block epoch base treasury), Adaptive Registration PoW (`HashX11KVS`, `15–19 bit` Mainnet / `12–16 bit` Testnet / `8–12 bit` Regtest at `15 / 35 / 70 / 110`, `20`-block challenge freshness, `240`-block lease, cap `150`), KTDIP3 BLS & `v3` shared masternodes (`protx`, `100`-block `ProUpRegTx` cooldown), and KTIP-0015 Deterministic Accrued Reward Ledger (`rewarddb`, `4.20000000 KRISTA` Period 0 flush threshold, `2,880`-block inactivity flush, `259,200`-block dust prune, `16`/block FIFO). |
 | `UPGRADE_MODELD` | `"ModelD"` | `200` / `200` / `200` | Unified Block-200 Hybrid Transition Epoch absorbing PoS/PoL `v12` (`600`-conf depth on Mainnet -> PoS live at `#601+`; `30` Testnet), `BIP65` `OP_CHECKLOCKTIMEVERIFY`, Time Protocol v2, P2PKH block signatures, `10`-seat role-separated ADAM/PoMBL (`5` Coin-Lock `250 KRISTA` + `5` Free Entry `0 KRISTA`; Masternodes excluded from miner committee; `10 KRISTA PoW-Lock` rejected with `"bad-txns-powlock-deprecated"`), PoBLS coordinator handover (`45s` XOR fallback), O(1) 99-byte `2/3` BFT LLMQ quorums (`5 -> 9 -> 11 -> 15`), KTIP-0016 Model D (`45/35/20` steady-state + `M < 25` LLMQ ramp-in) net pool payouts, `nAdamQuorumEnforcementHeight = 200`, and `nTreasuryGovernanceStartHeight = 200` (Mainnet/Testnet). Lag-1 `"KTLQ"` LLMQ quorum receipts auto-activate at `201` (`UPGRADE_MODELD + 1`) via `IsModelDActive(nHeight - 1)`. |
 | `UPGRADE_TESTDUMMY` | `"Test_dummy"` | `NO_ACTIVATION_HEIGHT` (`-1`) | Standard test/upgrade harness placeholder. |
 
@@ -43,7 +43,7 @@ Since `v2.3.0.0` (refined at **`v2.3.1.0`**, `PROTOCOL_VERSION = 71009`), `Conse
 
 ### Genesis Hashes & Chain Continuity
 
-Upgrading to `v2.3.1.0` (`PROTOCOL_VERSION = 71009`) preserves **Genesis hash, `pszTimestamp`, `pchMessageStart`, and `strTreasuryPubKey`** (`022fde6139ab4727f5a3d60a716ad63c57a417e169ceec2c98cba5498df5e8340f` on Mainnet) identically:
+Upgrading to `v2.4.0.0` (`PROTOCOL_VERSION = 71010`) preserves **Genesis hash, `pszTimestamp`, `pchMessageStart`, and `strTreasuryPubKey`** (`022fde6139ab4727f5a3d60a716ad63c57a417e169ceec2c98cba5498df5e8340f` on Mainnet) identically:
 
 - **Mainnet Genesis Hash:** `00000d7b4d97465272fa0873f3dd993ff58078430b1a2e944474c5c18565b86a`
 - **Mainnet Genesis Merkle Root:** `353f48a54a3bc01a9a9136366a1c83c06daaef2ab5382bd4861417fac6e08d0e`
@@ -116,7 +116,7 @@ Coins sent to these addresses are permanently removed from spendable supply (`Is
 ### 5.1 Build from Source (Linux)
 
 ```bash
-git clone https://github.com/bedri/KristaTech-KRISTA.git
+git clone https://github.com/<GITHUB_ORG>/KristaTech-KRISTA.git
 cd KristaTech-KRISTA
 ./autogen.sh
 ./configure --without-gui --disable-tests --disable-bench
@@ -259,8 +259,8 @@ Standard `mm2` `coins` JSON historically expects single-byte `pubtype` / `p2shty
 
 Before approaching Tier-2/Tier-3 CEXs or submitting PRs to DEX coin registries:
 
-1. **Chain Continuity & Protocol Version:** Target **`v2.3.1.0` (`PROTOCOL_VERSION = 71009`, `MIN_PEER_PROTO_VERSION = 71009`)** with consolidated `BASE_NETWORK` / `UPGRADE_MODELD` / `UPGRADE_TESTDUMMY` rules (strictly preserving Genesis hash, `pszTimestamp`, `pchMessageStart`, and `strTreasuryPubKey`).
-2. **Reproducible Release Artifacts:** Publish signed GitHub Releases (`v2.3.1.0`+) with Linux x86_64 binaries (`kristatechd`, `kristatech-cli`, `kristatech-tx`), `SHA256SUMS`, and GitHub Actions CI verification.
+1. **Chain Continuity & Protocol Version:** Target **`v2.4.0.0` (`PROTOCOL_VERSION = 71010`, `MIN_PEER_PROTO_VERSION = 71010`)** with consolidated `BASE_NETWORK` / `UPGRADE_MODELD` / `UPGRADE_TESTDUMMY` rules (strictly preserving Genesis hash, `pszTimestamp`, `pchMessageStart`, and `strTreasuryPubKey`).
+2. **Reproducible Release Artifacts:** Publish signed GitHub Releases (`v2.4.0.0`+) with Linux x86_64 binaries (`kristatechd`, `kristatech-cli`, `kristatech-tx`), `SHA256SUMS`, and GitHub Actions CI verification.
 3. **Redundant Public Infrastructure:**
    - Maintain 4 stable DNS Seed full nodes (`seed1`–`seed4`).
    - Run 24/7 public Explorer (`https://explorer.kristalteknoloji.com` or equivalent) with verified API endpoints (`supply`, `height`, `tx`).

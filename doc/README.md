@@ -26,8 +26,7 @@ Drag KristaTech-Qt to your applications folder, and then run KristaTech-Qt.
 
 ### Need Help?
 
-* See the documentation at the [KristaTech Wiki](https://github.com/bedri/KristaTech-KRISTA/)
-for help and more information.
+* See the [Root Documentation](../README.md) and [Trustless Shared Masternode Demo & Guide](Trustless_Shared_Masternode_Demo.md) for help and more information.
 * Visit the [KristaTech Homepage](https://krista.kristalteknoloji.com/) for the latest updates and community links.
 
 Building
@@ -56,6 +55,7 @@ KristaTech Core runs on specialized consensus mechanisms designed for decentrali
 - **Hardcap & Halving Analysis**: [English](Hardcap_Analysis.md) or [Turkish (TR)](Hardcap_Analysis_TR.md)
 - **Masternode Setup Guide**: [English](Masternode_Setup.md) or [Turkish (TR)](Masternode_Setup_TR.md)
 - **Multi-Masternode Single IP Guide**: [English](Multi_Masternode_Single_IP.md) or [Turkish (TR)](Multi_Masternode_Single_IP_TR.md)
+- **Trustless Shared Masternode Demo & Guide (`KTIP-0013`)**: [English](Trustless_Shared_Masternode_Demo.md) or [Turkish (TR)](Trustless_Shared_Masternode_Demo_TR.md) ([1080p EN/TR Video & GIF Showcase](media/))
 - **Sentry Node Setup Guide**: [English](Sentry_Node_Setup.md) or [Turkish (TR)](Sentry_Node_Setup_TR.md)
 - **Miner Registration Guide**: [English](Miner_Registration.md) or [Turkish (TR)](Miner_Registration_TR.md)
 - **Security Audit Report**: [English](Security_Audit.md) or [Turkish (TR)](Security_Audit_TR.md)
@@ -79,27 +79,27 @@ KristaTech Improvement Proposals (KTIPs)
 - **KTIP-0010 (KTDIP3 Activity, Standby Handover, Relaxed Quorum & Equal-Work Incentives)**: [English](ktips/KTIP-0010_Consensus_Liveness_Incentives.md) or [Turkish (TR)](ktips/KTIP-0010_Consensus_Liveness_Incentives_TR.md)
 - **KTIP-0011 (Sentry Relay Topology & LLMQ Treasury Governance; Future Blocks Queue retired in 71001)**: [English](ktips/KTIP-0011_Sentry_FutureBlocks_Treasury.md) or [Turkish (TR)](ktips/KTIP-0011_Sentry_FutureBlocks_Treasury_TR.md)
 - **KTIP-0012 (Taproot/CSV/BIP68 Consensus, P2P/RPC DoS Hardening, BIP324, HeadersSyncState & PSBT)**: [English](ktips/KTIP-0012_Security_BIP324_HeadersSync_PSBT.md) or [Turkish (TR)](ktips/KTIP-0012_Security_BIP324_HeadersSync_PSBT_TR.md)
-- **KTIP-0013 (Trustless Shared Masternodes — Deferred — Post-Maturity Roadmap)**: [English](ktips/KTIP-0013_Trustless_Shared_Masternodes.md) or [Turkish (TR)](ktips/KTIP-0013_Trustless_Shared_Masternodes_TR.md)
-- **KTIP-0014 (Deterministic On-Chain Masternodes — KTDIP3)**: [English](ktips/KTIP-0014_Deterministic_Masternodes.md) or [Turkish (TR)](ktips/KTIP-0014_Deterministic_Masternodes_TR.md)
+- **KTIP-0013 (Trustless Shared Masternodes — Active in `v2.4.0.0`, `71010` under `BASE_NETWORK`)**: [English](ktips/KTIP-0013_Trustless_Shared_Masternodes.md) / [Turkish (TR)](ktips/KTIP-0013_Trustless_Shared_Masternodes_TR.md) | [Live Demo & Guide](Trustless_Shared_Masternode_Demo.md)
+- **KTIP-0014 (Deterministic On-Chain Masternodes — KTDIP3 & v3 Shared MNs)**: [English](ktips/KTIP-0014_Deterministic_Masternodes.md) or [Turkish (TR)](ktips/KTIP-0014_Deterministic_Masternodes_TR.md)
 - **KTIP-0015 (Deterministic Accrued Reward Ledger — `rewarddb`, Block 1+ under `BASE_NETWORK`)**: [English](ktips/KTIP-0015_Reward_Ledger.md) or [Turkish (TR)](ktips/KTIP-0015_Reward_Ledger_TR.md)
 - **KTIP-0016 (`v2.3.0.0` / `v2.3.1.0`, `71009` — 3-Tier Role Separation, 3-Enum `UpgradeIndex` Consolidation & `45/35/20` Model D + `M < 25` Ramp-In)**: [English](ktips/KTIP-0016_Role_Separation_Simplification.md) or [Turkish (TR)](ktips/KTIP-0016_Role_Separation_Simplification_TR.md)
 
-Mainnet vs Testnet Parameter Comparison (`v2.3.1.0`, `PROTOCOL_VERSION = 71009`)
+Mainnet vs Testnet Parameter Comparison (`v2.4.0.0`, `PROTOCOL_VERSION = 71010`)
 ---------------------
-To ensure consistency across network configurations, the active `v2.3.1.0` parameters and consolidated 3-enum `Consensus::UpgradeIndex` layout across Mainnet and Testnet are detailed below (Genesis hash, `pszTimestamp`, `pchMessageStart`, and `strTreasuryPubKey` remain strictly unchanged):
+To ensure consistency across network configurations, the active `v2.4.0.0` parameters and consolidated 3-enum `Consensus::UpgradeIndex` layout across Mainnet and Testnet are detailed below (Genesis hash, `pszTimestamp`, `pchMessageStart`, and `strTreasuryPubKey` remain strictly unchanged):
 
 | Parameter | Mainnet Value | Testnet Value |
 | --- | --- | --- |
 | **P2P Port** | 27999 | 27989 (`27939` Regtest) |
 | **RPC Port** | 27979 | 27919 (`27929` Regtest) |
-| **Protocol Version (`PROTOCOL_VERSION` / `MIN_PEER_PROTO_VERSION`)** | `71009` (`NODE_WITNESS`, `v2.3.1.0`) | `71009` (`NODE_WITNESS`, `v2.3.1.0`) |
+| **Protocol Version (`PROTOCOL_VERSION` / `MIN_PEER_PROTO_VERSION`)** | `71010` (`NODE_WITNESS`, `v2.4.0.0`) | `71010` (`NODE_WITNESS`, `v2.4.0.0`) |
 | **Base58 Address Prefix** | `KT...` (starts with KT) | `kt...` (starts with kt) |
 | **Bech32 / Bech32m Address HRP** | `kt` (`kt1q...` SegWit v0, `kt1p...` Taproot v1) | `tk` (`tk1q...` / `tk1p...`; Regtest `ktrt1q...` / `ktrt1p...`) |
 | **Target Block Spacing** | 30 seconds | 30 seconds (`10` seconds Regtest) |
 | **Time Slot Length** | 15 seconds | 15 seconds |
 | **Block Weight / Size Limits** | `8,000,000` weight units (`MAX_BLOCK_WEIGHT`; `600,000` std tx weight; `160,000` sigop cost) | `8,000,000` weight units (`MAX_BLOCK_WEIGHT`; `600,000` std tx weight; `160,000` sigop cost) |
 | **Compact Blocks** | BIP152 v2 `wtxid` Activated (`MSG_CMPCT_BLOCK = 20`) | BIP152 v2 `wtxid` Activated (`MSG_CMPCT_BLOCK = 20`) |
-| **Upgrade 1: `BASE_NETWORK` (`"Base"`)** | `ALWAYS_ACTIVE = 0` (Base + permanent Block-1 rules: SegWit/Taproot, UTXO Hygiene `OP_RETURN <"KTBRN">` & `240`-block epoch treasury, Adaptive Registration PoW `HashX11KVS`, KTDIP3, KTIP-0015 `rewarddb`) | `ALWAYS_ACTIVE = 0` (and `0` Regtest; same permanent Block-1 rules) |
+| **Upgrade 1: `BASE_NETWORK` (`"Base"`)** | `ALWAYS_ACTIVE = 0` (Base + permanent Block-1 rules: SegWit/Taproot, `OP_CTV` BIP-119, `MuSig2` BIP-327, BIP-371/373 PSBT, KTDIP3 v3 Trustless Shared Masternodes [KTIP-0013], UTXO Hygiene `OP_RETURN <"KTBRN">` & `240`-block epoch treasury, Adaptive Registration PoW `HashX11KVS`, and KTIP-0015 `rewarddb`) | `ALWAYS_ACTIVE = 0` (and `0` Regtest; same permanent Block-1 rules) |
 | **Upgrade 2: `UPGRADE_MODELD` (`"ModelD"`)** | **block `200`** (Unified Hybrid Transition Epoch: PoS/PoL `v12`, `BIP65` CLTV, Time Protocol v2, P2PKH block signatures, Stake Min Depth v2, `10`-seat ADAM/PoMBL, PoBLS coordinator handover, KTIP-0016 `45/35/20` Model D + `M < 25` ramp-in; lag-1 `"KTLQ"` receipts auto-activate at `201`) | **block `200`** (and `200` Regtest; lag-1 `"KTLQ"` receipts auto-activate at `201`) |
 | **Upgrade 3: `UPGRADE_TESTDUMMY` (`"Test_dummy"`)** | `NO_ACTIVATION_HEIGHT = -1` (test/upgrade harness placeholder) | `NO_ACTIVATION_HEIGHT = -1` |
 | **3-Tier Role Separation (`KTIP-0016`)** | `4,200 KRISTA` MNs excluded from ADAM miner committee (`SelectAdamNodes`, LLMQ/Passive/Coordinator only); `10`-seat ADAM (`5` Coin-Lock `250 KRISTA` CLTV + `5` Free Entry `0 KRISTA` PoW); `10 KRISTA PoW-Lock` rejected (`"bad-txns-powlock-deprecated"`) | Same (`4,200 KRISTA` MN / `250 KRISTA` Coin-Lock / `0 KRISTA` Free Entry; `10 KRISTA PoW-Lock` rejected) |
@@ -133,7 +133,7 @@ The KristaTech repo's [root README](../README.md) contains relevant information 
 - [Multiwallet Qt Development](multiwallet-qt.md)
 - [Release Notes](release-notes.md)
 - [Release Process](release-process.md)
-- [Source Code Documentation (External Link)](https://github.com/bedri/KristaTech-KRISTA/)
+- [KristaTech Homepage](https://krista.kristalteknoloji.com/)
 - [Translation Process](translation_process.md)
 - [Unit Tests](unit-tests.md)
 - [Unauthenticated REST Interface](REST-interface.md)

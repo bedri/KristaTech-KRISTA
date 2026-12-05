@@ -3,10 +3,11 @@
 - **KTIP**: 0013
 - **Başlık**: Taproot, `OP_CTV` (BIP-119), `MuSig2` (BIP-327), BIP-371 PSBT ve KTDIP3 Çoklu Ödeme Konsensüsü ile Güvensiz Paylaşımlı Masternode (Rev 3)
 - **Yazar**: KristaTech Core Developers
-- **Durum**: Kesinleşmiş Şartname (Hedef: `v2.4.0.0` / `BASE_NETWORK`, `PROTOCOL_VERSION = 71010`)
+- **Durum**: Uygulandı ve Aktif (`v2.4.0.0` / `BASE_NETWORK`, `PROTOCOL_VERSION = 71010`)
 - **Tür**: Standart İz (Konsensüs / Script / KTDIP3 / Ödül Defteri / Cüzdan)
 - **Oluşturulma**: 2026-11-17
 - **Güncelleme**: 2026-12-05
+- **Canlı Demo ve Kurulum Rehberi**: [Trustless_Shared_Masternode_Demo_TR.md](../Trustless_Shared_Masternode_Demo_TR.md) ([5 Düğümlü Regtest Betiği](../../contrib/demos/trustless_shared_mn_demo.py))
 - **Gereksinimler**: [KTIP-0005](./KTIP-0005_PoBLS_TR.md), [KTIP-0006](./KTIP-0006_Model_D_TR.md), [KTIP-0008](./KTIP-0008_MESCAL_TR.md), [KTIP-0012](./KTIP-0012_Security_BIP324_HeadersSync_PSBT_TR.md), [KTIP-0014](./KTIP-0014_Deterministic_Masternodes_TR.md), [KTIP-0015](./KTIP-0015_Reward_Ledger_TR.md), [KTIP-0016](./KTIP-0016_Role_Separation_Simplification_TR.md)
 
 ---
