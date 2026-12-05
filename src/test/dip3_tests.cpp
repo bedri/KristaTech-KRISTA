@@ -1067,6 +1067,218 @@ BOOST_FIXTURE_TEST_CASE(wallet_mnmeta_prune_stale_on_zap, WalletTestingSetup)
         BOOST_CHECK(reloadedAfterDropAll.HaveKey(recLive.operatorKeyID));
     }
 }
+
+BOOST_FIXTURE_TEST_CASE(dip3_wallet_revive_and_protx_fee_padding, WalletTestingSetup)
+{
+    BOOST_REQUIRE(pwalletMain != nullptr);
+
+    CBlockIndex* pOrigTip = nullptr;
+    {
+        LOCK(cs_main);
+        pOrigTip = chainActive.Tip();
+    }
+    BOOST_REQUIRE(pOrigTip != nullptr);
+
+    std::vector<uint256> vHashes;
+    std::vector<CBlockIndex*> vIdxs;
+    std::vector<COutPoint> vCoinsAdded;
+    std::unique_ptr<dip3::CDeterministicMNManager> origMgr = std::move(deterministicMNManager);
+    const CFeeRate origPayTxFee = payTxFee;
+    const bool origSendFree = fSendFreeTransactions;
+
+    struct ReviveTestCleanup {
+        CBlockIndex* origTip;
+        std::unique_ptr<dip3::CDeterministicMNManager> origMgr;
+        CFeeRate origFee;
+        bool origSendFree;
+        std::vector<uint256>& hashes;
+        std::vector<CBlockIndex*>& idxs;
+        std::vector<COutPoint>& coins;
+        ~ReviveTestCleanup()
+        {
+            LOCK(cs_main);
+            mempool.clear();
+            deterministicMNManager = std::move(origMgr);
+            chainActive.SetTip(origTip);
+            if (origTip && origTip->phashBlock && pcoinsTip) {
+                pcoinsTip->SetBestBlock(origTip->GetBlockHash());
+            }
+            {
+                LOCK(cs_recent_vrf_proofs);
+                for (const uint256& h : hashes) {
+                    mapBlockIndex.erase(h);
+                    mapRecentVRFProofs.erase(h);
+                }
+            }
+            if (pcoinsTip) {
+                for (const COutPoint& out : coins) {
+                    pcoinsTip->SpendCoin(out);
+                }
+            }
+            for (CBlockIndex* p : idxs) {
+                delete p;
+            }
+            payTxFee = origFee;
+            fSendFreeTransactions = origSendFree;
+        }
+    } cleanup{pOrigTip, std::move(origMgr), origPayTxFee, origSendFree, vHashes, vIdxs, vCoinsAdded};
+
+    deterministicMNManager.reset(new dip3::CDeterministicMNManager(1 << 20, /*fMemory=*/true, /*fWipe=*/true));
+    payTxFee = CFeeRate(0);
+    fSendFreeTransactions = false;
+
+    auto makeDisklessIdx = [&](const CBlock& blk, CBlockIndex* pParent, int h) -> CBlockIndex* {
+        LOCK(cs_main);
+        vHashes.push_back(blk.GetHash());
+        {
+            LOCK(cs_recent_vrf_proofs);
+            mapRecentVRFProofs[vHashes.back()] = blk.vAdamVRFProof;
+        }
+        CBlockIndex* idx = new CBlockIndex(blk);
+        idx->nHeight = h;
+        idx->pprev = pParent;
+        auto ins = mapBlockIndex.insert(std::make_pair(vHashes.back(), idx));
+        idx->phashBlock = &(ins.first->first);
+        idx->BuildSkip();
+        vIdxs.push_back(idx);
+        chainActive.SetTip(idx);
+        pcoinsTip->SetBestBlock(vHashes.back());
+        return idx;
+    };
+
+    CKey ownerKey;
+    ownerKey.MakeNewKey(true);
+    CKey walletKey;
+    walletKey.MakeNewKey(true);
+    CBLSSecretKey opSk, wrongOpSk;
+    opSk.MakeNewKey();
+    wrongOpSk.MakeNewKey();
+
+    {
+        LOCK(pwalletMain->cs_wallet);
+        BOOST_REQUIRE(pwalletMain->AddKeyPubKey(walletKey, walletKey.GetPubKey()));
+    }
+
+    const int startH = pOrigTip->nHeight + 1;
+    COutPoint colOut(GetRandHash(), 0);
+    COutPoint feeRegOut(GetRandHash(), 1);
+    {
+        LOCK(cs_main);
+        CAmount colAmt = CMasternode::GetMasternodeNodeCollateral(startH + 20);
+        pcoinsTip->AddCoin(colOut, Coin(CTxOut(colAmt, GetScriptForDestination(ownerKey.GetPubKey().GetID())), startH, false, false), true);
+        pcoinsTip->AddCoin(feeRegOut, Coin(CTxOut(1 * COIN, GetScriptForDestination(ownerKey.GetPubKey().GetID())), startH, false, false), true);
+        vCoinsAdded.push_back(colOut);
+        vCoinsAdded.push_back(feeRegOut);
+    }
+
+    CBlockIndex* pCursor = pOrigTip;
+    for (int h = startH; h < startH + 19; ++h) {
+        CBlock blk;
+        blk.nVersion = 12;
+        blk.hashPrevBlock = pCursor->GetBlockHash();
+        blk.nTime = pCursor->nTime + 30;
+        blk.nNonce = static_cast<uint32_t>(h);
+        CBlockIndex* idx = makeDisklessIdx(blk, pCursor, h);
+        CValidationState st;
+        BOOST_REQUIRE(deterministicMNManager->ProcessBlock(blk, idx, st, *pcoinsTip, false));
+        pCursor = idx;
+    }
+
+    const CService addr = LookupNumeric("198.51.100.10", 27999);
+    const CScript spkPayout = GetScriptForDestination(ownerKey.GetPubKey().GetID());
+    const CTransaction txReg = BuildProRegTransaction(colOut, addr, ownerKey, opSk, spkPayout, feeRegOut);
+    const uint256 proTxHash = txReg.GetHash();
+    {
+        CBlock blkReg;
+        blkReg.nVersion = 12;
+        blkReg.hashPrevBlock = pCursor->GetBlockHash();
+        blkReg.nTime = pCursor->nTime + 30;
+        blkReg.nNonce = static_cast<uint32_t>(pCursor->nHeight + 1);
+        blkReg.vtx.push_back(txReg);
+        blkReg.hashMerkleRoot = BlockMerkleRoot(blkReg);
+        CBlockIndex* idxReg = makeDisklessIdx(blkReg, pCursor, pCursor->nHeight + 1);
+        CValidationState st;
+        BOOST_REQUIRE(deterministicMNManager->ProcessBlock(blkReg, idxReg, st, *pcoinsTip, false));
+        pCursor = idxReg;
+    }
+
+    auto pushEmptyBlock = [&](const CBLSSecretKey& signerSk) {
+        CBlock blk;
+        blk.nVersion = 12;
+        blk.hashPrevBlock = pCursor->GetBlockHash();
+        blk.nTime = pCursor->nTime + 30;
+        blk.nNonce = static_cast<uint32_t>(pCursor->nHeight + 1);
+        CMutableTransaction cb;
+        cb.vin.push_back(CTxIn(COutPoint(), CScript() << (pCursor->nHeight + 1) << OP_0));
+        cb.vout.push_back(CTxOut(0, CScript()));
+        blk.vtx.push_back(cb);
+        blk.hashMerkleRoot = BlockMerkleRoot(blk);
+        BOOST_REQUIRE(SignBLSOperatorOnly(blk.GetHash(), signerSk, blk.vAdamCoordinatorSig, GetBLSDomainTag(BLSDomain::ADAM_COORD)));
+        CBlockIndex* idx = makeDisklessIdx(blk, pCursor, pCursor->nHeight + 1);
+        CValidationState st;
+        BOOST_REQUIRE(deterministicMNManager->ProcessBlock(blk, idx, st, *pcoinsTip, false));
+        pCursor = idx;
+    };
+
+    // Mark MN PoSeBanned at current height (20 * 5 = 100 penalty)
+    {
+        dip3::CDeterministicMNList banList = deterministicMNManager->GetListAtChainTip();
+        for (int i = 0; i < 20; ++i) {
+            deterministicMNManager->ApplyPoSePunishment(banList, proTxHash, 5, pCursor->nHeight);
+        }
+        BOOST_REQUIRE(deterministicMNManager->CommitBlockList(pCursor->GetBlockHash(), banList, uint256()));
+    }
+    const dip3::CDeterministicMN* bannedMn = deterministicMNManager->GetListAtChainTip().GetMN(proTxHash);
+    BOOST_REQUIRE(bannedMn != nullptr);
+    BOOST_REQUIRE(bannedMn->state.IsBanned());
+
+    // Add low-priority confirmed funding UTXO (0.1 KRISTA) so AllowFree stays strictly false
+    CMutableTransaction mtxFee;
+    mtxFee.vin.push_back(CTxIn(COutPoint(GetRandHash(), 0)));
+    mtxFee.vout.push_back(CTxOut(10 * CENT, GetScriptForDestination(walletKey.GetPubKey().GetID())));
+    CWalletTx wtxFee(pwalletMain, CTransaction(mtxFee));
+    wtxFee.hashBlock = pCursor->pprev->GetBlockHash();
+    wtxFee.nIndex = 0;
+    {
+        LOCK2(cs_main, pwalletMain->cs_wallet);
+        BOOST_REQUIRE(pwalletMain->LoadToWallet(wtxFee));
+        COutPoint feeWalletOut(wtxFee.GetHash(), 0);
+        pcoinsTip->AddCoin(feeWalletOut, Coin(mtxFee.vout[0], pCursor->pprev->nHeight, false, false), true);
+        vCoinsAdded.push_back(feeWalletOut);
+    }
+
+    // 1. Inside cooldown -> rejected with clear cooldown message
+    std::string txHashOut, errOut;
+    BOOST_CHECK(!UpdateDip3ServiceFromWallet(proTxHash, addr, opSk, txHashOut, errOut));
+    BOOST_CHECK(errOut.find("cooldown") != std::string::npos);
+
+    // Advance past nPoseReviveCooldownBlocks
+    const int nCooldown = Params().GetConsensus().nPoseReviveCooldownBlocks;
+    for (int i = 0; i < nCooldown; ++i) {
+        pushEmptyBlock(wrongOpSk);
+    }
+
+    // 2. Wrong operator BLS secret key -> rejected cleanly
+    BOOST_CHECK(!UpdateDip3ServiceFromWallet(proTxHash, addr, wrongOpSk, txHashOut, errOut));
+    BOOST_CHECK(errOut.find("does not match") != std::string::npos);
+
+    // 3. Valid operator BLS key with payTxFee == 0 -> succeeds and satisfies minRelayTxFee
+    const CService newAddr = LookupNumeric("198.51.100.20", 27999);
+    BOOST_REQUIRE_MESSAGE(UpdateDip3ServiceFromWallet(proTxHash, newAddr, opSk, txHashOut, errOut), errOut);
+    const uint256 reviveTxId = uint256S(txHashOut);
+    BOOST_REQUIRE(!reviveTxId.IsNull());
+    {
+        LOCK(mempool.cs);
+        auto it = mempool.mapTx.find(reviveTxId);
+        BOOST_REQUIRE(it != mempool.mapTx.end());
+        BOOST_CHECK_GE(it->GetFee(), ::minRelayTxFee.GetFee(it->GetTxSize()));
+    }
+
+    // 4. Duplicate revive while already pending in mempool -> rejected cleanly
+    std::string txHashOut2, errOut2;
+    BOOST_CHECK(!UpdateDip3ServiceFromWallet(proTxHash, newAddr, opSk, txHashOut2, errOut2));
+    BOOST_CHECK(errOut2.find("pending in the mempool") != std::string::npos);
+}
 #endif // ENABLE_WALLET
 
 BOOST_AUTO_TEST_CASE(dip3_fail_closed_missing_parent_evodb)

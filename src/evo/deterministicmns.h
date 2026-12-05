@@ -523,4 +523,11 @@ bool RegisterDip3MasternodeFromWallet(const COutPoint& colOut,
                                       const std::string& strPayoutAddress = "",
                                       const CBLSSignature* pBlsPoP = nullptr);
 
+bool UpdateDip3ServiceFromWallet(const uint256& proTxHash,
+                                 const CService& addr,
+                                 const CBLSSecretKey& opSk,
+                                 std::string& strTxHashOut,
+                                 std::string& strErrOut,
+                                 const std::string& strOpPayoutAddress = "");
+
 #endif // KRISTATECH_EVO_DETERMINISTICMNS_H

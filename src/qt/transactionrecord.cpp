@@ -18,6 +18,8 @@
 #include "evo/deterministicmns.h"
 #include "evo/rewardledger.h"
 #include "key_io.h"
+#include "pubkey.h"
+#include "script/standard.h"
 
 #include <algorithm>
 #include <mutex>
@@ -67,11 +69,20 @@ static bool IsKnownMasternodePayoutScript(const CWallet* wallet, const CScript& 
             if (!dmn.state.scriptPayout.empty()) {
                 scripts.insert(dmn.state.scriptPayout);
             }
+            for (const auto& payee : dmn.state.vPayees) {
+                if (!payee.scriptPubKey.empty()) {
+                    scripts.insert(payee.scriptPubKey);
+                }
+            }
             if (!dmn.state.scriptOperatorPayout.empty()) {
                 scripts.insert(dmn.state.scriptOperatorPayout);
             }
             if (dmn.state.pubKeyOwner.IsValid()) {
                 scripts.insert(GetScriptForDestination(dmn.state.pubKeyOwner.GetID()));
+                if (dmn.state.fTaprootCollateral && dmn.state.pubKeyOwner.IsCompressed() && dmn.state.pubKeyOwner.size() == 33) {
+                    const CXOnlyPubKey q(dmn.state.pubKeyOwner.begin() + 1, 32);
+                    scripts.insert(GetScriptForDestination(WitnessV1Taproot(q)));
+                }
             }
         }
 

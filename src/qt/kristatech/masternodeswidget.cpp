@@ -15,6 +15,7 @@
 
 #include "activemasternode.h"
 #include "bitcoinunits.h"
+#include "chainparams.h"
 #include "clientmodel.h"
 #include "evo/deterministicmns.h"
 #include "fs.h"
@@ -24,24 +25,34 @@
 #include "masternode.h"
 #include "masternode-sync.h"
 #include "netbase.h"
+#include "support/cleanse.h"
 #include "sync.h"
 #include "txmempool.h"
 #include "wallet/wallet.h"
 #include "askpassphrasedialog.h"
 #include "util.h"
+#include "qt/kristatech/kristatechgui.h"
 #include "qt/kristatech/optionbutton.h"
+#include <QCheckBox>
 #include <QComboBox>
+#include <QCoreApplication>
+#include <QDialog>
+#include <QFont>
 #include <QFrame>
 #include <QHBoxLayout>
+#include <QLabel>
 #include <QLineEdit>
 #include <QListView>
 #include <QLocale>
+#include <QMetaObject>
 #include <QPointer>
 #include <QPushButton>
 #include <QSortFilterProxyModel>
 #include <QVBoxLayout>
+#include <algorithm>
 #include <iostream>
 #include <fstream>
+#include <thread>
 
 #define DECORATION_SIZE 52
 #define NUM_ITEMS 3
@@ -146,7 +157,9 @@ public:
         int poseBanHeight = index.data(Qt::UserRole + 10).toInt();
         int collateralConfs = index.data(Qt::UserRole + 13).toInt();
         int requiredConfs = index.data(Qt::UserRole + 14).toInt();
-        row->updateView(address, label, status, wasCollateralAccepted, txId, isWalletOwned, isInConf, isOnChainDip3, lastPaidHeight, posePenalty, poseBanHeight, collateralConfs, requiredConfs);
+        int poseCooldownRemaining = index.data(Qt::UserRole + 15).toInt();
+        bool isPendingRevive = index.data(Qt::UserRole + 16).toBool();
+        row->updateView(address, label, status, wasCollateralAccepted, txId, isWalletOwned, isInConf, isOnChainDip3, lastPaidHeight, posePenalty, poseBanHeight, collateralConfs, requiredConfs, poseCooldownRemaining, isPendingRevive);
     }
 
     QColor rectColor(bool isHovered, bool isSelected) override
@@ -411,7 +424,7 @@ MasterNodesWidget::MasterNodesWidget(KRISTATECHGUI *parent) :
     ui->labelHeaderPaidPose->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     ui->labelHeaderStatus->setFixedWidth(182);
     ui->labelHeaderStatus->setAlignment(Qt::AlignCenter);
-    ui->labelHeaderActions->setFixedWidth(205);
+    ui->labelHeaderActions->setFixedWidth(216);
     ui->labelHeaderActions->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
 
     ui->labelHeaderAlias->setProperty("mnColHeader", true);
@@ -802,6 +815,429 @@ bool MasterNodesWidget::checkMNsNetwork()
     return isTierTwoSync;
 }
 
+namespace {
+
+struct ScopedQtBlsReset {
+    CBLSSecretKey& key;
+    explicit ScopedQtBlsReset(CBLSSecretKey& k) : key(k) {}
+    ~ScopedQtBlsReset() { key.Reset(); }
+};
+
+class ReviveMNDialog : public QDialog
+{
+public:
+    ReviveMNDialog(const QString& alias,
+                   const QString& proTxHash,
+                   const QString& currentService,
+                   int banHeight,
+                   int posePenalty,
+                   const CBLSPubKey& expectedOpPubKey,
+                   bool hasLocalOpKeyHint,
+                   bool light,
+                   QWidget* parent = nullptr)
+        : QDialog(parent),
+          m_expectedOpPubKey(expectedOpPubKey),
+          m_hasLocalOpKeyHint(hasLocalOpKeyHint),
+          m_light(light)
+    {
+        setWindowTitle(QObject::tr("Revive Masternode"));
+        setModal(true);
+        setFixedWidth(560);
+
+        QVBoxLayout* outerLayout = new QVBoxLayout(this);
+        outerLayout->setContentsMargins(0, 0, 0, 0);
+
+        QFrame* card = new QFrame(this);
+        card->setObjectName(QStringLiteral("reviveMnCard"));
+        const QString cardBg     = light ? QStringLiteral("#FFFFFF") : QStringLiteral("#131B2E");
+        const QString cardBorder = light ? QStringLiteral("#CBD5E1") : QStringLiteral("#2A3C61");
+        const QString subBg      = light ? QStringLiteral("#F8FAFC") : QStringLiteral("#0F172A");
+        const QString subBorder  = light ? QStringLiteral("#E2E8F0") : QStringLiteral("#1E2D4A");
+        const QString textMain   = light ? QStringLiteral("#0F172A") : QStringLiteral("#F1F5F9");
+        const QString textMuted  = light ? QStringLiteral("#475569") : QStringLiteral("#94A3B8");
+        const QString inputBg    = light ? QStringLiteral("#FFFFFF") : QStringLiteral("#0B1120");
+        const QString inputBdr   = light ? QStringLiteral("#CBD5E1") : QStringLiteral("#334155");
+
+        card->setStyleSheet(QString(
+            "QFrame#reviveMnCard { background-color: %1; border: 1px solid %2; border-radius: 14px; }"
+            "QLabel { background: transparent; border: none; color: %3; }"
+            "QCheckBox { background: transparent; border: none; color: %3; font-size: 12px; spacing: 8px; }"
+            "QCheckBox::indicator { width: 16px; height: 16px; border-radius: 4px; border: 1px solid %4; background: %5; }"
+            "QCheckBox::indicator:checked { background: #3E5B94; border-color: #3E5B94; }"
+            "QLineEdit { background-color: %5; color: %3; border: 1px solid %4; border-radius: 8px; padding: 8px 10px; font-size: 12px; }"
+            "QLineEdit:focus { border-color: #7695CD; }"
+        ).arg(cardBg, cardBorder, textMain, inputBdr, inputBg));
+        outerLayout->addWidget(card);
+
+        QVBoxLayout* body = new QVBoxLayout(card);
+        body->setContentsMargins(24, 20, 24, 20);
+        body->setSpacing(12);
+
+        // Header
+        QHBoxLayout* headerRow = new QHBoxLayout();
+        headerRow->setSpacing(8);
+        QLabel* lblTitle = new QLabel(QObject::tr("Revive PoSe-Banned Masternode \u2014 %1").arg(alias), card);
+        lblTitle->setStyleSheet(QString("font-size: 16px; font-weight: 700; color: %1;").arg(textMain));
+        QPushButton* btnClose = new QPushButton(QStringLiteral("\u00D7"), card);
+        btnClose->setFixedSize(28, 28);
+        btnClose->setCursor(Qt::PointingHandCursor);
+        btnClose->setFocusPolicy(Qt::TabFocus);
+        btnClose->setStyleSheet(QString(
+            "QPushButton { background: transparent; border: none; border-radius: 6px; font-size: 18px; font-weight: 600; color: %1; }"
+            "QPushButton:hover { background-color: %2; color: %3; }"
+        ).arg(textMuted, light ? QStringLiteral("#F1F5F9") : QStringLiteral("#1E293B"), textMain));
+        connect(btnClose, &QPushButton::clicked, this, &QDialog::reject);
+        headerRow->addWidget(lblTitle, 1);
+        headerRow->addWidget(btnClose, 0);
+        body->addLayout(headerRow);
+
+        // Summary card
+        QFrame* summaryFrame = new QFrame(card);
+        summaryFrame->setStyleSheet(QString("QFrame { background-color: %1; border: 1px solid %2; border-radius: 10px; }").arg(subBg, subBorder));
+        QHBoxLayout* summaryLay = new QHBoxLayout(summaryFrame);
+        summaryLay->setContentsMargins(12, 10, 12, 10);
+        summaryLay->setSpacing(10);
+
+        const QLocale loc;
+        const QString elidedProTx = proTxHash.length() > 20
+            ? (proTxHash.left(10) + QStringLiteral("...") + proTxHash.right(10))
+            : proTxHash;
+        QLabel* lblMeta = new QLabel(
+            QObject::tr("ProTx: %1   \u2022   Banned at #%2 (PoSe %3)")
+                .arg(elidedProTx, (banHeight >= 0 ? loc.toString(banHeight) : QStringLiteral("—")), loc.toString(posePenalty)),
+            summaryFrame);
+        lblMeta->setToolTip(proTxHash);
+        lblMeta->setStyleSheet(QString("font-size: 12px; color: %1;").arg(textMuted));
+
+        QLabel* lblReadyPill = new QLabel(QObject::tr("Cooldown Cleared"), summaryFrame);
+        lblReadyPill->setStyleSheet(QString(
+            "color: %1; background-color: %2; border: 1px solid %3; "
+            "border-radius: 10px; padding: 2px 9px; font-size: 11px; font-weight: 600;"
+        ).arg(light ? QStringLiteral("#166534") : QStringLiteral("#86EFAC"),
+              light ? QStringLiteral("#DCFCE7") : QStringLiteral("#14532D"),
+              light ? QStringLiteral("#86EFAC") : QStringLiteral("#22C55E")));
+        summaryLay->addWidget(lblMeta, 1);
+        summaryLay->addWidget(lblReadyPill, 0);
+        body->addWidget(summaryFrame);
+
+        // VPS Pre-Flight Warning Box
+        QFrame* warnFrame = new QFrame(card);
+        warnFrame->setStyleSheet(QString("QFrame { background-color: %1; border: 1px solid %2; border-radius: 10px; }")
+            .arg(light ? QStringLiteral("#FFFBEB") : QStringLiteral("#2B200B"),
+                 light ? QStringLiteral("#F59E0B") : QStringLiteral("#92400E")));
+        QVBoxLayout* warnLay = new QVBoxLayout(warnFrame);
+        warnLay->setContentsMargins(12, 10, 12, 10);
+        warnLay->setSpacing(4);
+        QLabel* lblWarnTitle = new QLabel(QObject::tr("Remote VPS Pre-Flight Checklist"), warnFrame);
+        lblWarnTitle->setStyleSheet(QString("font-size: 12px; font-weight: 700; color: %1;")
+            .arg(light ? QStringLiteral("#92400E") : QStringLiteral("#FCD34D")));
+        QLabel* lblWarnBody = new QLabel(
+            QObject::tr("1. Verify remote VPS kristatechd is running and synced to chain tip.\n"
+                        "2. Verify ~/.kristatech/activemasternode.conf has this MN's key and kristatech.conf has masternode=1 + externalip (never masternodeprivkey).\n"
+                        "3. Restart remote kristatechd if config changed (verify 'getmasternodestatus').\n"
+                        "Note: Revive only broadcasts ProUpServTx from this local wallet; it does NOT execute remote commands on your VPS. Reviving an unfixed VPS causes another PoSe ban."),
+            warnFrame);
+        lblWarnBody->setWordWrap(true);
+        lblWarnBody->setStyleSheet(QString("font-size: 11px; line-height: 1.35; color: %1;")
+            .arg(light ? QStringLiteral("#78350F") : QStringLiteral("#FDE68A")));
+        warnLay->addWidget(lblWarnTitle);
+        warnLay->addWidget(lblWarnBody);
+        body->addWidget(warnFrame);
+
+        // Service IP:Port input + optional live TCP port reachability test
+        QLabel* lblSvcTitle = new QLabel(QObject::tr("Service Address (IP:Port)"), card);
+        lblSvcTitle->setStyleSheet(QString("font-size: 12px; font-weight: 600; color: %1;").arg(textMain));
+        body->addWidget(lblSvcTitle);
+
+        QHBoxLayout* svcRow = new QHBoxLayout();
+        svcRow->setSpacing(8);
+        m_editService = new QLineEdit(currentService, card);
+        m_editService->setPlaceholderText(QStringLiteral("1.2.3.4:27999"));
+        QPushButton* btnCheckPort = new QPushButton(QObject::tr("Check Port"), card);
+        btnCheckPort->setFixedHeight(34);
+        btnCheckPort->setCursor(Qt::PointingHandCursor);
+        btnCheckPort->setFocusPolicy(Qt::TabFocus);
+        btnCheckPort->setStyleSheet(QString(
+            "QPushButton { background-color: %1; color: %2; border: 1px solid %3; border-radius: 8px; padding: 0 12px; font-size: 12px; font-weight: 600; }"
+            "QPushButton:hover { background-color: #5576B2; color: #FFFFFF; border-color: #4A679E; }"
+            "QPushButton:disabled { opacity: 0.6; }"
+        ).arg(light ? QStringLiteral("#EEF3FA") : QStringLiteral("#1B2B4A"),
+              light ? QStringLiteral("#3E5B94") : QStringLiteral("#DCE7F7"),
+              light ? QStringLiteral("#7695CD") : QStringLiteral("#4A679E")));
+        svcRow->addWidget(m_editService, 1);
+        svcRow->addWidget(btnCheckPort, 0);
+        body->addLayout(svcRow);
+
+        m_lblPortStatus = new QLabel(card);
+        m_lblPortStatus->setVisible(false);
+        m_lblPortStatus->setWordWrap(true);
+        body->addWidget(m_lblPortStatus);
+
+        connect(btnCheckPort, &QPushButton::clicked, this, [this, btnCheckPort]() {
+            const QString addrText = m_editService->text().trimmed();
+            CService testAddr;
+            if (!MNModel::validateMNIP(addrText) ||
+                !Lookup(addrText.toStdString().c_str(), testAddr, Params().GetDefaultPort(), false) ||
+                !testAddr.IsValid() || testAddr.GetPort() == 0) {
+                m_lblPortStatus->setStyleSheet(QString("font-size: 11px; color: %1;")
+                    .arg(m_light ? QStringLiteral("#C94A3E") : QStringLiteral("#FCA5A5")));
+                m_lblPortStatus->setText(QObject::tr("Enter a valid public IPv4/IPv6:port before checking."));
+                m_lblPortStatus->setVisible(true);
+                adjustSize();
+                return;
+            }
+            btnCheckPort->setEnabled(false);
+            btnCheckPort->setText(QObject::tr("Checking..."));
+            m_lblPortStatus->setStyleSheet(QString("font-size: 11px; color: %1;")
+                .arg(m_light ? QStringLiteral("#475569") : QStringLiteral("#94A3B8")));
+            m_lblPortStatus->setText(QObject::tr("Testing TCP connection to %1...").arg(addrText));
+            m_lblPortStatus->setVisible(true);
+            adjustSize();
+
+            QPointer<ReviveMNDialog> dlgSafe(this);
+            QPointer<QPushButton> btnSafe(btnCheckPort);
+            QPointer<QLabel> lblSafe(m_lblPortStatus);
+            const bool lightTheme = m_light;
+            std::thread([dlgSafe, btnSafe, lblSafe, testAddr, lightTheme]() {
+                SOCKET hSock = INVALID_SOCKET;
+                const bool ok = ConnectSocket(testAddr, hSock, 2000);
+                if (hSock != INVALID_SOCKET) {
+                    CloseSocket(hSock);
+                }
+                if (QCoreApplication* app = QCoreApplication::instance()) {
+                    QMetaObject::invokeMethod(app, [dlgSafe, btnSafe, lblSafe, ok, lightTheme]() {
+                        if (!dlgSafe || !btnSafe || !lblSafe) return;
+                        btnSafe->setEnabled(true);
+                        btnSafe->setText(QObject::tr("Check Port"));
+                        if (ok) {
+                            lblSafe->setStyleSheet(QString("font-size: 11px; font-weight: 600; color: %1;")
+                                .arg(lightTheme ? QStringLiteral("#15803D") : QStringLiteral("#86EFAC")));
+                            lblSafe->setText(QObject::tr("Port reachable (TCP handshake succeeded)."));
+                        } else {
+                            lblSafe->setStyleSheet(QString("font-size: 11px; font-weight: 600; color: %1;")
+                                .arg(lightTheme ? QStringLiteral("#B45309") : QStringLiteral("#FBBF24")));
+                            lblSafe->setText(QObject::tr("Port unreachable \u2014 verify VPS firewall/daemon before reviving."));
+                        }
+                        lblSafe->setVisible(true);
+                        dlgSafe->adjustSize();
+                    }, Qt::QueuedConnection);
+                }
+            }).detach();
+        });
+
+        // Operator BLS Key section
+        QLabel* lblKeyTitle = new QLabel(QObject::tr("Operator BLS Signing Key"), card);
+        lblKeyTitle->setStyleSheet(QString("font-size: 12px; font-weight: 600; color: %1;").arg(textMain));
+        body->addWidget(lblKeyTitle);
+
+        QCheckBox* chkUseManualKey = nullptr;
+        if (hasLocalOpKeyHint) {
+            QLabel* lblLocalOk = new QLabel(
+                QObject::tr("\u2713 Operator BLS key found in wallet.dat \u2014 ProUpServTx will be signed locally after wallet unlock."),
+                card);
+            lblLocalOk->setWordWrap(true);
+            lblLocalOk->setStyleSheet(QString("font-size: 12px; font-weight: 600; color: %1;")
+                .arg(light ? QStringLiteral("#15803D") : QStringLiteral("#86EFAC")));
+            body->addWidget(lblLocalOk);
+
+            chkUseManualKey = new QCheckBox(QObject::tr("Enter a different external operator BLS secret key instead"), card);
+            body->addWidget(chkUseManualKey);
+        } else {
+            QLabel* lblExternalNote = new QLabel(
+                QObject::tr("External operator mode: paste the 64-hex operator BLS secret key for signing ProUpServTx (used once in memory and wiped immediately)."),
+                card);
+            lblExternalNote->setWordWrap(true);
+            lblExternalNote->setStyleSheet(QString("font-size: 11px; color: %1;").arg(textMuted));
+            body->addWidget(lblExternalNote);
+        }
+
+        m_manualKeyWrap = new QWidget(card);
+        QHBoxLayout* keyRow = new QHBoxLayout(m_manualKeyWrap);
+        keyRow->setContentsMargins(0, 0, 0, 0);
+        keyRow->setSpacing(8);
+        m_editBlsSecret = new QLineEdit(m_manualKeyWrap);
+        m_editBlsSecret->setEchoMode(QLineEdit::Password);
+        m_editBlsSecret->setPlaceholderText(QObject::tr("64-character hex operator BLS secret key"));
+        QFont monoFont(QStringLiteral("Monospace"));
+        monoFont.setStyleHint(QFont::TypeWriter);
+        monoFont.setPointSize(9);
+        m_editBlsSecret->setFont(monoFont);
+        QPushButton* btnToggleVis = new QPushButton(QObject::tr("Show"), m_manualKeyWrap);
+        btnToggleVis->setFixedSize(64, 34);
+        btnToggleVis->setCheckable(true);
+        btnToggleVis->setCursor(Qt::PointingHandCursor);
+        btnToggleVis->setStyleSheet(btnCheckPort->styleSheet());
+        connect(btnToggleVis, &QPushButton::toggled, this, [this, btnToggleVis](bool checked) {
+            m_editBlsSecret->setEchoMode(checked ? QLineEdit::Normal : QLineEdit::Password);
+            btnToggleVis->setText(checked ? QObject::tr("Hide") : QObject::tr("Show"));
+        });
+        keyRow->addWidget(m_editBlsSecret, 1);
+        keyRow->addWidget(btnToggleVis, 0);
+        body->addWidget(m_manualKeyWrap);
+        m_manualKeyWrap->setVisible(!hasLocalOpKeyHint);
+
+        if (chkUseManualKey) {
+            m_chkUseManualKey = chkUseManualKey;
+            connect(chkUseManualKey, &QCheckBox::toggled, this, [this](bool checked) {
+                m_manualKeyWrap->setVisible(checked);
+                if (!checked && m_editBlsSecret) {
+                    QString prev = m_editBlsSecret->text();
+                    prev.fill(QChar('0'));
+                    m_editBlsSecret->clear();
+                }
+                if (m_lblError) m_lblError->setVisible(false);
+                adjustSize();
+            });
+        }
+
+        // Confirmation checkbox + inline error label
+        m_chkVpsReady = new QCheckBox(QObject::tr("I have verified the remote VPS is synced, configured, and restarted"), card);
+        body->addWidget(m_chkVpsReady);
+
+        m_lblError = new QLabel(card);
+        m_lblError->setWordWrap(true);
+        m_lblError->setVisible(false);
+        m_lblError->setStyleSheet(QString("font-size: 12px; font-weight: 600; color: %1;")
+            .arg(light ? QStringLiteral("#C94A3E") : QStringLiteral("#FCA5A5")));
+        body->addWidget(m_lblError);
+
+        // Action buttons
+        QHBoxLayout* btnRow = new QHBoxLayout();
+        btnRow->setSpacing(10);
+        btnRow->addStretch(1);
+
+        QPushButton* btnCancel = new QPushButton(QObject::tr("Cancel"), card);
+        btnCancel->setFixedHeight(36);
+        btnCancel->setMinimumWidth(96);
+        btnCancel->setCursor(Qt::PointingHandCursor);
+        btnCancel->setStyleSheet(btnCheckPort->styleSheet());
+        connect(btnCancel, &QPushButton::clicked, this, &QDialog::reject);
+
+        m_btnRevive = new QPushButton(QObject::tr("Revive Masternode"), card);
+        m_btnRevive->setFixedHeight(36);
+        m_btnRevive->setMinimumWidth(148);
+        m_btnRevive->setEnabled(false);
+        m_btnRevive->setCursor(Qt::PointingHandCursor);
+        m_btnRevive->setStyleSheet(
+            "QPushButton { background-color: #D97706; color: #FFFFFF; border: 1px solid #B45309; border-radius: 8px; padding: 0 16px; font-size: 12px; font-weight: 700; }"
+            "QPushButton:hover { background-color: #B45309; border-color: #92400E; }"
+            "QPushButton:pressed { background-color: #92400E; }"
+            "QPushButton:disabled { background-color: #64748B; color: #CBD5E1; border-color: #475569; }"
+        );
+        connect(m_chkVpsReady, &QCheckBox::toggled, m_btnRevive, &QPushButton::setEnabled);
+        connect(m_btnRevive, &QPushButton::clicked, this, [this]() { onConfirmClicked(); });
+
+        btnRow->addWidget(btnCancel);
+        btnRow->addWidget(m_btnRevive);
+        body->addLayout(btnRow);
+    }
+
+    ~ReviveMNDialog() override
+    {
+        m_manualOpSk.Reset();
+        if (m_editBlsSecret) {
+            QString cur = m_editBlsSecret->text();
+            cur.fill(QChar('0'));
+            m_editBlsSecret->clear();
+        }
+    }
+
+    QString serviceAddress() const { return m_serviceAddress; }
+    bool usedManualOperatorKey() const { return m_useManualKey; }
+
+    void takeManualOperatorKey(CBLSSecretKey& out)
+    {
+        out = m_manualOpSk;
+        m_manualOpSk.Reset();
+        m_useManualKey = false;
+    }
+
+private:
+    void showError(const QString& msg)
+    {
+        m_lblError->setText(msg);
+        m_lblError->setVisible(true);
+        adjustSize();
+    }
+
+    void onConfirmClicked()
+    {
+        if (!m_chkVpsReady->isChecked()) {
+            showError(QObject::tr("Please confirm that you have verified the remote VPS."));
+            return;
+        }
+
+        const QString svc = m_editService->text().trimmed();
+        CService parsedAddr;
+        if (!MNModel::validateMNIP(svc) ||
+            !Lookup(svc.toStdString().c_str(), parsedAddr, Params().GetDefaultPort(), false) ||
+            !parsedAddr.IsValid() || parsedAddr.GetPort() == 0) {
+            showError(QObject::tr("Invalid Service Address. Enter a valid IP:Port (for example 157.90.130.224:27999)."));
+            return;
+        }
+
+        const bool wantManual = !m_hasLocalOpKeyHint || (m_chkUseManualKey && m_chkUseManualKey->isChecked());
+        m_manualOpSk.Reset();
+        m_useManualKey = false;
+
+        if (wantManual) {
+            QString hexText = m_editBlsSecret ? m_editBlsSecret->text().trimmed() : QString();
+            std::string hexStd = hexText.toStdString();
+            hexText.fill(QChar('0'));
+
+            if (hexStd.size() != 64 || !IsHex(hexStd)) {
+                if (!hexStd.empty()) memory_cleanse(&hexStd[0], hexStd.size());
+                showError(QObject::tr("Operator BLS secret key must be exactly 64 hexadecimal characters."));
+                return;
+            }
+            std::vector<unsigned char> rawSk = ParseHex(hexStd);
+            memory_cleanse(&hexStd[0], hexStd.size());
+
+            CBLSSecretKey parsedSk;
+            ScopedQtBlsReset parsedGuard(parsedSk);
+            const bool skOk = (rawSk.size() == 32 && parsedSk.SetBuf(rawSk.data(), rawSk.size()) && parsedSk.IsValid());
+            if (!rawSk.empty()) {
+                memory_cleanse(rawSk.data(), rawSk.size());
+            }
+            if (!skOk) {
+                showError(QObject::tr("Invalid BLS secret key bytes."));
+                return;
+            }
+            if (m_expectedOpPubKey.IsValid() && CBLSPubKey(parsedSk) != m_expectedOpPubKey) {
+                showError(QObject::tr("This BLS secret key does not match the Masternode's on-chain operator public key."));
+                return;
+            }
+            m_manualOpSk = parsedSk;
+            m_useManualKey = true;
+            if (m_editBlsSecret) {
+                QString cleared = m_editBlsSecret->text();
+                cleared.fill(QChar('0'));
+                m_editBlsSecret->clear();
+            }
+        }
+
+        m_serviceAddress = svc;
+        accept();
+    }
+
+    CBLSPubKey m_expectedOpPubKey;
+    bool m_hasLocalOpKeyHint{false};
+    bool m_light{false};
+    QLineEdit* m_editService{nullptr};
+    QLabel* m_lblPortStatus{nullptr};
+    QWidget* m_manualKeyWrap{nullptr};
+    QLineEdit* m_editBlsSecret{nullptr};
+    QCheckBox* m_chkUseManualKey{nullptr};
+    QCheckBox* m_chkVpsReady{nullptr};
+    QLabel* m_lblError{nullptr};
+    QPushButton* m_btnRevive{nullptr};
+    QString m_serviceAddress;
+    CBLSSecretKey m_manualOpSk;
+    bool m_useManualKey{false};
+};
+
+} // namespace
+
 void MasterNodesWidget::onEditMNClicked()
 {
     if (walletModel) {
@@ -811,8 +1247,14 @@ void MasterNodesWidget::onEditMNClicked()
         const QString strAlias = curIdx.data(Qt::DisplayRole).toString();
         const QString status = curIdx.sibling(curIdx.row(), MNModel::STATUS).data(Qt::DisplayRole).toString();
         const bool isOnChainDip3 = curIdx.data(Qt::UserRole + 2).toBool();
+        const int poseBanHeight = curIdx.data(Qt::UserRole + 10).toInt();
         const bool isInWalletMeta = curIdx.data(Qt::UserRole + 3).toBool();
         const bool wasCollateralAccepted = curIdx.sibling(curIdx.row(), MNModel::WAS_COLLATERAL_ACCEPTED).data(Qt::DisplayRole).toBool();
+
+        if (isOnChainDip3 && (poseBanHeight >= 0 || status == QStringLiteral("POSE_BAN"))) {
+            onReviveMNClicked();
+            return;
+        }
 
         if (!isInWalletMeta) {
             inform(tr("On-chain KTDIP3 Masternodes without local wallet.dat metadata cannot be started here. Use 'protx update_service' in Debug Console if PoSe-banned."));
@@ -842,6 +1284,227 @@ void MasterNodesWidget::onEditMNClicked()
                     "Please wait few more minutes (masternode collaterals require %1 confirmations).").arg(MASTERNODE_MIN_CONFIRMATIONS));
         }
     }
+}
+
+void MasterNodesWidget::onReviveMNClicked()
+{
+    if (!walletModel || !mnModel) return;
+    const QModelIndex curIdx = this->index;
+    if (!curIdx.isValid()) return;
+
+    const QString strAlias = curIdx.data(Qt::DisplayRole).toString();
+    const QString address = curIdx.sibling(curIdx.row(), MNModel::ADDRESS).data(Qt::DisplayRole).toString();
+    const QString txId = curIdx.sibling(curIdx.row(), MNModel::COLLATERAL_ID).data(Qt::DisplayRole).toString();
+    const QString outIndex = curIdx.sibling(curIdx.row(), MNModel::COLLATERAL_OUT_INDEX).data(Qt::DisplayRole).toString();
+
+    MNModel::Dip3Meta dip3Meta;
+    if (!mnModel->getDip3Meta(strAlias, dip3Meta) || dip3Meta.proTxHash.isEmpty()) {
+        inform(tr("On-chain KTDIP3 metadata not found for '%1'.").arg(strAlias));
+        return;
+    }
+
+    if (curIdx.data(Qt::UserRole + 16).toBool() || mnModel->isMNPendingRevive(strAlias)) {
+        inform(tr("A revive transaction (ProUpServTx) for '%1' is already pending in the mempool. Please wait for the next block.").arg(strAlias));
+        return;
+    }
+
+    const uint256 proTxHash = uint256S(dip3Meta.proTxHash.toStdString());
+    int banHeight = dip3Meta.poseBanHeight;
+    int posePenalty = dip3Meta.posePenalty;
+    CBLSPubKey expectedOpPubKey;
+    if (!dip3Meta.operatorBlsPubKey.isEmpty()) {
+        std::vector<unsigned char> vchOpPub = ParseHex(dip3Meta.operatorBlsPubKey.toStdString());
+        if (vchOpPub.size() == 48) {
+            expectedOpPubKey.SetBuf(vchOpPub.data(), vchOpPub.size());
+        }
+    }
+
+    if (deterministicMNManager) {
+        const dip3::CDeterministicMNList mnList = deterministicMNManager->GetListAtChainTip();
+        if (const dip3::CDeterministicMN* pmn = mnList.GetMN(proTxHash)) {
+            if (!pmn->state.blsPubKeyOperator.IsValid()) {
+                inform(tr("Masternode '%1' has been revoked on-chain and cannot be revived.").arg(strAlias));
+                return;
+            }
+            expectedOpPubKey = pmn->state.blsPubKeyOperator;
+            banHeight = pmn->state.nPoSeBanHeight;
+            posePenalty = pmn->state.nPoSePenalty;
+            if (!pmn->state.IsBanned()) {
+                mnModel->updateMNList();
+                inform(tr("Masternode '%1' is no longer PoSe-banned on-chain.").arg(strAlias));
+                return;
+            }
+        }
+    }
+
+    int nTipHeight = 0;
+    {
+        LOCK(cs_main);
+        nTipHeight = chainActive.Height();
+    }
+    const int nCooldown = Params().GetConsensus().nPoseReviveCooldownBlocks;
+    const int nNextHeight = nTipHeight + 1;
+    const int nRemaining = (banHeight >= 0) ? std::max(0, (banHeight + nCooldown) - nNextHeight) : 0;
+    if (nRemaining > 0) {
+        const int estMins = std::max(1, static_cast<int>((static_cast<int64_t>(nRemaining) * Params().GetConsensus().nTargetSpacing + 59) / 60));
+        inform(tr("PoSe revive cooldown active for '%1': wait %2 more block(s) (~%3 min; revivable at block #%4).")
+                   .arg(strAlias)
+                   .arg(nRemaining)
+                   .arg(estMins)
+                   .arg(banHeight + nCooldown));
+        return;
+    }
+
+    if (!expectedOpPubKey.IsValid()) {
+        inform(tr("Invalid on-chain operator BLS public key for '%1'.").arg(strAlias));
+        return;
+    }
+
+    bool outOk = false;
+    const unsigned int nOutIdx = outIndex.toUInt(&outOk);
+    const COutPoint colOut = outOk ? COutPoint(uint256S(txId.toStdString()), nOutIdx) : COutPoint();
+
+    bool hasLocalOpKeyHint = false;
+    if (outOk && walletModel->hasMasternodeOperatorKey(colOut)) {
+        CMasternodeWalletRecord rec;
+        if (walletModel->getMasternodeMeta(colOut, rec) && !rec.strOperatorBlsPubKey.empty()) {
+            hasLocalOpKeyHint = (QString::fromStdString(rec.strOperatorBlsPubKey).compare(dip3Meta.operatorBlsPubKey, Qt::CaseInsensitive) == 0);
+        } else {
+            hasLocalOpKeyHint = true;
+        }
+    }
+    if (!hasLocalOpKeyHint && !dip3Meta.operatorBlsPubKey.isEmpty()) {
+        for (const auto& rec : walletModel->getAllMasternodeMeta()) {
+            if (!rec.operatorKeyID.IsNull() && !rec.strOperatorBlsPubKey.empty() &&
+                QString::fromStdString(rec.strOperatorBlsPubKey).compare(dip3Meta.operatorBlsPubKey, Qt::CaseInsensitive) == 0 &&
+                walletModel->hasMasternodeOperatorKey(rec.collateralOutpoint)) {
+                hasLocalOpKeyHint = true;
+                break;
+            }
+        }
+    }
+    if (walletModel->isWalletUnlocked()) {
+        CKey tmpKey;
+        CBLSSecretKey tmpSk;
+        ScopedQtBlsReset tmpGuard(tmpSk);
+        bool unlockedMatch = false;
+        if (outOk && walletModel->getMasternodeOperatorKeys(colOut, tmpKey, tmpSk) &&
+            tmpSk.IsValid() && CBLSPubKey(tmpSk) == expectedOpPubKey) {
+            unlockedMatch = true;
+        }
+        tmpKey = CKey();
+        if (!unlockedMatch) {
+            for (const auto& rec : walletModel->getAllMasternodeMeta()) {
+                tmpSk.Reset();
+                if (walletModel->getMasternodeOperatorKeys(rec.collateralOutpoint, tmpKey, tmpSk) &&
+                    tmpSk.IsValid() && CBLSPubKey(tmpSk) == expectedOpPubKey) {
+                    unlockedMatch = true;
+                    break;
+                }
+                tmpKey = CKey();
+            }
+        }
+        tmpKey = CKey();
+        hasLocalOpKeyHint = unlockedMatch;
+    }
+
+    KRISTATECHGUI* gui = window ? window : qobject_cast<KRISTATECHGUI*>(QWidget::window());
+    ReviveMNDialog* dialog = new ReviveMNDialog(
+        strAlias,
+        dip3Meta.proTxHash,
+        address,
+        banHeight,
+        posePenalty,
+        expectedOpPubKey,
+        hasLocalOpKeyHint,
+        isLightTheme(),
+        gui ? static_cast<QWidget*>(gui) : static_cast<QWidget*>(this));
+    QPointer<ReviveMNDialog> dlgPtr(dialog);
+    QPointer<MasterNodesWidget> self(this);
+    dialog->adjustSize();
+
+    bool accepted = false;
+    if (gui && gui->isVisible()) {
+        accepted = openDialogWithOpaqueBackgroundY(dialog, gui, 3, 5);
+    } else {
+        dialog->setWindowFlags(Qt::Dialog | Qt::FramelessWindowHint);
+        dialog->setAttribute(Qt::WA_TranslucentBackground, true);
+        accepted = (dialog->exec() == QDialog::Accepted);
+    }
+
+    if (!self || !dlgPtr) {
+        if (dlgPtr) dlgPtr->deleteLater();
+        return;
+    }
+    if (!accepted) {
+        dlgPtr->deleteLater();
+        return;
+    }
+
+    const QString targetService = dlgPtr->serviceAddress();
+    const bool useManualKey = dlgPtr->usedManualOperatorKey();
+    CBLSSecretKey opSk;
+    ScopedQtBlsReset opSkGuard(opSk);
+    if (useManualKey) {
+        dlgPtr->takeManualOperatorKey(opSk);
+    }
+    dlgPtr->deleteLater();
+
+    WalletModel::UnlockContext ctx(walletModel->requestUnlock());
+    if (!self) return;
+    if (!ctx.isValid()) {
+        inform(tr("Cannot revive Masternode, wallet locked."));
+        return;
+    }
+
+    if (!opSk.IsValid()) {
+        CKey mnKey;
+        if (outOk && walletModel->getMasternodeOperatorKeys(colOut, mnKey, opSk)) {
+            mnKey = CKey();
+            if (!opSk.IsValid() || CBLSPubKey(opSk) != expectedOpPubKey) {
+                opSk.Reset();
+            }
+        }
+        mnKey = CKey();
+        if (!opSk.IsValid()) {
+            for (const auto& rec : walletModel->getAllMasternodeMeta()) {
+                CKey candKey;
+                CBLSSecretKey candSk;
+                ScopedQtBlsReset candGuard(candSk);
+                if (walletModel->getMasternodeOperatorKeys(rec.collateralOutpoint, candKey, candSk) &&
+                    candSk.IsValid() && CBLSPubKey(candSk) == expectedOpPubKey) {
+                    opSk = candSk;
+                    candKey = CKey();
+                    break;
+                }
+                candKey = CKey();
+            }
+        }
+    }
+
+    if (!opSk.IsValid() || CBLSPubKey(opSk) != expectedOpPubKey) {
+        inform(tr("Matching operator BLS secret key was not found in wallet.dat. Re-open Revive and enter the external operator BLS secret key."));
+        return;
+    }
+
+    CService parsedAddr;
+    if (!Lookup(targetService.toStdString().c_str(), parsedAddr, Params().GetDefaultPort(), false) ||
+        !parsedAddr.IsValid() || parsedAddr.GetPort() == 0) {
+        inform(tr("Invalid Service IP:port: %1").arg(targetService));
+        return;
+    }
+
+    std::string strTxHashOut;
+    std::string strErrOut;
+    const bool ok = UpdateDip3ServiceFromWallet(proTxHash, parsedAddr, opSk, strTxHashOut, strErrOut);
+    opSk.Reset();
+
+    const QString statusMsg = ok
+        ? tr("Masternode '%1' revive transaction (ProUpServTx) broadcast!\nTxID: %2\n\nOnce confirmed in the next block, status will return to ENABLED.")
+              .arg(strAlias, QString::fromStdString(strTxHashOut))
+        : tr("Failed to revive Masternode '%1'.\nError: %2")
+              .arg(strAlias, QString::fromStdString(strErrOut));
+    updateModelAndInform(statusMsg);
 }
 
 void MasterNodesWidget::startAlias(QString strAlias)
@@ -885,7 +1548,7 @@ bool MasterNodesWidget::startMN(const CMasternodeWalletRecord& rec, std::string&
             return true;
         }
         strError = existing->state.IsBanned()
-            ? "Masternode is PoSe-banned on-chain. Use 'protx update_service' to revive."
+            ? "Masternode is PoSe-banned on-chain. Use the Revive button or 'protx update_service' to revive."
             : "Masternode is already registered on-chain but expired/revoked.";
         return false;
     }

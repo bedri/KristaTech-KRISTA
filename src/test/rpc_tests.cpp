@@ -17,12 +17,14 @@
 #include "core_io.h"
 #include "crypto/bls.h"
 #include "evo/deterministicmns.h"
+#include "evo/rewardledger.h"
 #include "httpserver.h"
 #include "main.h"
 #include "masternode.h"
 #include "netbase.h"
 #include "policy/policy.h"
 #include "primitives/transaction.h"
+#include "psbt.h"
 #include "random.h"
 #include "script/interpreter.h"
 #include "script/standard.h"
@@ -1127,6 +1129,472 @@ BOOST_AUTO_TEST_CASE(rpc_protx_shared_register_upreg_and_info_e2e)
     const UniValue info2 = CallRPC("protx info " + proTxHashStr);
     BOOST_CHECK_EQUAL(find_value(info2, "votingAddress").get_str(), voteAddr2);
     BOOST_CHECK_EQUAL(find_value(info2, "payees").write(), infoPayees.write());
+}
+
+BOOST_AUTO_TEST_CASE(rpc_sharedmn_5owner_full_lifecycle_e2e)
+{
+    InitCompressedHDWalletForTest();
+
+    CBlockIndex* pOrigTip = nullptr;
+    {
+        LOCK(cs_main);
+        pOrigTip = chainActive.Tip();
+    }
+    BOOST_REQUIRE(pOrigTip != nullptr);
+
+    std::vector<uint256> vHashes;
+    std::vector<CBlockIndex*> vIdxs;
+    std::vector<COutPoint> vCoinsAdded;
+    std::unique_ptr<dip3::CDeterministicMNManager> origMgr = std::move(deterministicMNManager);
+    std::unique_ptr<rewardledger::CRewardLedgerManager> origReward = std::move(rewardLedgerManager);
+    const CFeeRate origPayTxFee = payTxFee;
+    const bool origSendFree = fSendFreeTransactions;
+
+    struct FullLifecycleCleanup {
+        CBlockIndex* origTip;
+        std::unique_ptr<dip3::CDeterministicMNManager> origMgr;
+        std::unique_ptr<rewardledger::CRewardLedgerManager> origReward;
+        CFeeRate origFee;
+        bool origSendFree;
+        std::vector<uint256>& hashes;
+        std::vector<CBlockIndex*>& idxs;
+        std::vector<COutPoint>& coins;
+        ~FullLifecycleCleanup()
+        {
+            LOCK(cs_main);
+            mempool.clear();
+            rewardLedgerManager = std::move(origReward);
+            deterministicMNManager = std::move(origMgr);
+            chainActive.SetTip(origTip);
+            if (origTip && origTip->phashBlock && pcoinsTip) {
+                pcoinsTip->SetBestBlock(origTip->GetBlockHash());
+            }
+            {
+                LOCK(cs_recent_vrf_proofs);
+                for (const uint256& h : hashes) {
+                    mapBlockIndex.erase(h);
+                    mapRecentVRFProofs.erase(h);
+                }
+            }
+            if (pcoinsTip) {
+                for (const COutPoint& out : coins) {
+                    pcoinsTip->SpendCoin(out);
+                }
+            }
+            for (CBlockIndex* p : idxs) {
+                delete p;
+            }
+            payTxFee = origFee;
+            fSendFreeTransactions = origSendFree;
+        }
+    } cleanup{pOrigTip, std::move(origMgr), std::move(origReward), origPayTxFee, origSendFree, vHashes, vIdxs, vCoinsAdded};
+
+    deterministicMNManager.reset(new dip3::CDeterministicMNManager(1 << 20, /*fMemory=*/true, /*fWipe=*/true));
+    rewardLedgerManager.reset(new rewardledger::CRewardLedgerManager(1 << 20, /*fMemory=*/true, /*fWipe=*/true));
+    payTxFee = CFeeRate(0);
+    fSendFreeTransactions = false;
+
+    auto makeDisklessIdx = [&](const CBlock& blk, CBlockIndex* pParent, int h) -> CBlockIndex* {
+        LOCK(cs_main);
+        vHashes.push_back(blk.GetHash());
+        {
+            LOCK(cs_recent_vrf_proofs);
+            mapRecentVRFProofs[vHashes.back()] = blk.vAdamVRFProof;
+        }
+        CBlockIndex* idx = new CBlockIndex(blk);
+        idx->nHeight = h;
+        idx->pprev = pParent;
+        auto ins = mapBlockIndex.insert(std::make_pair(vHashes.back(), idx));
+        idx->phashBlock = &(ins.first->first);
+        idx->BuildSkip();
+        vIdxs.push_back(idx);
+        chainActive.SetTip(idx);
+        pcoinsTip->SetBestBlock(vHashes.back());
+        return idx;
+    };
+
+    // 1. Create 5 co-owners (2000 bps each), derive and verify trustless 3-of-5 admin vault
+    std::vector<std::string> addrs(5);
+    std::vector<std::string> pubHexes(5);
+    UniValue participants(UniValue::VARR);
+    UniValue pksArr(UniValue::VARR);
+    for (size_t i = 0; i < 5; ++i) {
+        const auto pairAddrPk = NewBech32AddrAndPubKey();
+        addrs[i] = pairAddrPk.first;
+        pubHexes[i] = pairAddrPk.second;
+        UniValue p(UniValue::VOBJ);
+        p.push_back(Pair("pubkey", pubHexes[i]));
+        p.push_back(Pair("payout", addrs[i]));
+        p.push_back(Pair("share_bps", 2000));
+        participants.push_back(p);
+        pksArr.push_back(pubHexes[i]);
+    }
+    const std::string voteAddr1 = CallRPC("getnewaddress").get_str();
+    const std::string voteAddr2 = CallRPC("getnewaddress").get_str();
+    const UniValue blsGen = CallRPC("protx bls_generate");
+    const std::string opBlsPub = find_value(blsGen, "public").get_str();
+    const std::string opBlsPoP = find_value(blsGen, "pop").get_str();
+
+    UniValue createParams(UniValue::VARR);
+    createParams.push_back("create_vault");
+    createParams.push_back("trustless");
+    createParams.push_back(43200);
+    createParams.push_back(3);
+    createParams.push_back(participants);
+    const UniValue vault = CallRPCParams("sharedmn", createParams);
+    const std::string tapAddr = find_value(vault, "taprootAddress").get_str();
+    const std::string ownerPubKeyHex = find_value(vault, "ownerPubKey").get_str();
+    const std::string merkleRootHex = find_value(vault, "merkleRoot").get_str();
+    const std::vector<unsigned char> tapSpkBytes = ParseHex(find_value(vault, "taprootScriptPubKey").get_str());
+    const CScript tapSpk(tapSpkBytes.begin(), tapSpkBytes.end());
+    const UniValue payeesArr = find_value(vault, "payees");
+    BOOST_REQUIRE_EQUAL(payeesArr.size(), 5U);
+    const UniValue leaf1Obj = find_value(vault, "leaf1Admin");
+    const std::string leaf1ScriptHex = find_value(leaf1Obj, "scriptHex").get_str();
+    const std::string leaf1CbHex = find_value(leaf1Obj, "controlBlockHex").get_str();
+
+    UniValue verifyParams(UniValue::VARR);
+    verifyParams.push_back("verify_vault");
+    verifyParams.push_back("trustless");
+    verifyParams.push_back(43200);
+    verifyParams.push_back(3);
+    verifyParams.push_back(participants);
+    verifyParams.push_back(tapAddr);
+    const UniValue verifyRes = CallRPCParams("sharedmn", verifyParams);
+    BOOST_CHECK(find_value(verifyRes, "valid").get_bool());
+    BOOST_CHECK(find_value(verifyRes, "addressMatched").get_bool());
+
+    // 2. Build & sign 5-input atomic PSBT co-funding exact 4,200 KRISTA collateral UTXO
+    const int startH = pOrigTip->nHeight + 1;
+    const CAmount colAmt = CMasternode::GetMasternodeNodeCollateral(startH + 20);
+    const CAmount perOwnerContrib = (colAmt / 5) + 10000;
+    std::vector<CMutableTransaction> txFund(5);
+    CMutableTransaction mtxCoFund;
+    mtxCoFund.nVersion = 2;
+    for (size_t i = 0; i < 5; ++i) {
+        txFund[i].nVersion = 2;
+        txFund[i].vin.emplace_back(COutPoint(GetRandHash(), static_cast<uint32_t>(i)));
+        const CScript srcSpk = GetScriptForDestination(DecodeDestination(addrs[i]));
+        txFund[i].vout.emplace_back(perOwnerContrib, srcSpk);
+        mtxCoFund.vin.emplace_back(COutPoint(CTransaction(txFund[i]).GetHash(), 0));
+    }
+    mtxCoFund.vout.emplace_back(colAmt, tapSpk);
+
+    PartiallySignedTransaction psbtCoFund(mtxCoFund);
+    {
+        LOCK(pwalletMain->cs_wallet);
+        for (size_t i = 0; i < 5; ++i) {
+            psbtCoFund.inputs[i].witness_utxo = txFund[i].vout[0];
+            BOOST_REQUIRE(SignPSBTInput(*pwalletMain, psbtCoFund, i, SIGHASH_ALL));
+        }
+    }
+    CMutableTransaction mtxCoFunded;
+    BOOST_REQUIRE(FinalizeAndExtractPSBT(psbtCoFund, mtxCoFunded));
+    const CTransaction txCoFunded(mtxCoFunded);
+    std::vector<CTxOut> spentCoFund(5);
+    for (size_t i = 0; i < 5; ++i) {
+        spentCoFund[i] = txFund[i].vout[0];
+    }
+    PrecomputedTransactionData preCoFund(txCoFunded);
+    preCoFund.Init(txCoFunded, std::vector<CTxOut>(spentCoFund));
+    for (size_t i = 0; i < 5; ++i) {
+        ScriptError ser = SCRIPT_ERR_UNKNOWN_ERROR;
+        BOOST_CHECK(VerifyScript(txCoFunded.vin[i].scriptSig, spentCoFund[i].scriptPubKey, &txCoFunded.vin[i].scriptWitness,
+                                 STANDARD_SCRIPT_VERIFY_FLAGS, TransactionSignatureChecker(&txCoFunded, i, spentCoFund[i].nValue, preCoFund), &ser));
+    }
+
+    const COutPoint colOut(txCoFunded.GetHash(), 0);
+    {
+        LOCK(cs_main);
+        pcoinsTip->AddCoin(colOut, Coin(txCoFunded.vout[0], startH, false, false), true);
+        vCoinsAdded.push_back(colOut);
+    }
+
+    CBlockIndex* pCursor = pOrigTip;
+    for (int h = startH; h < startH + 17; ++h) {
+        CBlock blk;
+        blk.nVersion = 12;
+        blk.hashPrevBlock = pCursor->GetBlockHash();
+        blk.nTime = pCursor->nTime + 30;
+        blk.nNonce = static_cast<uint32_t>(h);
+        CBlockIndex* idx = makeDisklessIdx(blk, pCursor, h);
+        CValidationState st;
+        BOOST_REQUIRE(deterministicMNManager->ProcessBlock(blk, idx, st, *pcoinsTip, false));
+        pCursor = idx;
+    }
+
+    auto addWalletFeeUtxo = [&](const std::string& feeAddr) {
+        CMutableTransaction mtxFee;
+        mtxFee.vin.push_back(CTxIn(COutPoint(GetRandHash(), 0)));
+        mtxFee.vout.push_back(CTxOut(1 * COIN, GetScriptForDestination(DecodeDestination(feeAddr))));
+        CWalletTx wtxFee(pwalletMain, CTransaction(mtxFee));
+        wtxFee.hashBlock = pCursor->pprev->GetBlockHash();
+        wtxFee.nIndex = 0;
+        LOCK2(cs_main, pwalletMain->cs_wallet);
+        BOOST_REQUIRE(pwalletMain->LoadToWallet(wtxFee));
+        const COutPoint feeOut(wtxFee.GetHash(), 0);
+        pcoinsTip->AddCoin(feeOut, Coin(mtxFee.vout[0], pCursor->pprev->nHeight, false, false), true);
+        vCoinsAdded.push_back(feeOut);
+    };
+    addWalletFeeUtxo(voteAddr1);
+    addWalletFeeUtxo(voteAddr2);
+
+    // Helper for running 5-of-5 MuSig2 Taproot signing via RPC
+    auto runMuSig2Sign5 = [&](const std::string& msgHex) -> std::string {
+        std::vector<std::string> handles(5);
+        UniValue pubNonces(UniValue::VARR);
+        for (size_t i = 0; i < 5; ++i) {
+            UniValue ngParams(UniValue::VARR);
+            ngParams.push_back("nonce_gen");
+            ngParams.push_back(pubHexes[i]);
+            ngParams.push_back(msgHex);
+            ngParams.push_back(pksArr);
+            ngParams.push_back(merkleRootHex);
+            const UniValue ngRes = CallRPCParams("musig2", ngParams);
+            handles[i] = find_value(ngRes, "nonceHandle").get_str();
+            pubNonces.push_back(find_value(ngRes, "pubNonce").get_str());
+        }
+        UniValue pSigs(UniValue::VARR);
+        for (size_t i = 0; i < 5; ++i) {
+            UniValue psParams(UniValue::VARR);
+            psParams.push_back("partial_sign");
+            psParams.push_back(handles[i]);
+            psParams.push_back(pubHexes[i]);
+            psParams.push_back(msgHex);
+            psParams.push_back(pksArr);
+            psParams.push_back(pubNonces);
+            psParams.push_back(merkleRootHex);
+            pSigs.push_back(find_value(CallRPCParams("musig2", psParams), "partialSig").get_str());
+        }
+        UniValue aggParams(UniValue::VARR);
+        aggParams.push_back("aggregate");
+        aggParams.push_back(pksArr);
+        aggParams.push_back(pubNonces);
+        aggParams.push_back(msgHex);
+        aggParams.push_back(pSigs);
+        aggParams.push_back(merkleRootHex);
+        const UniValue aggRes = CallRPCParams("musig2", aggParams);
+        BOOST_CHECK(find_value(aggRes, "valid").get_bool());
+        return find_value(aggRes, "signature").get_str();
+    };
+
+    // 3. Register shared MN via protx register_shared (prepare -> 5-of-5 MuSig2 keypath)
+    auto makeRegParams = [&](const UniValue& auth) {
+        UniValue p(UniValue::VARR);
+        p.push_back("register_shared");
+        p.push_back(colOut.hash.ToString());
+        p.push_back(static_cast<int>(colOut.n));
+        p.push_back("127.0.0.1:27999");
+        p.push_back(ownerPubKeyHex);
+        p.push_back(opBlsPub);
+        p.push_back(voteAddr1);
+        p.push_back(0);
+        p.push_back(payeesArr);
+        p.push_back(auth);
+        p.push_back(opBlsPoP);
+        return p;
+    };
+    UniValue authPrepareReg(UniValue::VOBJ);
+    authPrepareReg.push_back(Pair("mode", "prepare"));
+    const UniValue regPrepRes = CallRPCParams("protx", makeRegParams(authPrepareReg));
+    const std::string regTxHex = find_value(regPrepRes, "txHex").get_str();
+    const std::string regKeyPathHash = find_value(regPrepRes, "keyPathMsgHash").get_str();
+
+    UniValue authKeyPath(UniValue::VOBJ);
+    authKeyPath.push_back(Pair("mode", "keypath"));
+    authKeyPath.push_back(Pair("txHex", regTxHex));
+    authKeyPath.push_back(Pair("signature", runMuSig2Sign5(regKeyPathHash)));
+
+    const std::string proTxHashStr = CallRPCParams("protx", makeRegParams(authKeyPath)).get_str();
+    const uint256 proTxHash = uint256S(proTxHashStr);
+    BOOST_REQUIRE(!proTxHash.IsNull());
+
+    auto mineMempoolTx = [&](const uint256& txId) {
+        CTransaction txFromMempool;
+        {
+            LOCK(mempool.cs);
+            auto it = mempool.mapTx.find(txId);
+            BOOST_REQUIRE(it != mempool.mapTx.end());
+            txFromMempool = it->GetTx();
+        }
+        CBlock blk;
+        blk.nVersion = 12;
+        blk.hashPrevBlock = pCursor->GetBlockHash();
+        blk.nTime = pCursor->nTime + 30;
+        blk.nNonce = static_cast<uint32_t>(pCursor->nHeight + 1);
+        blk.vtx.push_back(txFromMempool);
+        blk.hashMerkleRoot = BlockMerkleRoot(blk);
+        CBlockIndex* idx = makeDisklessIdx(blk, pCursor, pCursor->nHeight + 1);
+        CValidationState st;
+        BOOST_REQUIRE_MESSAGE(deterministicMNManager->ProcessBlock(blk, idx, st, *pcoinsTip, false), st.GetRejectReason());
+        std::list<CTransaction> txConflicted;
+        mempool.removeForBlock(blk.vtx, static_cast<unsigned int>(idx->nHeight), txConflicted, false);
+        pCursor = idx;
+    };
+    mineMempoolTx(proTxHash);
+
+    const UniValue info1 = CallRPC("protx info " + proTxHashStr);
+    BOOST_CHECK_EQUAL(find_value(info1, "collateralType").get_str(), "taproot");
+    BOOST_CHECK(find_value(info1, "shared").get_bool());
+    BOOST_CHECK_EQUAL(find_value(info1, "taprootCollateralAddress").get_str(), tapAddr);
+    BOOST_REQUIRE_EQUAL(find_value(info1, "payees").get_array().size(), 5U);
+
+    // 4. Accrue 5-way split rewards into rewarddb & verify getwalletaccruedrewards sees all 5 co-owners
+    {
+        const CAmount perOwnerPassive = 10000000LL;
+        const CAmount perOwnerLlmq = 30000000LL;
+        const CAmount perOwnerTotal = perOwnerPassive + perOwnerLlmq;
+        std::vector<std::pair<CScript, CAmount>> vCredits;
+        std::map<CScript, rewardledger::CRewardBreakdown> mapBreakdowns;
+        for (size_t i = 0; i < 5; ++i) {
+            const CScript spk = GetScriptForDestination(DecodeDestination(addrs[i]));
+            vCredits.emplace_back(spk, perOwnerTotal);
+            rewardledger::CRewardBreakdown bd;
+            bd.nPassiveMn = perOwnerPassive;
+            bd.nLlmq = perOwnerLlmq;
+            mapBreakdowns[spk] = bd;
+        }
+        rewardledger::CRewardLedgerDiff diff;
+        std::string strLedgerErr;
+        BOOST_REQUIRE_MESSAGE(
+            rewardLedgerManager->PrepareBlock(GetRandHash(), uint256(), 1, vCredits,
+                                              rewardledger::CRewardFlushSelection(), diff, &strLedgerErr, &mapBreakdowns),
+            strLedgerErr);
+        BOOST_REQUIRE(rewardLedgerManager->CommitBlock(diff, false, true));
+
+        const UniValue accruedRes = CallRPC("getwalletaccruedrewards");
+        BOOST_CHECK_EQUAL(AmountFromValue(find_value(accruedRes, "totalAccrued")), perOwnerTotal * 5);
+        const UniValue entries = find_value(accruedRes, "entries").get_array();
+        BOOST_REQUIRE_EQUAL(entries.size(), 5U);
+        std::set<std::string> seenEntries;
+        for (size_t i = 0; i < entries.size(); ++i) {
+            seenEntries.insert(find_value(entries[i], "address").get_str());
+            BOOST_CHECK_EQUAL(AmountFromValue(find_value(entries[i], "balance")), perOwnerTotal);
+            const UniValue bdObj = find_value(entries[i], "breakdown");
+            BOOST_CHECK_EQUAL(AmountFromValue(find_value(bdObj, "passiveMn")), perOwnerPassive);
+            BOOST_CHECK_EQUAL(AmountFromValue(find_value(bdObj, "llmq")), perOwnerLlmq);
+        }
+        for (const std::string& a : addrs) {
+            BOOST_CHECK(seenEntries.count(a) > 0);
+        }
+    }
+
+    // 5. Operator / voting update via 3-of-5 KTPROTX Tapscript leaf (with immutable payees)
+    auto makeUpParams = [&](const UniValue& auth) {
+        UniValue p(UniValue::VARR);
+        p.push_back("update_registrar_shared");
+        p.push_back(proTxHashStr);
+        p.push_back(opBlsPub);
+        p.push_back(voteAddr2);
+        p.push_back(auth);
+        p.push_back(opBlsPoP);
+        return p;
+    };
+    UniValue authPrepareUp(UniValue::VOBJ);
+    authPrepareUp.push_back(Pair("mode", "prepare"));
+    authPrepareUp.push_back(Pair("leafScript", leaf1ScriptHex));
+    const UniValue upPrepRes = CallRPCParams("protx", makeUpParams(authPrepareUp));
+    const std::string upTxHex = find_value(upPrepRes, "txHex").get_str();
+    const std::string upSignHash = find_value(upPrepRes, "signHash").get_str();
+
+    UniValue curSigs = NullUniValue;
+    UniValue lastLeafRes;
+    for (size_t i = 0; i < 3; ++i) {
+        UniValue slParams(UniValue::VARR);
+        slParams.push_back("sign_protx_leaf");
+        slParams.push_back(upSignHash);
+        slParams.push_back(leaf1ScriptHex);
+        slParams.push_back(leaf1CbHex);
+        slParams.push_back(pubHexes[i]);
+        if (!curSigs.isNull()) {
+            slParams.push_back(curSigs);
+        }
+        lastLeafRes = CallRPCParams("sharedmn", slParams);
+        curSigs = find_value(lastLeafRes, "signatures");
+        BOOST_CHECK_EQUAL(find_value(lastLeafRes, "signedCount").get_int(), static_cast<int>(i + 1));
+        BOOST_CHECK_EQUAL(find_value(lastLeafRes, "complete").get_bool(), (i == 2));
+    }
+
+    UniValue goodTapAuth(UniValue::VOBJ);
+    goodTapAuth.push_back(Pair("mode", "tapscript"));
+    goodTapAuth.push_back(Pair("txHex", upTxHex));
+    goodTapAuth.push_back(Pair("tapscriptAuth", find_value(lastLeafRes, "tapscriptAuth")));
+    const std::string upRegTxIdStr = CallRPCParams("protx", makeUpParams(goodTapAuth)).get_str();
+    mineMempoolTx(uint256S(upRegTxIdStr));
+
+    const UniValue info2 = CallRPC("protx info " + proTxHashStr);
+    BOOST_CHECK_EQUAL(find_value(info2, "votingAddress").get_str(), voteAddr2);
+    BOOST_CHECK_EQUAL(find_value(info2, "payees").write(), find_value(info1, "payees").write());
+
+    // 6a. Cooperative 5-of-5 MuSig2 key-path exit spend on the 4,200 KRISTA collateral UTXO
+    {
+        CMutableTransaction mtxCoop;
+        mtxCoop.nVersion = 2;
+        mtxCoop.vin.emplace_back(colOut, CScript(), static_cast<uint32_t>(CTxIn::SEQUENCE_FINAL));
+        mtxCoop.vout.emplace_back(colAmt - 10000, GetScriptForDestination(DecodeDestination(addrs[0])));
+
+        const CTransaction txCoopPre(mtxCoop);
+        PrecomputedTransactionData preCoop(txCoopPre);
+        preCoop.Init(txCoopPre, {txCoFunded.vout[0]});
+        uint256 tapSighash;
+        BOOST_REQUIRE(ComputeTaprootSighash(txCoopPre, 0, SIGHASH_DEFAULT, SIGVERSION_TAPROOT, preCoop, tapSighash));
+
+        const std::vector<unsigned char> coopSig = ParseHex(runMuSig2Sign5(tapSighash.ToString()));
+        BOOST_REQUIRE_EQUAL(coopSig.size(), 64U);
+        mtxCoop.vin[0].scriptWitness.stack.push_back(coopSig);
+
+        const CTransaction txCoopSigned(mtxCoop);
+        ScriptError ser = SCRIPT_ERR_UNKNOWN_ERROR;
+        BOOST_CHECK(VerifyScript(txCoopSigned.vin[0].scriptSig, tapSpk, &txCoopSigned.vin[0].scriptWitness,
+                                 STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_SIGPUSHONLY,
+                                 TransactionSignatureChecker(&txCoopSigned, 0, colAmt, preCoop), &ser));
+    }
+
+    // 6b. Unilateral post-CSV OP_CTV + CSV + 1-of-5 exit & negative CSV/CTV checks
+    {
+        UniValue ctvParams(UniValue::VARR);
+        ctvParams.push_back("build_ctv_exit");
+        ctvParams.push_back(colOut.hash.ToString());
+        ctvParams.push_back(static_cast<int>(colOut.n));
+        ctvParams.push_back(43200);
+        ctvParams.push_back(3);
+        ctvParams.push_back(participants);
+        ctvParams.push_back(100000);
+        ctvParams.push_back(true);
+        const UniValue ctvRes = CallRPCParams("sharedmn", ctvParams);
+        BOOST_CHECK(find_value(ctvRes, "signed").get_bool());
+
+        CTransaction txExit;
+        BOOST_REQUIRE(DecodeHexTx(txExit, find_value(ctvRes, "hex").get_str()));
+        PrecomputedTransactionData preExit(txExit);
+        preExit.Init(txExit, {txCoFunded.vout[0]});
+        ScriptError serOk = SCRIPT_ERR_UNKNOWN_ERROR;
+        BOOST_CHECK(VerifyScript(txExit.vin[0].scriptSig, tapSpk, &txExit.vin[0].scriptWitness,
+                                 STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_SIGPUSHONLY,
+                                 TransactionSignatureChecker(&txExit, 0, colAmt, preExit), &serOk));
+
+        // Violate CSV lock (43199 < 43200) -> must fail VerifyScript
+        CMutableTransaction mtxBadCsv(txExit);
+        mtxBadCsv.vin[0].nSequence = 43199;
+        const CTransaction txBadCsv(mtxBadCsv);
+        PrecomputedTransactionData preBadCsv(txBadCsv);
+        preBadCsv.Init(txBadCsv, {txCoFunded.vout[0]});
+        ScriptError serBadCsv = SCRIPT_ERR_OK;
+        BOOST_CHECK(!VerifyScript(txBadCsv.vin[0].scriptSig, tapSpk, &txBadCsv.vin[0].scriptWitness,
+                                  STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_SIGPUSHONLY,
+                                  TransactionSignatureChecker(&txBadCsv, 0, colAmt, preBadCsv), &serBadCsv));
+
+        // Violate OP_CTV output template -> must fail VerifyScript
+        CMutableTransaction mtxBadCtv(txExit);
+        mtxBadCtv.vout[0].nValue -= 1;
+        const CTransaction txBadCtv(mtxBadCtv);
+        PrecomputedTransactionData preBadCtv(txBadCtv);
+        preBadCtv.Init(txBadCtv, {txCoFunded.vout[0]});
+        ScriptError serBadCtv = SCRIPT_ERR_OK;
+        BOOST_CHECK(!VerifyScript(txBadCtv.vin[0].scriptSig, tapSpk, &txBadCtv.vin[0].scriptWitness,
+                                  STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_SIGPUSHONLY,
+                                  TransactionSignatureChecker(&txBadCtv, 0, colAmt, preBadCtv), &serBadCtv));
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

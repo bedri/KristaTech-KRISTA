@@ -6,6 +6,7 @@
 
 #include "qt/kristatech/mninfodialog.h"
 #include "qt/kristatech/forms/ui_mninfodialog.h"
+#include "chainparams.h"
 #include "walletmodel.h"
 #include "wallet/wallet.h"
 #include "guiutil.h"
@@ -29,7 +30,7 @@ MnInfoDialog::MnInfoDialog(QWidget *parent) :
     ui(new Ui::MnInfoDialog)
 {
     ui->setupUi(this);
-    this->setStyleSheet(parent->styleSheet());
+    this->setStyleSheet(parent && !parent->styleSheet().isEmpty() ? parent->styleSheet() : GUIUtil::loadStyleSheet());
     setMinimumSize(660, 0);
     setMaximumWidth(720);
     setCssProperty(ui->frame, "container-dialog");
@@ -339,7 +340,13 @@ void MnInfoDialog::setDip3Meta(const MNModel::Dip3Meta& meta)
     if (rowPose && valPose) {
         QString poseText = loc.toString(meta.posePenalty);
         if (meta.poseBanHeight >= 0) {
-            poseText += tr(" (Banned at #%1)").arg(loc.toString(meta.poseBanHeight));
+            if (meta.poseCooldownRemaining > 0) {
+                const int estMins = std::max(1, static_cast<int>((static_cast<int64_t>(meta.poseCooldownRemaining) * Params().GetConsensus().nTargetSpacing + 59) / 60));
+                poseText += tr(" (Banned at #%1 \u2014 Cooldown: %2 blk / ~%3 min left)")
+                    .arg(loc.toString(meta.poseBanHeight), loc.toString(meta.poseCooldownRemaining), loc.toString(estMins));
+            } else {
+                poseText += tr(" (Banned at #%1 \u2014 Ready to revive)").arg(loc.toString(meta.poseBanHeight));
+            }
         } else if (meta.posePenalty == 0) {
             poseText += tr(" (Healthy)");
         }

@@ -897,7 +897,7 @@ void MinerHubWidget::refreshMinerHubStatus()
         } else {
             lblMinerStatusBadge->setText(tr("● ACTIVE (%1T) • Pool: %2").arg(nThreads).arg(nPoolSize));
             lblMinerStatusBadge->setStyleSheet(QString(".QLabel { color: %1; font-weight: bold; font-size: 13px; background: transparent; border: none; }")
-                                                   .arg(isLightTheme() ? "#1C2B45" : "#FFA296"));
+                                                   .arg(isLightTheme() ? "#047857" : "#4ADE80"));
             btnToggleMining->setText(tr("Stop CPU Mining"));
             btnToggleMining->setStyleSheet(
                 "QPushButton { background-color: #C94A3E; color: #FFFFFF; border: 1px solid #A8382E; border-radius: 6px; padding: 6px 14px; font-weight: bold; font-size: 12px; }"
@@ -1099,6 +1099,12 @@ void MinerHubWidget::refreshMinerHubStatus()
                     if (const CKeyID* pPayoutKey = boost::get<CKeyID>(&payoutDest)) {
                         collateralKeyId = *pPayoutKey;
                     }
+                }
+            }
+            for (const auto& payee : dmn->state.vPayees) {
+                if (!payee.scriptPubKey.empty() && (pwalletMain->IsMine(CTxOut(0, payee.scriptPubKey)) & ISMINE_ALL)) {
+                    isMyKey = true;
+                    break;
                 }
             }
         }

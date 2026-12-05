@@ -1272,10 +1272,18 @@ void DashboardWidget::refreshOverviewStats()
                         const CWalletTx* colWtx = pwalletMain->GetWalletTx(dmn.collateralOutpoint.hash);
                         const bool hasColOut = (colWtx && dmn.collateralOutpoint.n < colWtx->vout.size() &&
                                                 pwalletMain->IsMine(colWtx->vout[dmn.collateralOutpoint.n]) == ISMINE_SPENDABLE);
+                        bool hasSharedPayee = false;
+                        for (const auto& payee : dmn.state.vPayees) {
+                            if (::IsMine(*pwalletMain, payee.scriptPubKey) == ISMINE_SPENDABLE) {
+                                hasSharedPayee = true;
+                                break;
+                            }
+                        }
                         const bool isMine = pwalletMain->HaveKey(dmn.state.pubKeyOwner.GetID())
                                          || pwalletMain->HaveKey(dmn.state.keyIDVoting)
                                          || hasColOut
-                                         || (::IsMine(*pwalletMain, dmn.state.scriptPayout) == ISMINE_SPENDABLE);
+                                         || (::IsMine(*pwalletMain, dmn.state.scriptPayout) == ISMINE_SPENDABLE)
+                                         || hasSharedPayee;
                         if (!isMine) continue;
                         myHasDip3 = true;
                         ++myTotal;

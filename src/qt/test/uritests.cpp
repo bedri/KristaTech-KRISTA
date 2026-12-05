@@ -17,7 +17,11 @@
 #include "masternode.h"
 #include "masternode-payments.h"
 #include "adam.h"
+#include "consensus/merkle.h"
+#include "crypto/bls.h"
+#include "evo/deterministicmns.h"
 #include "evo/rewardledger.h"
+#include "netbase.h"
 #include "pubkey.h"
 #include "random.h"
 #include "transactionrecord.h"
@@ -319,6 +323,90 @@ void URITests::transactionRecordTests()
         QCOMPARE(splitRecords[1].credit, nMNSplit);
 
         mapBlockIndex.erase(fakeBlockHash);
+    }
+
+    // 2b. Shared MN v3 multi-payee reward flush must be tagged MNReward for every non-primary co-owner
+    {
+        CKey k0, k1, k2;
+        k0.MakeNewKey(true);
+        k1.MakeNewKey(true);
+        k2.MakeNewKey(true);
+        {
+            LOCK(wallet.cs_wallet);
+            QVERIFY(wallet.AddKeyPubKey(k1, k1.GetPubKey()));
+        }
+
+        const CScript spk0 = GetScriptForDestination(k0.GetPubKey().GetID());
+        const CScript spk1 = GetScriptForDestination(k1.GetPubKey().GetID());
+        const CScript spk2 = GetScriptForDestination(k2.GetPubKey().GetID());
+
+        const uint256 sharedBlkHash = uint256S("5555555555555555555555555555555555555555555555555555555555555555");
+        CBlockIndex sharedIdx;
+        sharedIdx.nHeight = nTestHeight;
+        sharedIdx.phashBlock = &sharedBlkHash;
+
+        CBlockIndex* pPrevTip = nullptr;
+        std::unique_ptr<dip3::CDeterministicMNManager> origDetMgr;
+        {
+            LOCK(cs_main);
+            pPrevTip = chainActive.Tip();
+            origDetMgr = std::move(deterministicMNManager);
+        }
+        struct SharedMnQtCleanup {
+            CBlockIndex* prevTip;
+            uint256 blkHash;
+            std::unique_ptr<dip3::CDeterministicMNManager> savedMgr;
+            ~SharedMnQtCleanup()
+            {
+                LOCK(cs_main);
+                mapBlockIndex.erase(blkHash);
+                chainActive.SetTip(prevTip);
+                deterministicMNManager = std::move(savedMgr);
+            }
+        } sharedCleanup{pPrevTip, sharedBlkHash, std::move(origDetMgr)};
+
+        deterministicMNManager.reset(new dip3::CDeterministicMNManager(1 << 20, true, true));
+
+        dip3::CDeterministicMN sharedMn;
+        sharedMn.proTxHash = uint256S("6666666666666666666666666666666666666666666666666666666666666666");
+        sharedMn.internalId = 1;
+        sharedMn.collateralOutpoint = COutPoint(uint256S("7777"), 0);
+        const CXOnlyPubKey qOwner(k0.GetPubKey());
+        std::vector<unsigned char> rawOwner(33);
+        rawOwner[0] = 0x02;
+        std::memcpy(rawOwner.data() + 1, qOwner.begin(), 32);
+        sharedMn.state.pubKeyOwner = CPubKey(rawOwner);
+        sharedMn.state.fTaprootCollateral = true;
+        sharedMn.state.vPayees = {
+            dip3::CMasternodePayeeShare(spk0, 5000),
+            dip3::CMasternodePayeeShare(spk1, 3000),
+            dip3::CMasternodePayeeShare(spk2, 2000),
+        };
+        sharedMn.state.scriptPayout = spk0; // Primary script != co-owner spk1
+
+        dip3::CDeterministicMNList mnList;
+        mnList.blockHash = sharedBlkHash;
+        mnList.nHeight = nTestHeight;
+        mnList.AddMN(sharedMn);
+        QVERIFY(deterministicMNManager->CommitBlockList(sharedBlkHash, mnList, uint256()));
+
+        CMutableTransaction mtxSharedFlush;
+        mtxSharedFlush.vin.push_back(CTxIn(COutPoint()));
+        mtxSharedFlush.vout.push_back(CTxOut(producerShare, GetScriptForDestination(k2.GetPubKey().GetID())));
+        mtxSharedFlush.vout.push_back(CTxOut(420000000LL, spk1));
+        CWalletTx wtxSharedFlush(&wallet, CTransaction(mtxSharedFlush));
+        wtxSharedFlush.hashBlock = sharedBlkHash;
+
+        {
+            LOCK(cs_main);
+            chainActive.SetTip(&sharedIdx);
+            mapBlockIndex[sharedBlkHash] = &sharedIdx;
+            QList<TransactionRecord> sharedRecs = TransactionRecord::decomposeTransaction(&wallet, wtxSharedFlush);
+            QCOMPARE(sharedRecs.size(), 1);
+            QCOMPARE((int)sharedRecs[0].type, (int)TransactionRecord::MNReward);
+            QCOMPARE(sharedRecs[0].credit, CAmount(420000000LL));
+            mapBlockIndex.erase(sharedBlkHash);
+        }
     }
 
     // 3. Test TransactionRecord::statusUpdateNeeded() fast-path for already-Confirmed records
@@ -928,6 +1016,38 @@ void URITests::wizardAndConsolidationTests()
         row.updateView(QStringLiteral("157.90.130.224:27999"), QStringLiteral("qt_mn3"), QStringLiteral("MISSING"),
                        false, QStringLiteral("6ebd2a85f97a633d"), true, true, false, 0, 0, -1, -1, 15);
         QCOMPARE(statusLabel->text(), QStringLiteral("Collateral tx not found"));
+
+        QPushButton* startBtn = row.findChild<QPushButton*>(QStringLiteral("pushButtonStart"));
+        QLabel* paidPoseLabel = row.findChild<QLabel*>(QStringLiteral("labelPaidPose"));
+        QVERIFY(startBtn != nullptr);
+        QVERIFY(paidPoseLabel != nullptr);
+
+        // PoSe-banned with cooldown remaining -> Revive button visible + cooldown text
+        row.updateView(QStringLiteral("157.90.130.224:27999"), QStringLiteral("qt_mn3"), QStringLiteral("POSE_BAN"),
+                       true, QStringLiteral("6ebd2a85f97a633d"), true, false, true, 0, 100, 3827, 15, 15, 42, false);
+        QVERIFY(!startBtn->isHidden());
+        QCOMPARE(startBtn->text(), QStringLiteral("Revive"));
+        QVERIFY(paidPoseLabel->text().contains(QStringLiteral("42 blk")));
+        QCOMPARE(statusLabel->text(), QStringLiteral("POSE_BAN"));
+
+        // PoSe-banned with cooldown cleared -> Revive button visible + Ready text
+        row.updateView(QStringLiteral("157.90.130.224:27999"), QStringLiteral("qt_mn3"), QStringLiteral("POSE_BAN"),
+                       true, QStringLiteral("6ebd2a85f97a633d"), true, true, true, 0, 100, 3827, 15, 15, 0, false);
+        QVERIFY(!startBtn->isHidden());
+        QCOMPARE(startBtn->text(), QStringLiteral("Revive"));
+        QVERIFY(paidPoseLabel->text().contains(QStringLiteral("Ready")));
+
+        // PoSe-banned with pending ProUpServTx in mempool -> REVIVING pill and hidden action button
+        row.updateView(QStringLiteral("157.90.130.224:27999"), QStringLiteral("qt_mn3"), QStringLiteral("POSE_BAN"),
+                       true, QStringLiteral("6ebd2a85f97a633d"), true, true, true, 0, 100, 3827, 15, 15, 0, true);
+        QVERIFY(startBtn->isHidden());
+        QCOMPARE(statusLabel->text(), QStringLiteral("REVIVING"));
+
+        // Cached row reuse back to normal Start row must restore "Start" label
+        row.updateView(QStringLiteral("157.90.130.224:27999"), QStringLiteral("qt_mn3"), QStringLiteral("MISSING"),
+                       true, QStringLiteral("6ebd2a85f97a633d"), true, true, false, 0, 0, -1, 15, 15, 0, false);
+        QVERIFY(!startBtn->isHidden());
+        QCOMPARE(startBtn->text(), QStringLiteral("Start"));
     }
 
     // 5. Targeted consolidation skips UTXOs >= target and prioritizes largest sub-target inputs
@@ -1857,6 +1977,90 @@ void URITests::masternodeClickResetCrashTests()
 
     // Subtest 3: invalid model index is a safe no-op
     widget.handleMNRowClick(QModelIndex(), QPoint(0, 0));
+
+    // Subtest 4: PoSe-banned on-chain DIP3 MN without local mnmeta shows Revive and reports cooldown safely
+    {
+        struct Dip3MgrRestore {
+            std::unique_ptr<dip3::CDeterministicMNManager> orig;
+            ~Dip3MgrRestore() { deterministicMNManager = std::move(orig); }
+        } mgrRestore{std::move(deterministicMNManager)};
+
+        deterministicMNManager.reset(new dip3::CDeterministicMNManager(1 << 20, /*fMemory=*/true, /*fWipe=*/true));
+        CBLSSecretKey opSk;
+        opSk.MakeNewKey();
+
+        dip3::CDeterministicMN bannedMn;
+        bannedMn.proTxHash = GetRandHash();
+        bannedMn.collateralOutpoint = rec.collateralOutpoint;
+        bannedMn.state.nRegisteredHeight = 15;
+        bannedMn.state.addr = LookupNumeric("127.0.0.1", 27999);
+        bannedMn.state.pubKeyOwner = colPub;
+        bannedMn.state.blsPubKeyOperator = CBLSPubKey(opSk);
+        bannedMn.state.keyIDVoting = colPub.GetID();
+        bannedMn.state.scriptPayout = colScript;
+        bannedMn.state.nPoSePenalty = 100;
+        bannedMn.state.nPoSeBanHeight = 25; // tip is 29 (next 30), mainnet cooldown 120 -> 115 blocks remaining
+
+        dip3::CDeterministicMNList tipList;
+        tipList.blockHash = tipBlockHash;
+        tipList.nHeight = 29;
+        tipList.AddMN(bannedMn);
+        QVERIFY(deterministicMNManager->CommitBlockList(tipBlockHash, tipList, uint256()));
+
+        MNModel* mnModelPtr = widget.findChild<MNModel*>();
+        QVERIFY(mnModelPtr != nullptr);
+        mnModelPtr->updateMNList();
+        QCoreApplication::processEvents();
+
+        QCOMPARE(listMn->model()->rowCount(), 1);
+        const QModelIndex bannedIdx = listMn->model()->index(0, MNModel::ALIAS);
+        QVERIFY(bannedIdx.isValid());
+        QCOMPARE(bannedIdx.sibling(bannedIdx.row(), MNModel::STATUS).data(Qt::DisplayRole).toString(), QStringLiteral("POSE_BAN"));
+        QCOMPARE(bannedIdx.data(Qt::UserRole + 15).toInt(), 115);
+
+        const QRect bannedRect = listMn->visualRect(bannedIdx);
+        QVERIFY(!bannedRect.isEmpty());
+        MNRow reviveProbeRow;
+        reviveProbeRow.updateView(
+            bannedIdx.sibling(bannedIdx.row(), MNModel::ADDRESS).data(Qt::DisplayRole).toString(),
+            bannedIdx.data(Qt::DisplayRole).toString(),
+            bannedIdx.sibling(bannedIdx.row(), MNModel::STATUS).data(Qt::DisplayRole).toString(),
+            bannedIdx.sibling(bannedIdx.row(), MNModel::WAS_COLLATERAL_ACCEPTED).data(Qt::DisplayRole).toBool(),
+            bannedIdx.sibling(bannedIdx.row(), MNModel::COLLATERAL_ID).data(Qt::DisplayRole).toString(),
+            bannedIdx.data(Qt::UserRole + 1).toBool(),
+            bannedIdx.data(Qt::UserRole + 3).toBool(),
+            bannedIdx.data(Qt::UserRole + 2).toBool(),
+            bannedIdx.data(Qt::UserRole + 6).toInt(),
+            bannedIdx.data(Qt::UserRole + 5).toInt(),
+            bannedIdx.data(Qt::UserRole + 10).toInt(),
+            bannedIdx.data(Qt::UserRole + 13).toInt(),
+            bannedIdx.data(Qt::UserRole + 14).toInt(),
+            bannedIdx.data(Qt::UserRole + 15).toInt(),
+            bannedIdx.data(Qt::UserRole + 16).toBool());
+        reviveProbeRow.setGeometry(bannedRect);
+        reviveProbeRow.resize(bannedRect.size());
+        if (reviveProbeRow.layout()) reviveProbeRow.layout()->activate();
+        if (QWidget* frame2 = reviveProbeRow.findChild<QWidget*>(QStringLiteral("frame_2"))) {
+            if (frame2->layout()) frame2->layout()->activate();
+        }
+        if (QWidget* actionsWrap = reviveProbeRow.findChild<QWidget*>(QStringLiteral("actionsContainer"))) {
+            if (actionsWrap->layout()) actionsWrap->layout()->activate();
+        }
+        QPushButton* btnRevive = reviveProbeRow.findChild<QPushButton*>(QStringLiteral("pushButtonStart"));
+        QVERIFY(btnRevive != nullptr);
+        QVERIFY(!btnRevive->isHidden());
+        QCOMPARE(btnRevive->text(), QStringLiteral("Revive"));
+        const QPoint btnReviveCenter = QRect(btnRevive->mapTo(&reviveProbeRow, QPoint(0, 0)), btnRevive->size()).center();
+
+        const int beforeAsk = askCount;
+        const int beforeInform = informMessages.size();
+        widget.handleMNRowClick(bannedIdx, btnReviveCenter);
+        QCOMPARE(askCount, beforeAsk);
+        QCOMPARE(informMessages.size(), beforeInform + 1);
+        QVERIFY(informMessages.last().contains(QStringLiteral("cooldown")));
+        QVERIFY(informMessages.last().contains(QStringLiteral("115")));
+        opSk.Reset();
+    }
 }
 
 void URITests::dashboardLifecycleAndTxClickTests()

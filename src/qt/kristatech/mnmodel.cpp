@@ -6,6 +6,7 @@
 
 #include "qt/kristatech/mnmodel.h"
 
+#include "chainparams.h"
 #include "evo/deterministicmns.h"
 #include "key_io.h"
 #include "main.h"
@@ -15,6 +16,9 @@
 #include "uint256.h"
 #include "utilstrencodings.h"
 #include "wallet/wallet.h"
+
+#include <QStringList>
+#include <algorithm>
 
 MNModel::MNModel(QObject *parent) : QAbstractTableModel(parent)
 {
@@ -28,6 +32,7 @@ void MNModel::clearNodes()
     dip3RegisteredAliases.clear();
     walletMetaAliases.clear();
     localOperatorKeyAliases.clear();
+    pendingReviveAliases.clear();
     dip3Meta.clear();
     collateralTxConfs.clear();
 }
@@ -90,6 +95,11 @@ bool MNModel::hasLocalOperatorKey(const QString& alias) const
     return localOperatorKeyAliases.contains(alias);
 }
 
+bool MNModel::isMNPendingRevive(const QString& alias) const
+{
+    return pendingReviveAliases.contains(alias);
+}
+
 bool MNModel::getDip3Meta(const QString& alias, Dip3Meta& out) const
 {
     auto it = dip3Meta.constFind(alias);
@@ -106,22 +116,48 @@ void MNModel::updateMNList()
     clearNodes();
     collateralTxAccepted.clear();
     collateralTxConfs.clear();
+    {
+        LOCK(cs_main);
+        chainTipHeight = chainActive.Height();
+    }
     const dip3::CDeterministicMNList dip3List = deterministicMNManager
         ? deterministicMNManager->GetListAtChainTip()
         : dip3::CDeterministicMNList();
     std::set<COutPoint> seenDip3Collaterals;
 
-    auto extractDip3Meta = [](const dip3::CDeterministicMN& dmn) -> Dip3Meta {
+    auto extractDip3Meta = [this](const dip3::CDeterministicMN& dmn) -> Dip3Meta {
         Dip3Meta meta;
         meta.isDip3 = true;
         meta.proTxHash = QString::fromStdString(dmn.proTxHash.ToString());
         meta.operatorBlsPubKey = QString::fromStdString(HexStr(dmn.state.blsPubKeyOperator.begin(), dmn.state.blsPubKeyOperator.end()));
-        CTxDestination payoutDest;
-        if (ExtractDestination(dmn.state.scriptPayout, payoutDest)) {
-            meta.payoutAddress = QString::fromStdString(EncodeDestination(payoutDest));
+        if (dmn.state.vPayees.size() > 1) {
+            QStringList payeeParts;
+            for (const auto& payee : dmn.state.vPayees) {
+                CTxDestination pDest;
+                const QString addrStr = ExtractDestination(payee.scriptPubKey, pDest)
+                    ? QString::fromStdString(EncodeDestination(pDest))
+                    : QString::fromStdString(HexStr(payee.scriptPubKey.begin(), payee.scriptPubKey.end()).substr(0, 16));
+                payeeParts.append(QString("%1 (%2%)")
+                    .arg(addrStr)
+                    .arg(QString::number(static_cast<double>(payee.nShareBps) / 100.0, 'f', 2)));
+            }
+            meta.payoutAddress = QString("Shared (%1): %2")
+                .arg(static_cast<int>(dmn.state.vPayees.size()))
+                .arg(payeeParts.join(", "));
+        } else {
+            CTxDestination payoutDest;
+            if (ExtractDestination(dmn.state.scriptPayout, payoutDest)) {
+                meta.payoutAddress = QString::fromStdString(EncodeDestination(payoutDest));
+            }
         }
         meta.posePenalty = dmn.state.nPoSePenalty;
         meta.poseBanHeight = dmn.state.nPoSeBanHeight;
+        meta.poseCooldownRemaining = 0;
+        if (dmn.state.IsBanned() && dmn.state.nPoSeBanHeight >= 0) {
+            const int nCooldown = Params().GetConsensus().nPoseReviveCooldownBlocks;
+            const int nNextHeight = chainTipHeight + 1;
+            meta.poseCooldownRemaining = std::max(0, (dmn.state.nPoSeBanHeight + nCooldown) - nNextHeight);
+        }
         meta.lastPaidHeight = dmn.state.nLastPaidHeight;
         meta.registeredHeight = dmn.state.nRegisteredHeight;
         meta.operatorRewardBps = dmn.state.nOperatorReward;
@@ -129,17 +165,30 @@ void MNModel::updateMNList()
     };
 
     std::set<COutPoint> mempoolPendingOutpoints;
+    std::set<uint256> mempoolPendingUpServProTx;
     {
         LOCK(mempool.cs);
         for (const auto& entry : mempool.mapTx) {
             std::vector<unsigned char> vchPayload;
             bool fMalformed = false;
-            if (dip3::ExtractProTxPayload(entry.GetTx(), vchPayload, fMalformed) == dip3::PROTX_REG && !fMalformed) {
+            const uint8_t nProTxType = dip3::ExtractProTxPayload(entry.GetTx(), vchPayload, fMalformed);
+            if (fMalformed) {
+                continue;
+            }
+            if (nProTxType == dip3::PROTX_REG) {
                 try {
                     CDataStream ds(vchPayload, SER_NETWORK, PROTOCOL_VERSION);
                     dip3::CProRegTx pendingPtx;
                     ds >> pendingPtx;
                     mempoolPendingOutpoints.insert(pendingPtx.collateralOutpoint);
+                } catch (...) {
+                }
+            } else if (nProTxType == dip3::PROTX_UPSERV) {
+                try {
+                    CDataStream ds(vchPayload, SER_NETWORK, PROTOCOL_VERSION);
+                    dip3::CProUpServTx pendingUpServ;
+                    ds >> pendingUpServ;
+                    mempoolPendingUpServProTx.insert(pendingUpServ.proTxHash);
                 } catch (...) {
                 }
             }
@@ -202,6 +251,9 @@ void MNModel::updateMNList()
         if (dip3Mn) {
             dip3RegisteredAliases.insert(aliasKey);
             dip3Meta.insert(aliasKey, extractDip3Meta(*dip3Mn));
+            if (mempoolPendingUpServProTx.count(dip3Mn->proTxHash) > 0) {
+                pendingReviveAliases.insert(aliasKey);
+            }
         }
     }
 
@@ -226,7 +278,14 @@ void MNModel::updateMNList()
             const bool hasColTx = (colWtx && dmn.collateralOutpoint.n < colWtx->vout.size() &&
                                    pwalletMain->IsMine(colWtx->vout[dmn.collateralOutpoint.n]) == ISMINE_SPENDABLE);
             const bool hasOwnerKey = pwalletMain->HaveKey(dmn.state.pubKeyOwner.GetID());
-            const bool hasPayout = (::IsMine(*pwalletMain, dmn.state.scriptPayout) == ISMINE_SPENDABLE);
+            bool hasPayeeShare = false;
+            for (const auto& payee : dmn.state.vPayees) {
+                if (::IsMine(*pwalletMain, payee.scriptPubKey) == ISMINE_SPENDABLE) {
+                    hasPayeeShare = true;
+                    break;
+                }
+            }
+            const bool hasPayout = (::IsMine(*pwalletMain, dmn.state.scriptPayout) == ISMINE_SPENDABLE) || hasPayeeShare;
             isWalletOwned = hasColTx || hasOwnerKey || hasPayout;
         }
         if (isWalletOwned) {
@@ -234,6 +293,9 @@ void MNModel::updateMNList()
         }
         dip3RegisteredAliases.insert(aliasKey);
         dip3Meta.insert(aliasKey, extractDip3Meta(dmn));
+        if (mempoolPendingUpServProTx.count(dmn.proTxHash) > 0) {
+            pendingReviveAliases.insert(aliasKey);
+        }
         nodes.insert(aliasKey, std::make_pair(QString::fromStdString(dmn.state.addr.ToString()), entry));
         const std::string dip3OutKey = dmn.collateralOutpoint.hash.ToString() + ":" + std::to_string(dmn.collateralOutpoint.n);
         collateralTxConfs.insert(dip3OutKey, requiredCollateralConfs);
@@ -323,6 +385,13 @@ QVariant MNModel::data(const QModelIndex &index, int role) const
             case Qt::UserRole + 11: return hasMeta ? static_cast<uint>(metaIt->operatorRewardBps) : 0U;
             default: break;
         }
+    }
+    if (role == Qt::UserRole + 15) {
+        const auto metaIt = dip3Meta.constFind(rowAlias);
+        return (metaIt != dip3Meta.constEnd()) ? metaIt->poseCooldownRemaining : 0;
+    }
+    if (role == Qt::UserRole + 16) {
+        return isMNPendingRevive(rowAlias);
     }
     if (role == Qt::DisplayRole || role == Qt::EditRole) {
         switch (index.column()) {

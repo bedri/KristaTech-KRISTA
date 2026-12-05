@@ -41,6 +41,33 @@ static QString secondaryActionStyleSheet(bool light)
           light ? QStringLiteral("#7695CD") : QStringLiteral("#4A679E"));
 }
 
+static QString reviveActionStyleSheet(bool light, bool cooldownActive)
+{
+    if (cooldownActive) {
+        return QString(
+            "QPushButton { "
+            "background-color: %1; color: %2; border: 1px solid %3; "
+            "border-radius: 6px; padding: 3px 8px; font-size: 12px; font-weight: 600; }"
+            "QPushButton:hover { "
+            "background-color: %4; color: %2; border-color: #D97706; }"
+        ).arg(light ? QStringLiteral("#F8FAFC") : QStringLiteral("#1E293B"),
+              light ? QStringLiteral("#92400E") : QStringLiteral("#FBBF24"),
+              light ? QStringLiteral("#D97706") : QStringLiteral("#92400E"),
+              light ? QStringLiteral("#FEF3C7") : QStringLiteral("#2D210A"));
+    }
+    return QString(
+        "QPushButton { "
+        "background-color: %1; color: %2; border: 1px solid #D97706; "
+        "border-radius: 6px; padding: 3px 8px; font-size: 12px; font-weight: 600; }"
+        "QPushButton:hover { "
+        "background-color: #D97706; color: %3; border-color: #B45309; }"
+        "QPushButton:pressed { "
+        "background-color: #B45309; color: %3; border-color: #92400E; }"
+    ).arg(light ? QStringLiteral("#FEF3C7") : QStringLiteral("#3B2606"),
+          light ? QStringLiteral("#92400E") : QStringLiteral("#FCD34D"),
+          light ? QStringLiteral("#FFFFFF") : QStringLiteral("#0F172A"));
+}
+
 MNRow::MNRow(QWidget *parent) :
     QWidget(parent),
     ui(new Ui::MNRow)
@@ -61,14 +88,19 @@ MNRow::MNRow(QWidget *parent) :
     ui->labelDate->setMaximumHeight(24);
 }
 
-void MNRow::updateView(QString address, QString label, QString status, bool wasCollateralAccepted, QString txId, bool isWalletOwned, bool isInWalletMeta, bool isOnChainDip3, int lastPaidHeight, int posePenalty, int poseBanHeight, int collateralConfs, int requiredCollateralConfs)
+void MNRow::updateView(QString address, QString label, QString status, bool wasCollateralAccepted, QString txId, bool isWalletOwned, bool isInWalletMeta, bool isOnChainDip3, int lastPaidHeight, int posePenalty, int poseBanHeight, int collateralConfs, int requiredCollateralConfs, int poseCooldownRemaining, bool isPendingRevive)
 {
     ui->labelName->setText(label);
     ui->labelAddress->setText(address);
-    ui->pushButtonStart->setVisible(isWalletOwned && isInWalletMeta && !(isOnChainDip3 && status == "ENABLED"));
+    const bool isPoseBanned = (isOnChainDip3 && (poseBanHeight >= 0 || status == QStringLiteral("POSE_BAN")));
+    const bool showRevive = isPoseBanned && isWalletOwned && !isPendingRevive;
+    const bool showStart = !isPoseBanned && isWalletOwned && isInWalletMeta && !(isOnChainDip3 && status == QStringLiteral("ENABLED"));
+    ui->pushButtonStart->setVisible(showRevive || showStart);
     ui->pushButtonDelete->setVisible(isWalletOwned && isInWalletMeta);
     bool isConfirming = false;
-    if (!wasCollateralAccepted && status != "ENABLED" && status != "PRE_ENABLED") {
+    if (isPoseBanned && isPendingRevive) {
+        status = tr("REVIVING");
+    } else if (!wasCollateralAccepted && status != "ENABLED" && status != "PRE_ENABLED") {
         if (collateralConfs >= 0 && requiredCollateralConfs > 0) {
             status = tr("Confirming (%1/%2)").arg(collateralConfs).arg(requiredCollateralConfs);
             isConfirming = true;
@@ -91,17 +123,26 @@ void MNRow::updateView(QString address, QString label, QString status, bool wasC
 
     if (isOnChainDip3) {
         const QLocale loc;
-        const QString paidStr = (lastPaidHeight > 0) ? QString("#%1").arg(loc.toString(lastPaidHeight)) : tr("Never");
-        ui->labelPaidPose->setText(QStringLiteral("%1 \u2022 PoSe %2").arg(paidStr, loc.toString(posePenalty)));
         QString poseCol = light ? QStringLiteral("#334155") : QStringLiteral("#CBD5E1");
-        if (poseBanHeight >= 0) {
+        if (isPoseBanned && isPendingRevive) {
+            ui->labelPaidPose->setText(tr("Pending block"));
+            poseCol = light ? QStringLiteral("#3E5B94") : QStringLiteral("#93B4F0");
+        } else if (isPoseBanned && poseCooldownRemaining > 0) {
+            ui->labelPaidPose->setText(tr("Ban #%1 \u2022 %2 blk").arg(loc.toString(poseBanHeight), loc.toString(poseCooldownRemaining)));
             poseCol = light ? QStringLiteral("#C94A3E") : QStringLiteral("#FCA5A5");
-        } else if (posePenalty > 0) {
-            poseCol = light ? QStringLiteral("#B45309") : QStringLiteral("#FBBF24");
+        } else if (isPoseBanned) {
+            ui->labelPaidPose->setText(tr("Ban #%1 \u2022 Ready").arg(loc.toString(poseBanHeight)));
+            poseCol = light ? QStringLiteral("#B45309") : QStringLiteral("#FCD34D");
+        } else {
+            const QString paidStr = (lastPaidHeight > 0) ? QString("#%1").arg(loc.toString(lastPaidHeight)) : tr("Never");
+            ui->labelPaidPose->setText(QStringLiteral("%1 \u2022 PoSe %2").arg(paidStr, loc.toString(posePenalty)));
+            if (posePenalty > 0) {
+                poseCol = light ? QStringLiteral("#B45309") : QStringLiteral("#FBBF24");
+            }
         }
         ui->labelPaidPose->setStyleSheet(QString(
             "QLabel { color: %1; font-size: 12px; font-weight: %2; background: transparent; border: none; }"
-        ).arg(poseCol, (posePenalty > 0 || poseBanHeight >= 0) ? QStringLiteral("600") : QStringLiteral("500")));
+        ).arg(poseCol, (posePenalty > 0 || poseBanHeight >= 0 || isPendingRevive) ? QStringLiteral("600") : QStringLiteral("500")));
     } else {
         ui->labelPaidPose->setText(QStringLiteral("\u2014"));
         ui->labelPaidPose->setStyleSheet(metaStyle);
@@ -111,7 +152,17 @@ void MNRow::updateView(QString address, QString label, QString status, bool wasC
 
     const QString secCss = secondaryActionStyleSheet(light);
     ui->pushButtonInfo->setStyleSheet(secCss);
-    ui->pushButtonStart->setStyleSheet(secCss);
+    if (showRevive) {
+        ui->pushButtonStart->setText(tr("Revive"));
+        ui->pushButtonStart->setStyleSheet(reviveActionStyleSheet(light, poseCooldownRemaining > 0));
+        ui->pushButtonStart->setToolTip(poseCooldownRemaining > 0
+            ? tr("PoSe revive cooldown active (%1 block(s) remaining) \u2014 click for details").arg(poseCooldownRemaining)
+            : tr("Revive PoSe-banned Masternode on-chain (ProUpServTx)"));
+    } else {
+        ui->pushButtonStart->setText(tr("Start"));
+        ui->pushButtonStart->setStyleSheet(secCss);
+        ui->pushButtonStart->setToolTip(tr("Register/start Masternode"));
+    }
     ui->pushButtonDelete->setStyleSheet(deleteButtonStyleSheet(light));
 
     QString pillColor = light ? "#475569" : "#CBD5E1";
@@ -121,7 +172,7 @@ void MNRow::updateView(QString address, QString label, QString status, bool wasC
         pillColor = light ? "#3E5B94" : "#A8C1EE";
         pillBg = light ? "#EEF3FA" : "#1B2B4A";
         pillBorder = "#7695CD";
-    } else if (status == "PRE_ENABLED") {
+    } else if (status == "PRE_ENABLED" || (isPoseBanned && isPendingRevive)) {
         pillColor = light ? "#3E5B94" : "#93B4F0";
         pillBg = light ? "rgba(118, 149, 205, 0.16)" : "rgba(118, 149, 205, 0.22)";
         pillBorder = light ? "rgba(118, 149, 205, 0.55)" : "rgba(147, 180, 240, 0.50)";

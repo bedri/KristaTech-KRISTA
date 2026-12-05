@@ -49,6 +49,7 @@ public:
         QString payoutAddress;
         int posePenalty{0};
         int poseBanHeight{-1};
+        int poseCooldownRemaining{0};
         int lastPaidHeight{0};
         int registeredHeight{0};
         uint16_t operatorRewardBps{0};
@@ -109,6 +110,8 @@ public:
     bool isMNInWalletMeta(const QString& alias) const;
     // Returns true if the MN has local operator private keys stored in wallet.dat
     bool hasLocalOperatorKey(const QString& alias) const;
+    // Returns true if a ProUpServTx update/revive for this MN is currently pending in the mempool
+    bool isMNPendingRevive(const QString& alias) const;
     // Returns KTDIP3 metadata for an alias (if registered on-chain)
     bool getDip3Meta(const QString& alias, Dip3Meta& out) const;
     // Validate string representing a masternode IP address
@@ -123,10 +126,12 @@ private:
     mutable QMap<std::string, bool> collateralTxAccepted;
     mutable QMap<std::string, int> collateralTxConfs;
     mutable int requiredCollateralConfs{15};
+    int chainTipHeight{0};
     QSet<QString> walletOwnedAliases;
     QSet<QString> dip3RegisteredAliases;
     QSet<QString> walletMetaAliases;
     QSet<QString> localOperatorKeyAliases;
+    QSet<QString> pendingReviveAliases;
     QMap<QString, Dip3Meta> dip3Meta;
 };
 

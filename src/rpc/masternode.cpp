@@ -32,6 +32,7 @@
 
 #include <cctype>
 #ifdef ENABLE_WALLET
+#include "support/cleanse.h"
 #include "wallet/wallet.h"
 #endif
 
@@ -478,6 +479,34 @@ static UniValue DeterministicMNToJSON(const dip3::CDeterministicMN& mn)
 }
 
 #ifdef ENABLE_WALLET
+namespace {
+struct ScopedExcludeUnlock {
+    const COutPoint* outpoint;
+    bool locked{false};
+    explicit ScopedExcludeUnlock(const COutPoint* p) : outpoint(p)
+    {
+        if (pwalletMain && outpoint && !outpoint->IsNull() &&
+            !pwalletMain->IsLockedCoin(outpoint->hash, outpoint->n)) {
+            pwalletMain->LockCoin(*outpoint);
+            locked = true;
+        }
+    }
+    void dismiss() { locked = false; }
+    ~ScopedExcludeUnlock()
+    {
+        if (locked && pwalletMain && outpoint) {
+            pwalletMain->UnlockCoin(*outpoint);
+        }
+    }
+};
+
+struct ScopedBlsSecretReset {
+    CBLSSecretKey& key;
+    explicit ScopedBlsSecretReset(CBLSSecretKey& k) : key(k) {}
+    ~ScopedBlsSecretReset() { key.Reset(); }
+};
+} // namespace
+
 template <typename SignPayloadFn>
 static uint256 CreateAndSendProTx(const CScript& dummyScript, SignPayloadFn signPayloadFn, const COutPoint* pExcludeOutpoint = nullptr)
 {
@@ -487,72 +516,125 @@ static uint256 CreateAndSendProTx(const CScript& dummyScript, SignPayloadFn sign
     EnsureWalletIsUnlocked();
 
     LOCK2(cs_main, pwalletMain->cs_wallet);
-    bool fLockedExclude = false;
-    if (pExcludeOutpoint && !pExcludeOutpoint->IsNull() && !pwalletMain->IsLockedCoin(pExcludeOutpoint->hash, pExcludeOutpoint->n)) {
-        pwalletMain->LockCoin(*pExcludeOutpoint);
-        fLockedExclude = true;
-    }
+    ScopedExcludeUnlock excludeGuard(pExcludeOutpoint);
 
-    CWalletTx wtx;
-    CReserveKey reservekey(pwalletMain);
-    CAmount nFeeRequired = 0;
-    std::string strError;
+    // Pad initial fee so replacing dummyScript + re-signing inputs never drops below minRelayTxFee
+    // (which otherwise causes "insufficient priority (code 66)" when paytxfee == 0).
+    constexpr int kMaxFeeAttempts = 3;
+    CAmount nFeePay = ::minRelayTxFee.GetFee(dummyScript.size() + 384);
 
-    if (!pwalletMain->CreateTransaction(dummyScript, 0, wtx, reservekey, nFeeRequired, strError)) {
-        if (fLockedExclude) {
-            pwalletMain->UnlockCoin(*pExcludeOutpoint);
+    for (int attempt = 0; attempt < kMaxFeeAttempts; ++attempt) {
+        CWalletTx wtx;
+        CReserveKey reservekey(pwalletMain);
+        CAmount nFeeRequired = 0;
+        std::string strError;
+
+        if (!pwalletMain->CreateTransaction(dummyScript, 0, wtx, reservekey, nFeeRequired, strError, nullptr, ALL_COINS, nFeePay)) {
+            throw JSONRPCError(RPC_WALLET_ERROR, strError.empty() ? "CreateTransaction failed" : strError);
         }
-        throw JSONRPCError(RPC_WALLET_ERROR, strError.empty() ? "CreateTransaction failed" : strError);
-    }
 
-    CMutableTransaction mtx(static_cast<const CTransaction&>(wtx));
-    const uint256 inputsHash = dip3::CalcProTxInputsHash(CTransaction(mtx));
-    CScript finalScript = signPayloadFn(inputsHash);
+        CMutableTransaction mtx(static_cast<const CTransaction&>(wtx));
+        const uint256 inputsHash = dip3::CalcProTxInputsHash(CTransaction(mtx));
+        CScript finalScript = signPayloadFn(inputsHash);
 
-    bool replaced = false;
-    for (auto& out : mtx.vout) {
-        if (out.nValue == 0 && !out.scriptPubKey.empty() && out.scriptPubKey[0] == OP_RETURN) {
-            out.scriptPubKey = finalScript;
-            replaced = true;
-            break;
-        }
-    }
-    if (!replaced) {
-        if (fLockedExclude) {
-            pwalletMain->UnlockCoin(*pExcludeOutpoint);
-        }
-        throw JSONRPCError(RPC_INTERNAL_ERROR, "Failed to locate OP_RETURN output in ProTx");
-    }
-
-    const CTransaction txConst(mtx);
-    for (unsigned int nIn = 0; nIn < mtx.vin.size(); ++nIn) {
-        auto mi = pwalletMain->mapWallet.find(mtx.vin[nIn].prevout.hash);
-        if (mi == pwalletMain->mapWallet.end() || mtx.vin[nIn].prevout.n >= mi->second.vout.size()) {
-            if (fLockedExclude) {
-                pwalletMain->UnlockCoin(*pExcludeOutpoint);
+        bool replaced = false;
+        for (auto& out : mtx.vout) {
+            if (out.nValue == 0 && !out.scriptPubKey.empty() && out.scriptPubKey[0] == OP_RETURN) {
+                out.scriptPubKey = finalScript;
+                replaced = true;
+                break;
             }
-            throw JSONRPCError(RPC_WALLET_ERROR, "Input not found in wallet for ProTx signing");
         }
-        const CTxOut& prevOut = mi->second.vout[mtx.vin[nIn].prevout.n];
-        SignatureData sigdata;
-        if (!ProduceSignature(TransactionSignatureCreator(pwalletMain, &txConst, nIn, prevOut.nValue, SIGHASH_ALL), prevOut.scriptPubKey, sigdata)) {
-            if (fLockedExclude) {
-                pwalletMain->UnlockCoin(*pExcludeOutpoint);
+        if (!replaced) {
+            throw JSONRPCError(RPC_INTERNAL_ERROR, "Failed to locate OP_RETURN output in ProTx");
+        }
+
+        const CTransaction txConst(mtx);
+        std::vector<CTxOut> spentOutputs;
+        spentOutputs.reserve(mtx.vin.size());
+        CAmount nValueIn = 0;
+        for (unsigned int nIn = 0; nIn < mtx.vin.size(); ++nIn) {
+            auto mi = pwalletMain->mapWallet.find(mtx.vin[nIn].prevout.hash);
+            if (mi == pwalletMain->mapWallet.end() || mtx.vin[nIn].prevout.n >= mi->second.vout.size()) {
+                throw JSONRPCError(RPC_WALLET_ERROR, "Input not found in wallet for ProTx signing");
             }
-            throw JSONRPCError(RPC_WALLET_ERROR, "Failed to sign ProTx input");
+            const CTxOut& prevOut = mi->second.vout[mtx.vin[nIn].prevout.n];
+            spentOutputs.push_back(prevOut);
+            nValueIn += prevOut.nValue;
         }
-        mtx.vin[nIn].scriptSig = sigdata.scriptSig;
+
+        PrecomputedTransactionData precom(txConst);
+        precom.Init(txConst, std::vector<CTxOut>(spentOutputs));
+        for (unsigned int nIn = 0; nIn < mtx.vin.size(); ++nIn) {
+            SignatureData sigdata;
+            if (!ProduceSignature(TransactionSignatureCreator(pwalletMain, &txConst, nIn, spentOutputs[nIn].nValue, precom, SIGHASH_ALL),
+                                  spentOutputs[nIn].scriptPubKey, sigdata)) {
+                throw JSONRPCError(RPC_WALLET_ERROR, "Failed to sign ProTx input");
+            }
+            UpdateTransaction(mtx, nIn, sigdata);
+        }
+
+        const CTransaction txSigned(mtx);
+        int64_t nSigOpCost = static_cast<int64_t>(GetLegacySigOpCount(txSigned)) * WITNESS_SCALE_FACTOR;
+        for (unsigned int nIn = 0; nIn < txSigned.vin.size(); ++nIn) {
+            if (spentOutputs[nIn].scriptPubKey.IsPayToScriptHash()) {
+                nSigOpCost += static_cast<int64_t>(spentOutputs[nIn].scriptPubKey.GetSigOpCount(txSigned.vin[nIn].scriptSig)) * WITNESS_SCALE_FACTOR;
+            }
+            nSigOpCost += CountWitnessSigOps(txSigned.vin[nIn].scriptSig, spentOutputs[nIn].scriptPubKey, &txSigned.vin[nIn].scriptWitness, STANDARD_SCRIPT_VERIFY_FLAGS);
+        }
+
+        const unsigned int nFinalVSize = static_cast<unsigned int>(GetVirtualTransactionSize(txSigned, nSigOpCost));
+        const CAmount nActualFee = nValueIn - txSigned.GetValueOut();
+        const CAmount nMinFinalFee = ::minRelayTxFee.GetFee(nFinalVSize);
+
+        if (nActualFee < nMinFinalFee) {
+            reservekey.ReturnKey();
+            if (attempt + 1 < kMaxFeeAttempts) {
+                nFeePay = std::max(nFeePay + ::minRelayTxFee.GetFee(256), ::minRelayTxFee.GetFee(nFinalVSize + 128));
+                continue;
+            }
+            throw JSONRPCError(RPC_WALLET_ERROR, "Failed to compute sufficient relay fee for ProTx");
+        }
+
+        CWalletTx wtxSigned(pwalletMain, txSigned);
+        CWallet::CommitResult res = pwalletMain->CommitTransaction(wtxSigned, reservekey, g_connman.get());
+        if (res.status != CWallet::CommitStatus::OK) {
+            throw JSONRPCError(RPC_WALLET_ERROR, res.ToString());
+        }
+        excludeGuard.dismiss();
+        return wtxSigned.GetHash();
     }
 
-    CWalletTx wtxSigned(pwalletMain, CTransaction(mtx));
-    CWallet::CommitResult res = pwalletMain->CommitTransaction(wtxSigned, reservekey, g_connman.get());
-    if (res.status != CWallet::CommitStatus::OK) {
-        if (fLockedExclude) {
-            pwalletMain->UnlockCoin(*pExcludeOutpoint);
+    throw JSONRPCError(RPC_WALLET_ERROR, "Failed to create ProTx transaction");
+}
+
+static uint256 SendProUpServTx(const COutPoint& collateralOutpoint,
+                               const uint256& proTxHash,
+                               const CService& addr,
+                               const CScript& opPayout,
+                               const CBLSSecretKey& opSk)
+{
+    dip3::CProUpServTx ptx;
+    ptx.nVersion = 1;
+    ptx.proTxHash = proTxHash;
+    ptx.addr = addr;
+    ptx.scriptOperatorPayout = opPayout;
+    const std::string& servDst = GetBLSDomainTag(BLSDomain::PROTX_UPSERV);
+    CScript dummyScript = dip3::BuildProTxScript(dip3::PROTX_UPSERV, ptx);
+    uint256 txHash = CreateAndSendProTx(dummyScript, [&](const uint256& inputsHash) {
+        ptx.inputsHash = inputsHash;
+        if (!ptx.blsSig.Sign(opSk, ptx.GetSignHash(), servDst)) {
+            throw JSONRPCError(RPC_WALLET_ERROR, "Failed to BLS-sign ProUpServTx");
         }
-        throw JSONRPCError(RPC_WALLET_ERROR, res.ToString());
+        return dip3::BuildProTxScript(dip3::PROTX_UPSERV, ptx);
+    });
+    if (pwalletMain) {
+        CMasternodeWalletRecord metaRec;
+        if (pwalletMain->GetMasternodeMeta(collateralOutpoint, metaRec)) {
+            pwalletMain->UpdateMasternodeProTxHash(collateralOutpoint, proTxHash, addr.ToString(), "");
+        }
     }
-    return wtxSigned.GetHash();
+    return txHash;
 }
 
 static bool TryResolveLocalOperatorPoP(const COutPoint* pColOut, const CBLSPubKey& opPubKey, CBLSSignature& popOut)
@@ -757,6 +839,117 @@ bool RegisterDip3MasternodeFromWallet(const COutPoint& colOut,
         }, &colOut);
         strTxHashOut = txHash.ToString();
         pwalletMain->UpdateMasternodeProTxHash(colOut, txHash, addr.ToString(), HexStr(opPubKey.begin(), opPubKey.end()));
+        return true;
+    } catch (const UniValue& objError) {
+        const UniValue& msgVal = find_value(objError, "message");
+        strErrOut = msgVal.isStr() ? msgVal.get_str() : objError.write();
+        return false;
+    } catch (const std::exception& e) {
+        strErrOut = e.what();
+        return false;
+    }
+}
+
+bool UpdateDip3ServiceFromWallet(const uint256& proTxHash,
+                                 const CService& addr,
+                                 const CBLSSecretKey& opSk,
+                                 std::string& strTxHashOut,
+                                 std::string& strErrOut,
+                                 const std::string& strOpPayoutAddress)
+{
+    if (!pwalletMain) {
+        strErrOut = "Wallet is not available.";
+        return false;
+    }
+    if (!deterministicMNManager) {
+        strErrOut = "Deterministic MN manager not initialized.";
+        return false;
+    }
+    if (pwalletMain->IsLocked()) {
+        strErrOut = "Wallet is locked. Please unlock the wallet first.";
+        return false;
+    }
+    if (proTxHash.IsNull()) {
+        strErrOut = "Invalid ProTx hash.";
+        return false;
+    }
+    if (!addr.IsValid() || addr.GetPort() == 0) {
+        strErrOut = "Invalid Masternode IP:port.";
+        return false;
+    }
+    if (!opSk.IsValid()) {
+        strErrOut = "Invalid BLS operator secret key.";
+        return false;
+    }
+
+    const dip3::CDeterministicMNList mnList = deterministicMNManager->GetListAtChainTip();
+    const dip3::CDeterministicMN* pmn = mnList.GetMN(proTxHash);
+    if (!pmn) {
+        strErrOut = "ProTx not found on-chain.";
+        return false;
+    }
+    if (!pmn->state.blsPubKeyOperator.IsValid()) {
+        strErrOut = "Masternode has been revoked on-chain and cannot be revived with ProUpServTx.";
+        return false;
+    }
+    if (CBLSPubKey(opSk) != pmn->state.blsPubKeyOperator) {
+        strErrOut = "Operator BLS secret key does not match the on-chain operator public key for this Masternode.";
+        return false;
+    }
+
+    if (pmn->state.IsBanned() && pmn->state.nPoSeBanHeight >= 0) {
+        int nNextHeight = 0;
+        {
+            LOCK(cs_main);
+            nNextHeight = chainActive.Height() + 1;
+        }
+        const int nCooldown = Params().GetConsensus().nPoseReviveCooldownBlocks;
+        if ((nNextHeight - pmn->state.nPoSeBanHeight) < nCooldown) {
+            const int nRemaining = nCooldown - (nNextHeight - pmn->state.nPoSeBanHeight);
+            strErrOut = strprintf(
+                "PoSe revive cooldown active: wait %d more block(s) (banned at #%d, revivable at #%d).",
+                nRemaining, pmn->state.nPoSeBanHeight, pmn->state.nPoSeBanHeight + nCooldown);
+            return false;
+        }
+    }
+
+    {
+        LOCK(mempool.cs);
+        for (const auto& entry : mempool.mapTx) {
+            std::vector<unsigned char> vchPayload;
+            bool fMalformed = false;
+            if (dip3::ExtractProTxPayload(entry.GetTx(), vchPayload, fMalformed) == dip3::PROTX_UPSERV && !fMalformed) {
+                try {
+                    CDataStream ds(vchPayload, SER_NETWORK, PROTOCOL_VERSION);
+                    dip3::CProUpServTx pendingUpServ;
+                    ds >> pendingUpServ;
+                    if (pendingUpServ.proTxHash == proTxHash) {
+                        strErrOut = "A ProUpServTx update/revive for this Masternode is already pending in the mempool (waiting for next block).";
+                        return false;
+                    }
+                } catch (...) {
+                }
+            }
+        }
+    }
+
+    CScript opPayout = pmn->state.scriptOperatorPayout;
+    if (!strOpPayoutAddress.empty()) {
+        if (pmn->state.nOperatorReward == 0) {
+            strErrOut = "Operator payout address cannot be set when operatorReward is 0.";
+            return false;
+        }
+        CTxDestination dest = DecodeDestination(strOpPayoutAddress);
+        if (!IsValidDestination(dest)) {
+            strErrOut = "Invalid operator payout address.";
+            return false;
+        }
+        opPayout = GetScriptForDestination(dest);
+    }
+
+    try {
+        uint256 txHash = SendProUpServTx(pmn->collateralOutpoint, proTxHash, addr, opPayout, opSk);
+        strTxHashOut = txHash.ToString();
         return true;
     } catch (const UniValue& objError) {
         const UniValue& msgVal = find_value(objError, "message");
@@ -1558,6 +1751,7 @@ UniValue protx(const JSONRPCRequest& request)
 
         std::vector<unsigned char> vchOpSk = ParseHexV(request.params[3], "operatorSecretKey");
         CBLSSecretKey opSk;
+        ScopedBlsSecretReset opSkGuard(opSk);
         const bool fOpSkOk = opSk.SetBuf(vchOpSk.data(), vchOpSk.size()) && opSk.IsValid();
         if (!vchOpSk.empty()) {
             memory_cleanse(vchOpSk.data(), vchOpSk.size());
@@ -1573,27 +1767,7 @@ UniValue protx(const JSONRPCRequest& request)
             opPayout = GetScriptForDestination(dest);
         }
 
-        dip3::CProUpServTx ptx;
-        ptx.nVersion = 1;
-        ptx.proTxHash = proTxHash;
-        ptx.addr = addr;
-        ptx.scriptOperatorPayout = opPayout;
-        const std::string& servDst = GetBLSDomainTag(BLSDomain::PROTX_UPSERV);
-        CScript dummyScript = dip3::BuildProTxScript(dip3::PROTX_UPSERV, ptx);
-        uint256 txHash = CreateAndSendProTx(dummyScript, [&](const uint256& inputsHash) {
-            ptx.inputsHash = inputsHash;
-            if (!ptx.blsSig.Sign(opSk, ptx.GetSignHash(), servDst)) {
-                throw JSONRPCError(RPC_WALLET_ERROR, "Failed to BLS-sign ProUpServTx");
-            }
-            return dip3::BuildProTxScript(dip3::PROTX_UPSERV, ptx);
-        });
-        opSk.Reset();
-        if (pwalletMain) {
-            CMasternodeWalletRecord metaRec;
-            if (pwalletMain->GetMasternodeMeta(pmn->collateralOutpoint, metaRec)) {
-                pwalletMain->UpdateMasternodeProTxHash(pmn->collateralOutpoint, proTxHash, addr.ToString(), "");
-            }
-        }
+        uint256 txHash = SendProUpServTx(pmn->collateralOutpoint, proTxHash, addr, opPayout, opSk);
         return txHash.ToString();
     }
 

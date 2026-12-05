@@ -223,13 +223,13 @@
        <widget class="QWidget" name="actionsContainer" native="true">
         <property name="minimumSize">
          <size>
-          <width>205</width>
+          <width>216</width>
           <height>0</height>
          </size>
         </property>
         <property name="maximumSize">
          <size>
-          <width>205</width>
+          <width>216</width>
           <height>16777215</height>
          </size>
         </property>
@@ -291,13 +291,13 @@
           <widget class="QPushButton" name="pushButtonStart">
            <property name="minimumSize">
             <size>
-             <width>60</width>
+             <width>68</width>
              <height>30</height>
             </size>
            </property>
            <property name="maximumSize">
             <size>
-             <width>60</width>
+             <width>68</width>
              <height>30</height>
             </size>
            </property>

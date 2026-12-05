@@ -63,6 +63,7 @@ private Q_SLOTS:
     void changeTheme(bool isLightTheme, QString &theme) override;
     void onMNClicked(const QModelIndex &index);
     void onEditMNClicked();
+    void onReviveMNClicked();
     void onDeleteMNClicked();
     void onInfoMNClicked();
     void updateListState();

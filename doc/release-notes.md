@@ -1,3 +1,23 @@
+# Release Notes - `v2.4.0.0` (`PROTOCOL_VERSION = 71010`: KTIP-0013 Rev 3 Trustless Shared Masternodes, `OP_CTV`, `MuSig2` & BIP-371/373 PSBT)
+
+- **Protocol Version Bump (`71009` -> `71010`) & Clean-Chain `BASE_NETWORK` Activation:**
+  - `PROTOCOL_VERSION` and `MIN_PEER_PROTO_VERSION` bumped to `71010` in [src/version.h](../src/version.h) (`v2.4.0.0` in [configure.ac](../configure.ac)), activating **KTIP-0013 Rev 3** from Block `1` (`BASE_NETWORK`) while keeping `Consensus::UpgradeIndex` consolidated at 3 entries (`BASE_NETWORK`, `UPGRADE_MODELD`, `UPGRADE_TESTDUMMY`) and strictly preserving genesis `pszTimestamp`.
+  - Requires coordinated peer/seed upgrade for networks peering with `PROTOCOL_VERSION = 71010` nodes.
+- **Consensus Covenants (`OP_CHECKTEMPLATEVERIFY`, BIP-119) & `libsecp256k1` `v0.7.1` `MuSig2` ([src/script/interpreter.cpp](../src/script/interpreter.cpp), [src/crypto/musig2.cpp](../src/crypto/musig2.cpp)):**
+  - Activated `OP_CHECKTEMPLATEVERIFY` (`0xb3` / `SCRIPT_VERIFY_CHECKTEMPLATEVERIFY`) in `GetBlockScriptFlags()` and policy validation, supporting both Tapscript (`0xc0`) and legacy/SegWit v0 scripts.
+  - Upgraded subtree `src/secp256k1` to `v0.7.1` with `--enable-module-musig` and added BIP-327 `MuSig2` wrapper enforcing single-use `SecNonce` memory scrubbing on `PartialSign` / destruction.
+- **KTDIP3 v3 Shared Masternodes, Dual-Mode Taproot Auth & `rewarddb` 128-Bit Split ([src/evo/deterministicmns.cpp](../src/evo/deterministicmns.cpp), [src/evo/rewardledger.cpp](../src/evo/rewardledger.cpp), [src/masternode-payments.cpp](../src/masternode-payments.cpp)):**
+  - Added `CProRegTx` / `CProUpRegTx` v3 with immutable multi-payee `vPayees` (`1..5` entries, `>= 2000` bps each, summing to `10000` bps), canonical `0x02 || Q_32B` Taproot collateral ownership, and dual-mode authorization (`PROTX_AUTH_ECDSA_P2PKH = 0`, `PROTX_AUTH_TAPROOT_KEYPATH = 1`, `PROTX_AUTH_TAPROOT_SCRIPT = 2` for unspendable `KTPROTX` and spendable `OP_CHECKSIGADD` leaves).
+  - Persisted `CDeterministicMNSharedMeta` (`mapSharedMeta`) in `evodb` snapshots/diffs with backward-compatible deserialization, and split Passive MN (`10%`), LLMQ (`up to 35%`), and PoS Coordinator (`3%`) credits deterministically via `unsigned __int128` arithmetic inside `rewarddb`.
+- **BIP-371 / BIP-373 PSBT, Shared Vaults & RPCs ([src/psbt.cpp](../src/psbt.cpp), [src/evo/sharedmn.cpp](../src/evo/sharedmn.cpp), [src/rpc/sharedmn.cpp](../src/rpc/sharedmn.cpp), [src/rpc/masternode.cpp](../src/rpc/masternode.cpp)):**
+  - Added full BIP-371 Taproot and BIP-373 MuSig2 PSBT input/output fields, serialization, `Merge`, `finalizepsbt`, and `decodepsbt` inspection.
+  - Added `sharedmn` (`create_vault`, `verify_vault`, `sign_protx_leaf`, `build_ctv_exit`), `musig2` (`keyagg`, `nonce_gen`, `partial_sign`, `aggregate`), `protx register_shared`, `protx update_registrar_shared`, and `protx info` / `list detailed` shared metadata fields.
+- **Qt Multi-Payee Attribution & Backward Compatibility ([src/qt/transactionrecord.cpp](../src/qt/transactionrecord.cpp), [src/qt/kristatech/mnmodel.cpp](../src/qt/kristatech/mnmodel.cpp)):**
+  - Updated `IsKnownMasternodePayoutScript`, `MNModel`, `DashboardWidget`, `TopBar`, and `MinerHubWidget` so all shared MN co-owners see their MN rewards and active-MN status.
+  - All single-owner **KTDIP3 v2** registrations and updates remain 100% compatible.
+
+---
+
 # Release Notes - `v2.3.1.1` (`PROTOCOL_VERSION = 71009`: Qt Masternode Start Crash Hotfix)
 
 - **Qt Masternode List Click / Start `SIGSEGV` Fix ([src/qt/kristatech/masternodeswidget.h](../src/qt/kristatech/masternodeswidget.h), [src/qt/kristatech/masternodeswidget.cpp](../src/qt/kristatech/masternodeswidget.cpp)):**
