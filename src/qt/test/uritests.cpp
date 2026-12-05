@@ -28,6 +28,7 @@
 #include "guiinterface.h"
 #include "utilitydialog.h"
 #include "qt/kristatech/defaultdialog.h"
+#include "qt/kristatech/dashboardwidget.h"
 #include "qt/kristatech/masternodeswidget.h"
 #include "qt/kristatech/masternodewizarddialog.h"
 #include "qt/kristatech/mnrow.h"
@@ -35,6 +36,7 @@
 #include "qt/kristatech/settings/settingsaboutwidget.h"
 #include "qt/kristatech/settings/settingsdisplayoptionswidget.h"
 #include "qt/kristatech/settings/settingsfaqwidget.h"
+#include "qt/kristatech/smartcontractwidget.h"
 #include "qt/kristatech/topbar.h"
 #include "qt/kristatech/visualdesignerdialog.h"
 #include "optionsmodel.h"
@@ -47,13 +49,19 @@
 #include <QClipboard>
 #include <QComboBox>
 #include <QCoreApplication>
+#include <QDialog>
 #include <QFontDatabase>
+#include <QIcon>
+#include <QImage>
 #include <QLabel>
 #include <QLayout>
 #include <QLineEdit>
 #include <QListView>
+#include <QListWidget>
 #include <QMenu>
+#include <QPixmap>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QPushButton>
 #include <QSignalSpy>
 #include <QSpinBox>
@@ -61,8 +69,10 @@
 #include <QTableWidget>
 #include <QTest>
 #include <QTextEdit>
+#include <QTimer>
 #include <QToolButton>
 #include <QUrl>
+#include <functional>
 
 void URITests::uriTests()
 {
@@ -1085,6 +1095,37 @@ void URITests::visualDesignerLifecycleTests()
         QVERIFY(firstLibBtn != nullptr);
         firstLibBtn->click();
         QCOMPARE((int)dlg.getActions().size(), 3);
+
+        QWidget* vdRoot = dlg.findChild<QWidget*>(QStringLiteral("vdDialogRoot"));
+        QVERIFY(vdRoot != nullptr);
+        const QString darkCss = vdRoot->styleSheet();
+        QVERIFY(darkCss.contains(QStringLiteral("QSpinBox[vdSpin=\"true\"]::up-button")));
+        QVERIFY(darkCss.contains(QStringLiteral("QSpinBox[vdSpin=\"true\"]::down-button")));
+        QVERIFY(darkCss.contains(QStringLiteral("QSpinBox[vdSpin=\"true\"]::up-arrow")));
+        QVERIFY(darkCss.contains(QStringLiteral("QSpinBox[vdSpin=\"true\"]::down-arrow")));
+        QVERIFY(darkCss.contains(QStringLiteral("://ic-arrow-drop-up-purple")));
+        QVERIFY(darkCss.contains(QStringLiteral("://ic-arrow-drop-down-purple")));
+    }
+
+    // Verify SVG arrow icon assets render non-transparent pixels for both themes
+    for (const char* iconRes : {
+             "://ic-arrow-drop-up",
+             "://ic-arrow-drop-down",
+             "://ic-arrow-drop-up-purple",
+             "://ic-arrow-drop-down-purple"}) {
+        const QPixmap pm = QIcon(QString::fromLatin1(iconRes)).pixmap(16, 16);
+        QVERIFY(!pm.isNull());
+        const QImage img = pm.toImage();
+        bool hasVisiblePixel = false;
+        for (int y = 0; y < img.height() && !hasVisiblePixel; ++y) {
+            for (int x = 0; x < img.width(); ++x) {
+                if (qAlpha(img.pixel(x, y)) > 0) {
+                    hasVisiblePixel = true;
+                    break;
+                }
+            }
+        }
+        QVERIFY2(hasVisiblePixel, iconRes);
     }
 
     // 2. Light theme + empty dialog lifecycle
@@ -1102,6 +1143,16 @@ void URITests::visualDesignerLifecycleTests()
             }
         }
         QVERIFY(sawLightCard);
+
+        QWidget* vdRoot = emptyDlg.findChild<QWidget*>(QStringLiteral("vdDialogRoot"));
+        QVERIFY(vdRoot != nullptr);
+        const QString lightCss = vdRoot->styleSheet();
+        QVERIFY(lightCss.contains(QStringLiteral("QSpinBox[vdSpin=\"true\"]::up-button")));
+        QVERIFY(lightCss.contains(QStringLiteral("QSpinBox[vdSpin=\"true\"]::down-button")));
+        QVERIFY(lightCss.contains(QStringLiteral("QSpinBox[vdSpin=\"true\"]::up-arrow")));
+        QVERIFY(lightCss.contains(QStringLiteral("QSpinBox[vdSpin=\"true\"]::down-arrow")));
+        QVERIFY(lightCss.contains(QStringLiteral("://ic-arrow-drop-up\"")));
+        QVERIFY(lightCss.contains(QStringLiteral("://ic-arrow-drop-down\"")));
     }
 
     // 3. Locale selector display label helper (CJK fallback when CJK font missing + preserved native Latin/Cyrillic)
@@ -1359,6 +1410,24 @@ void URITests::visualDesignerLifecycleTests()
         QCOMPARE(msResult[0]["inputs"][2]["value"][1].get_str(), key2);
         QVERIFY(msResult.write().find(defaultPub) == std::string::npos);
         QVERIFY(msResult.write().find(key3) == std::string::npos);
+
+        // Verify QSpinBox controls inside Multi-Signature card render cleanly in both light & dark themes
+        auto verifySpinBoxes = [](VisualDesignerDialog& d) {
+            int spinCount = 0;
+            for (QSpinBox* sp : d.findChildren<QSpinBox*>()) {
+                if (sp->property("vdSpin").toBool()) {
+                    ++spinCount;
+                    QCOMPARE(sp->height(), 34);
+                    const QPixmap grabPm = sp->grab();
+                    QVERIFY(!grabPm.isNull());
+                }
+            }
+            QVERIFY(spinCount >= 2);
+        };
+        verifySpinBoxes(msDlg);
+        setTheme(false);
+        VisualDesignerDialog msDarkDlg(msActions, nullptr);
+        verifySpinBoxes(msDarkDlg);
     }
 }
 
@@ -1788,4 +1857,579 @@ void URITests::masternodeClickResetCrashTests()
 
     // Subtest 3: invalid model index is a safe no-op
     widget.handleMNRowClick(QModelIndex(), QPoint(0, 0));
+}
+
+void URITests::dashboardLifecycleAndTxClickTests()
+{
+    if (!qobject_cast<QApplication*>(QCoreApplication::instance())) {
+        return;
+    }
+
+    // Subtest 1: reproduce coredump 4168833 (QStackedWidget destroys MinerHubWidget before DashboardWidget)
+    {
+        QStackedWidget stack;
+        DashboardWidget* dash = new DashboardWidget(nullptr);
+        QWidget* minerHub = dash->getMinerHubPage();
+        QVERIFY(minerHub != nullptr);
+        stack.addWidget(dash);
+        stack.addWidget(minerHub);
+        // Raising DashboardWidget places it after MinerHubWidget or triggers reverse destruction order checks
+        stack.setCurrentWidget(dash);
+        dash->raise();
+    }
+
+    {
+        DashboardWidget dash2(nullptr);
+        QWidget* minerHub2 = dash2.getMinerHubPage();
+        QVERIFY(minerHub2 != nullptr);
+        delete minerHub2;
+        QVERIFY(dash2.getMinerHubPage() == nullptr);
+        dash2.shutdownMinerWorkers();
+        dash2.setMinerHubFullScreenMode(false);
+        QVERIFY(!dash2.isMinerHubFullScreenMode());
+    }
+
+    // Subtest 2: handleTransactionClicked safely handles proxy filter invalidation during modal TxDetailDialog
+    RandomInit();
+    ECC_Start();
+    ECCVerifyHandle verifyHandle;
+    SelectParams(CBaseChainParams::MAIN);
+
+    const uint256 blkHash = uint256S("0000000000000000000000000000000000000000000000000000000000000042");
+    const uint256 tipHash = uint256S("0000000000000000000000000000000000000000000000000000000000000050");
+
+    std::vector<uint256> fakeHashes(16);
+    std::vector<CBlockIndex> fakeChain(16);
+    for (int h = 0; h < 16; ++h) {
+        fakeHashes[h] = uint256S(strprintf("%064x", h + 1));
+        fakeChain[h].nHeight = h;
+        fakeChain[h].nTime = 1700000000 + h * 30;
+        fakeChain[h].pprev = (h > 0) ? &fakeChain[h - 1] : nullptr;
+        fakeChain[h].phashBlock = &fakeHashes[h];
+    }
+    fakeHashes[10] = blkHash;
+    fakeHashes[15] = tipHash;
+
+    struct DashTestCleanup {
+        CWallet* origWallet{nullptr};
+        uint256 h1;
+        uint256 h2;
+        ~DashTestCleanup()
+        {
+            pwalletMain = origWallet;
+            {
+                LOCK(cs_main);
+                mapBlockIndex.erase(h1);
+                mapBlockIndex.erase(h2);
+                chainActive.SetTip(nullptr);
+            }
+            ECC_Stop();
+        }
+    } cleanup{pwalletMain, blkHash, tipHash};
+
+    CWallet txWallet;
+    CKey recvKey;
+    recvKey.MakeNewKey(true);
+    CPubKey recvPub = recvKey.GetPubKey();
+    CScript recvScript = GetScriptForDestination(recvPub.GetID());
+
+    CMutableTransaction mtx;
+    mtx.vin.push_back(CTxIn(COutPoint(uint256S("aaaa"), 0)));
+    mtx.vout.push_back(CTxOut(25 * COIN, recvScript));
+    CWalletTx wtx(&txWallet, CTransaction(mtx));
+    wtx.hashBlock = blkHash;
+    wtx.nIndex = 0;
+
+    {
+        LOCK2(cs_main, txWallet.cs_wallet);
+        mapBlockIndex[blkHash] = &fakeChain[10];
+        mapBlockIndex[tipHash] = &fakeChain[15];
+        chainActive.SetTip(&fakeChain[15]);
+
+        QVERIFY(txWallet.AddKeyPubKey(recvKey, recvPub));
+        QVERIFY(txWallet.LoadToWallet(wtx));
+    }
+
+    pwalletMain = &txWallet;
+    OptionsModel opts;
+    WalletModel wmodel(&txWallet, &opts);
+
+    {
+        QStackedWidget hostStack;
+        DashboardWidget* dash = new DashboardWidget(nullptr);
+        QWidget* minerHub = dash->getMinerHubPage();
+        QVERIFY(minerHub != nullptr);
+        hostStack.addWidget(dash);
+        hostStack.addWidget(minerHub);
+        dash->setWalletModel(&wmodel);
+        dash->resize(1200, 700);
+        hostStack.resize(1200, 700);
+        hostStack.show();
+        QCoreApplication::processEvents();
+
+        QListView* listTx = dash->findChild<QListView*>(QStringLiteral("homeListTransactions"));
+        QVERIFY(listTx != nullptr);
+        QVERIFY(listTx->model() != nullptr);
+        QVERIFY(listTx->model()->rowCount() >= 1);
+
+        const QModelIndex proxyIdx = listTx->model()->index(0, 0);
+        QVERIFY(proxyIdx.isValid());
+
+        bool modalClosed = false;
+        int tries = 0;
+        std::function<void()> closeWhenOpen;
+        closeWhenOpen = [&]() {
+            QDialog* dlg = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!dlg) {
+                for (QWidget* w : QApplication::topLevelWidgets()) {
+                    if (QDialog* candidate = qobject_cast<QDialog*>(w)) {
+                        if (candidate->isVisible()) {
+                            dlg = candidate;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (dlg) {
+                QVERIFY(QMetaObject::invokeMethod(dash, "onSearchTxChanged", Qt::DirectConnection,
+                                                  Q_ARG(QString, QStringLiteral("__no_such_tx_match__"))));
+                QCOMPARE(listTx->model()->rowCount(), 0);
+                modalClosed = true;
+                dlg->reject();
+                return;
+            }
+            if (++tries < 50) {
+                QTimer::singleShot(10, dash, closeWhenOpen);
+            }
+        };
+        QTimer::singleShot(0, dash, closeWhenOpen);
+
+        QVERIFY(QMetaObject::invokeMethod(dash, "handleTransactionClicked", Qt::DirectConnection,
+                                          Q_ARG(QModelIndex, proxyIdx)));
+        QVERIFY(modalClosed);
+        QCOMPARE(listTx->model()->rowCount(), 0);
+
+        // Invalid index must remain a safe no-op
+        QVERIFY(QMetaObject::invokeMethod(dash, "handleTransactionClicked", Qt::DirectConnection,
+                                          Q_ARG(QModelIndex, QModelIndex())));
+
+        QCoreApplication::processEvents();
+    }
+}
+
+void URITests::smartContractFriendlyListingTests()
+{
+    SelectParams(CBaseChainParams::MAIN);
+
+    auto assertNoMojibake = [](const QString& s) {
+        QVERIFY2(!s.contains(QChar(0x00C2)) && !s.contains(QChar(0x00E2)) && !s.contains(QChar(0x0080)),
+                 qPrintable(s));
+    };
+
+    const std::string pub1 = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+    const std::string pub2 = "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5";
+    const std::string pub3 = "02f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9";
+
+    // 1. Conditional HTLC (if-condition with hash160 expression + lock-time false branch)
+    {
+        ContractUtxo utxo;
+        utxo.txid = uint256S("ea9dab5500112233445566778899aabbccddeeff00112233445566778899aabb");
+        utxo.vout = 1;
+        utxo.amount = 73 * COIN;
+        utxo.depth = 1;
+        utxo.txTime = 1776000000;
+
+        UniValue hashAct(UniValue::VOBJ);
+        hashAct.pushKV("role", "hash160");
+        UniValue exprArr(UniValue::VARR);
+        exprArr.push_back(hashAct);
+
+        UniValue trueSig(UniValue::VOBJ);
+        trueSig.pushKV("role", "check-signature-verification");
+        UniValue trueArr(UniValue::VARR);
+        trueArr.push_back(trueSig);
+
+        UniValue lockInp(UniValue::VOBJ);
+        lockInp.pushKV("name", "Time");
+        lockInp.pushKV("value", static_cast<int64_t>(LOCKTIME_THRESHOLD + 7200));
+        UniValue lockInps(UniValue::VARR);
+        lockInps.push_back(lockInp);
+        UniValue falseLock(UniValue::VOBJ);
+        falseLock.pushKV("role", "lock-time");
+        falseLock.pushKV("inputs", lockInps);
+        UniValue falseArr(UniValue::VARR);
+        falseArr.push_back(falseLock);
+
+        UniValue ifAct(UniValue::VOBJ);
+        ifAct.pushKV("role", "if-condition");
+        ifAct.pushKV("expressions", exprArr);
+        ifAct.pushKV("true", trueArr);
+        ifAct.pushKV("false", falseArr);
+        UniValue actions(UniValue::VARR);
+        actions.push_back(ifAct);
+        utxo.decompiled = UniValue(UniValue::VOBJ);
+        utxo.decompiled.pushKV("actions", actions);
+
+        const ContractDisplayInfo info = SmartContractWidget::describeContractForDisplay(
+            utxo, 1000, 1776000000, true, 0, BitcoinUnits::PIV);
+        QCOMPARE(info.title, QStringLiteral("Hash Time-Locked Swap (HTLC)"));
+        QVERIFY(!info.title.contains(QStringLiteral("[IF-Cond]")));
+        QVERIFY(!info.title.contains(QStringLiteral("ea9dab55")));
+        QVERIFY(!info.title.contains(QStringLiteral("confs")));
+        QVERIFY(!info.subtitle.contains(QStringLiteral("ea9dab55")));
+        QVERIFY(!info.subtitle.contains(QStringLiteral("confs")));
+        QCOMPARE(info.amountText, QStringLiteral("73 KRISTA"));
+        QCOMPARE(info.statusText, QStringLiteral("Needs Secret"));
+        QVERIFY(info.createdText.contains(QChar(0x00B7)));
+        QVERIFY(info.subtitle.contains(QChar(0x00B7)));
+        assertNoMojibake(info.createdText);
+        assertNoMojibake(info.subtitle);
+        assertNoMojibake(info.statusText);
+        assertNoMojibake(info.tooltip);
+        QVERIFY(info.tooltip.contains(QStringLiteral("ea9dab55")));
+    }
+
+    // 2. Saved custom contract name with active Time-Lock
+    {
+        ContractUtxo utxo;
+        utxo.txid = uint256S("11223344556677889900aabbccddeeff00112233445566778899aabbccddeeff");
+        utxo.vout = 0;
+        utxo.amount = 250 * COIN + 50000000; // 250.5 KRISTA
+        utxo.depth = 5;
+        utxo.savedName = QStringLiteral("MySavingsVault");
+
+        UniValue tlInp(UniValue::VOBJ);
+        tlInp.pushKV("name", "Time");
+        tlInp.pushKV("value", static_cast<int64_t>(1504));
+        UniValue tlInps(UniValue::VARR);
+        tlInps.push_back(tlInp);
+        UniValue tlAct(UniValue::VOBJ);
+        tlAct.pushKV("role", "lock-time");
+        tlAct.pushKV("inputs", tlInps);
+        UniValue actions(UniValue::VARR);
+        actions.push_back(tlAct);
+        utxo.decompiled = UniValue(UniValue::VOBJ);
+        utxo.decompiled.pushKV("actions", actions);
+
+        const ContractDisplayInfo info = SmartContractWidget::describeContractForDisplay(
+            utxo, 1000, 1776000000, true, 0, BitcoinUnits::PIV);
+        QCOMPARE(info.title, QStringLiteral("MySavingsVault"));
+        QVERIFY(info.subtitle.contains(QStringLiteral("Time-Locked Deposit")));
+        QCOMPARE(info.statusTone, QStringLiteral("locked"));
+        QVERIFY(info.statusText.startsWith(QStringLiteral("Locked")));
+        QVERIFY(info.statusText.contains(QChar(0x00B7)));
+        QCOMPARE(info.createdText, QStringLiteral("\u2014"));
+        assertNoMojibake(info.createdText);
+        assertNoMojibake(info.subtitle);
+        assertNoMojibake(info.statusText);
+        assertNoMojibake(info.tooltip);
+        QCOMPARE(info.amountText, QStringLiteral("250.5 KRISTA"));
+    }
+
+    // 3. Multi-Signature 2-of-3: Ready vs partial keys (1/2 Keys)
+    {
+        ContractUtxo utxo;
+        utxo.txid = uint256S("22334455667788990011aabbccddeeff00112233445566778899aabbccddeeff");
+        utxo.amount = 100 * COIN;
+        utxo.depth = 3;
+
+        UniValue sigsArr(UniValue::VARR);
+        sigsArr.push_back(pub1);
+        sigsArr.push_back(pub2);
+        sigsArr.push_back(pub3);
+        UniValue iM(UniValue::VOBJ); iM.pushKV("name", "m"); iM.pushKV("value", 2);
+        UniValue iN(UniValue::VOBJ); iN.pushKV("name", "n"); iN.pushKV("value", 3);
+        UniValue iS(UniValue::VOBJ); iS.pushKV("name", "Signatures"); iS.pushKV("value", sigsArr);
+        UniValue inps(UniValue::VARR);
+        inps.push_back(iM);
+        inps.push_back(iN);
+        inps.push_back(iS);
+        UniValue msAct(UniValue::VOBJ);
+        msAct.pushKV("role", "multi-signature");
+        msAct.pushKV("inputs", inps);
+        UniValue actions(UniValue::VARR);
+        actions.push_back(msAct);
+        utxo.decompiled = UniValue(UniValue::VOBJ);
+        utxo.decompiled.pushKV("actions", actions);
+
+        const ContractDisplayInfo readyInfo = SmartContractWidget::describeContractForDisplay(
+            utxo, 1000, 1776000000, true, 2, BitcoinUnits::PIV);
+        QCOMPARE(readyInfo.typeLabel, QStringLiteral("Escrow Multi-Signature (2-of-3)"));
+        QCOMPARE(readyInfo.statusText, QStringLiteral("Ready"));
+        QCOMPARE(readyInfo.statusTone, QStringLiteral("ready"));
+
+        const ContractDisplayInfo partialInfo = SmartContractWidget::describeContractForDisplay(
+            utxo, 1000, 1776000000, false, 1, BitcoinUnits::PIV);
+        QCOMPARE(partialInfo.statusText, QStringLiteral("1/2 Keys"));
+        QCOMPARE(partialInfo.statusTone, QStringLiteral("action"));
+
+        // Explicit templateName + userNote overrides inferred name & shows both
+        utxo.templateName = QStringLiteral("Rental Deposit Trust");
+        utxo.userNote = QStringLiteral("Kadikoy Apartment Deposit");
+        const ContractDisplayInfo rentalInfo = SmartContractWidget::describeContractForDisplay(
+            utxo, 1000, 1776000000, true, 2, BitcoinUnits::PIV);
+        QCOMPARE(rentalInfo.title, QStringLiteral("Kadikoy Apartment Deposit"));
+        QCOMPARE(rentalInfo.typeLabel, QStringLiteral("Rental Deposit Trust"));
+        QVERIFY(rentalInfo.subtitle.contains(QStringLiteral("Rental Deposit Trust")));
+        QVERIFY(rentalInfo.tooltip.contains(QStringLiteral("Template: Rental Deposit Trust")));
+        QVERIFY(rentalInfo.tooltip.contains(QStringLiteral("Label: Kadikoy Apartment Deposit")));
+    }
+
+    // 4. Zero-Coin PoW Miner Registration (0 KRISTA)
+    {
+        ContractUtxo utxo;
+        utxo.txid = uint256S("33445566778899001122aabbccddeeff00112233445566778899aabbccddeeff");
+        utxo.amount = 0;
+        utxo.depth = 12;
+
+        UniValue powAct(UniValue::VOBJ);
+        powAct.pushKV("role", "pow-miner");
+        UniValue actions(UniValue::VARR);
+        actions.push_back(powAct);
+        utxo.decompiled = UniValue(UniValue::VOBJ);
+        utxo.decompiled.pushKV("actions", actions);
+
+        const ContractDisplayInfo info = SmartContractWidget::describeContractForDisplay(
+            utxo, 1000, 1776000000, true, 0, BitcoinUnits::PIV);
+        QCOMPARE(info.title, QStringLiteral("Miner Registration (Zero-Coin PoW)"));
+        QCOMPARE(info.amountText, QStringLiteral("0 KRISTA"));
+        QCOMPARE(info.statusText, QStringLiteral("Record Only"));
+    }
+
+    // 5. Unconfirmed contract (depth == 0) & default auto-name suppression
+    {
+        ContractUtxo utxo;
+        utxo.txid = uint256S("44556677889900112233aabbccddeeff00112233445566778899aabbccddeeff");
+        utxo.amount = 10 * COIN;
+        utxo.depth = 0;
+        utxo.savedName = QStringLiteral("TimeLockedDeposit");
+
+        UniValue tlInp(UniValue::VOBJ);
+        tlInp.pushKV("name", "Lock-Until");
+        tlInp.pushKV("value", static_cast<int64_t>(1800));
+        UniValue tlInps(UniValue::VARR);
+        tlInps.push_back(tlInp);
+        UniValue tlAct(UniValue::VOBJ);
+        tlAct.pushKV("role", "lock-time");
+        tlAct.pushKV("inputs", tlInps);
+        UniValue sigAct(UniValue::VOBJ);
+        sigAct.pushKV("role", "check-signature-verification");
+        UniValue actions(UniValue::VARR);
+        actions.push_back(tlAct);
+        actions.push_back(sigAct);
+        utxo.decompiled = UniValue(UniValue::VOBJ);
+        utxo.decompiled.pushKV("actions", actions);
+
+        const ContractDisplayInfo info = SmartContractWidget::describeContractForDisplay(
+            utxo, 1000, 1776000000, true, 0, BitcoinUnits::PIV);
+        QCOMPARE(info.statusText, QStringLiteral("Pending"));
+        QCOMPARE(info.statusTone, QStringLiteral("pending"));
+        QCOMPARE(info.title, QStringLiteral("Time-Locked Deposit"));
+        QCOMPARE(info.typeLabel, QStringLiteral("Time-Locked Deposit"));
+        QVERIFY(!info.title.contains(QStringLiteral("TimeLockedDeposit")));
+    }
+
+    // 6. Creation-list template inference: Dead Man's Switch, Tokenized Asset, Social Recovery, 2FA
+    {
+        auto makePubInput = [](const std::string& pk) {
+            UniValue inp(UniValue::VOBJ);
+            inp.pushKV("name", "Pubkey");
+            inp.pushKV("value", pk);
+            UniValue arr(UniValue::VARR);
+            arr.push_back(inp);
+            return arr;
+        };
+        auto makeLockNode = [](int64_t val) {
+            UniValue inp(UniValue::VOBJ);
+            inp.pushKV("name", "Lock-Until");
+            inp.pushKV("value", val);
+            UniValue arr(UniValue::VARR);
+            arr.push_back(inp);
+            UniValue act(UniValue::VOBJ);
+            act.pushKV("role", "lock-time");
+            act.pushKV("inputs", arr);
+            return act;
+        };
+        auto makeMultiSigNode = [](int m, int n, const std::vector<std::string>& pks) {
+            UniValue sigs(UniValue::VARR);
+            for (const std::string& pk : pks) sigs.push_back(pk);
+            UniValue iM(UniValue::VOBJ); iM.pushKV("name", "m"); iM.pushKV("value", m);
+            UniValue iN(UniValue::VOBJ); iN.pushKV("name", "n"); iN.pushKV("value", n);
+            UniValue iS(UniValue::VOBJ); iS.pushKV("name", "Signatures"); iS.pushKV("value", sigs);
+            UniValue inps(UniValue::VARR);
+            inps.push_back(iM);
+            inps.push_back(iN);
+            inps.push_back(iS);
+            UniValue act(UniValue::VOBJ);
+            act.pushKV("role", "multi-signature");
+            act.pushKV("inputs", inps);
+            return act;
+        };
+
+        // 6a. Dead Man's Switch (Inheritance)
+        {
+            ContractUtxo utxo;
+            utxo.txid = uint256S("55667788990011223344aabbccddeeff00112233445566778899aabbccddeeff");
+            utxo.amount = 50 * COIN;
+            utxo.depth = 4;
+
+            UniValue expr(UniValue::VOBJ);
+            expr.pushKV("role", "check-signature-verification");
+            expr.pushKV("inputs", makePubInput(pub1));
+            UniValue trueArr(UniValue::VARR);
+            trueArr.push_back(makeLockNode(2500));
+            UniValue falseAct(UniValue::VOBJ);
+            falseAct.pushKV("role", "check-signature-verification");
+            falseAct.pushKV("inputs", makePubInput(pub2));
+
+            UniValue ifAct(UniValue::VOBJ);
+            ifAct.pushKV("role", "if-condition");
+            ifAct.pushKV("expression", expr);
+            ifAct.pushKV("true_action", trueArr);
+            ifAct.pushKV("false_action", falseAct);
+            UniValue actions(UniValue::VARR);
+            actions.push_back(ifAct);
+            utxo.decompiled = UniValue(UniValue::VOBJ);
+            utxo.decompiled.pushKV("actions", actions);
+
+            const ContractDisplayInfo info = SmartContractWidget::describeContractForDisplay(
+                utxo, 1000, 1776000000, true, 0, BitcoinUnits::PIV);
+            QCOMPARE(info.title, QStringLiteral("Dead Man's Switch (Inheritance)"));
+            QCOMPARE(info.typeLabel, QStringLiteral("Dead Man's Switch (Inheritance)"));
+            QVERIFY(info.conditionSummary.contains(QStringLiteral("block #2")));
+        }
+
+        // 6b. Tokenized Asset (Escrow & Compliance)
+        {
+            ContractUtxo utxo;
+            utxo.txid = uint256S("66778899001122334455aabbccddeeff00112233445566778899aabbccddeeff");
+            utxo.amount = 75 * COIN;
+            utxo.depth = 2;
+
+            UniValue expr(UniValue::VOBJ);
+            expr.pushKV("role", "check-signature-verification");
+            expr.pushKV("inputs", makePubInput(pub1));
+            UniValue trueArr(UniValue::VARR);
+            trueArr.push_back(makeLockNode(static_cast<int64_t>(LOCKTIME_THRESHOLD + 86400)));
+            UniValue falseArr(UniValue::VARR);
+            falseArr.push_back(makeMultiSigNode(2, 3, {pub1, pub2, pub3}));
+
+            UniValue exprArr(UniValue::VARR);
+            exprArr.push_back(expr);
+            UniValue ifAct(UniValue::VOBJ);
+            ifAct.pushKV("role", "if-condition");
+            ifAct.pushKV("expressions", exprArr);
+            ifAct.pushKV("true", trueArr);
+            ifAct.pushKV("false", falseArr);
+            UniValue actions(UniValue::VARR);
+            actions.push_back(ifAct);
+            utxo.decompiled = UniValue(UniValue::VOBJ);
+            utxo.decompiled.pushKV("actions", actions);
+
+            const ContractDisplayInfo info = SmartContractWidget::describeContractForDisplay(
+                utxo, 1000, 1776000000, true, 0, BitcoinUnits::PIV);
+            QCOMPARE(info.typeLabel, QStringLiteral("Tokenized Asset (Escrow & Compliance)"));
+        }
+
+        // 6c. Social Recovery Wallet
+        {
+            ContractUtxo utxo;
+            utxo.txid = uint256S("77889900112233445566aabbccddeeff00112233445566778899aabbccddeeff");
+            utxo.amount = 90 * COIN;
+            utxo.depth = 6;
+
+            UniValue expr(UniValue::VOBJ);
+            expr.pushKV("role", "check-signature-verification");
+            expr.pushKV("inputs", makePubInput(pub1));
+            UniValue falseArr(UniValue::VARR);
+            falseArr.push_back(makeMultiSigNode(3, 5, {pub1, pub2, pub3, pub1, pub2}));
+            falseArr.push_back(makeLockNode(static_cast<int64_t>(LOCKTIME_THRESHOLD + 172800)));
+
+            UniValue ifAct(UniValue::VOBJ);
+            ifAct.pushKV("role", "if-condition");
+            ifAct.pushKV("expression", expr);
+            ifAct.pushKV("false_action", falseArr);
+            UniValue actions(UniValue::VARR);
+            actions.push_back(ifAct);
+            utxo.decompiled = UniValue(UniValue::VOBJ);
+            utxo.decompiled.pushKV("actions", actions);
+
+            const ContractDisplayInfo info = SmartContractWidget::describeContractForDisplay(
+                utxo, 1000, 1776000000, true, 0, BitcoinUnits::PIV);
+            QCOMPARE(info.typeLabel, QStringLiteral("Social Recovery Wallet"));
+        }
+
+        // 6d. 2-Factor Authentication (2FA) Wallet
+        {
+            ContractUtxo utxo;
+            utxo.txid = uint256S("88990011223344556677aabbccddeeff00112233445566778899aabbccddeeff");
+            utxo.amount = 40 * COIN;
+            utxo.depth = 2;
+
+            UniValue actions(UniValue::VARR);
+            actions.push_back(makeMultiSigNode(2, 2, {pub1, pub2}));
+            utxo.decompiled = UniValue(UniValue::VOBJ);
+            utxo.decompiled.pushKV("actions", actions);
+
+            const ContractDisplayInfo info = SmartContractWidget::describeContractForDisplay(
+                utxo, 1000, 1776000000, true, 2, BitcoinUnits::PIV);
+            QCOMPARE(info.typeLabel, QStringLiteral("2-Factor Authentication (2FA) Wallet"));
+            QCOMPARE(info.statusText, QStringLiteral("Ready"));
+        }
+    }
+
+    // 7. SmartContractWidget Build & Run tab widget wiring in Dark & Light themes
+    if (qobject_cast<QApplication*>(QCoreApplication::instance())) {
+        for (bool isLight : {false, true}) {
+            setTheme(isLight);
+            SmartContractWidget scw(nullptr);
+
+            QLineEdit* noteEdit = scw.findChild<QLineEdit*>(QStringLiteral("lineEditContractNote"));
+            QVERIFY(noteEdit != nullptr);
+            noteEdit->setText(QStringLiteral("Studio Rent Deposit"));
+
+            QFrame* summaryCard = scw.findChild<QFrame*>(QStringLiteral("scSummaryCard"));
+            QVERIFY(summaryCard != nullptr);
+            bool foundSummaryHeadline = false;
+            for (QLabel* lbl : summaryCard->findChildren<QLabel*>()) {
+                if (lbl->text().contains(QStringLiteral("Studio Rent Deposit"))) {
+                    foundSummaryHeadline = true;
+                    QVERIFY(lbl->text().contains(QChar(0x2022)));
+                    assertNoMojibake(lbl->text());
+                }
+            }
+            QVERIFY(foundSummaryHeadline);
+
+            QPushButton* editNoteBtn = scw.findChild<QPushButton*>(QStringLiteral("btnEditRunNote"));
+            QVERIFY(editNoteBtn != nullptr);
+            QVERIFY(!editNoteBtn->isEnabled());
+
+            QListWidget* list = scw.findChild<QListWidget*>(QStringLiteral("listContracts"));
+            QVERIFY(list != nullptr);
+            QCOMPARE(list->property("scLightTheme").toBool(), isLight);
+
+            QComboBox* legacyCombo = scw.findChild<QComboBox*>(QStringLiteral("comboContracts"));
+            QVERIFY(legacyCombo != nullptr);
+            QVERIFY(legacyCombo->isHidden());
+
+            QFrame* frameUtxo = scw.findChild<QFrame*>(QStringLiteral("frameUtxoInfo"));
+            QVERIFY(frameUtxo != nullptr);
+            QWidget* runTechContainer = frameUtxo->parentWidget();
+            QVERIFY(runTechContainer != nullptr);
+            QVERIFY(runTechContainer->isHidden());
+
+            QPushButton* btnToggleRunTech = nullptr;
+            for (QPushButton* btn : scw.findChildren<QPushButton*>()) {
+                if (btn->text().contains(QStringLiteral("Technical Details"))) {
+                    btnToggleRunTech = btn;
+                    break;
+                }
+            }
+            QVERIFY(btnToggleRunTech != nullptr);
+            btnToggleRunTech->click();
+            QVERIFY(!runTechContainer->isHidden());
+            btnToggleRunTech->click();
+            QVERIFY(runTechContainer->isHidden());
+        }
+    }
 }

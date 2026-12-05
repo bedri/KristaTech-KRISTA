@@ -24,6 +24,8 @@ private Q_SLOTS:
     void faqAndAboutUiTests();
     void topBarMoreMenuAndPinOptionTests();
     void masternodeClickResetCrashTests();
+    void dashboardLifecycleAndTxClickTests();
+    void smartContractFriendlyListingTests();
 };
 
 #endif // BITCOIN_QT_TEST_URITESTS_H

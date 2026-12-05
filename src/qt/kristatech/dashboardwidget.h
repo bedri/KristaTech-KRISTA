@@ -19,6 +19,7 @@
 #include <QLineEdit>
 #include <QListView>
 #include <QPoint>
+#include <QPointer>
 #include <QPushButton>
 #include <QStringList>
 #include <QTimer>
@@ -104,7 +105,7 @@ private:
     int cachedMyMnBanned = 0;
     int cachedMyMnPenalized = 0;
 
-    MinerHubWidget* minerHubWidget = nullptr;
+    QPointer<MinerHubWidget> minerHubWidget;
 
     // Header Title
     QLabel* lblHeaderTitle = nullptr;

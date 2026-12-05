@@ -37,6 +37,8 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPersistentModelIndex>
+#include <QPointer>
 #include <QScrollBar>
 #include <QSettings>
 #include <QSignalBlocker>
@@ -702,7 +704,7 @@ void DashboardWidget::initMinerHub()
 
 QWidget* DashboardWidget::getMinerHubPage() const
 {
-    return minerHubWidget;
+    return minerHubWidget.data();
 }
 
 void DashboardWidget::shutdownMinerWorkers()
@@ -1496,19 +1498,31 @@ void DashboardWidget::refreshLiveNodeStatus()
 
 void DashboardWidget::handleTransactionClicked(const QModelIndex &index)
 {
-    if (!filter || !index.isValid()) return;
-    listTransactions->setCurrentIndex(index);
-    QModelIndex rIndex = filter->mapToSource(index);
+    if (!filter || !listTransactions || !index.isValid()) return;
+    QPointer<DashboardWidget> self(this);
+    QPersistentModelIndex persistentIndex(index);
 
-    window->showHide(true);
-    TxDetailDialog *dialog = new TxDetailDialog(window, false);
+    listTransactions->setCurrentIndex(index);
+    if (!self || !persistentIndex.isValid()) return;
+
+    const QModelIndex rIndex = filter->mapToSource(persistentIndex);
+    if (!rIndex.isValid()) return;
+
+    if (window) window->showHide(true);
+    QPointer<TxDetailDialog> dialog = new TxDetailDialog(window, false);
     dialog->setData(walletModel, rIndex);
     openDialogWithOpaqueBackgroundY(dialog, window, 3, 17);
 
-    listTransactions->scrollTo(index);
+    if (dialog) dialog->deleteLater();
+    if (!self) return;
+
+    if (persistentIndex.isValid() && persistentIndex.model() == listTransactions->model()) {
+        listTransactions->scrollTo(persistentIndex);
+    }
     listTransactions->clearSelection();
-    listTransactions->setFocus();
-    dialog->deleteLater();
+    if (listTransactions->isVisible()) {
+        listTransactions->setFocus();
+    }
 }
 
 void DashboardWidget::onTxArrived(const QString&, const bool&)

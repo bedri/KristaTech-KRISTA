@@ -2480,10 +2480,15 @@ void VisualDesignerDialog::applyTheme(bool isLight)
     const QString priBg       = isLight ? QStringLiteral("#3E5B94") : QStringLiteral("#4A6AB0");
     const QString priHov      = isLight ? QStringLiteral("#2F4A7D") : QStringLiteral("#5576B2");
     const QString priPres     = isLight ? QStringLiteral("#253B66") : QStringLiteral("#3E5B94");
-    const QString secBg       = isLight ? QStringLiteral("#FFFFFF") : QStringLiteral("#1A2540");
-    const QString secFg       = isLight ? QStringLiteral("#334155") : QStringLiteral("#E2E8F0");
-    const QString secHov      = isLight ? QStringLiteral("#EEF3FA") : QStringLiteral("#223254");
-    const QString dropArrow   = isLight ? QStringLiteral("://ic-arrow-drop-down") : QStringLiteral("://ic-arrow-drop-down-white");
+    const QString secBg         = isLight ? QStringLiteral("#FFFFFF") : QStringLiteral("#1A2540");
+    const QString secFg         = isLight ? QStringLiteral("#334155") : QStringLiteral("#E2E8F0");
+    const QString secHov        = isLight ? QStringLiteral("#EEF3FA") : QStringLiteral("#223254");
+    const QString dropArrow     = isLight ? QStringLiteral("://ic-arrow-drop-down") : QStringLiteral("://ic-arrow-drop-down-white");
+    const QString spinUpArrow   = isLight ? QStringLiteral("://ic-arrow-drop-up") : QStringLiteral("://ic-arrow-drop-up-purple");
+    const QString spinDownArrow = isLight ? QStringLiteral("://ic-arrow-drop-down") : QStringLiteral("://ic-arrow-drop-down-purple");
+    const QString spinBtnBg     = isLight ? QStringLiteral("#EEF3FA") : QStringLiteral("#152036");
+    const QString spinBtnHov    = isLight ? QStringLiteral("#DCE6F5") : QStringLiteral("#223254");
+    const QString spinBtnPres   = isLight ? QStringLiteral("#CBD9F0") : QStringLiteral("#2C416C");
 
     const QString succBg      = isLight ? QStringLiteral("#EEF3FA") : QStringLiteral("#182642");
     const QString succFg      = isLight ? QStringLiteral("#3E5B94") : QStringLiteral("#A8C1EE");
@@ -2527,17 +2532,28 @@ void VisualDesignerDialog::applyTheme(bool isLight)
 
     css += QString(
         "QWidget#vdDialogRoot QLineEdit[vdInput=\"true\"], "
-        "QWidget#vdDialogRoot QSpinBox[vdSpin=\"true\"], "
         "QWidget#vdDialogRoot QPlainTextEdit[vdTextArea=\"true\"] { background-color: %1; color: %2; border: 1.5px solid %3; border-radius: 7px; padding: 4px 9px; font-size: 12px; }"
         "QWidget#vdDialogRoot QLineEdit[vdInput=\"true\"]:focus, "
-        "QWidget#vdDialogRoot QSpinBox[vdSpin=\"true\"]:focus, "
         "QWidget#vdDialogRoot QPlainTextEdit[vdTextArea=\"true\"]:focus { border-color: #7695CD; }"
+        "QWidget#vdDialogRoot QSpinBox[vdSpin=\"true\"] { background-color: %1; color: %2; border: 1.5px solid %3; border-radius: 7px; padding: 4px 28px 4px 9px; font-size: 12px; }"
+        "QWidget#vdDialogRoot QSpinBox[vdSpin=\"true\"]:hover, "
+        "QWidget#vdDialogRoot QSpinBox[vdSpin=\"true\"]:focus { border-color: #7695CD; }"
+        "QWidget#vdDialogRoot QSpinBox[vdSpin=\"true\"]::up-button { subcontrol-origin: border; subcontrol-position: top right; width: 24px; height: 16px; margin: 1px 1px 0px 0px; border-left: 1px solid %3; border-bottom: 1px solid %3; border-top-right-radius: 5px; background-color: %6; }"
+        "QWidget#vdDialogRoot QSpinBox[vdSpin=\"true\"]::down-button { subcontrol-origin: border; subcontrol-position: bottom right; width: 24px; height: 16px; margin: 0px 1px 1px 0px; border-left: 1px solid %3; border-bottom-right-radius: 5px; background-color: %6; }"
+        "QWidget#vdDialogRoot QSpinBox[vdSpin=\"true\"]::up-button:hover, "
+        "QWidget#vdDialogRoot QSpinBox[vdSpin=\"true\"]::down-button:hover { background-color: %7; }"
+        "QWidget#vdDialogRoot QSpinBox[vdSpin=\"true\"]::up-button:pressed, "
+        "QWidget#vdDialogRoot QSpinBox[vdSpin=\"true\"]::down-button:pressed { background-color: %8; }"
+        "QWidget#vdDialogRoot QSpinBox[vdSpin=\"true\"]::up-button:disabled, "
+        "QWidget#vdDialogRoot QSpinBox[vdSpin=\"true\"]::down-button:disabled { background-color: transparent; }"
+        "QWidget#vdDialogRoot QSpinBox[vdSpin=\"true\"]::up-arrow { image: url(\"%9\"); width: 11px; height: 11px; }"
+        "QWidget#vdDialogRoot QSpinBox[vdSpin=\"true\"]::down-arrow { image: url(\"%10\"); width: 11px; height: 11px; }"
         "QWidget#vdDialogRoot QComboBox[vdCombo=\"true\"] { combobox-popup: 0; background-color: %1; color: %2; border: 1.5px solid %3; border-radius: 7px; padding: 3px 26px 3px 10px; font-size: 12px; font-weight: 600; }"
         "QWidget#vdDialogRoot QComboBox[vdCombo=\"true\"]:hover { border-color: #7695CD; }"
         "QWidget#vdDialogRoot QComboBox[vdCombo=\"true\"]::drop-down { subcontrol-origin: padding; subcontrol-position: top right; width: 24px; border: none; background: transparent; }"
         "QWidget#vdDialogRoot QComboBox[vdCombo=\"true\"]::down-arrow { image: url(\"%4\"); width: 12px; height: 12px; }"
         "QWidget#vdDialogRoot QComboBox[vdCombo=\"true\"] QAbstractItemView { background-color: %5; color: %2; border: 1px solid %3; selection-background-color: #5576B2; selection-color: #FFFFFF; outline: none; }"
-    ).arg(inputBg, titleCol, inputBrd, dropArrow, cardBg);
+    ).arg(inputBg, titleCol, inputBrd, dropArrow, cardBg, spinBtnBg, spinBtnHov, spinBtnPres, spinUpArrow, spinDownArrow);
 
     css += QString(
         "QWidget#vdDialogRoot QPushButton[vdPrimary=\"true\"] { background-color: %1; color: #FFFFFF; border: 1px solid %1; border-radius: 7px; padding: 0 16px; font-size: 12px; font-weight: 600; }"

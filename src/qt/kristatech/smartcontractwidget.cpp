@@ -13,6 +13,7 @@
 #include "optionsmodel.h"
 #include "walletmodel.h"
 #include "wallet/wallet.h"
+#include "wallet/walletdb.h"
 #include "script/mescal.h"
 #include "script/standard.h"
 #include "net.h"
@@ -26,18 +27,25 @@
 #include <QComboBox>
 #include <QDateTime>
 #include <QDateTimeEdit>
+#include <QDialog>
 #include <QDir>
 #include <QFileDialog>
+#include <QFontMetrics>
 #include <QFormLayout>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QListView>
+#include <QListWidget>
+#include <QListWidgetItem>
 #include <QLocale>
 #include <QMenu>
+#include <QPainter>
+#include <QPainterPath>
 #include <QPushButton>
 #include <QShowEvent>
 #include <QSignalBlocker>
+#include <QStyledItemDelegate>
 #include <QTabBar>
 #include <QTextBlock>
 #include <QTextCharFormat>
@@ -48,10 +56,219 @@
 #include <QVBoxLayout>
 #include <QFile>
 #include <algorithm>
+#include <functional>
 #include <map>
 #include <set>
 
 namespace {
+
+enum ContractListRoles {
+    ContractIndexRole = Qt::UserRole + 1,
+    TitleRole,
+    SubtitleRole,
+    AmountRole,
+    StatusTextRole,
+    StatusToneRole,
+    CategoryRole,
+    IsZeroBalanceRole
+};
+
+class ContractListItemDelegate : public QStyledItemDelegate
+{
+public:
+    explicit ContractListItemDelegate(QObject* parent = nullptr)
+        : QStyledItemDelegate(parent)
+    {
+    }
+
+    QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override
+    {
+        Q_UNUSED(option);
+        const int contractIdx = index.data(ContractIndexRole).toInt();
+        return QSize(260, contractIdx < 0 ? 74 : 62);
+    }
+
+    void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override
+    {
+        if (!painter || !index.isValid()) return;
+        painter->save();
+        painter->setRenderHint(QPainter::Antialiasing, true);
+
+        const bool isLight = (option.widget && option.widget->property("scLightTheme").toBool());
+        const int contractIdx = index.data(ContractIndexRole).toInt();
+        const QRect r = option.rect.adjusted(4, 3, -4, -3);
+
+        if (contractIdx < 0) {
+            const QColor emptyBg  = isLight ? QColor("#F8FAFC") : QColor("#111A2E");
+            const QColor emptyBrd = isLight ? QColor("#CBD5E1") : QColor("#253554");
+            const QColor titleFg  = isLight ? QColor("#334155") : QColor("#CBD5E1");
+            const QColor subFg    = isLight ? QColor("#64748B") : QColor("#94A3B8");
+
+            QPainterPath path;
+            path.addRoundedRect(QRectF(r), 8.0, 8.0);
+            painter->fillPath(path, emptyBg);
+            painter->setPen(QPen(emptyBrd, 1.0, Qt::DashLine));
+            painter->drawPath(path);
+
+            const QString title = index.data(TitleRole).toString();
+            const QString sub = index.data(SubtitleRole).toString();
+
+            QFont tf = option.font;
+            tf.setPointSizeF(9.5);
+            tf.setWeight(QFont::DemiBold);
+            painter->setFont(tf);
+            painter->setPen(titleFg);
+            painter->drawText(r.adjusted(14, 12, -14, -32), Qt::AlignCenter, title);
+
+            QFont sf = option.font;
+            sf.setPointSizeF(8.5);
+            sf.setWeight(QFont::Normal);
+            painter->setFont(sf);
+            painter->setPen(subFg);
+            painter->drawText(r.adjusted(14, 34, -14, -10), Qt::AlignCenter, sub);
+
+            painter->restore();
+            return;
+        }
+
+        const bool isSelected = (option.state & QStyle::State_Selected);
+        const bool isHovered = (option.state & QStyle::State_MouseOver);
+        const bool isZero = index.data(IsZeroBalanceRole).toBool();
+
+        QColor bgCol;
+        QColor brdCol;
+        if (isLight) {
+            bgCol = isSelected ? QColor("#E8F0FC") : (isHovered ? QColor("#EEF3FA") : QColor("#FFFFFF"));
+            brdCol = isSelected ? QColor("#5576B2") : (isHovered ? QColor("#93B4F0") : QColor("#CBD5E1"));
+        } else {
+            bgCol = isSelected ? QColor("#1B2B4A") : (isHovered ? QColor("#182442") : QColor("#131D33"));
+            brdCol = isSelected ? QColor("#7695CD") : (isHovered ? QColor("#4A6AB0") : QColor("#253554"));
+        }
+
+        QPainterPath cardPath;
+        cardPath.addRoundedRect(QRectF(r), 8.0, 8.0);
+        painter->fillPath(cardPath, bgCol);
+
+        // Category stripe clipped inside the rounded card left edge
+        const QString cat = index.data(CategoryRole).toString();
+        QColor stripeCol;
+        if (isZero) {
+            stripeCol = QColor("#64748B");
+        } else if (cat == QLatin1String("multisig")) {
+            stripeCol = isLight ? QColor("#6366F1") : QColor("#818CF8");
+        } else if (cat == QLatin1String("hashlock")) {
+            stripeCol = isLight ? QColor("#0891B2") : QColor("#22D3EE");
+        } else if (cat == QLatin1String("conditional")) {
+            stripeCol = isLight ? QColor("#7C3AED") : QColor("#A78BFA");
+        } else if (cat == QLatin1String("miner")) {
+            stripeCol = isLight ? QColor("#D97706") : QColor("#F59E0B");
+        } else if (cat == QLatin1String("sig")) {
+            stripeCol = isLight ? QColor("#059669") : QColor("#34D399");
+        } else {
+            stripeCol = isLight ? QColor("#5576B2") : QColor("#7695CD");
+        }
+
+        painter->save();
+        painter->setClipPath(cardPath);
+        painter->fillRect(QRect(r.left(), r.top(), 4, r.height()), stripeCol);
+        painter->restore();
+
+        painter->setPen(QPen(brdCol, isSelected ? 1.5 : 1.0));
+        painter->drawPath(cardPath);
+
+        const QString title = index.data(TitleRole).toString();
+        const QString subtitle = index.data(SubtitleRole).toString();
+        const QString amount = index.data(AmountRole).toString();
+        const QString statusText = index.data(StatusTextRole).toString();
+        const QString statusTone = index.data(StatusToneRole).toString();
+
+        const QColor titleFg = isLight ? QColor("#0F172A") : QColor("#F1F5F9");
+        const QColor amtFg = isZero
+            ? (isLight ? QColor("#64748B") : QColor("#94A3B8"))
+            : (isLight ? QColor("#0F172A") : QColor("#F8FAFC"));
+        const QColor subFg = isLight ? QColor("#64748B") : QColor("#94A3B8");
+
+        const QRect inner = r.adjusted(14, 8, -12, -8);
+        const int rowSplitY = inner.top() + (inner.height() / 2);
+
+        // Top row: Title (left) + Amount (right)
+        QFont amtFont = option.font;
+        amtFont.setPointSizeF(9.5);
+        amtFont.setWeight(QFont::Bold);
+        QFontMetrics amtFm(amtFont);
+        const int amtW = qMin(amtFm.horizontalAdvance(amount) + 4, inner.width() * 45 / 100);
+        const QRect amtRect(inner.right() - amtW + 1, inner.top(), amtW, rowSplitY - inner.top());
+        const QRect titleRect(inner.left(), inner.top(), qMax(20, amtRect.left() - inner.left() - 10), rowSplitY - inner.top());
+
+        painter->setFont(amtFont);
+        painter->setPen(amtFg);
+        painter->drawText(amtRect, Qt::AlignRight | Qt::AlignVCenter, amtFm.elidedText(amount, Qt::ElideRight, amtRect.width()));
+
+        QFont titleFont = option.font;
+        titleFont.setPointSizeF(9.5);
+        titleFont.setWeight(QFont::DemiBold);
+        QFontMetrics titleFm(titleFont);
+        painter->setFont(titleFont);
+        painter->setPen(titleFg);
+        painter->drawText(titleRect, Qt::AlignLeft | Qt::AlignVCenter, titleFm.elidedText(title, Qt::ElideRight, titleRect.width()));
+
+        // Bottom row: Subtitle (left) + Status Pill (right)
+        QColor pillBg, pillFg, pillBrd;
+        if (statusTone == QLatin1String("ready")) {
+            pillBg  = isLight ? QColor("#DCFCE7") : QColor("#143326");
+            pillFg  = isLight ? QColor("#166534") : QColor("#4ADE80");
+            pillBrd = isLight ? QColor("#86EFAC") : QColor("#23533C");
+        } else if (statusTone == QLatin1String("locked")) {
+            pillBg  = isLight ? QColor("#FEF3C7") : QColor("#2D2212");
+            pillFg  = isLight ? QColor("#92400E") : QColor("#FBBF24");
+            pillBrd = isLight ? QColor("#FCD34D") : QColor("#59421E");
+        } else if (statusTone == QLatin1String("action")) {
+            pillBg  = isLight ? QColor("#DBEAFE") : QColor("#172546");
+            pillFg  = isLight ? QColor("#1E40AF") : QColor("#93B4F0");
+            pillBrd = isLight ? QColor("#93C5FD") : QColor("#2E4775");
+        } else if (statusTone == QLatin1String("pending")) {
+            pillBg  = isLight ? QColor("#FFF5F0") : QColor("#2B1B15");
+            pillFg  = isLight ? QColor("#B85D3B") : QColor("#F5A584");
+            pillBrd = isLight ? QColor("#F2C6B4") : QColor("#6E3F2C");
+        } else {
+            pillBg  = isLight ? QColor("#F1F5F9") : QColor("#1C2942");
+            pillFg  = isLight ? QColor("#475569") : QColor("#CBD5E1");
+            pillBrd = isLight ? QColor("#CBD5E1") : QColor("#33486E");
+        }
+
+        QFont pillFont = option.font;
+        pillFont.setPointSizeF(8.0);
+        pillFont.setWeight(QFont::DemiBold);
+        QFontMetrics pillFm(pillFont);
+        const int pillTextW = pillFm.horizontalAdvance(statusText);
+        const int pillW = qMin(pillTextW + 14, inner.width() * 45 / 100);
+        const int pillH = 18;
+        const int pillY = rowSplitY + qMax(0, (inner.bottom() - rowSplitY - pillH) / 2);
+        const QRect pillRect(inner.right() - pillW + 1, pillY, pillW, pillH);
+
+        QPainterPath pillPath;
+        pillPath.addRoundedRect(QRectF(pillRect), 4.0, 4.0);
+        painter->fillPath(pillPath, pillBg);
+        painter->setPen(QPen(pillBrd, 1.0));
+        painter->drawPath(pillPath);
+
+        painter->setFont(pillFont);
+        painter->setPen(pillFg);
+        painter->drawText(pillRect.adjusted(5, 0, -5, 0), Qt::AlignCenter,
+                          pillFm.elidedText(statusText, Qt::ElideRight, qMax(10, pillRect.width() - 10)));
+
+        QFont subFont = option.font;
+        subFont.setPointSizeF(8.5);
+        subFont.setWeight(QFont::Normal);
+        QFontMetrics subFm(subFont);
+        const QRect subRect(inner.left(), rowSplitY, qMax(20, pillRect.left() - inner.left() - 10), inner.bottom() - rowSplitY);
+        painter->setFont(subFont);
+        painter->setPen(subFg);
+        painter->drawText(subRect, Qt::AlignLeft | Qt::AlignVCenter, subFm.elidedText(subtitle, Qt::ElideRight, subRect.width()));
+
+        painter->restore();
+    }
+};
 
 static const char* const kSamplePlaceholderPubKeys[] = {
     "02ee1fb80068f574b0d110009f110f703161cd358889a7bc48c613aa898136660f",
@@ -344,13 +561,45 @@ struct ParsedContractMeta {
     int64_t lockTimeVal{0};
     bool ifExprIsHashLock{false};
     bool ifExprIsSigCheck{false};
+    bool ifExprIsMultiSig{false};
+    int ifExprMultiSigM{0};
+    int ifExprMultiSigN{0};
+    std::vector<std::string> ifExprMultiSigPubkeys;
     std::string ifExprPubkey;
     int64_t ifTrueLockTime{0};
     std::string ifTruePubkey;
     bool ifTrueHasSigCheck{false};
+    bool ifFalseHasSigCheck{false};
+    bool ifFalseIsMultiSig{false};
+    int ifFalseMultiSigM{0};
+    int ifFalseMultiSigN{0};
+    std::vector<std::string> ifFalseMultiSigPubkeys;
     std::string ifFalsePubkey;
     int64_t ifFalseLockTime{0};
 };
+
+static void ParseMultiSigInputs(const UniValue& inputs,
+                                int& mOut,
+                                int& nOut,
+                                std::vector<std::string>& pubkeysOut)
+{
+    if (!inputs.isArray()) return;
+    for (unsigned int j = 0; j < inputs.size(); j++) {
+        const UniValue& inp = inputs[j];
+        if (!inp.isObject() || !inp.exists("name") || !inp.exists("value")) continue;
+        const std::string inputName = inp["name"].getValStr();
+        if (inputName == "m") {
+            mOut = inp["value"].isNum() ? inp["value"].get_int() : atoi(inp["value"].getValStr().c_str());
+        } else if (inputName == "n") {
+            nOut = inp["value"].isNum() ? inp["value"].get_int() : atoi(inp["value"].getValStr().c_str());
+        } else if (inputName == "Signatures" && inp["value"].isArray()) {
+            const UniValue& sigsVal = inp["value"];
+            for (unsigned int k = 0; k < sigsVal.size(); k++) {
+                pubkeysOut.push_back(sigsVal[k].getValStr());
+            }
+        }
+    }
+}
 
 static ParsedContractMeta ParseContractMetadata(const UniValue& decompiled)
 {
@@ -360,6 +609,16 @@ static ParsedContractMeta ParseContractMetadata(const UniValue& decompiled)
     const UniValue& actions = decompiled["actions"];
     if (!actions.isArray())
         return meta;
+
+    auto visitActionOrArray = [](const UniValue& node, const std::function<void(const UniValue&)>& fn) {
+        if (node.isArray()) {
+            for (unsigned int k = 0; k < node.size(); ++k) {
+                fn(node[k]);
+            }
+        } else if (node.isObject()) {
+            fn(node);
+        }
+    };
 
     for (unsigned int i = 0; i < actions.size(); i++) {
         const UniValue& act = actions[i];
@@ -387,23 +646,7 @@ static ParsedContractMeta ParseContractMetadata(const UniValue& decompiled)
             }
         } else if (role == "multi-signature") {
             meta.isMultiSig = true;
-            if (inputs.isArray()) {
-                for (unsigned int j = 0; j < inputs.size(); j++) {
-                    std::string inputName = inputs[j]["name"].get_str();
-                    if (inputName == "m") {
-                        meta.multiSigM = inputs[j]["value"].get_int();
-                    } else if (inputName == "n") {
-                        meta.multiSigN = inputs[j]["value"].get_int();
-                    } else if (inputName == "Signatures") {
-                        const UniValue& sigsVal = inputs[j]["value"];
-                        if (sigsVal.isArray()) {
-                            for (unsigned int k = 0; k < sigsVal.size(); k++) {
-                                meta.multiSigPubkeys.push_back(sigsVal[k].get_str());
-                            }
-                        }
-                    }
-                }
-            }
+            ParseMultiSigInputs(inputs, meta.multiSigM, meta.multiSigN, meta.multiSigPubkeys);
         } else if (role == "hash160") {
             meta.isHashLock = true;
         } else if (role == "coin-lock-miner" || role == "pow-miner") {
@@ -423,70 +666,137 @@ static ParsedContractMeta ParseContractMetadata(const UniValue& decompiled)
             }
         } else if (role == "if-condition") {
             meta.isIfCond = true;
-            const UniValue exprArr = act.exists("expressions") ? act["expressions"]
+            const UniValue exprNode = act.exists("expressions") ? act["expressions"]
                 : (act.exists("expression") ? act["expression"] : UniValue());
-            if (exprArr.isArray()) {
-                for (unsigned int k = 0; k < exprArr.size(); ++k) {
-                    const UniValue& ex = exprArr[k];
-                    if (!ex.isObject() || !ex.exists("role")) continue;
-                    const std::string exRole = ex["role"].get_str();
-                    if (exRole == "hash160") {
-                        meta.ifExprIsHashLock = true;
-                    } else if (exRole == "check-signature-verification" &&
-                               ex.exists("inputs") && ex["inputs"].isArray() && !ex["inputs"].empty()) {
-                        meta.ifExprIsSigCheck = true;
-                        meta.ifExprPubkey = ex["inputs"][0]["value"].getValStr();
-                    }
+            visitActionOrArray(exprNode, [&](const UniValue& ex) {
+                if (!ex.isObject() || !ex.exists("role")) return;
+                const std::string exRole = ex["role"].get_str();
+                const UniValue exInps = ex.exists("inputs") ? ex["inputs"] : UniValue();
+                if (exRole == "hash160") {
+                    meta.ifExprIsHashLock = true;
+                } else if (exRole == "check-signature-verification" && exInps.isArray() && !exInps.empty()) {
+                    meta.ifExprIsSigCheck = true;
+                    meta.ifExprPubkey = exInps[0]["value"].getValStr();
+                } else if (exRole == "multi-signature") {
+                    meta.ifExprIsMultiSig = true;
+                    ParseMultiSigInputs(exInps, meta.ifExprMultiSigM, meta.ifExprMultiSigN, meta.ifExprMultiSigPubkeys);
                 }
-            }
-            const UniValue& trueArr = act.exists("true") ? act["true"] : (act.exists("true_action") ? act["true_action"] : UniValue());
-            if (trueArr.isArray()) {
-                for (unsigned int k = 0; k < trueArr.size(); ++k) {
-                    const UniValue& ta = trueArr[k];
-                    if (!ta.isObject() || !ta.exists("role")) continue;
-                    const std::string taRole = ta["role"].get_str();
-                    if (taRole == "lock-time" && ta.exists("inputs") && ta["inputs"].isArray() && !ta["inputs"].empty()) {
-                        meta.ifTrueLockTime = ta["inputs"][0]["value"].isNum()
-                            ? ta["inputs"][0]["value"].get_int64()
-                            : atoll(ta["inputs"][0]["value"].getValStr().c_str());
-                    } else if (taRole == "check-signature-verification" &&
-                               ta.exists("inputs") && ta["inputs"].isArray() && !ta["inputs"].empty()) {
-                        meta.ifTrueHasSigCheck = true;
-                        meta.ifTruePubkey = ta["inputs"][0]["value"].getValStr();
-                    }
+            });
+
+            const UniValue trueNode = act.exists("true") ? act["true"] : (act.exists("true_action") ? act["true_action"] : UniValue());
+            visitActionOrArray(trueNode, [&](const UniValue& ta) {
+                if (!ta.isObject() || !ta.exists("role")) return;
+                const std::string taRole = ta["role"].get_str();
+                const UniValue taInps = ta.exists("inputs") ? ta["inputs"] : UniValue();
+                if (taRole == "lock-time" && taInps.isArray() && !taInps.empty()) {
+                    meta.ifTrueLockTime = taInps[0]["value"].isNum()
+                        ? taInps[0]["value"].get_int64()
+                        : atoll(taInps[0]["value"].getValStr().c_str());
+                } else if (taRole == "check-signature-verification" && taInps.isArray() && !taInps.empty()) {
+                    meta.ifTrueHasSigCheck = true;
+                    meta.ifTruePubkey = taInps[0]["value"].getValStr();
                 }
-            }
-            const UniValue& falseArr = act.exists("false") ? act["false"] : (act.exists("false_action") ? act["false_action"] : UniValue());
-            if (falseArr.isArray()) {
-                for (unsigned int k = 0; k < falseArr.size(); ++k) {
-                    const UniValue& fa = falseArr[k];
-                    if (!fa.isObject() || !fa.exists("role")) continue;
-                    if (fa["role"].get_str() == "lock-time" && fa.exists("inputs") && fa["inputs"].isArray() && !fa["inputs"].empty()) {
-                        meta.ifFalseLockTime = fa["inputs"][0]["value"].isNum()
-                            ? fa["inputs"][0]["value"].get_int64()
-                            : atoll(fa["inputs"][0]["value"].getValStr().c_str());
-                    } else if (fa["role"].get_str() == "check-signature-verification" && fa.exists("inputs") && fa["inputs"].isArray() && !fa["inputs"].empty()) {
-                        meta.ifFalsePubkey = fa["inputs"][0]["value"].getValStr();
-                    }
+            });
+
+            const UniValue falseNode = act.exists("false") ? act["false"] : (act.exists("false_action") ? act["false_action"] : UniValue());
+            visitActionOrArray(falseNode, [&](const UniValue& fa) {
+                if (!fa.isObject() || !fa.exists("role")) return;
+                const std::string faRole = fa["role"].get_str();
+                const UniValue faInps = fa.exists("inputs") ? fa["inputs"] : UniValue();
+                if (faRole == "lock-time" && faInps.isArray() && !faInps.empty()) {
+                    meta.ifFalseLockTime = faInps[0]["value"].isNum()
+                        ? faInps[0]["value"].get_int64()
+                        : atoll(faInps[0]["value"].getValStr().c_str());
+                } else if (faRole == "check-signature-verification" && faInps.isArray() && !faInps.empty()) {
+                    meta.ifFalseHasSigCheck = true;
+                    meta.ifFalsePubkey = faInps[0]["value"].getValStr();
+                } else if (faRole == "multi-signature") {
+                    meta.ifFalseIsMultiSig = true;
+                    ParseMultiSigInputs(faInps, meta.ifFalseMultiSigM, meta.ifFalseMultiSigN, meta.ifFalseMultiSigPubkeys);
                 }
-            }
+            });
         }
     }
     return meta;
 }
 
-static QString ClassifyContractTag(const ParsedContractMeta& meta, CAmount amount)
+static bool IsDefaultAutoContractName(const QString& name)
 {
-    if (meta.isMinerReg) {
-        if (amount == 0) return QStringLiteral("[Zero-Coin PoW]");
-        if (meta.isPowMiner) return QStringLiteral("[Miner-PoW]");
-        return QStringLiteral("[Coin-Lock]");
+    const QString t = name.trimmed();
+    return t.isEmpty() ||
+           t == QLatin1String("TimeLockedDeposit") ||
+           t == QLatin1String("Escrow2of3") ||
+           t == QLatin1String("HashLockedClaim") ||
+           t == QLatin1String("CustomContract") ||
+           t == QLatin1String("Contract");
+}
+
+static QString DeriveContractIdentifier(const QString& label)
+{
+    QString out;
+    for (QChar ch : label) {
+        if (ch.isLetterOrNumber() && ch.unicode() < 128) {
+            out.append(ch);
+        }
     }
-    if (meta.isIfCond) return QStringLiteral("[IF-Cond]");
-    if (meta.isMultiSig) return QStringLiteral("[MultiSig]");
-    if (meta.isHashLock) return QStringLiteral("[HashLock]");
-    if (meta.isTimeLock) return QStringLiteral("[TimeLock]");
-    return QStringLiteral("[MESCAL]");
+    return out.left(40);
+}
+
+static QString ResolveEffectiveContractNote(const ContractUtxo& utxo, const QString& typeLabel)
+{
+    const QString note = utxo.userNote.trimmed();
+    if (!note.isEmpty()) return note;
+    const QString saved = utxo.savedName.trimmed();
+    const QString autoFromTemplate = DeriveContractIdentifier(typeLabel);
+    if (!IsDefaultAutoContractName(saved) &&
+        saved != typeLabel &&
+        (autoFromTemplate.isEmpty() || saved != autoFromTemplate)) {
+        return saved;
+    }
+    return QString();
+}
+
+static void SetContractListItemData(QListWidgetItem* item,
+                                    int contractIdx,
+                                    const ContractDisplayInfo& info,
+                                    CAmount amount)
+{
+    if (!item) return;
+    item->setData(ContractIndexRole, contractIdx);
+    item->setData(TitleRole, info.title);
+    item->setData(SubtitleRole, info.subtitle);
+    item->setData(AmountRole, info.amountText);
+    item->setData(StatusTextRole, info.statusText);
+    item->setData(StatusToneRole, info.statusTone);
+    item->setData(CategoryRole, info.categoryKey);
+    item->setData(IsZeroBalanceRole, amount <= 0);
+    item->setToolTip(info.tooltip);
+}
+
+static QString FormatFriendlyContractAmount(CAmount amount, int displayUnit)
+{
+    const int unit = BitcoinUnits::valid(displayUnit) ? displayUnit : BitcoinUnits::PIV;
+    QString numStr = BitcoinUnits::format(unit, amount, false, BitcoinUnits::separatorAlways, true);
+    const int dotPos = numStr.indexOf(QChar('.'));
+    if (dotPos >= 0) {
+        while (numStr.size() > dotPos + 1 && numStr.endsWith(QChar('0'))) {
+            numStr.chop(1);
+        }
+        if (numStr.endsWith(QChar('.'))) {
+            numStr.chop(1);
+        }
+    }
+    const QString unitName = BitcoinUnits::name(unit);
+    return unitName.isEmpty() ? numStr : (numStr + QChar(' ') + unitName);
+}
+
+static QString FormatLockTarget(int64_t val)
+{
+    if (val <= 0) return QObject::tr("immediately");
+    if (val < LOCKTIME_THRESHOLD) {
+        return QObject::tr("at block #%1").arg(QLocale().toString(static_cast<qlonglong>(val)));
+    }
+    return QDateTime::fromSecsSinceEpoch(val, Qt::UTC).toString(QStringLiteral("yyyy-MM-dd HH:mm 'UTC'"));
 }
 
 static void CollectLockTimeInputs(const UniValue& node, std::vector<UniValue>& outLockInputs, int depth = 0)
@@ -1147,6 +1457,36 @@ SmartContractWidget::SmartContractWidget(KRISTATECHGUI* parent) :
     ui->lineEditAmount->clear();
     ui->lineEditAmount->setPlaceholderText(tr("0.00"));
 
+    // User-identifying Label / Note field saved into wallet transaction metadata on publish
+    {
+        QHBoxLayout* noteRow = new QHBoxLayout();
+        noteRow->setSpacing(8);
+        QLabel* lblNote = new QLabel(tr("Label / Note:"), ui->left);
+        lblNote->setProperty("scFieldLabel", true);
+        lineEditContractNote = new QLineEdit(ui->left);
+        lineEditContractNote->setObjectName(QStringLiteral("lineEditContractNote"));
+        lineEditContractNote->setProperty("scInput", true);
+        lineEditContractNote->setFixedHeight(36);
+        lineEditContractNote->setMaxLength(120);
+        lineEditContractNote->setAttribute(Qt::WA_MacShowFocusRect, false);
+        lineEditContractNote->setPlaceholderText(tr("Optional label to identify this contract (e.g. Rent Escrow, Alice Swap)"));
+        lineEditContractNote->setToolTip(tr("Saved in your wallet metadata so you can recognize this contract in Run Contract."));
+        noteRow->addWidget(lblNote);
+        noteRow->addWidget(lineEditContractNote, 1);
+
+        if (ui->verticalLayout_Left) {
+            const int amtIdx = ui->verticalLayout_Left->indexOf(ui->horizontalLayout_Amount);
+            if (amtIdx >= 0) {
+                ui->verticalLayout_Left->insertLayout(amtIdx, noteRow);
+            } else {
+                ui->verticalLayout_Left->addLayout(noteRow);
+            }
+        }
+        connect(lineEditContractNote, &QLineEdit::textChanged, this, [this]() {
+            updateContractSummary();
+        });
+    }
+
     clearLegacySettingsConstraints(ui->btnSave);
     ui->btnSave->setText(tr("Export Spec ▾"));
     ui->btnSave->setToolTip(tr("Export the current MESCAL contract specification to disk as YAML, JSON, or both."));
@@ -1368,6 +1708,8 @@ SmartContractWidget::SmartContractWidget(KRISTATECHGUI* parent) :
             else if (tabIdx == 1) ui->comboTemplates->setCurrentIndex(2);
             else if (tabIdx == 2) ui->comboTemplates->setCurrentIndex(3);
             else if (tabIdx == 3 && ui->comboTemplates->currentIndex() <= 3) ui->comboTemplates->setCurrentIndex(0);
+            const int syncedIdx = ui->comboTemplates->currentIndex();
+            m_selectedTemplateName = (syncedIdx > 0) ? ui->comboTemplates->itemText(syncedIdx).trimmed() : QString();
             m_syncingTemplateOrTab = false;
         }
         generateContract();
@@ -1405,16 +1747,58 @@ SmartContractWidget::SmartContractWidget(KRISTATECHGUI* parent) :
     clearLegacySettingsConstraints(ui->labelRunTitle);
     ui->labelRunTitle->setProperty("scCardTitle", true);
     clearLegacySettingsConstraints(ui->labelRunSubtitle);
+    ui->labelRunSubtitle->setText(tr("Choose one of your active contracts below to inspect its conditions or withdraw funds."));
     ui->labelRunSubtitle->setProperty("scCardDesc", true);
 
-    configureCombo(ui->comboContracts);
+    ui->comboContracts->setVisible(false);
+    clearLegacySettingsConstraints(ui->lblSelectContract);
+    ui->lblSelectContract->setText(tr("Active Contracts"));
+    ui->lblSelectContract->setProperty("scSectionLabel", true);
+
+    lblContractCount = new QLabel(tr("0 active"), ui->runLeft);
+    lblContractCount->setProperty("scCountPill", true);
+
     clearLegacySettingsConstraints(ui->btnRefreshContracts);
     ui->btnRefreshContracts->setProperty("scSecondary", true);
-    ui->btnRefreshContracts->setFixedSize(105, 36);
+    ui->btnRefreshContracts->setFixedSize(96, 30);
     ui->btnRefreshContracts->setCursor(Qt::PointingHandCursor);
     ui->btnRefreshContracts->setFocusPolicy(Qt::TabFocus);
 
-    for (QLabel* lbl : {ui->lblSelectContract, ui->lblRecipAddr, ui->lblParam1, ui->lblParam2, ui->lblParam3}) {
+    if (ui->horizontalLayout_ContractSelect) {
+        const int refreshIdx = ui->horizontalLayout_ContractSelect->indexOf(ui->btnRefreshContracts);
+        if (refreshIdx >= 0) {
+            ui->horizontalLayout_ContractSelect->insertWidget(refreshIdx, lblContractCount, 0, Qt::AlignVCenter);
+            ui->horizontalLayout_ContractSelect->insertStretch(refreshIdx + 1, 1);
+        } else {
+            ui->horizontalLayout_ContractSelect->addWidget(lblContractCount);
+            ui->horizontalLayout_ContractSelect->addStretch(1);
+        }
+    }
+
+    listContracts = new QListWidget(ui->runLeft);
+    listContracts->setObjectName(QStringLiteral("listContracts"));
+    listContracts->setProperty("scContractList", true);
+    listContracts->setFrameShape(QFrame::NoFrame);
+    listContracts->setUniformItemSizes(false);
+    listContracts->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    listContracts->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    listContracts->setSelectionMode(QAbstractItemView::SingleSelection);
+    listContracts->setMouseTracking(true);
+    listContracts->setMinimumHeight(138);
+    listContracts->setMaximumHeight(210);
+    listContracts->setFocusPolicy(Qt::TabFocus);
+    contractListDelegate = new ContractListItemDelegate(listContracts);
+    listContracts->setItemDelegate(contractListDelegate);
+    if (ui->verticalLayout_RunLeft) {
+        const int hdrIdx = ui->verticalLayout_RunLeft->indexOf(ui->horizontalLayout_ContractSelect);
+        if (hdrIdx >= 0) {
+            ui->verticalLayout_RunLeft->insertWidget(hdrIdx + 1, listContracts);
+        } else {
+            ui->verticalLayout_RunLeft->addWidget(listContracts);
+        }
+    }
+
+    for (QLabel* lbl : {ui->lblRecipAddr, ui->lblParam1, ui->lblParam2, ui->lblParam3}) {
         clearLegacySettingsConstraints(lbl);
         lbl->setProperty("scFieldLabel", true);
         lbl->setMinimumWidth(130);
@@ -1437,23 +1821,27 @@ SmartContractWidget::SmartContractWidget(KRISTATECHGUI* parent) :
     ui->plainTextExtraSigs->setProperty("scMono", true);
 
     clearLegacySettingsConstraints(ui->btnRunContract);
+    ui->btnRunContract->setText(tr("Withdraw / Run Contract"));
     ui->btnRunContract->setProperty("scPrimary", true);
     ui->btnRunContract->setFixedHeight(38);
     ui->btnRunContract->setCursor(Qt::PointingHandCursor);
     ui->btnRunContract->setFocusPolicy(Qt::TabFocus);
 
+    ui->labelRunStatus->setText(tr("Select an active contract above to begin."));
     ui->labelRunStatus->setProperty("scCardDesc", true);
     ui->labelRunStatus->setWordWrap(true);
 
     if (ui->chkShowZeroPow) {
         clearLegacySettingsConstraints(ui->chkShowZeroPow);
+        ui->chkShowZeroPow->setText(tr("Show zero-balance miner registrations (0 KRISTA)"));
+        ui->chkShowZeroPow->setToolTip(tr("Zero-Coin PoW miner registrations hold 0 KRISTA and are kept as miner records only."));
         ui->chkShowZeroPow->setProperty("scCheck", true);
         ui->chkShowZeroPow->setCursor(Qt::PointingHandCursor);
         ui->chkShowZeroPow->setFocusPolicy(Qt::TabFocus);
         connect(ui->chkShowZeroPow, &QCheckBox::toggled, this, &SmartContractWidget::onRefreshContractsClicked);
     }
 
-    // Restructure Right Card (Run Contract Details) cleanly
+    // Restructure Right Card (Run Contract Details) cleanly with summary + collapsible technical drawer
     if (ui->verticalLayout_RunRight) {
         while (ui->verticalLayout_RunRight->count() > 0) {
             QLayoutItem* item = ui->verticalLayout_RunRight->takeAt(0);
@@ -1464,6 +1852,74 @@ SmartContractWidget::SmartContractWidget(KRISTATECHGUI* parent) :
         ui->verticalLayout_RunRight->addWidget(ui->labelRunRightTitle);
         ui->verticalLayout_RunRight->addWidget(makeDivider(ui->runRight));
 
+        runSummaryCard = new QFrame(ui->runRight);
+        runSummaryCard->setObjectName(QStringLiteral("scRunSummaryCard"));
+        runSummaryCard->setFrameShape(QFrame::NoFrame);
+        runSummaryCard->setProperty("scSubCard", true);
+        runSummaryCard->setAttribute(Qt::WA_StyledBackground, true);
+        runSummaryCard->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
+        QFormLayout* runSumForm = new QFormLayout(runSummaryCard);
+        runSumForm->setContentsMargins(14, 12, 14, 12);
+        runSumForm->setHorizontalSpacing(14);
+        runSumForm->setVerticalSpacing(9);
+        runSumForm->setLabelAlignment(Qt::AlignLeft | Qt::AlignTop);
+
+        auto addRunSumRow = [&](const QString& key, QLabel*& valOut) {
+            QLabel* k = new QLabel(key, runSummaryCard);
+            k->setProperty("scInfoKey", true);
+            valOut = new QLabel(QStringLiteral("—"), runSummaryCard);
+            valOut->setWordWrap(true);
+            valOut->setTextInteractionFlags(Qt::TextSelectableByMouse);
+            valOut->setProperty("scInfoVal", true);
+            runSumForm->addRow(k, valOut);
+        };
+        addRunSumRow(tr("Template:"), lblRunSumContractVal);
+        {
+            QLabel* kNote = new QLabel(tr("Label / Note:"), runSummaryCard);
+            kNote->setProperty("scInfoKey", true);
+            QWidget* noteBox = new QWidget(runSummaryCard);
+            QHBoxLayout* noteBoxLayout = new QHBoxLayout(noteBox);
+            noteBoxLayout->setContentsMargins(0, 0, 0, 0);
+            noteBoxLayout->setSpacing(8);
+            lblRunSumNoteVal = new QLabel(QStringLiteral("—"), noteBox);
+            lblRunSumNoteVal->setWordWrap(true);
+            lblRunSumNoteVal->setTextInteractionFlags(Qt::TextSelectableByMouse);
+            lblRunSumNoteVal->setProperty("scInfoVal", true);
+            btnEditRunNote = new QPushButton(tr("Edit"), noteBox);
+            btnEditRunNote->setObjectName(QStringLiteral("btnEditRunNote"));
+            btnEditRunNote->setProperty("scMiniBtn", true);
+            btnEditRunNote->setFixedHeight(24);
+            btnEditRunNote->setCursor(Qt::PointingHandCursor);
+            btnEditRunNote->setFocusPolicy(Qt::TabFocus);
+            btnEditRunNote->setEnabled(false);
+            noteBoxLayout->addWidget(lblRunSumNoteVal, 1);
+            noteBoxLayout->addWidget(btnEditRunNote, 0, Qt::AlignTop);
+            runSumForm->addRow(kNote, noteBox);
+            connect(btnEditRunNote, &QPushButton::clicked, this, &SmartContractWidget::onEditContractMetadataClicked);
+        }
+        addRunSumRow(tr("Locked Balance:"), lblRunSumAmountVal);
+        addRunSumRow(tr("Status:"), lblRunSumStatusVal);
+        addRunSumRow(tr("Unlock Rule:"), lblRunSumRuleVal);
+        addRunSumRow(tr("Created:"), lblRunSumCreatedVal);
+        ui->verticalLayout_RunRight->addWidget(runSummaryCard);
+
+        btnToggleRunTech = new QPushButton(tr("Show Technical Details (TxID / JSON / Script)"), ui->runRight);
+        btnToggleRunTech->setProperty("scSecondary", true);
+        btnToggleRunTech->setFixedHeight(32);
+        btnToggleRunTech->setCursor(Qt::PointingHandCursor);
+        btnToggleRunTech->setFocusPolicy(Qt::TabFocus);
+        ui->verticalLayout_RunRight->addWidget(btnToggleRunTech);
+        connect(btnToggleRunTech, &QPushButton::clicked, this, [this]() {
+            m_showRunTech = !m_showRunTech;
+            updateRunRightPaneVisibility();
+        });
+
+        runTechContainer = new QWidget(ui->runRight);
+        QVBoxLayout* techLayout = new QVBoxLayout(runTechContainer);
+        techLayout->setContentsMargins(0, 0, 0, 0);
+        techLayout->setSpacing(8);
+
+        ui->frameUtxoInfo->setParent(runTechContainer);
         ui->frameUtxoInfo->setFrameShape(QFrame::NoFrame);
         ui->frameUtxoInfo->setProperty("scSubCard", true);
         ui->frameUtxoInfo->setAttribute(Qt::WA_StyledBackground, true);
@@ -1495,7 +1951,7 @@ SmartContractWidget::SmartContractWidget(KRISTATECHGUI* parent) :
                 const QString txid = ui->labelUtxoTxId->text().trimmed();
                 if (txid.isEmpty() || txid == QStringLiteral("—")) return;
                 GUIUtil::setClipboard(txid);
-                inform(tr("UTXO TxID copied to clipboard."));
+                inform(tr("Transaction ID copied to clipboard."));
             });
         }
         for (QLabel* lbl : {ui->lblUtxoTxId, ui->lblUtxoVout, ui->lblUtxoAmount, ui->lblUtxoConfs}) {
@@ -1506,13 +1962,14 @@ SmartContractWidget::SmartContractWidget(KRISTATECHGUI* parent) :
             clearLegacySettingsConstraints(lbl);
             lbl->setProperty("scInfoVal", true);
         }
-        ui->verticalLayout_RunRight->addWidget(ui->frameUtxoInfo);
+        techLayout->addWidget(ui->frameUtxoInfo);
 
         QHBoxLayout* decHeader = new QHBoxLayout();
         decHeader->setContentsMargins(0, 4, 0, 0);
         clearLegacySettingsConstraints(ui->lblDecompiledTitle);
+        ui->lblDecompiledTitle->setParent(runTechContainer);
         ui->lblDecompiledTitle->setProperty("scSectionLabel", true);
-        QPushButton* btnCopyDecJson = new QPushButton(tr("Copy JSON"), ui->runRight);
+        QPushButton* btnCopyDecJson = new QPushButton(tr("Copy JSON"), runTechContainer);
         btnCopyDecJson->setProperty("scMiniBtn", true);
         btnCopyDecJson->setFixedHeight(26);
         btnCopyDecJson->setCursor(Qt::PointingHandCursor);
@@ -1520,18 +1977,20 @@ SmartContractWidget::SmartContractWidget(KRISTATECHGUI* parent) :
         decHeader->addWidget(ui->lblDecompiledTitle);
         decHeader->addStretch(1);
         decHeader->addWidget(btnCopyDecJson);
-        ui->verticalLayout_RunRight->addLayout(decHeader);
+        techLayout->addLayout(decHeader);
 
         clearLegacySettingsConstraints(ui->textEditDecompiled);
+        ui->textEditDecompiled->setParent(runTechContainer);
         ui->textEditDecompiled->setFrameShape(QFrame::NoFrame);
         ui->textEditDecompiled->setProperty("scCodeBox", true);
-        ui->verticalLayout_RunRight->addWidget(ui->textEditDecompiled, 1);
+        techLayout->addWidget(ui->textEditDecompiled, 1);
 
         QHBoxLayout* rawHeader = new QHBoxLayout();
         rawHeader->setContentsMargins(0, 4, 0, 0);
         clearLegacySettingsConstraints(ui->lblRawScript);
+        ui->lblRawScript->setParent(runTechContainer);
         ui->lblRawScript->setProperty("scSectionLabel", true);
-        QPushButton* btnCopyRawHex = new QPushButton(tr("Copy Hex"), ui->runRight);
+        QPushButton* btnCopyRawHex = new QPushButton(tr("Copy Hex"), runTechContainer);
         btnCopyRawHex->setProperty("scMiniBtn", true);
         btnCopyRawHex->setFixedHeight(26);
         btnCopyRawHex->setCursor(Qt::PointingHandCursor);
@@ -1539,13 +1998,17 @@ SmartContractWidget::SmartContractWidget(KRISTATECHGUI* parent) :
         rawHeader->addWidget(ui->lblRawScript);
         rawHeader->addStretch(1);
         rawHeader->addWidget(btnCopyRawHex);
-        ui->verticalLayout_RunRight->addLayout(rawHeader);
+        techLayout->addLayout(rawHeader);
 
         clearLegacySettingsConstraints(ui->lineEditRawScript);
+        ui->lineEditRawScript->setParent(runTechContainer);
         ui->lineEditRawScript->setFixedHeight(36);
         ui->lineEditRawScript->setAttribute(Qt::WA_MacShowFocusRect, false);
         ui->lineEditRawScript->setProperty("scInputReadOnly", true);
-        ui->verticalLayout_RunRight->addWidget(ui->lineEditRawScript);
+        techLayout->addWidget(ui->lineEditRawScript);
+
+        ui->verticalLayout_RunRight->addWidget(runTechContainer, 1);
+        ui->verticalLayout_RunRight->addStretch(0);
 
         connect(btnCopyDecJson, &QPushButton::clicked, this, [this]() {
             const QString txt = ui->textEditDecompiled->toPlainText();
@@ -1559,6 +2022,7 @@ SmartContractWidget::SmartContractWidget(KRISTATECHGUI* parent) :
             GUIUtil::setClipboard(txt);
             inform(tr("Raw scriptPubKey hex copied to clipboard."));
         });
+        updateRunRightPaneVisibility();
     }
 
     connect(btnModeBuild, &QPushButton::clicked, this, [this]() {
@@ -1568,8 +2032,11 @@ SmartContractWidget::SmartContractWidget(KRISTATECHGUI* parent) :
         if (ui->tabWidgetMode) ui->tabWidgetMode->setCurrentIndex(1);
     });
     connect(ui->btnRefreshContracts, &QPushButton::clicked, this, &SmartContractWidget::onRefreshContractsClicked);
-    connect(ui->comboContracts, QOverload<int>::of(&QComboBox::currentIndexChanged),
-            this, &SmartContractWidget::onContractSelected);
+    if (listContracts) {
+        connect(listContracts, &QListWidget::currentItemChanged, this, [this](QListWidgetItem*, QListWidgetItem*) {
+            onContractSelected(selectedContractIndex());
+        });
+    }
     connect(ui->btnRunContract, &QPushButton::clicked, this, &SmartContractWidget::onRunContractClicked);
     connect(ui->tabWidgetMode, &QTabWidget::currentChanged, this, [this](int index){
         if (btnModeBuild && btnModeRun) {
@@ -2203,6 +2670,24 @@ QString SmartContractWidget::buildSmartContractStyleSheet(bool isLight) const
         "QWidget#scPageRoot QTreeWidget#treeCustomActions:focus { outline: none; border: 1.5px solid %9; }"
     ).arg(secHov, titleCol, inputDisBg, inputDisFg, divider, secBg, subCol, secBrd, focCol);
 
+    css += QString(
+        "QWidget#scPageRoot QLabel[scCountPill=\"true\"] {"
+        "  background-color: %1; color: %2; border: 1px solid %3; border-radius: 9px;"
+        "  padding: 2px 9px; font-size: 11px; font-weight: 700;"
+        "}"
+        "QWidget#scPageRoot QListWidget#listContracts {"
+        "  background-color: %4; border: 1px solid %5; border-radius: 9px; padding: 4px; outline: none;"
+        "}"
+        "QWidget#scPageRoot QListWidget#listContracts::item { border: none; padding: 0px; margin: 0px; background: transparent; }"
+        "QWidget#scPageRoot QListWidget#listContracts QScrollBar:vertical { background: transparent; width: 7px; margin: 4px 2px; }"
+        "QWidget#scPageRoot QListWidget#listContracts QScrollBar::handle:vertical { background: %3; border-radius: 3px; min-height: 24px; }"
+        "QWidget#scPageRoot QListWidget#listContracts QScrollBar::handle:vertical:hover { background: #7695CD; }"
+        "QWidget#scPageRoot QListWidget#listContracts QScrollBar::add-line:vertical,"
+        "  QWidget#scPageRoot QListWidget#listContracts QScrollBar::sub-line:vertical,"
+        "  QWidget#scPageRoot QListWidget#listContracts QScrollBar::add-page:vertical,"
+        "  QWidget#scPageRoot QListWidget#listContracts QScrollBar::sub-page:vertical { height: 0px; border: none; background: none; }"
+    ).arg(secBg, subCol, secBrd, subCardBg, divider);
+
     return css;
 }
 
@@ -2213,6 +2698,10 @@ void SmartContractWidget::applyTheme(bool isLight)
     }
     if (m_yamlHighlighter) {
         m_yamlHighlighter->setLightTheme(isLight);
+    }
+    if (listContracts) {
+        listContracts->setProperty("scLightTheme", isLight);
+        listContracts->viewport()->update();
     }
     const bool preserveDevYaml = (ui->cbDeveloperMode && ui->cbDeveloperMode->isChecked() && m_yamlDirty);
     if (!activeDoc.isNull() && !m_yamlHasError) {
@@ -2272,14 +2761,12 @@ void SmartContractWidget::applyStatusLabelTone(QLabel* label, StatusTone tone, b
 void SmartContractWidget::changeTheme(bool isLightTheme, QString& /*theme*/)
 {
     applyTheme(isLightTheme);
-    if (ui->comboContracts) {
-        const int idx = ui->comboContracts->currentIndex();
-        if (idx >= 0 && idx < m_utxos.size() && ui->textEditDecompiled) {
-            const QString decOut = QString::fromStdString(m_utxos.at(idx).decompiled.write(2));
-            const QString decHtml = highlightJsonHtml(decOut, isLightTheme);
-            if (!decHtml.isEmpty()) ui->textEditDecompiled->setHtml(decHtml);
-            else ui->textEditDecompiled->setPlainText(decOut);
-        }
+    const int idx = selectedContractIndex();
+    if (idx >= 0 && idx < m_utxos.size() && ui->textEditDecompiled) {
+        const QString decOut = QString::fromStdString(m_utxos.at(idx).decompiled.write(2));
+        const QString decHtml = highlightJsonHtml(decOut, isLightTheme);
+        if (!decHtml.isEmpty()) ui->textEditDecompiled->setHtml(decHtml);
+        else ui->textEditDecompiled->setPlainText(decOut);
     }
 }
 
@@ -2301,6 +2788,21 @@ void SmartContractWidget::updateRightPaneVisibility()
     if (devPreviewContainer) {
         devPreviewContainer->setVisible(devOn || m_showTechSpec);
     }
+    updateRunRightPaneVisibility();
+}
+
+void SmartContractWidget::updateRunRightPaneVisibility()
+{
+    const bool devOn = ui->cbDeveloperMode && ui->cbDeveloperMode->isChecked();
+    if (btnToggleRunTech) {
+        btnToggleRunTech->setVisible(!devOn);
+        btnToggleRunTech->setText(m_showRunTech
+            ? tr("Hide Technical Details (TxID / JSON / Script)")
+            : tr("Show Technical Details (TxID / JSON / Script)"));
+    }
+    if (runTechContainer) {
+        runTechContainer->setVisible(devOn || m_showRunTech);
+    }
 }
 
 void SmartContractWidget::updateContractSummary()
@@ -2315,19 +2817,28 @@ void SmartContractWidget::updateContractSummary()
     const int tabIdx = ui->tabWidget ? ui->tabWidget->currentIndex() : 0;
 
     QString typeName;
-    if (devOn) {
+    if (!m_selectedTemplateName.isEmpty()) {
+        typeName = devOn ? tr("%1 (YAML Spec)").arg(m_selectedTemplateName) : m_selectedTemplateName;
+    } else if (devOn) {
         typeName = tr("Custom YAML Spec");
     } else if (tabIdx == 0) {
         typeName = tr("Time-Locked Deposit");
     } else if (tabIdx == 1) {
         typeName = tr("Multi-Signature");
     } else if (tabIdx == 2) {
-        typeName = tr("Hash-Locked (HTLC)");
+        typeName = tr("Hash-Locked Claim");
     } else {
-        typeName = tr("Custom Builder");
+        typeName = tr("Custom Contract");
     }
-    const QString cName = activeName.empty() ? tr("Unnamed Contract") : QString::fromStdString(activeName);
-    lblSumContractVal->setText(QString("%1 \xE2\x80\xA2 %2").arg(cName, typeName));
+    const QString userNote = lineEditContractNote ? lineEditContractNote->text().trimmed() : QString();
+    const QString fallbackName = activeName.empty() ? QString() : QString::fromStdString(activeName);
+    QString contractHeadline = typeName;
+    if (!userNote.isEmpty()) {
+        contractHeadline = QStringLiteral("%1 \u2022 %2").arg(userNote, typeName);
+    } else if (!fallbackName.isEmpty() && !IsDefaultAutoContractName(fallbackName) && fallbackName != typeName) {
+        contractHeadline = QStringLiteral("%1 \u2022 %2").arg(fallbackName, typeName);
+    }
+    lblSumContractVal->setText(contractHeadline);
 
     CAmount fundAmt = 0;
     const QString rawAmt = ui->lineEditAmount ? ui->lineEditAmount->text().trimmed() : QString();
@@ -2719,18 +3230,37 @@ void SmartContractWidget::onPublishClicked()
         }
     }
 
-    // 5. Explicit pre-broadcast confirmation dialog showing contract name, script size, amount & exact fee
+    // 5. Explicit pre-broadcast confirmation dialog showing contract template, label, script size, amount & exact fee
+    QString userNote = lineEditContractNote ? lineEditContractNote->text().trimmed() : QString();
+    if (userNote.isEmpty() && ui->tabWidget) {
+        const int curTab = ui->tabWidget->currentIndex();
+        QString candidateName;
+        if (curTab == 0 && ui->lineEditNameTimeLock) candidateName = ui->lineEditNameTimeLock->text().trimmed();
+        else if (curTab == 1 && ui->lineEditNameMultiSig) candidateName = ui->lineEditNameMultiSig->text().trimmed();
+        else if (curTab == 2 && ui->lineEditNameHashLock) candidateName = ui->lineEditNameHashLock->text().trimmed();
+        if (!IsDefaultAutoContractName(candidateName)) {
+            userNote = candidateName;
+        }
+    }
+    const QString displayTemplate = !m_selectedTemplateName.isEmpty()
+        ? m_selectedTemplateName
+        : QString::fromStdString(activeName.empty() ? "Contract" : activeName);
+    const QString noteLine = userNote.isEmpty()
+        ? QString()
+        : tr("• Label / Note: %1\n").arg(userNote);
+
     const int dispUnit = (walletModel->getOptionsModel()) ? walletModel->getOptionsModel()->getDisplayUnit() : BitcoinUnits::PIV;
     showHideOp(true);
     DefaultDialog* confirmDlg = new DefaultDialog(window);
     confirmDlg->setText(
         tr("Confirm Smart Contract Deployment"),
         tr("Deploy MESCAL smart contract '%1' to the KristaTech blockchain?\n\n"
-           "• Compiled Script Size: %2 bytes\n"
-           "• Contract Locked Amount: %3\n"
-           "• Network Fee: %4\n\n"
+           "%2• Compiled Script Size: %3 bytes\n"
+           "• Contract Locked Amount: %4\n"
+           "• Network Fee: %5\n\n"
            "Make sure you hold the private keys or preimages required to satisfy the contract's spending conditions.")
-            .arg(QString::fromStdString(activeName.empty() ? "Contract" : activeName))
+            .arg(displayTemplate)
+            .arg(noteLine)
             .arg(script.size())
             .arg(BitcoinUnits::formatWithUnit(dispUnit, amount, false, BitcoinUnits::separatorAlways))
             .arg(BitcoinUnits::formatWithUnit(dispUnit, nFeeRequired, false, BitcoinUnits::separatorAlways)),
@@ -2745,6 +3275,16 @@ void SmartContractWidget::onPublishClicked()
         return;
     }
 
+    if (!activeName.empty()) {
+        wtx.mapValue["mescal_name"] = activeName;
+    }
+    if (!m_selectedTemplateName.isEmpty()) {
+        wtx.mapValue["mescal_template"] = m_selectedTemplateName.toStdString();
+    }
+    if (!userNote.isEmpty()) {
+        wtx.mapValue["mescal_note"] = userNote.toStdString();
+    }
+
     CWallet::CommitResult res = pwalletMain->CommitTransaction(wtx, reservekey, g_connman.get());
     if (res.status != CWallet::CommitStatus::OK) {
         showThemedNotice(this, tr("Commit Failed"),
@@ -2753,6 +3293,10 @@ void SmartContractWidget::onPublishClicked()
     }
 
     // 6. Notify UI
+    if (lineEditContractNote) {
+        lineEditContractNote->clear();
+    }
+    m_contractsDirty = true;
     walletModel->emitBalanceChanged();
 
     std::string txid = res.hashTx.GetHex();
@@ -2764,8 +3308,13 @@ void SmartContractWidget::onPublishClicked()
 
 void SmartContractWidget::onTemplateSelected(int index)
 {
+    m_selectedTemplateName = (index > 0 && ui->comboTemplates)
+        ? ui->comboTemplates->itemText(index).trimmed()
+        : QString();
+
     if (index == 0) {
         // Custom / Blank
+        updateContractSummary();
         return;
     }
 
@@ -3919,6 +4468,536 @@ void SmartContractWidget::onTemplateSelected(int index)
 //  RUN TAB
 // ═══════════════════════════════════════════════════════════════════
 
+ContractDisplayInfo SmartContractWidget::describeContractForDisplay(const ContractUtxo& utxo,
+                                                                      int currentHeight,
+                                                                      int64_t currentTime,
+                                                                      bool hasOwnedKey,
+                                                                      int ownedMultiSigKeys,
+                                                                      int displayUnit)
+{
+    ContractDisplayInfo info;
+    const ParsedContractMeta meta = ParseContractMetadata(utxo.decompiled);
+    const QLocale loc;
+
+    if (meta.isMinerReg) info.categoryKey = QStringLiteral("miner");
+    else if (meta.isIfCond) info.categoryKey = QStringLiteral("conditional");
+    else if (meta.isMultiSig) info.categoryKey = QStringLiteral("multisig");
+    else if (meta.isHashLock) info.categoryKey = QStringLiteral("hashlock");
+    else if (meta.isTimeLock) info.categoryKey = QStringLiteral("timelock");
+    else if (meta.isPkhCheck || meta.isSigCheck) info.categoryKey = QStringLiteral("sig");
+    else info.categoryKey = QStringLiteral("custom");
+
+    const QString explicitTemplate = utxo.templateName.trimmed();
+    if (!explicitTemplate.isEmpty()) {
+        info.typeLabel = explicitTemplate;
+    } else if (meta.isMinerReg) {
+        info.typeLabel = (utxo.amount <= 0 || meta.isPowMiner)
+            ? tr("Miner Registration (Zero-Coin PoW)")
+            : tr("Miner Registration (Coin-Lock)");
+    } else if (meta.isIfCond) {
+        if (meta.ifExprIsHashLock && meta.ifFalseLockTime > 0) {
+            info.typeLabel = tr("Hash Time-Locked Swap (HTLC)");
+        } else if (meta.ifExprIsHashLock) {
+            info.typeLabel = tr("Hash-Locked Claim");
+        } else if (meta.ifExprIsSigCheck && meta.ifTrueLockTime > 0 && meta.ifTrueHasSigCheck && meta.ifFalseHasSigCheck) {
+            info.typeLabel = tr("Subscription Pull Authorization");
+        } else if (meta.ifExprIsSigCheck && meta.ifTrueLockTime > 0 && meta.ifFalseIsMultiSig) {
+            info.typeLabel = tr("Tokenized Asset (Escrow & Compliance)");
+        } else if (meta.ifExprIsSigCheck && meta.ifTrueLockTime > 0 && meta.ifFalseHasSigCheck) {
+            info.typeLabel = tr("Dead Man's Switch (Inheritance)");
+        } else if (meta.ifExprIsSigCheck && meta.ifFalseIsMultiSig && meta.ifFalseLockTime > 0) {
+            info.typeLabel = tr("Social Recovery Wallet");
+        } else if (meta.ifExprIsSigCheck && meta.ifFalseLockTime > 0 && meta.ifFalseHasSigCheck) {
+            info.typeLabel = tr("Time-Delayed Vault (Anti-Theft)");
+        } else if (meta.ifExprIsMultiSig && meta.ifTrueLockTime > 0 && meta.ifFalseHasSigCheck) {
+            info.typeLabel = tr("Multi-Path Security Recovery");
+        } else if (meta.ifExprIsMultiSig && meta.ifExprMultiSigM == 3 && meta.ifExprMultiSigN == 3 &&
+                   meta.ifFalseLockTime > 0 && meta.ifFalseHasSigCheck) {
+            info.typeLabel = tr("Real Estate Title Transfer Escrow");
+        } else if (meta.ifExprIsMultiSig && meta.ifExprMultiSigM == 2 && meta.ifExprMultiSigN == 2 &&
+                   meta.ifFalseLockTime > 0 && meta.ifFalseHasSigCheck) {
+            info.typeLabel = tr("Milestone Vesting Escrow");
+        } else if (meta.ifExprIsMultiSig && meta.ifFalseIsMultiSig && meta.ifFalseLockTime == 0) {
+            info.typeLabel = tr("Weighted Board Voting");
+        } else if (meta.ifExprIsMultiSig && meta.ifFalseIsMultiSig && meta.ifFalseLockTime > 0) {
+            if (meta.ifExprMultiSigM == 2 && meta.ifExprMultiSigN == 3) {
+                info.typeLabel = tr("P2P Prediction Market Escrow");
+            } else if (meta.ifFalseMultiSigM == 3 && meta.ifFalseMultiSigN == 4) {
+                info.typeLabel = tr("Gaming Tournament Prize Pool");
+            } else {
+                info.typeLabel = tr("Dual-Custodian Audit Lock");
+            }
+        } else {
+            info.typeLabel = tr("Conditional Contract");
+        }
+    } else if (meta.isMultiSig) {
+        if (meta.multiSigM == 2 && meta.multiSigN == 3) {
+            info.typeLabel = tr("Escrow Multi-Signature (2-of-3)");
+        } else if (meta.multiSigM == 2 && meta.multiSigN == 2) {
+            info.typeLabel = tr("2-Factor Authentication (2FA) Wallet");
+        } else if (meta.multiSigM == 3 && meta.multiSigN == 5) {
+            info.typeLabel = tr("Corporate Governance (3-of-5)");
+        } else if (meta.multiSigM > 0 && meta.multiSigN > 0) {
+            info.typeLabel = tr("Multi-Signature (%1-of-%2)").arg(meta.multiSigM).arg(meta.multiSigN);
+        } else {
+            info.typeLabel = tr("Multi-Signature");
+        }
+    } else if (meta.isHashLock) {
+        info.typeLabel = tr("Hash-Locked Claim");
+    } else if (meta.isTimeLock) {
+        info.typeLabel = tr("Time-Locked Deposit");
+    } else if (meta.isPkhCheck || meta.isSigCheck) {
+        info.typeLabel = tr("Signature-Locked Deposit");
+    } else {
+        info.typeLabel = tr("Custom Contract");
+    }
+
+    const QString effectiveNote = ResolveEffectiveContractNote(utxo, info.typeLabel);
+    info.title = effectiveNote.isEmpty() ? info.typeLabel : effectiveNote;
+    info.amountText = FormatFriendlyContractAmount(utxo.amount, displayUnit);
+
+    bool isActivelyLocked = false;
+    QString lockApproxStr;
+    if ((meta.isTimeLock || meta.isMinerReg) && meta.lockTimeVal > 0 && utxo.amount > 0) {
+        if (meta.lockTimeVal < LOCKTIME_THRESHOLD) {
+            if (currentHeight > 0 && currentHeight < meta.lockTimeVal) {
+                isActivelyLocked = true;
+                const qint64 targetSpacing = std::max<qint64>(1, Params().GetConsensus().nTargetSpacing);
+                lockApproxStr = FormatLockDurationApprox((meta.lockTimeVal - currentHeight) * targetSpacing);
+            }
+        } else if (currentTime > 0 && currentTime < meta.lockTimeVal) {
+            isActivelyLocked = true;
+            lockApproxStr = FormatLockDurationApprox(meta.lockTimeVal - currentTime);
+        }
+    }
+
+    if (utxo.amount <= 0) {
+        info.statusText = tr("Record Only");
+        info.statusTone = QStringLiteral("neutral");
+    } else if (utxo.depth <= 0) {
+        info.statusText = tr("Pending");
+        info.statusTone = QStringLiteral("pending");
+    } else if (isActivelyLocked) {
+        info.statusText = tr("Locked %1 %2").arg(QStringLiteral("\u00B7"), lockApproxStr);
+        info.statusTone = QStringLiteral("locked");
+    } else if (meta.isHashLock || (meta.isIfCond && meta.ifExprIsHashLock)) {
+        info.statusText = hasOwnedKey ? tr("Needs Secret") : tr("Manual Unlock");
+        info.statusTone = QStringLiteral("action");
+    } else if (meta.isMultiSig) {
+        if (meta.multiSigM > 0 && ownedMultiSigKeys >= meta.multiSigM) {
+            info.statusText = tr("Ready");
+            info.statusTone = QStringLiteral("ready");
+        } else if (ownedMultiSigKeys > 0) {
+            const int reqSigs = meta.multiSigM > 0 ? meta.multiSigM : meta.multiSigN;
+            info.statusText = tr("%1/%2 Keys").arg(ownedMultiSigKeys).arg(reqSigs);
+            info.statusTone = QStringLiteral("action");
+        } else {
+            info.statusText = tr("External Keys");
+            info.statusTone = QStringLiteral("locked");
+        }
+    } else if (hasOwnedKey) {
+        info.statusText = tr("Ready");
+        info.statusTone = QStringLiteral("ready");
+    } else {
+        info.statusText = tr("Manual Key");
+        info.statusTone = QStringLiteral("action");
+    }
+
+    QStringList subParts;
+    if (!effectiveNote.isEmpty() && effectiveNote != info.typeLabel) {
+        subParts << info.typeLabel;
+    }
+    if (meta.isMinerReg && utxo.amount <= 0) {
+        subParts << tr("0 KRISTA PoW registration");
+        info.conditionSummary = tr("Zero-balance PoW miner identity record");
+    } else if (meta.isIfCond) {
+        if (meta.ifExprIsHashLock && meta.ifFalseLockTime > 0) {
+            subParts << tr("Secret claim or refund %1").arg(FormatLockTarget(meta.ifFalseLockTime));
+            info.conditionSummary = tr("Claim with secret phrase, or refund %1").arg(FormatLockTarget(meta.ifFalseLockTime));
+        } else if (meta.ifExprIsHashLock) {
+            subParts << tr("Secret claim or fallback branch");
+            info.conditionSummary = tr("Claim with secret phrase, or unlock fallback branch");
+        } else if (meta.ifTrueLockTime > 0 && meta.ifFalseHasSigCheck) {
+            subParts << tr("Unlocks %1").arg(FormatLockTarget(meta.ifTrueLockTime));
+            info.conditionSummary = tr("Primary path unlocks %1, or spend via fallback signature").arg(FormatLockTarget(meta.ifTrueLockTime));
+        } else if (meta.ifTrueLockTime > 0) {
+            subParts << tr("Unlocks %1").arg(FormatLockTarget(meta.ifTrueLockTime));
+            info.conditionSummary = tr("TRUE branch unlocks %1, or spend via ELSE branch").arg(FormatLockTarget(meta.ifTrueLockTime));
+        } else if (meta.ifFalseLockTime > 0) {
+            subParts << tr("Recovery %1").arg(FormatLockTarget(meta.ifFalseLockTime));
+            info.conditionSummary = tr("Primary spend path, or fallback recovery %1").arg(FormatLockTarget(meta.ifFalseLockTime));
+        } else if (meta.ifExprIsMultiSig && meta.ifFalseIsMultiSig) {
+            subParts << tr("%1-of-%2 or %3-of-%4 multi-sig")
+                .arg(meta.ifExprMultiSigM).arg(meta.ifExprMultiSigN)
+                .arg(meta.ifFalseMultiSigM).arg(meta.ifFalseMultiSigN);
+            info.conditionSummary = tr("Requires %1-of-%2 signatures (or %3-of-%4 fallback)")
+                .arg(meta.ifExprMultiSigM).arg(meta.ifExprMultiSigN)
+                .arg(meta.ifFalseMultiSigM).arg(meta.ifFalseMultiSigN);
+        } else {
+            subParts << tr("Dual-path conditional contract");
+            info.conditionSummary = tr("Conditional execution (TRUE or ELSE branch)");
+        }
+    } else if (meta.isMultiSig) {
+        if (meta.multiSigM > 0 && meta.multiSigN > 0) {
+            subParts << tr("%1 of %2 signatures required").arg(meta.multiSigM).arg(meta.multiSigN);
+            info.conditionSummary = tr("Requires %1 of %2 authorized signatures").arg(meta.multiSigM).arg(meta.multiSigN);
+        } else {
+            subParts << tr("Multiple signatures required");
+            info.conditionSummary = tr("Requires authorized multi-signature approval");
+        }
+    } else if (meta.isHashLock) {
+        subParts << tr("Unlock with secret phrase");
+        info.conditionSummary = tr("Requires secret phrase matching HASH160 lock + recipient key");
+    } else if (meta.isTimeLock || meta.isMinerReg) {
+        if (isActivelyLocked) {
+            subParts << tr("Unlocks %1").arg(FormatLockTarget(meta.lockTimeVal));
+        } else {
+            subParts << (hasOwnedKey ? tr("Unlocked · Auto-sign ready") : tr("Unlocked · Signature required"));
+        }
+        info.conditionSummary = (meta.lockTimeVal > 0)
+            ? tr("Locked until %1 + owner signature").arg(FormatLockTarget(meta.lockTimeVal))
+            : tr("Requires owner private key signature");
+    } else if (meta.isPkhCheck || meta.isSigCheck) {
+        subParts << (hasOwnedKey ? tr("Auto-sign ready") : tr("Signature required"));
+        info.conditionSummary = tr("Requires owner private key signature");
+    } else {
+        subParts << (hasOwnedKey ? tr("Ready to run") : tr("Custom unlock rules"));
+        info.conditionSummary = tr("Custom MESCAL contract rules");
+    }
+
+    if (utxo.txTime > 0) {
+        const QDateTime dt = QDateTime::fromSecsSinceEpoch(utxo.txTime);
+        subParts << dt.toString(QStringLiteral("MMM d, HH:mm"));
+        info.createdText = dt.toString(QStringLiteral("MMM d, yyyy \u00B7 HH:mm"));
+    } else {
+        info.createdText = QStringLiteral("\u2014");
+    }
+    info.subtitle = subParts.join(QStringLiteral(" \u00B7 "));
+
+    if (utxo.depth <= 0) {
+        info.confsSummary = tr("Unconfirmed (pending)");
+    } else if (utxo.depth == 1) {
+        info.confsSummary = tr("Confirmed (1 confirmation)");
+    } else {
+        info.confsSummary = tr("Confirmed (%1 confirmations)").arg(loc.toString(utxo.depth));
+    }
+
+    QStringList tipLines;
+    tipLines << QStringLiteral("%1 \u2014 %2").arg(info.title, info.amountText);
+    tipLines << tr("Template: %1").arg(info.typeLabel);
+    if (!effectiveNote.isEmpty()) {
+        tipLines << tr("Label: %1").arg(effectiveNote);
+    }
+    tipLines << tr("Status: %1 (%2)").arg(info.statusText, info.confsSummary);
+    tipLines << tr("Rule: %1").arg(info.conditionSummary);
+    tipLines << tr("Output: %1:%2").arg(QString::fromStdString(utxo.txid.GetHex()), QString::number(utxo.vout));
+    info.tooltip = tipLines.join(QLatin1Char('\n'));
+
+    return info;
+}
+
+int SmartContractWidget::selectedContractIndex() const
+{
+    if (listContracts) {
+        QListWidgetItem* item = listContracts->currentItem();
+        if (!item) return -1;
+        const QVariant v = item->data(ContractIndexRole);
+        if (!v.isValid()) return -1;
+        const int idx = v.toInt();
+        return (idx >= 0 && idx < m_utxos.size()) ? idx : -1;
+    }
+    if (ui->comboContracts) {
+        const int idx = ui->comboContracts->currentIndex();
+        return (idx >= 0 && idx < m_utxos.size()) ? idx : -1;
+    }
+    return -1;
+}
+
+void SmartContractWidget::selectContractAtIndex(int idx)
+{
+    if (listContracts) {
+        QSignalBlocker blocker(listContracts);
+        for (int row = 0; row < listContracts->count(); ++row) {
+            QListWidgetItem* item = listContracts->item(row);
+            if (item && item->data(ContractIndexRole).toInt() == idx) {
+                listContracts->setCurrentRow(row);
+                return;
+            }
+        }
+        listContracts->setCurrentRow(-1);
+        return;
+    }
+    if (ui->comboContracts) {
+        QSignalBlocker blocker(ui->comboContracts);
+        ui->comboContracts->setCurrentIndex(idx);
+    }
+}
+
+void SmartContractWidget::evaluateWalletKeysForContract(const ContractUtxo& utxo, bool& hasOwnedKey, int& ownedMultiSigKeys) const
+{
+    hasOwnedKey = false;
+    ownedMultiSigKeys = 0;
+    if (!pwalletMain) return;
+
+    const ParsedContractMeta meta = ParseContractMetadata(utxo.decompiled);
+    LOCK(pwalletMain->cs_wallet);
+
+    auto walletHasPubHex = [&](const std::string& pkHex) -> bool {
+        if (pkHex.empty()) return false;
+        CPubKey pubKey(ParseHex(pkHex));
+        return pubKey.IsValid() && pwalletMain->HaveKey(pubKey.GetID());
+    };
+    auto countOwnedKeys = [&](const std::vector<std::string>& pubkeys) -> int {
+        int cnt = 0;
+        for (const auto& pkHex : pubkeys) {
+            if (walletHasPubHex(pkHex)) cnt++;
+        }
+        return cnt;
+    };
+
+    if (meta.isMultiSig) {
+        ownedMultiSigKeys = countOwnedKeys(meta.multiSigPubkeys);
+        hasOwnedKey = (meta.multiSigM > 0 && ownedMultiSigKeys >= meta.multiSigM);
+    } else if (meta.isPkhCheck && meta.pkhHex.size() == 40 && IsHex(meta.pkhHex)) {
+        CKeyID keyId{uint160(ParseHex(meta.pkhHex))};
+        hasOwnedKey = pwalletMain->HaveKey(keyId);
+    } else if (meta.isHashLock) {
+        hasOwnedKey = !meta.hashLockPubkey.empty()
+            ? walletHasPubHex(meta.hashLockPubkey)
+            : walletHasPubHex(meta.timeLockOwnerPubkey);
+    } else if (meta.isIfCond) {
+        const bool hasExprKey = walletHasPubHex(meta.ifExprPubkey);
+        const bool hasTrueKey = walletHasPubHex(meta.ifTruePubkey);
+        const bool hasFalseKey = walletHasPubHex(meta.ifFalsePubkey);
+        const bool hasExprMulti = meta.ifExprIsMultiSig && meta.ifExprMultiSigM > 0 &&
+                                  countOwnedKeys(meta.ifExprMultiSigPubkeys) >= meta.ifExprMultiSigM;
+        const bool hasFalseMulti = meta.ifFalseIsMultiSig && meta.ifFalseMultiSigM > 0 &&
+                                   countOwnedKeys(meta.ifFalseMultiSigPubkeys) >= meta.ifFalseMultiSigM;
+        if (meta.ifExprIsHashLock) {
+            hasOwnedKey = hasTrueKey || hasFalseKey || hasFalseMulti;
+        } else if (meta.ifExprIsSigCheck) {
+            hasOwnedKey = (hasExprKey && (!meta.ifTrueHasSigCheck || hasTrueKey)) || hasFalseKey || hasFalseMulti;
+        } else if (meta.ifExprIsMultiSig) {
+            hasOwnedKey = (hasExprMulti && (!meta.ifTrueHasSigCheck || hasTrueKey)) || hasFalseKey || hasFalseMulti;
+        } else {
+            hasOwnedKey = hasTrueKey || hasFalseKey || hasFalseMulti;
+        }
+    } else {
+        hasOwnedKey = walletHasPubHex(meta.timeLockOwnerPubkey);
+    }
+}
+
+void SmartContractWidget::updateRunSummaryCard(const ContractUtxo& utxo)
+{
+    if (!lblRunSumContractVal || !lblRunSumAmountVal || !lblRunSumStatusVal ||
+        !lblRunSumRuleVal || !lblRunSumCreatedVal) {
+        return;
+    }
+
+    int curHeight = 0;
+    {
+        TRY_LOCK(cs_main, lockMain);
+        if (lockMain) curHeight = chainActive.Height();
+    }
+    const int64_t curTime = GetAdjustedTime();
+    bool hasOwnedKey = false;
+    int ownedMsig = 0;
+    evaluateWalletKeysForContract(utxo, hasOwnedKey, ownedMsig);
+    const int displayUnit = (walletModel && walletModel->getOptionsModel())
+        ? walletModel->getOptionsModel()->getDisplayUnit()
+        : BitcoinUnits::PIV;
+
+    const ContractDisplayInfo info = describeContractForDisplay(
+        utxo, curHeight, curTime, hasOwnedKey, ownedMsig, displayUnit);
+    const QString effectiveNote = ResolveEffectiveContractNote(utxo, info.typeLabel);
+
+    lblRunSumContractVal->setText(info.typeLabel);
+    if (lblRunSumNoteVal) {
+        lblRunSumNoteVal->setText(effectiveNote.isEmpty() ? tr("No label set") : effectiveNote);
+        lblRunSumNoteVal->setProperty("scInfoVal", !effectiveNote.isEmpty());
+        lblRunSumNoteVal->setProperty("scInfoKey", effectiveNote.isEmpty());
+        updateStyle(lblRunSumNoteVal);
+    }
+    if (btnEditRunNote) {
+        btnEditRunNote->setEnabled(true);
+    }
+    lblRunSumAmountVal->setText(info.amountText);
+    lblRunSumStatusVal->setText(QStringLiteral("%1 \u2022 %2").arg(info.statusText, info.confsSummary));
+    lblRunSumRuleVal->setText(info.conditionSummary);
+    lblRunSumCreatedVal->setText(info.createdText);
+}
+
+void SmartContractWidget::onEditContractMetadataClicked()
+{
+    const int idx = selectedContractIndex();
+    if (idx < 0 || idx >= m_utxos.size() || !pwalletMain) {
+        return;
+    }
+
+    ContractUtxo& utxo = m_utxos[idx];
+    int curHeight = 0;
+    {
+        TRY_LOCK(cs_main, lockMain);
+        if (lockMain) curHeight = chainActive.Height();
+    }
+    const int64_t curTime = GetAdjustedTime();
+    bool hasOwnedKey = false;
+    int ownedMsig = 0;
+    evaluateWalletKeysForContract(utxo, hasOwnedKey, ownedMsig);
+    const int displayUnit = (walletModel && walletModel->getOptionsModel())
+        ? walletModel->getOptionsModel()->getDisplayUnit()
+        : BitcoinUnits::PIV;
+    const ContractDisplayInfo curInfo = describeContractForDisplay(
+        utxo, curHeight, curTime, hasOwnedKey, ownedMsig, displayUnit);
+    const QString curNote = ResolveEffectiveContractNote(utxo, curInfo.typeLabel);
+
+    const bool light = isLightTheme();
+    const QString bg      = light ? QStringLiteral("#FFFFFF") : QStringLiteral("#131B2E");
+    const QString brd     = light ? QStringLiteral("#CBD5E1") : QStringLiteral("#253554");
+    const QString fg      = light ? QStringLiteral("#1E293B") : QStringLiteral("#F1F5F9");
+    const QString subFg   = light ? QStringLiteral("#64748B") : QStringLiteral("#94A3B8");
+    const QString inBg    = light ? QStringLiteral("#F8FAFC") : QStringLiteral("#0D1424");
+    const QString inBrd   = light ? QStringLiteral("#B6C5DC") : QStringLiteral("#33486E");
+    const QString secBg   = light ? QStringLiteral("#F1F5F9") : QStringLiteral("#1C2942");
+    const QString secFg   = light ? QStringLiteral("#334155") : QStringLiteral("#CBD5E1");
+    const QString priBg   = light ? QStringLiteral("#3E5B94") : QStringLiteral("#4A6AB0");
+    const QString priHov  = light ? QStringLiteral("#2F4A7D") : QStringLiteral("#5576B2");
+    const QString arrow   = light ? QStringLiteral("://ic-arrow-drop-down") : QStringLiteral("://ic-arrow-drop-down-white");
+
+    QDialog dlg(this);
+    dlg.setObjectName(QStringLiteral("scEditMetaDialog"));
+    dlg.setWindowTitle(tr("Edit Contract Label & Template"));
+    dlg.setMinimumWidth(460);
+    dlg.setStyleSheet(QString(
+        "QDialog#scEditMetaDialog { background-color: %1; color: %2; border: 1px solid %3; }"
+        "QDialog#scEditMetaDialog QLabel[role=\"title\"] { color: %2; font-size: 15px; font-weight: 600; }"
+        "QDialog#scEditMetaDialog QLabel[role=\"desc\"] { color: %4; font-size: 12px; }"
+        "QDialog#scEditMetaDialog QLabel[role=\"field\"] { color: %2; font-size: 12px; font-weight: 600; }"
+        "QDialog#scEditMetaDialog QLineEdit, QDialog#scEditMetaDialog QComboBox {"
+        "  combobox-popup: 0; background-color: %5; color: %2; border: 1.5px solid %6; border-radius: 7px; padding: 0px 10px; font-size: 13px; min-height: 36px;"
+        "}"
+        "QDialog#scEditMetaDialog QComboBox { padding-right: 32px; }"
+        "QDialog#scEditMetaDialog QComboBox:hover, QDialog#scEditMetaDialog QLineEdit:hover { border-color: #7695CD; }"
+        "QDialog#scEditMetaDialog QComboBox:focus, QDialog#scEditMetaDialog QLineEdit:focus { border-color: #5576B2; }"
+        "QDialog#scEditMetaDialog QComboBox::drop-down { subcontrol-origin: padding; subcontrol-position: top right; width: 28px; border: none; background: transparent; }"
+        "QDialog#scEditMetaDialog QComboBox::down-arrow { image: url(\"%11\"); width: 14px; height: 14px; }"
+        "QDialog#scEditMetaDialog QComboBox QAbstractItemView { background-color: %1; color: %2; border: 1px solid %3; selection-background-color: #5576B2; selection-color: #FFFFFF; outline: none; }"
+        "QDialog#scEditMetaDialog QPushButton[role=\"sec\"] { background-color: %7; color: %8; border: 1px solid %3; border-radius: 7px; padding: 0px 16px; min-height: 34px; font-weight: 600; }"
+        "QDialog#scEditMetaDialog QPushButton[role=\"sec\"]:hover { border-color: #7695CD; color: %2; }"
+        "QDialog#scEditMetaDialog QPushButton[role=\"pri\"] { background-color: %9; color: #FFFFFF; border: 1px solid %9; border-radius: 7px; padding: 0px 18px; min-height: 34px; font-weight: 600; }"
+        "QDialog#scEditMetaDialog QPushButton[role=\"pri\"]:hover { background-color: %10; }"
+    ).arg(bg, fg, brd, subFg, inBg, inBrd, secBg, secFg, priBg, priHov, arrow));
+
+    QVBoxLayout* v = new QVBoxLayout(&dlg);
+    v->setContentsMargins(20, 18, 20, 18);
+    v->setSpacing(10);
+
+    QLabel* lblTitle = new QLabel(tr("Identify This Contract"), &dlg);
+    lblTitle->setProperty("role", QStringLiteral("title"));
+    QLabel* lblDesc = new QLabel(tr("Choose the matching creation template and set an optional personal label/note saved locally in your wallet."), &dlg);
+    lblDesc->setProperty("role", QStringLiteral("desc"));
+    lblDesc->setWordWrap(true);
+    v->addWidget(lblTitle);
+    v->addWidget(lblDesc);
+
+    QLabel* lblTpl = new QLabel(tr("Contract Template:"), &dlg);
+    lblTpl->setProperty("role", QStringLiteral("field"));
+    QComboBox* comboTpl = new QComboBox(&dlg);
+    comboTpl->setView(new QListView());
+    comboTpl->setMaxVisibleItems(12);
+    if (ui->comboTemplates) {
+        for (int i = 1; i < ui->comboTemplates->count(); ++i) {
+            comboTpl->addItem(ui->comboTemplates->itemText(i));
+        }
+    }
+    const QString customTplLabel = tr("Custom Contract");
+    if (comboTpl->findText(customTplLabel) < 0) {
+        comboTpl->addItem(customTplLabel);
+    }
+    if (!curInfo.typeLabel.isEmpty() && comboTpl->findText(curInfo.typeLabel) < 0) {
+        comboTpl->insertItem(0, curInfo.typeLabel);
+    }
+    const int curTplIdx = comboTpl->findText(curInfo.typeLabel);
+    if (curTplIdx >= 0) {
+        comboTpl->setCurrentIndex(curTplIdx);
+    }
+    v->addWidget(lblTpl);
+    v->addWidget(comboTpl);
+
+    QLabel* lblNote = new QLabel(tr("Label / Note:"), &dlg);
+    lblNote->setProperty("role", QStringLiteral("field"));
+    QLineEdit* editNote = new QLineEdit(&dlg);
+    editNote->setMaxLength(120);
+    editNote->setText(curNote);
+    editNote->setPlaceholderText(tr("e.g. House Rent Escrow, Family Vault..."));
+    v->addWidget(lblNote);
+    v->addWidget(editNote);
+
+    QHBoxLayout* btns = new QHBoxLayout();
+    btns->setContentsMargins(0, 6, 0, 0);
+    btns->addStretch(1);
+    QPushButton* btnCancel = new QPushButton(tr("Cancel"), &dlg);
+    btnCancel->setProperty("role", QStringLiteral("sec"));
+    btnCancel->setCursor(Qt::PointingHandCursor);
+    QPushButton* btnSave = new QPushButton(tr("Save"), &dlg);
+    btnSave->setProperty("role", QStringLiteral("pri"));
+    btnSave->setCursor(Qt::PointingHandCursor);
+    btnSave->setDefault(true);
+    btns->addWidget(btnCancel);
+    btns->addWidget(btnSave);
+    v->addLayout(btns);
+
+    connect(btnCancel, &QPushButton::clicked, &dlg, &QDialog::reject);
+    connect(btnSave, &QPushButton::clicked, &dlg, &QDialog::accept);
+
+    if (dlg.exec() != QDialog::Accepted) {
+        return;
+    }
+
+    const QString newTemplate = comboTpl->currentText().trimmed();
+    const QString newNote = editNote->text().trimmed();
+    const QString storedTemplate = (newTemplate == customTplLabel) ? QString() : newTemplate;
+
+    {
+        LOCK(pwalletMain->cs_wallet);
+        auto it = pwalletMain->mapWallet.find(utxo.txid);
+        if (it == pwalletMain->mapWallet.end()) {
+            return;
+        }
+        CWalletTx& wtx = it->second;
+        if (storedTemplate.isEmpty()) {
+            wtx.mapValue.erase("mescal_template");
+        } else {
+            wtx.mapValue["mescal_template"] = storedTemplate.toStdString();
+        }
+        if (newNote.isEmpty()) {
+            wtx.mapValue.erase("mescal_note");
+        } else {
+            wtx.mapValue["mescal_note"] = newNote.toStdString();
+        }
+        if (pwalletMain->fFileBacked) {
+            CWalletDB(pwalletMain->strWalletFile).WriteTx(wtx);
+        }
+    }
+
+    utxo.templateName = storedTemplate;
+    utxo.userNote = newNote;
+
+    const ContractDisplayInfo updatedInfo = describeContractForDisplay(
+        utxo, curHeight, GetAdjustedTime(), hasOwnedKey, ownedMsig, displayUnit);
+    if (listContracts) {
+        for (int row = 0; row < listContracts->count(); ++row) {
+            QListWidgetItem* item = listContracts->item(row);
+            if (item && item->data(ContractIndexRole).toInt() == idx) {
+                SetContractListItemData(item, idx, updatedInfo, utxo.amount);
+                break;
+            }
+        }
+        listContracts->viewport()->update();
+    }
+    updateRunSummaryCard(utxo);
+}
+
 void SmartContractWidget::onRefreshContractsClicked()
 {
     m_contractsDirty = false;
@@ -3932,19 +5011,18 @@ void SmartContractWidget::onRefreshContractsClicked()
     // Preserve previous selection if possible
     uint256 prevTxid;
     int prevVout = -1;
-    int prevIdx = ui->comboContracts->currentIndex();
+    const int prevIdx = selectedContractIndex();
     if (prevIdx >= 0 && prevIdx < m_utxos.size()) {
         prevTxid = m_utxos[prevIdx].txid;
         prevVout = m_utxos[prevIdx].vout;
     }
 
     int hiddenZeroPowCount = 0;
+    int curHeight = 0;
     m_utxos.clear();
     {
-        QSignalBlocker blocker(ui->comboContracts);
-        ui->comboContracts->clear();
-
         LOCK2(cs_main, pwalletMain->cs_wallet);
+        curHeight = chainActive.Height();
 
         // Bound decompilation cache to keep memory usage steady on active wallets
         if (m_scriptCache.size() > 512) {
@@ -3956,6 +5034,29 @@ void SmartContractWidget::onRefreshContractsClicked()
             int depth = wtx.GetDepthInMainChain();
             if (depth < 0)
                 continue; // skip conflicted/abandoned transactions
+
+            QString savedName;
+            auto itName = wtx.mapValue.find("mescal_name");
+            if (itName != wtx.mapValue.end()) {
+                savedName = QString::fromStdString(itName->second).trimmed();
+            }
+            QString templateName;
+            auto itTpl = wtx.mapValue.find("mescal_template");
+            if (itTpl != wtx.mapValue.end()) {
+                templateName = QString::fromStdString(itTpl->second).trimmed();
+            }
+            QString userNote;
+            auto itNote = wtx.mapValue.find("mescal_note");
+            if (itNote != wtx.mapValue.end()) {
+                userNote = QString::fromStdString(itNote->second).trimmed();
+            }
+            if (userNote.isEmpty()) {
+                auto itComment = wtx.mapValue.find("comment");
+                if (itComment != wtx.mapValue.end()) {
+                    userNote = QString::fromStdString(itComment->second).trimmed();
+                }
+            }
+            const int64_t wtxTime = wtx.GetTxTime();
 
             for (int i = 0; i < (int)wtx.vout.size(); i++) {
                 const CTxOut& out = wtx.vout[i];
@@ -3999,7 +5100,6 @@ void SmartContractWidget::onRefreshContractsClicked()
                 if (!cacheIt->second.isValidContract)
                     continue;
 
-                const ParsedContractMeta meta = ParseContractMetadata(cacheIt->second.decompiled);
                 const bool isZeroValueRecord = (out.nValue <= 0);
                 if (isZeroValueRecord && !showZeroPow) {
                     hiddenZeroPowCount++;
@@ -4011,36 +5111,88 @@ void SmartContractWidget::onRefreshContractsClicked()
                 utxo.vout         = i;
                 utxo.amount       = out.nValue;
                 utxo.depth        = depth;
+                utxo.txTime       = wtxTime;
+                utxo.savedName    = savedName;
+                utxo.templateName = templateName;
+                utxo.userNote     = userNote;
                 utxo.scriptPubKey = out.scriptPubKey;
                 utxo.decompiled   = cacheIt->second.decompiled;
 
                 m_utxos.append(utxo);
-
-                const QString tag = ClassifyContractTag(meta, out.nValue);
-                QString label = QString("%1 %2...:%3  |  %4 KRISTA  (%5 confs)")
-                    .arg(tag)
-                    .arg(QString::fromStdString(kv.first.GetHex()).left(8))
-                    .arg(i)
-                    .arg(out.nValue / (double)COIN, 0, 'f', 4)
-                    .arg(depth);
-
-                ui->comboContracts->addItem(label);
             }
         }
+    }
+
+    std::sort(m_utxos.begin(), m_utxos.end(), [](const ContractUtxo& a, const ContractUtxo& b) {
+        const bool aPos = (a.amount > 0);
+        const bool bPos = (b.amount > 0);
+        if (aPos != bPos) return aPos > bPos;
+        if (a.txTime != b.txTime) return a.txTime > b.txTime;
+        if (a.depth != b.depth) return a.depth < b.depth;
+        if (a.txid != b.txid) return a.txid < b.txid;
+        return a.vout < b.vout;
+    });
+
+    const int64_t curTime = GetAdjustedTime();
+    const int displayUnit = (walletModel && walletModel->getOptionsModel())
+        ? walletModel->getOptionsModel()->getDisplayUnit()
+        : BitcoinUnits::PIV;
+
+    if (ui->comboContracts) {
+        QSignalBlocker comboBlocker(ui->comboContracts);
+        ui->comboContracts->clear();
+    }
+
+    if (listContracts) {
+        QSignalBlocker listBlocker(listContracts);
+        listContracts->clear();
+        if (m_utxos.isEmpty()) {
+            QListWidgetItem* emptyItem = new QListWidgetItem();
+            emptyItem->setData(ContractIndexRole, -1);
+            emptyItem->setData(TitleRole, hiddenZeroPowCount > 0
+                ? tr("No spendable contracts found")
+                : tr("No active contracts yet"));
+            emptyItem->setData(SubtitleRole, hiddenZeroPowCount > 0
+                ? tr("%1 zero-balance miner registration(s) hidden below").arg(hiddenZeroPowCount)
+                : tr("Create a contract in Build & Publish to see it here"));
+            emptyItem->setFlags(Qt::NoItemFlags);
+            listContracts->addItem(emptyItem);
+        } else {
+            for (int i = 0; i < m_utxos.size(); ++i) {
+                bool hasOwnedKey = false;
+                int ownedMsig = 0;
+                evaluateWalletKeysForContract(m_utxos[i], hasOwnedKey, ownedMsig);
+                const ContractDisplayInfo info = describeContractForDisplay(
+                    m_utxos[i], curHeight, curTime, hasOwnedKey, ownedMsig, displayUnit);
+
+                QListWidgetItem* item = new QListWidgetItem();
+                SetContractListItemData(item, i, info, m_utxos[i].amount);
+                listContracts->addItem(item);
+            }
+        }
+    }
+
+    if (lblContractCount) {
+        lblContractCount->setText(tr("%1 active").arg(QLocale().toString(m_utxos.size())));
+    }
+    if (ui->chkShowZeroPow) {
+        ui->chkShowZeroPow->setText(hiddenZeroPowCount > 0
+            ? tr("Show zero-balance miner registrations (%1 hidden)").arg(hiddenZeroPowCount)
+            : tr("Show zero-balance miner registrations (0 KRISTA)"));
     }
 
     if (m_utxos.isEmpty()) {
         clearRunDetails();
         if (hiddenZeroPowCount > 0) {
-            ui->labelRunStatus->setText(tr("Status: No spendable contract UTXOs found (%1 zero-coin PoW record(s) hidden).").arg(hiddenZeroPowCount));
+            ui->labelRunStatus->setText(tr("Status: No spendable contracts found (%1 zero-balance registration(s) hidden).").arg(hiddenZeroPowCount));
         } else {
-            ui->labelRunStatus->setText(tr("Status: No unspent contract UTXOs found in wallet."));
+            ui->labelRunStatus->setText(tr("Status: No active contracts found in wallet."));
         }
     } else {
         if (hiddenZeroPowCount > 0) {
-            ui->labelRunStatus->setText(tr("Status: Found %1 contract UTXO(s) (%2 zero-coin PoW hidden).").arg(m_utxos.size()).arg(hiddenZeroPowCount));
+            ui->labelRunStatus->setText(tr("Status: Showing %1 active contract(s) (%2 zero-balance registration(s) hidden).").arg(m_utxos.size()).arg(hiddenZeroPowCount));
         } else {
-            ui->labelRunStatus->setText(tr("Status: Found %1 contract UTXO(s).").arg(m_utxos.size()));
+            ui->labelRunStatus->setText(tr("Status: Found %1 active contract(s).").arg(m_utxos.size()));
         }
         int selectIdx = 0;
         if (prevVout >= 0) {
@@ -4051,15 +5203,13 @@ void SmartContractWidget::onRefreshContractsClicked()
                 }
             }
         }
-        {
-            QSignalBlocker blocker(ui->comboContracts);
-            ui->comboContracts->setCurrentIndex(selectIdx);
-        }
+        selectContractAtIndex(selectIdx);
         // Only reset input fields if the selected contract changed or if details were empty
-        if (prevVout != m_utxos[selectIdx].vout || prevTxid != m_utxos[selectIdx].txid || ui->labelUtxoTxId->text() == "—") {
+        if (prevVout != m_utxos[selectIdx].vout || prevTxid != m_utxos[selectIdx].txid || ui->labelUtxoTxId->text() == QStringLiteral("—")) {
             onContractSelected(selectIdx);
         } else {
             ui->labelUtxoConfs->setText(QString::number(m_utxos[selectIdx].depth));
+            updateRunSummaryCard(m_utxos[selectIdx]);
         }
     }
 }
@@ -4075,9 +5225,11 @@ void SmartContractWidget::onContractSelected(int index)
 
 void SmartContractWidget::populateRunDetails(const ContractUtxo& utxo)
 {
+    updateRunSummaryCard(utxo);
+
     ui->labelUtxoTxId->setText(QString::fromStdString(utxo.txid.GetHex()));
     ui->labelUtxoVout->setText(QString::number(utxo.vout));
-    ui->labelUtxoAmount->setText(tr("%1 KRISTA").arg(utxo.amount / (double)COIN, 0, 'f', 8));
+    ui->labelUtxoAmount->setText(BitcoinUnits::formatWithUnit(BitcoinUnits::PIV, utxo.amount, false, BitcoinUnits::separatorNever));
     ui->labelUtxoConfs->setText(QString::number(utxo.depth));
 
     // Decompiled JSON
@@ -4095,6 +5247,19 @@ void SmartContractWidget::populateRunDetails(const ContractUtxo& utxo)
 
 void SmartContractWidget::clearRunDetails()
 {
+    if (lblRunSumContractVal) lblRunSumContractVal->setText(QStringLiteral("—"));
+    if (lblRunSumNoteVal) {
+        lblRunSumNoteVal->setText(QStringLiteral("—"));
+        lblRunSumNoteVal->setProperty("scInfoVal", true);
+        lblRunSumNoteVal->setProperty("scInfoKey", false);
+        updateStyle(lblRunSumNoteVal);
+    }
+    if (btnEditRunNote) btnEditRunNote->setEnabled(false);
+    if (lblRunSumAmountVal) lblRunSumAmountVal->setText(QStringLiteral("—"));
+    if (lblRunSumStatusVal) lblRunSumStatusVal->setText(QStringLiteral("—"));
+    if (lblRunSumRuleVal) lblRunSumRuleVal->setText(QStringLiteral("—"));
+    if (lblRunSumCreatedVal) lblRunSumCreatedVal->setText(QStringLiteral("—"));
+
     ui->labelUtxoTxId->setText("—");
     ui->labelUtxoVout->setText("—");
     ui->labelUtxoAmount->setText("—");
@@ -4328,7 +5493,7 @@ void SmartContractWidget::detectAutoSignCapabilities(const ContractUtxo& utxo)
 
 void SmartContractWidget::onRunContractClicked()
 {
-    int idx = ui->comboContracts->currentIndex();
+    int idx = selectedContractIndex();
     if (idx < 0 || idx >= m_utxos.size()) {
         ui->labelRunStatus->setText(tr("Status: No contract selected."));
         return;
@@ -5784,7 +6949,8 @@ void SmartContractWidget::updateCustomTree()
 
 void SmartContractWidget::buildContractFromCustom()
 {
-    activeName = "CustomContract";
+    const QString derivedId = DeriveContractIdentifier(m_selectedTemplateName);
+    activeName = derivedId.isEmpty() ? "CustomContract" : derivedId.toStdString();
     UniValue doc(UniValue::VOBJ);
     UniValue basic(UniValue::VOBJ);
     UniValue conditions(UniValue::VOBJ);
