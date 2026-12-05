@@ -27,6 +27,7 @@ public:
 
     virtual void showEvent(QShowEvent *event) override;
     void setText(const QString& text);
+    void updateGeometryForHost(QWidget* hostOverride = nullptr);
     void restartTimers();
     void dismissNow();
 
@@ -42,6 +43,7 @@ private:
     // timeout based on message length, always between 2 (default) and 10 seconds.
     static const int MIN_TIMEOUT = 2000;          // < 40 chars
     static const int MAX_TIMEOUT = 10000;         // > 200 chars
+    static const int MIN_HEIGHT = 60;
     static int GetTimeout(const QString& message);
     void setTimeoutForText(const QString& text);
 };

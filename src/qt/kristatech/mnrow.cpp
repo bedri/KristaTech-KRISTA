@@ -49,23 +49,24 @@ static QString reviveActionStyleSheet(bool light, bool cooldownActive)
             "background-color: %1; color: %2; border: 1px solid %3; "
             "border-radius: 6px; padding: 3px 8px; font-size: 12px; font-weight: 600; }"
             "QPushButton:hover { "
-            "background-color: %4; color: %2; border-color: #D97706; }"
-        ).arg(light ? QStringLiteral("#F8FAFC") : QStringLiteral("#1E293B"),
-              light ? QStringLiteral("#92400E") : QStringLiteral("#FBBF24"),
-              light ? QStringLiteral("#D97706") : QStringLiteral("#92400E"),
-              light ? QStringLiteral("#FEF3C7") : QStringLiteral("#2D210A"));
+            "background-color: %4; color: %2; border-color: %3; }"
+        ).arg(light ? QStringLiteral("#F1F5F9") : QStringLiteral("#1C2942"),
+              light ? QStringLiteral("#475569") : QStringLiteral("#94A3B8"),
+              light ? QStringLiteral("#CBD5E1") : QStringLiteral("#33486E"),
+              light ? QStringLiteral("#E2E8F0") : QStringLiteral("#26385A"));
     }
     return QString(
         "QPushButton { "
-        "background-color: %1; color: %2; border: 1px solid #D97706; "
+        "background-color: %1; color: #FFFFFF; border: 1px solid %2; "
         "border-radius: 6px; padding: 3px 8px; font-size: 12px; font-weight: 600; }"
         "QPushButton:hover { "
-        "background-color: #D97706; color: %3; border-color: #B45309; }"
+        "background-color: %3; color: #FFFFFF; border-color: %3; }"
         "QPushButton:pressed { "
-        "background-color: #B45309; color: %3; border-color: #92400E; }"
-    ).arg(light ? QStringLiteral("#FEF3C7") : QStringLiteral("#3B2606"),
-          light ? QStringLiteral("#92400E") : QStringLiteral("#FCD34D"),
-          light ? QStringLiteral("#FFFFFF") : QStringLiteral("#0F172A"));
+        "background-color: %4; color: #FFFFFF; border-color: %4; }"
+    ).arg(light ? QStringLiteral("#3E5B94") : QStringLiteral("#4A6AB0"),
+          light ? QStringLiteral("#354F82") : QStringLiteral("#5B7CC4"),
+          light ? QStringLiteral("#2F4A7D") : QStringLiteral("#5576B2"),
+          light ? QStringLiteral("#253B66") : QStringLiteral("#3E5B94"));
 }
 
 MNRow::MNRow(QWidget *parent) :

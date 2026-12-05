@@ -41,6 +41,7 @@
 #include "qt/kristatech/settings/settingsdisplayoptionswidget.h"
 #include "qt/kristatech/settings/settingsfaqwidget.h"
 #include "qt/kristatech/smartcontractwidget.h"
+#include "qt/kristatech/snackbar.h"
 #include "qt/kristatech/topbar.h"
 #include "qt/kristatech/visualdesignerdialog.h"
 #include "optionsmodel.h"
@@ -2071,6 +2072,39 @@ void URITests::masternodeClickResetCrashTests()
         QVERIFY(!MNModel::validateMNService(QStringLiteral("167.233.98.102:99999")));
         QVERIFY(!MNModel::validateMNService(QStringLiteral("not-an-ip:27999")));
         QVERIFY(!MNModel::validateMNService(QString()));
+
+        // Regression test: SnackBar must grow vertically for multi-line / wrapped text without clipping
+        {
+            QWidget host;
+            host.resize(900, 600);
+            SnackBar sb(nullptr, &host);
+            QLabel* sbLabel = sb.findChild<QLabel*>(QStringLiteral("label"));
+            QVERIFY(sbLabel != nullptr);
+            QVERIFY(sbLabel->wordWrap());
+
+            sb.setText(QStringLiteral("Short notification"));
+            QCOMPARE(sb.width(), 900);
+            QCOMPARE(sb.height(), 60);
+
+            sb.setText(QStringLiteral(
+                "Masternode 'mn5' revive transaction (ProUpServTx) broadcast!\n"
+                "TxID: 87263fd3df76731419c3f993c6a3cc99758d4d3418102e4126fe2376c9c7ca40\n\n"
+                "Once confirmed in the next block, status will return to ENABLED."));
+            QVERIFY(sb.height() > 60);
+            QVERIFY(sb.height() >= sbLabel->heightForWidth(sbLabel->width() > 0 ? sbLabel->width() : 700) + 20);
+
+            host.resize(360, 600);
+            sb.setText(QStringLiteral(
+                "This is a very long unwrapped single-line notification message that should wrap automatically cleanly inside the toast container"));
+            sb.updateGeometryForHost(&host);
+            QCOMPARE(sb.width(), 360);
+            QVERIFY(sb.height() > 60);
+
+            host.resize(900, 600);
+            sb.setText(QStringLiteral("Back to one line"));
+            sb.updateGeometryForHost(&host);
+            QCOMPARE(sb.height(), 60);
+        }
     }
 }
 

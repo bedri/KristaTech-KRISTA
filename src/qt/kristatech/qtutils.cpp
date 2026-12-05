@@ -53,6 +53,7 @@ bool openDialog(QDialog* widget, QWidget* gui)
     }
 
     if (SnackBar* sb = qobject_cast<SnackBar*>(widget)) {
+        sb->updateGeometryForHost(gui);
         sb->restartTimers();
     }
 
@@ -84,7 +85,7 @@ void closeDialog(QDialog* widget, KRISTATECHGUI* gui)
     QPropertyAnimation* animation = new QPropertyAnimation(widget, "pos", widget);
     animation->setDuration(300);
     animation->setStartValue(widget->pos());
-    animation->setEndValue(QPoint(0, gui->height() + 100));
+    animation->setEndValue(QPoint(0, gui->height() + std::max(100, widget->height())));
     animation->setEasingCurve(QEasingCurve::OutQuad);
     animation->start(QAbstractAnimation::DeleteWhenStopped);
 }

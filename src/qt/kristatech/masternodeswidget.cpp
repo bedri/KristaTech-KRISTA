@@ -842,7 +842,7 @@ public:
     {
         setWindowTitle(QObject::tr("Revive Masternode"));
         setModal(true);
-        setFixedWidth(560);
+        setFixedWidth(600);
 
         QVBoxLayout* outerLayout = new QVBoxLayout(this);
         outerLayout->setContentsMargins(0, 0, 0, 0);
@@ -857,16 +857,17 @@ public:
         const QString textMuted  = light ? QStringLiteral("#475569") : QStringLiteral("#94A3B8");
         const QString inputBg    = light ? QStringLiteral("#FFFFFF") : QStringLiteral("#0B1120");
         const QString inputBdr   = light ? QStringLiteral("#CBD5E1") : QStringLiteral("#334155");
+        const QString accentCta  = light ? QStringLiteral("#3E5B94") : QStringLiteral("#4A6AB0");
 
         card->setStyleSheet(QString(
             "QFrame#reviveMnCard { background-color: %1; border: 1px solid %2; border-radius: 14px; }"
             "QLabel { background: transparent; border: none; color: %3; }"
             "QCheckBox { background: transparent; border: none; color: %3; font-size: 12px; spacing: 8px; }"
             "QCheckBox::indicator { width: 16px; height: 16px; border-radius: 4px; border: 1px solid %4; background: %5; }"
-            "QCheckBox::indicator:checked { background: #3E5B94; border-color: #3E5B94; }"
+            "QCheckBox::indicator:checked { background: %6; border-color: %6; }"
             "QLineEdit { background-color: %5; color: %3; border: 1px solid %4; border-radius: 8px; padding: 8px 10px; font-size: 12px; }"
             "QLineEdit:focus { border-color: #7695CD; }"
-        ).arg(cardBg, cardBorder, textMain, inputBdr, inputBg));
+        ).arg(cardBg, cardBorder, textMain, inputBdr, inputBg, accentCta));
         outerLayout->addWidget(card);
 
         QVBoxLayout* body = new QVBoxLayout(card);
@@ -877,7 +878,7 @@ public:
         QHBoxLayout* headerRow = new QHBoxLayout();
         headerRow->setSpacing(8);
         QLabel* lblTitle = new QLabel(QObject::tr("Revive PoSe-Banned Masternode \u2014 %1").arg(alias), card);
-        lblTitle->setStyleSheet(QString("font-size: 16px; font-weight: 700; color: %1;").arg(textMain));
+        lblTitle->setStyleSheet(QString("background: transparent; border: none; font-size: 16px; font-weight: 700; color: %1;").arg(textMain));
         QPushButton* btnClose = new QPushButton(QStringLiteral("\u00D7"), card);
         btnClose->setFixedSize(28, 28);
         btnClose->setCursor(Qt::PointingHandCursor);
@@ -893,44 +894,51 @@ public:
 
         // Summary card
         QFrame* summaryFrame = new QFrame(card);
-        summaryFrame->setStyleSheet(QString("QFrame { background-color: %1; border: 1px solid %2; border-radius: 10px; }").arg(subBg, subBorder));
+        summaryFrame->setObjectName(QStringLiteral("reviveSummaryFrame"));
+        summaryFrame->setStyleSheet(QString("QFrame#reviveSummaryFrame { background-color: %1; border: 1px solid %2; border-radius: 10px; }").arg(subBg, subBorder));
         QHBoxLayout* summaryLay = new QHBoxLayout(summaryFrame);
         summaryLay->setContentsMargins(12, 10, 12, 10);
         summaryLay->setSpacing(10);
 
         const QLocale loc;
-        const QString elidedProTx = proTxHash.length() > 20
-            ? (proTxHash.left(10) + QStringLiteral("...") + proTxHash.right(10))
+        const QString elidedProTx = proTxHash.length() > 16
+            ? (proTxHash.left(8) + QStringLiteral("...") + proTxHash.right(8))
             : proTxHash;
         QLabel* lblMeta = new QLabel(
-            QObject::tr("ProTx: %1   \u2022   Banned at #%2 (PoSe %3)")
+            QObject::tr("ProTx: %1 \u2022 Banned at #%2 (PoSe %3)")
                 .arg(elidedProTx, (banHeight >= 0 ? loc.toString(banHeight) : QStringLiteral("—")), loc.toString(posePenalty)),
             summaryFrame);
         lblMeta->setToolTip(proTxHash);
-        lblMeta->setStyleSheet(QString("font-size: 12px; color: %1;").arg(textMuted));
+        lblMeta->setWordWrap(true);
+        lblMeta->setStyleSheet(QString("background: transparent; border: none; font-size: 12px; color: %1;").arg(textMuted));
 
         QLabel* lblReadyPill = new QLabel(QObject::tr("Cooldown Cleared"), summaryFrame);
+        lblReadyPill->setObjectName(QStringLiteral("reviveReadyPill"));
+        lblReadyPill->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
         lblReadyPill->setStyleSheet(QString(
             "color: %1; background-color: %2; border: 1px solid %3; "
-            "border-radius: 10px; padding: 2px 9px; font-size: 11px; font-weight: 600;"
-        ).arg(light ? QStringLiteral("#166534") : QStringLiteral("#86EFAC"),
-              light ? QStringLiteral("#DCFCE7") : QStringLiteral("#14532D"),
-              light ? QStringLiteral("#86EFAC") : QStringLiteral("#22C55E")));
+            "border-radius: 10px; padding: 3px 10px; font-size: 11px; font-weight: 600;"
+        ).arg(light ? QStringLiteral("#3E5B94") : QStringLiteral("#A8C1EE"),
+              light ? QStringLiteral("#EEF3FA") : QStringLiteral("#1B2B4A"),
+              light ? QStringLiteral("#B8CBE8") : QStringLiteral("#4A679E")));
         summaryLay->addWidget(lblMeta, 1);
         summaryLay->addWidget(lblReadyPill, 0);
         body->addWidget(summaryFrame);
 
-        // VPS Pre-Flight Warning Box
+        // VPS Pre-Flight Checklist Box
         QFrame* warnFrame = new QFrame(card);
-        warnFrame->setStyleSheet(QString("QFrame { background-color: %1; border: 1px solid %2; border-radius: 10px; }")
-            .arg(light ? QStringLiteral("#FFFBEB") : QStringLiteral("#2B200B"),
-                 light ? QStringLiteral("#F59E0B") : QStringLiteral("#92400E")));
+        warnFrame->setObjectName(QStringLiteral("reviveWarnFrame"));
+        warnFrame->setStyleSheet(QString(
+            "QFrame#reviveWarnFrame { background-color: %1; border: 1px solid %2; border-left: 3px solid %3; border-radius: 8px; }"
+        ).arg(light ? QStringLiteral("#EEF3FA") : QStringLiteral("#182642"),
+              light ? QStringLiteral("#B8CBE8") : QStringLiteral("#2E4775"),
+              light ? QStringLiteral("#5576B2") : QStringLiteral("#7695CD")));
         QVBoxLayout* warnLay = new QVBoxLayout(warnFrame);
-        warnLay->setContentsMargins(12, 10, 12, 10);
-        warnLay->setSpacing(4);
+        warnLay->setContentsMargins(14, 11, 14, 11);
+        warnLay->setSpacing(5);
         QLabel* lblWarnTitle = new QLabel(QObject::tr("Remote VPS Pre-Flight Checklist"), warnFrame);
-        lblWarnTitle->setStyleSheet(QString("font-size: 12px; font-weight: 700; color: %1;")
-            .arg(light ? QStringLiteral("#92400E") : QStringLiteral("#FCD34D")));
+        lblWarnTitle->setStyleSheet(QString("background: transparent; border: none; font-size: 12px; font-weight: 700; color: %1;")
+            .arg(light ? QStringLiteral("#253B66") : QStringLiteral("#DCE7F7")));
         QLabel* lblWarnBody = new QLabel(
             QObject::tr("1. Verify remote VPS kristatechd is running and synced to chain tip.\n"
                         "2. Verify ~/.kristatech/activemasternode.conf has this MN's key and kristatech.conf has masternode=1 + externalip (never masternodeprivkey).\n"
@@ -938,8 +946,8 @@ public:
                         "Note: Revive only broadcasts ProUpServTx from this local wallet; it does NOT execute remote commands on your VPS. Reviving an unfixed VPS causes another PoSe ban."),
             warnFrame);
         lblWarnBody->setWordWrap(true);
-        lblWarnBody->setStyleSheet(QString("font-size: 11px; line-height: 1.35; color: %1;")
-            .arg(light ? QStringLiteral("#78350F") : QStringLiteral("#FDE68A")));
+        lblWarnBody->setStyleSheet(QString("background: transparent; border: none; font-size: 11.5px; line-height: 1.35; color: %1;")
+            .arg(light ? QStringLiteral("#334155") : QStringLiteral("#CBD5E1")));
         warnLay->addWidget(lblWarnTitle);
         warnLay->addWidget(lblWarnBody);
         body->addWidget(warnFrame);
@@ -979,8 +987,8 @@ public:
             if (!MNModel::validateMNService(addrText) ||
                 !Lookup(addrText.toStdString().c_str(), testAddr, Params().GetDefaultPort(), false) ||
                 !testAddr.IsValid() || testAddr.GetPort() == 0) {
-                m_lblPortStatus->setStyleSheet(QString("font-size: 11px; color: %1;")
-                    .arg(m_light ? QStringLiteral("#C94A3E") : QStringLiteral("#FCA5A5")));
+                m_lblPortStatus->setStyleSheet(QString("background: transparent; border: none; font-size: 11px; color: %1;")
+                    .arg(m_light ? QStringLiteral("#C94A3E") : QStringLiteral("#F5897C")));
                 m_lblPortStatus->setText(QObject::tr("Enter a valid public IPv4/IPv6:port before checking."));
                 m_lblPortStatus->setVisible(true);
                 adjustSize();
@@ -988,7 +996,7 @@ public:
             }
             btnCheckPort->setEnabled(false);
             btnCheckPort->setText(QObject::tr("Checking..."));
-            m_lblPortStatus->setStyleSheet(QString("font-size: 11px; color: %1;")
+            m_lblPortStatus->setStyleSheet(QString("background: transparent; border: none; font-size: 11px; color: %1;")
                 .arg(m_light ? QStringLiteral("#475569") : QStringLiteral("#94A3B8")));
             m_lblPortStatus->setText(QObject::tr("Testing TCP connection to %1...").arg(addrText));
             m_lblPortStatus->setVisible(true);
@@ -1010,12 +1018,12 @@ public:
                         btnSafe->setEnabled(true);
                         btnSafe->setText(QObject::tr("Check Port"));
                         if (ok) {
-                            lblSafe->setStyleSheet(QString("font-size: 11px; font-weight: 600; color: %1;")
-                                .arg(lightTheme ? QStringLiteral("#15803D") : QStringLiteral("#86EFAC")));
+                            lblSafe->setStyleSheet(QString("background: transparent; border: none; font-size: 11px; font-weight: 600; color: %1;")
+                                .arg(lightTheme ? QStringLiteral("#059669") : QStringLiteral("#6EE7B7")));
                             lblSafe->setText(QObject::tr("Port reachable (TCP handshake succeeded)."));
                         } else {
-                            lblSafe->setStyleSheet(QString("font-size: 11px; font-weight: 600; color: %1;")
-                                .arg(lightTheme ? QStringLiteral("#B45309") : QStringLiteral("#FBBF24")));
+                            lblSafe->setStyleSheet(QString("background: transparent; border: none; font-size: 11px; font-weight: 600; color: %1;")
+                                .arg(lightTheme ? QStringLiteral("#C94A3E") : QStringLiteral("#F5897C")));
                             lblSafe->setText(QObject::tr("Port unreachable \u2014 verify VPS firewall/daemon before reviving."));
                         }
                         lblSafe->setVisible(true);
@@ -1027,7 +1035,7 @@ public:
 
         // Operator BLS Key section
         QLabel* lblKeyTitle = new QLabel(QObject::tr("Operator BLS Signing Key"), card);
-        lblKeyTitle->setStyleSheet(QString("font-size: 12px; font-weight: 600; color: %1;").arg(textMain));
+        lblKeyTitle->setStyleSheet(QString("background: transparent; border: none; font-size: 12px; font-weight: 600; color: %1;").arg(textMain));
         body->addWidget(lblKeyTitle);
 
         QCheckBox* chkUseManualKey = nullptr;
@@ -1036,8 +1044,8 @@ public:
                 QObject::tr("\u2713 Operator BLS key found in wallet.dat \u2014 ProUpServTx will be signed locally after wallet unlock."),
                 card);
             lblLocalOk->setWordWrap(true);
-            lblLocalOk->setStyleSheet(QString("font-size: 12px; font-weight: 600; color: %1;")
-                .arg(light ? QStringLiteral("#15803D") : QStringLiteral("#86EFAC")));
+            lblLocalOk->setStyleSheet(QString("background: transparent; border: none; font-size: 12px; font-weight: 600; color: %1;")
+                .arg(light ? QStringLiteral("#059669") : QStringLiteral("#6EE7B7")));
             body->addWidget(lblLocalOk);
 
             chkUseManualKey = new QCheckBox(QObject::tr("Enter a different external operator BLS secret key instead"), card);
@@ -1047,7 +1055,7 @@ public:
                 QObject::tr("External operator mode: paste the 64-hex operator BLS secret key for signing ProUpServTx (used once in memory and wiped immediately)."),
                 card);
             lblExternalNote->setWordWrap(true);
-            lblExternalNote->setStyleSheet(QString("font-size: 11px; color: %1;").arg(textMuted));
+            lblExternalNote->setStyleSheet(QString("background: transparent; border: none; font-size: 11px; color: %1;").arg(textMuted));
             body->addWidget(lblExternalNote);
         }
 
@@ -1097,8 +1105,8 @@ public:
         m_lblError = new QLabel(card);
         m_lblError->setWordWrap(true);
         m_lblError->setVisible(false);
-        m_lblError->setStyleSheet(QString("font-size: 12px; font-weight: 600; color: %1;")
-            .arg(light ? QStringLiteral("#C94A3E") : QStringLiteral("#FCA5A5")));
+        m_lblError->setStyleSheet(QString("background: transparent; border: none; font-size: 12px; font-weight: 600; color: %1;")
+            .arg(light ? QStringLiteral("#C94A3E") : QStringLiteral("#F5897C")));
         body->addWidget(m_lblError);
 
         // Action buttons
@@ -1118,12 +1126,19 @@ public:
         m_btnRevive->setMinimumWidth(148);
         m_btnRevive->setEnabled(false);
         m_btnRevive->setCursor(Qt::PointingHandCursor);
-        m_btnRevive->setStyleSheet(
-            "QPushButton { background-color: #D97706; color: #FFFFFF; border: 1px solid #B45309; border-radius: 8px; padding: 0 16px; font-size: 12px; font-weight: 700; }"
-            "QPushButton:hover { background-color: #B45309; border-color: #92400E; }"
-            "QPushButton:pressed { background-color: #92400E; }"
-            "QPushButton:disabled { background-color: #64748B; color: #CBD5E1; border-color: #475569; }"
-        );
+        m_btnRevive->setStyleSheet(QString(
+            "QPushButton { background-color: %1; color: #FFFFFF; border: 1px solid %2; border-radius: 8px; padding: 0 16px; font-size: 12px; font-weight: 700; }"
+            "QPushButton:hover { background-color: %3; border-color: %4; }"
+            "QPushButton:pressed { background-color: %5; border-color: %5; }"
+            "QPushButton:disabled { background-color: %6; color: %7; border-color: %8; }"
+        ).arg(light ? QStringLiteral("#3E5B94") : QStringLiteral("#4A6AB0"),
+              light ? QStringLiteral("#354F82") : QStringLiteral("#5B7CC4"),
+              light ? QStringLiteral("#2F4A7D") : QStringLiteral("#5576B2"),
+              light ? QStringLiteral("#2A4270") : QStringLiteral("#6B8CD4"),
+              light ? QStringLiteral("#253B66") : QStringLiteral("#3E5B94"),
+              light ? QStringLiteral("#E2E8F0") : QStringLiteral("#1E293B"),
+              light ? QStringLiteral("#94A3B8") : QStringLiteral("#64748B"),
+              light ? QStringLiteral("#CBD5E1") : QStringLiteral("#263449")));
         connect(m_chkVpsReady, &QCheckBox::toggled, m_btnRevive, &QPushButton::setEnabled);
         connect(m_btnRevive, &QPushButton::clicked, this, [this]() { onConfirmClicked(); });
 
@@ -1500,7 +1515,7 @@ void MasterNodesWidget::onReviveMNClicked()
     opSk.Reset();
 
     const QString statusMsg = ok
-        ? tr("Masternode '%1' revive transaction (ProUpServTx) broadcast!\nTxID: %2\n\nOnce confirmed in the next block, status will return to ENABLED.")
+        ? tr("Masternode '%1' revive transaction (ProUpServTx) broadcast \u2014 status will return to ENABLED once confirmed.\nTxID: %2")
               .arg(strAlias, QString::fromStdString(strTxHashOut))
         : tr("Failed to revive Masternode '%1'.\nError: %2")
               .arg(strAlias, QString::fromStdString(strErrOut));
