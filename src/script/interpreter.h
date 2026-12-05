@@ -123,7 +123,10 @@ enum
     SCRIPT_VERIFY_DISCOURAGE_OP_SUCCESS = (1U << 20),
 
     // Making unknown Tapscript public key types non-standard
-    SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_PUBKEYTYPE = (1U << 21)
+    SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_PUBKEYTYPE = (1U << 21),
+
+    // Verify CHECKTEMPLATEVERIFY (BIP-119 / KTIP-0013)
+    SCRIPT_VERIFY_CHECKTEMPLATEVERIFY = (1U << 22)
 };
 
 bool CheckSignatureEncoding(const std::vector<unsigned char> &vchSig, unsigned int flags, ScriptError* serror);
@@ -133,6 +136,8 @@ struct PrecomputedTransactionData
     uint256 hashPrevouts, hashSequence, hashOutputs;
     // Taproot single SHA256 hashes
     uint256 hashPrevoutsSingle, hashSequenceSingle, hashOutputsSingle;
+    bool m_has_scriptsigs{false};
+    uint256 hashScriptSigsSingle;
     uint256 hashSpentAmounts, hashSpentScripts;
     bool m_spent_outputs_ready = false;
     std::vector<CTxOut> spentOutputs;
@@ -151,6 +156,7 @@ enum SigVersion
 
 uint256 SignatureHash(const CScript &scriptCode, const CTransaction& txTo, unsigned int nIn, int nHashType, const CAmount& amount, SigVersion sigversion, const PrecomputedTransactionData* cache = nullptr);
 bool ComputeTaprootSighash(const CTransaction& txTo, unsigned int nIn, int nHashType, SigVersion sigversion, const PrecomputedTransactionData& cache, uint256& hashOut, const uint256* tapleaf_hash = nullptr, uint32_t codesep_pos = 0xffffffff, const uint256* annex_hash = nullptr);
+uint256 DefaultCheckTemplateVerifyHash(const CTransaction& txTo, unsigned int nIn, const PrecomputedTransactionData* cache = nullptr);
 
 class TapscriptSignatureChecker;
 
@@ -176,6 +182,11 @@ public:
     virtual bool CheckSequence(const CScriptNum& nSequence) const
     {
          return false;
+    }
+
+    virtual bool CheckTemplateVerifyHash(const std::vector<unsigned char>& hash) const
+    {
+        return false;
     }
 
     virtual const CTransaction* GetTx() const { return nullptr; }
@@ -216,6 +227,7 @@ public:
     bool CheckSig(const std::vector<unsigned char>& scriptSig, const std::vector<unsigned char>& vchPubKey, const CScript& scriptCode, SigVersion sigversion, unsigned int flags) const override;
     bool CheckLockTime(const CScriptNum& nLockTime) const override;
     bool CheckSequence(const CScriptNum& nSequence) const override;
+    bool CheckTemplateVerifyHash(const std::vector<unsigned char>& hash) const override;
 };
 
 class MutableTransactionSignatureChecker : public TransactionSignatureChecker

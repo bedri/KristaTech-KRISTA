@@ -507,6 +507,10 @@ public:
     {
         return true;
     }
+    bool CheckTemplateVerifyHash(const std::vector<unsigned char>& hash) const override
+    {
+        return hash.size() == 32;
+    }
 };
 const DummySignatureChecker dummyChecker;
 }

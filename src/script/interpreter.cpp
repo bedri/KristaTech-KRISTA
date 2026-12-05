@@ -537,7 +537,35 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                     break;
                 }
 
-                case OP_NOP1: case OP_NOP4: case OP_NOP5: case OP_NOP6: 
+                case OP_CHECKTEMPLATEVERIFY:
+                {
+                    if (!(flags & SCRIPT_VERIFY_CHECKTEMPLATEVERIFY)) {
+                        if (flags & SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_NOPS) {
+                            return set_error(serror, SCRIPT_ERR_DISCOURAGE_UPGRADABLE_NOPS);
+                        }
+                        break;
+                    }
+
+                    if (stack.size() < 1) {
+                        return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
+                    }
+
+                    const valtype& vchHash = stacktop(-1);
+                    if (vchHash.size() != 32) {
+                        if (flags & SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_NOPS) {
+                            return set_error(serror, SCRIPT_ERR_DISCOURAGE_UPGRADABLE_NOPS);
+                        }
+                        break;
+                    }
+
+                    if (!checker.CheckTemplateVerifyHash(vchHash)) {
+                        return set_error(serror, SCRIPT_ERR_TEMPLATE_MISMATCH);
+                    }
+
+                    break;
+                }
+
+                case OP_NOP1: case OP_NOP5: case OP_NOP6: 
                 case OP_NOP7: case OP_NOP8: case OP_NOP9: case OP_NOP10:
                 {
                     if (flags & SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_NOPS)
@@ -1349,6 +1377,30 @@ static uint256 GetSequencesSHA256(const CTransaction& tx) {
     return uint256(std::vector<unsigned char>(h_bytes, h_bytes + 32));
 }
 
+static uint256 GetScriptSigsSHA256(const CTransaction& tx, bool& fHasNonEmptyOut) {
+    fHasNonEmptyOut = false;
+    for (const auto& vin : tx.vin) {
+        if (!vin.scriptSig.empty()) {
+            fHasNonEmptyOut = true;
+            break;
+        }
+    }
+    if (!fHasNonEmptyOut) {
+        return uint256();
+    }
+    CSHA256 ss;
+    for (const auto& vin : tx.vin) {
+        CDataStream stream(SER_NETWORK, PROTOCOL_VERSION);
+        stream << static_cast<const CScriptBase&>(vin.scriptSig);
+        if (stream.size() > 0) {
+            ss.Write((const unsigned char*)&stream[0], stream.size());
+        }
+    }
+    unsigned char h_bytes[32];
+    ss.Finalize(h_bytes);
+    return uint256(std::vector<unsigned char>(h_bytes, h_bytes + 32));
+}
+
 static uint256 GetOutputsSHA256(const CTransaction& tx) {
     CSHA256 ss;
     for (const auto& vout : tx.vout) {
@@ -1623,6 +1675,7 @@ PrecomputedTransactionData::PrecomputedTransactionData(const CTransaction& txTo)
     hashPrevoutsSingle = GetPrevoutsSHA256(txTo);
     hashSequenceSingle = GetSequencesSHA256(txTo);
     hashOutputsSingle = GetOutputsSHA256(txTo);
+    hashScriptSigsSingle = GetScriptSigsSHA256(txTo, m_has_scriptsigs);
 }
 
 void PrecomputedTransactionData::Init(const CTransaction& tx, std::vector<CTxOut>&& spent_outputs)
@@ -1705,6 +1758,49 @@ uint256 SignatureHash(const CScript& scriptCode, const CTransaction& txTo, unsig
 bool ComputeTaprootSighash(const CTransaction& txTo, unsigned int nIn, int nHashType, SigVersion sigversion, const PrecomputedTransactionData& cache, uint256& hashOut, const uint256* tapleaf_hash, uint32_t codesep_pos, const uint256* annex_hash)
 {
     return SignatureHashTaproot(txTo, nIn, nHashType, sigversion, &cache, hashOut, tapleaf_hash, codesep_pos, annex_hash);
+}
+
+uint256 DefaultCheckTemplateVerifyHash(const CTransaction& txTo, unsigned int nIn, const PrecomputedTransactionData* cache)
+{
+    CSHA256 sha;
+    unsigned char buf4[4];
+
+    ::WriteLE32(buf4, static_cast<uint32_t>(txTo.nVersion));
+    sha.Write(buf4, 4);
+
+    ::WriteLE32(buf4, txTo.nLockTime);
+    sha.Write(buf4, 4);
+
+    bool fHasScriptSigs = false;
+    uint256 shaScriptSigs;
+    if (cache) {
+        fHasScriptSigs = cache->m_has_scriptsigs;
+        shaScriptSigs = cache->hashScriptSigsSingle;
+    } else {
+        shaScriptSigs = GetScriptSigsSHA256(txTo, fHasScriptSigs);
+    }
+    if (fHasScriptSigs) {
+        sha.Write(shaScriptSigs.begin(), 32);
+    }
+
+    ::WriteLE32(buf4, static_cast<uint32_t>(txTo.vin.size()));
+    sha.Write(buf4, 4);
+
+    const uint256 shaSequences = cache ? cache->hashSequenceSingle : GetSequencesSHA256(txTo);
+    sha.Write(shaSequences.begin(), 32);
+
+    ::WriteLE32(buf4, static_cast<uint32_t>(txTo.vout.size()));
+    sha.Write(buf4, 4);
+
+    const uint256 shaOutputs = cache ? cache->hashOutputsSingle : GetOutputsSHA256(txTo);
+    sha.Write(shaOutputs.begin(), 32);
+
+    ::WriteLE32(buf4, nIn);
+    sha.Write(buf4, 4);
+
+    unsigned char result[32];
+    sha.Finalize(result);
+    return uint256(std::vector<unsigned char>(result, result + 32));
 }
 
 bool TransactionSignatureChecker::VerifySignature(const std::vector<unsigned char>& vchSig, const CPubKey& pubkey, const uint256& sighash) const
@@ -1895,6 +1991,15 @@ bool TransactionSignatureChecker::CheckSequence(const CScriptNum& nSequence) con
         return false;
 
     return true;
+}
+
+bool TransactionSignatureChecker::CheckTemplateVerifyHash(const std::vector<unsigned char>& hash) const
+{
+    if (!txTo || nIn >= txTo->vin.size() || hash.size() != 32) {
+        return false;
+    }
+    const uint256 expected = DefaultCheckTemplateVerifyHash(*txTo, nIn, precomTxData);
+    return std::memcmp(hash.data(), expected.begin(), 32) == 0;
 }
 
 static bool IsSuccessOp(opcodetype opcode)

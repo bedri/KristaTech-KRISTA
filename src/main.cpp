@@ -4239,7 +4239,7 @@ std::vector<unsigned char> GenerateCoinbaseCommitment(CBlock& block, const CBloc
 
 unsigned int GetBlockScriptFlags(const CBlockIndex* pindex, const Consensus::Params& consensus)
 {
-    unsigned int flags = SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_DERSIG | SCRIPT_VERIFY_CHECKSEQUENCEVERIFY | SCRIPT_VERIFY_TAPROOT | SCRIPT_VERIFY_TAPROOT_BIP341;
+    unsigned int flags = SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_DERSIG | SCRIPT_VERIFY_CHECKSEQUENCEVERIFY | SCRIPT_VERIFY_TAPROOT | SCRIPT_VERIFY_TAPROOT_BIP341 | SCRIPT_VERIFY_CHECKTEMPLATEVERIFY;
     if (pindex && pindex->pprev && consensus.NetworkUpgradeActive(pindex->pprev->nHeight, Consensus::UPGRADE_MODELD)) {
         flags |= SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY;
     }

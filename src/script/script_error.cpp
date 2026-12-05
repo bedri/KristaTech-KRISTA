@@ -114,6 +114,8 @@ const char* ScriptErrorString(const ScriptError serror)
             return "OP_IF/NOTIF argument must be minimal in tapscript";
         case SCRIPT_ERR_TAPSCRIPT_EMPTY_PUBKEY:
             return "Empty public key is not allowed in tapscript";
+        case SCRIPT_ERR_TEMPLATE_MISMATCH:
+            return "Template hash mismatch for OP_CHECKTEMPLATEVERIFY";
         case SCRIPT_ERR_PUBKEYTYPE:
             return "Public key is neither compressed or uncompressed";
         case SCRIPT_ERR_CLEANSTACK:

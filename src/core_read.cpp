@@ -45,6 +45,10 @@ CScript ParseScript(std::string s)
             boost::algorithm::replace_first(strName, "OP_", "");
             mapOpNames[strName] = (opcodetype)op;
         }
+        mapOpNames["OP_NOP4"] = OP_CHECKTEMPLATEVERIFY;
+        mapOpNames["NOP4"] = OP_CHECKTEMPLATEVERIFY;
+        mapOpNames["OP_CTV"] = OP_CHECKTEMPLATEVERIFY;
+        mapOpNames["CTV"] = OP_CHECKTEMPLATEVERIFY;
     }
 
     std::vector<std::string> words;
