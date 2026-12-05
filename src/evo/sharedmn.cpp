@@ -333,4 +333,93 @@ bool BuildCtvRefundExitTransaction(const SharedMNVault& vault,
     return true;
 }
 
+bool BuildCoopExitTransaction(const SharedMNVault& vault,
+                              const COutPoint& collateralOutpoint,
+                              CMutableTransaction& txOut,
+                              uint256& keyPathSigHashOut,
+                              std::string& strErr)
+{
+    keyPathSigHashOut.SetNull();
+    if (vault.mode != VaultMode::TRUSTLESS) {
+        strErr = "Instant cooperative exit requires a trustless vault (consortium vaults have no MuSig2 key path)";
+        return false;
+    }
+    if (collateralOutpoint.IsNull() || vault.refundTxTemplate.vin.size() != 1 ||
+        vault.refundTxTemplate.vout.empty() || vault.taprootScriptPubKey.empty()) {
+        strErr = "Invalid collateral outpoint or uninitialized vault template";
+        return false;
+    }
+
+    CMutableTransaction mtx = vault.refundTxTemplate;
+    mtx.vin[0].prevout = collateralOutpoint;
+    mtx.vin[0].nSequence = COOP_EXIT_SEQUENCE;
+    mtx.vin[0].scriptSig.clear();
+    mtx.vin[0].scriptWitness.stack.clear();
+
+    const CTransaction txConst(mtx);
+    PrecomputedTransactionData txdata(txConst);
+    txdata.Init(txConst, {CTxOut(vault.nCollateralAmount, vault.taprootScriptPubKey)});
+    uint256 sighash;
+    if (!ComputeTaprootSighash(txConst, 0, 0 /* SIGHASH_DEFAULT */, SIGVERSION_TAPROOT, txdata, sighash) || sighash.IsNull()) {
+        strErr = "Failed to compute BIP-341 key-path sighash for cooperative exit";
+        return false;
+    }
+
+    txOut = std::move(mtx);
+    keyPathSigHashOut = sighash;
+    return true;
+}
+
+bool FinalizeCoopExitTransaction(const CMutableTransaction& txIn,
+                                 const CTxOut& spentOutput,
+                                 const std::vector<unsigned char>& vchSig64,
+                                 CMutableTransaction& txOut,
+                                 std::string& strErr)
+{
+    if (txIn.vin.size() != 1 || txIn.vout.empty()) {
+        strErr = "Cooperative exit transaction must have exactly one input and at least one output";
+        return false;
+    }
+    int witVersion = -1;
+    std::vector<unsigned char> witProgram;
+    if (!spentOutput.scriptPubKey.IsWitnessProgram(witVersion, witProgram) || witVersion != 1 || witProgram.size() != 32) {
+        strErr = "Spent output is not a Taproot (witness v1) output";
+        return false;
+    }
+    if (vchSig64.size() != 64) {
+        strErr = "Key-path signature must be exactly 64 bytes (BIP-340, SIGHASH_DEFAULT)";
+        return false;
+    }
+
+    CMutableTransaction mtx = txIn;
+    mtx.vin[0].scriptSig.clear();
+    mtx.vin[0].scriptWitness.stack.clear();
+    mtx.vin[0].scriptWitness.stack.push_back(vchSig64);
+
+    const CTransaction txConst(mtx);
+    PrecomputedTransactionData txdata(txConst);
+    txdata.Init(txConst, {spentOutput});
+    uint256 sighash;
+    if (!ComputeTaprootSighash(txConst, 0, 0 /* SIGHASH_DEFAULT */, SIGVERSION_TAPROOT, txdata, sighash)) {
+        strErr = "Failed to compute BIP-341 key-path sighash";
+        return false;
+    }
+    const CXOnlyPubKey outputKey(witProgram.data(), witProgram.size());
+    if (!outputKey.IsFullyValid() || !outputKey.VerifySchnorr(sighash, vchSig64)) {
+        strErr = "Signature does not match the vault output key for this transaction";
+        return false;
+    }
+
+    ScriptError serror = SCRIPT_ERR_UNKNOWN_ERROR;
+    const unsigned int verifyFlags = STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_SIGPUSHONLY;
+    if (!VerifyScript(txConst.vin[0].scriptSig, spentOutput.scriptPubKey, &txConst.vin[0].scriptWitness,
+                      verifyFlags, TransactionSignatureChecker(&txConst, 0, spentOutput.nValue, txdata), &serror)) {
+        strErr = std::string("Cooperative exit witness failed script verification: ") + ScriptErrorString(serror);
+        return false;
+    }
+
+    txOut = std::move(mtx);
+    return true;
+}
+
 } // namespace sharedmn

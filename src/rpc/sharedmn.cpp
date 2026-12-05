@@ -23,6 +23,7 @@
 #include "support/cleanse.h"
 #include "sync.h"
 #include "tinyformat.h"
+#include "txmempool.h"
 #include "utilstrencodings.h"
 
 #ifdef ENABLE_WALLET
@@ -1149,6 +1150,151 @@ UniValue HandleSharedMnBuildCtvExit(const JSONRPCRequest& request)
     return res;
 }
 
+UniValue TxOutputsToJSON(const CTransaction& tx)
+{
+    UniValue outputsArr(UniValue::VARR);
+    for (const CTxOut& out : tx.vout) {
+        UniValue outObj(UniValue::VOBJ);
+        CTxDestination dest;
+        if (ExtractDestination(out.scriptPubKey, dest)) {
+            outObj.push_back(Pair("address", EncodeDestination(dest)));
+        }
+        outObj.push_back(Pair("scriptPubKey", HexStr(out.scriptPubKey.begin(), out.scriptPubKey.end())));
+        outObj.push_back(Pair("amountSat", static_cast<int64_t>(out.nValue)));
+        outObj.push_back(Pair("amount", ValueFromAmount(out.nValue)));
+        outputsArr.push_back(outObj);
+    }
+    return outputsArr;
+}
+
+UniValue HandleSharedMnBuildCoopExit(const JSONRPCRequest& request)
+{
+    if (request.params.size() < 6 || request.params.size() > 8) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER,
+                           "sharedmn build_coop_exit <col_txid> <col_vout> <csv_lock> <admin_m> <participants_json> (<refund_fee_sat>) (<collateral_amount>)");
+    }
+
+    const uint256 colHash = ParseHashV(request.params[1], "col_txid");
+    const int64_t colVout64 = ParseInt64Arg(request.params[2], "col_vout");
+    if (colVout64 < 0 || colVout64 > std::numeric_limits<uint32_t>::max()) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "col_vout must be a non-negative 32-bit integer");
+    }
+    const COutPoint collateralOutpoint(colHash, static_cast<uint32_t>(colVout64));
+    const uint32_t csvLock = ParseCsvLockArg(request.params[3]);
+    const std::vector<sharedmn::SharedMNParticipant> participants = ParseParticipantsJSON(request.params[5]);
+    const uint16_t adminM = ParseAdminMArg(request.params[4], participants.size());
+    const CAmount refundFeeSat = (request.params.size() > 6 && !request.params[6].isNull())
+        ? ParseRefundFeeArg(request.params[6])
+        : dip3::DEFAULT_CTV_REFUND_FEE;
+    const bool hasExplicitCollateral = (request.params.size() > 7 && !request.params[7].isNull());
+
+    Coin coin;
+    bool fFoundCoin = false;
+    {
+        LOCK(cs_main);
+        if (pcoinsTip && pcoinsTip->GetCoin(collateralOutpoint, coin) && !coin.IsSpent()) {
+            fFoundCoin = true;
+        }
+    }
+    if (!fFoundCoin) {
+        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Collateral UTXO not found or already spent on-chain");
+    }
+    const CAmount collateralAmount = hasExplicitCollateral ? ParseCollateralAmountArg(request.params[7]) : coin.out.nValue;
+    if (collateralAmount != coin.out.nValue) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER,
+                           strprintf("Provided collateral_amount (%lld) differs from on-chain UTXO value (%lld)",
+                                     static_cast<long long>(collateralAmount), static_cast<long long>(coin.out.nValue)));
+    }
+
+    sharedmn::SharedMNVault vault;
+    std::string strErr;
+    if (!sharedmn::DeriveSharedMNVault(sharedmn::VaultMode::TRUSTLESS, csvLock, adminM, collateralAmount, refundFeeSat,
+                                       participants, vault, strErr)) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, strErr);
+    }
+    if (coin.out.scriptPubKey != vault.taprootScriptPubKey) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER,
+                           "Derived trustless vault scriptPubKey does not match on-chain collateral UTXO "
+                           "(check csv_lock, admin_m, participants, refund_fee_sat; consortium vaults have no cooperative key path)");
+    }
+
+    CMutableTransaction coopTx;
+    uint256 keyPathSigHash;
+    if (!sharedmn::BuildCoopExitTransaction(vault, collateralOutpoint, coopTx, keyPathSigHash, strErr)) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, strErr);
+    }
+
+    const CTransaction txUnsigned(coopTx);
+    UniValue musigPks(UniValue::VARR);
+    for (const CPubKey& pk : vault.musig2SortedPubKeys) {
+        musigPks.push_back(HexStr(pk.begin(), pk.end()));
+    }
+
+    UniValue res(UniValue::VOBJ);
+    res.push_back(Pair("mode", "trustless"));
+    res.push_back(Pair("txid", txUnsigned.GetHash().ToString()));
+    res.push_back(Pair("hex", EncodeHexTx(txUnsigned)));
+    res.push_back(Pair("keyPathMsgHash", EncodeWireHash32(keyPathSigHash)));
+    res.push_back(Pair("merkleRoot", EncodeWireHash32(vault.merkleRoot)));
+    res.push_back(Pair("musig2PubKeys", musigPks));
+    res.push_back(Pair("requiredSigners", static_cast<int>(vault.musig2SortedPubKeys.size())));
+    res.push_back(Pair("collateralHash", colHash.ToString()));
+    res.push_back(Pair("collateralIndex", static_cast<int>(collateralOutpoint.n)));
+    res.push_back(Pair("collateralAmountSat", static_cast<int64_t>(collateralAmount)));
+    res.push_back(Pair("taprootAddress", vault.taprootAddress));
+    res.push_back(Pair("feeSat", static_cast<int64_t>(vault.nRefundFeeSat)));
+    res.push_back(Pair("outputs", TxOutputsToJSON(txUnsigned)));
+    return res;
+}
+
+UniValue HandleSharedMnFinalizeCoopExit(const JSONRPCRequest& request)
+{
+    if (request.params.size() != 3) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "sharedmn finalize_coop_exit <tx_hex> <signature64_hex>");
+    }
+    if (!request.params[1].isStr()) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "tx_hex must be a hex string");
+    }
+    CTransaction txDecoded;
+    if (!DecodeHexTx(txDecoded, request.params[1].get_str(), true)) {
+        throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "TX decode failed");
+    }
+    const std::vector<unsigned char> sig = ParseHexV(request.params[2], "signature64_hex");
+    if (sig.size() != 64) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "signature64_hex must be a 64-byte BIP-340 Schnorr signature");
+    }
+    if (txDecoded.vin.size() != 1) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Cooperative exit transaction must have exactly one input");
+    }
+
+    Coin coin;
+    {
+        LOCK2(cs_main, mempool.cs);
+        if (!pcoinsTip) {
+            throw JSONRPCError(RPC_INTERNAL_ERROR, "Coins view not available");
+        }
+        CCoinsViewMemPool viewMempool(pcoinsTip, mempool);
+        if (!viewMempool.GetCoin(txDecoded.vin[0].prevout, coin) || coin.IsSpent() ||
+            mempool.isSpent(txDecoded.vin[0].prevout)) {
+            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Collateral UTXO not found or already spent");
+        }
+    }
+
+    CMutableTransaction finalTx;
+    std::string strErr;
+    if (!sharedmn::FinalizeCoopExitTransaction(CMutableTransaction(txDecoded), coin.out, sig, finalTx, strErr)) {
+        throw JSONRPCError(RPC_VERIFY_ERROR, strErr);
+    }
+
+    const CTransaction txFinal(finalTx);
+    UniValue res(UniValue::VOBJ);
+    res.push_back(Pair("txid", txFinal.GetHash().ToString()));
+    res.push_back(Pair("hex", EncodeHexTx(txFinal)));
+    res.push_back(Pair("verified", true));
+    res.push_back(Pair("outputs", TxOutputsToJSON(txFinal)));
+    return res;
+}
+
 } // namespace
 
 UniValue rpc_sharedmn(const JSONRPCRequest& request)
@@ -1162,6 +1308,10 @@ UniValue rpc_sharedmn(const JSONRPCRequest& request)
             "  verify_vault <mode> <csv_lock> <admin_m> <participants_json> <expected_taproot_address> (<collateral_amount>) (<refund_fee_sat>)\n"
             "  sign_protx_leaf <sign_hash_hex> <leaf_script_hex> <control_block_hex> (<signer_pubkey_or_addr>) (<existing_sigs_json>)\n"
             "  build_ctv_exit <col_txid> <col_vout> <csv_lock> [<admin_m>] <participants_json> (<refund_fee_sat>) (<sign_with_wallet>) (<collateral_amount>) (<mode>)\n"
+            "  build_coop_exit <col_txid> <col_vout> <csv_lock> <admin_m> <participants_json> (<refund_fee_sat>) (<collateral_amount>)\n"
+            "      Build the unsigned instant N-of-N MuSig2 key-path exit (trustless vaults; same payouts as CTV exit, no CSV wait)\n"
+            "  finalize_coop_exit <tx_hex> <signature64_hex>\n"
+            "      Attach and verify the aggregated 64-byte MuSig2 key-path signature for a cooperative exit\n"
             "\nExamples:\n" +
             HelpExampleCli("sharedmn", "create_vault trustless 43200 2 '[{\"pubkey\":\"02...\",\"payout\":\"K...\",\"share_bps\":5000},{\"pubkey\":\"03...\",\"payout\":\"K...\",\"share_bps\":5000}]'") +
             HelpExampleRpc("sharedmn", "\"create_vault\", \"trustless\", 43200, 2, [...]"));
@@ -1180,6 +1330,12 @@ UniValue rpc_sharedmn(const JSONRPCRequest& request)
     }
     if (cmd == "build_ctv_exit") {
         return HandleSharedMnBuildCtvExit(request);
+    }
+    if (cmd == "build_coop_exit") {
+        return HandleSharedMnBuildCoopExit(request);
+    }
+    if (cmd == "finalize_coop_exit") {
+        return HandleSharedMnFinalizeCoopExit(request);
     }
     throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Unknown sharedmn command '%s'", cmd));
 }

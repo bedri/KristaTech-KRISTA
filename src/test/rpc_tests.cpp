@@ -822,6 +822,204 @@ BOOST_AUTO_TEST_CASE(rpc_sharedmn_vault_musig2_and_ctv_exit_e2e)
                              &exitSer));
 }
 
+BOOST_AUTO_TEST_CASE(rpc_sharedmn_coop_exit_musig2_e2e)
+{
+    InitCompressedHDWalletForTest();
+    const auto p1 = NewBech32AddrAndPubKey();
+    const auto p2 = NewBech32AddrAndPubKey();
+    const auto p3 = NewBech32AddrAndPubKey();
+
+    UniValue participants(UniValue::VARR);
+    auto makePart = [](const std::string& pk, const std::string& addr, int bps) {
+        UniValue p(UniValue::VOBJ);
+        p.push_back(Pair("pubkey", pk));
+        p.push_back(Pair("payout", addr));
+        p.push_back(Pair("share_bps", bps));
+        return p;
+    };
+    participants.push_back(makePart(p1.second, p1.first, 5000));
+    participants.push_back(makePart(p2.second, p2.first, 3000));
+    participants.push_back(makePart(p3.second, p3.first, 2000));
+
+    // 1. Derive trustless vault (default collateral + default refund fee) and fund it on-chain
+    UniValue createParams(UniValue::VARR);
+    createParams.push_back("create_vault");
+    createParams.push_back("trustless");
+    createParams.push_back(43200);
+    createParams.push_back(2);
+    createParams.push_back(participants);
+    const UniValue vault = CallRPCParams("sharedmn", createParams);
+    const std::string tapAddr = find_value(vault, "taprootAddress").get_str();
+    const std::string merkleRootHex = find_value(vault, "merkleRoot").get_str();
+    const CAmount colAmount = find_value(vault, "collateralAmountSat").get_int64();
+    const CAmount refundFee = find_value(vault, "refundFeeSat").get_int64();
+    const std::vector<unsigned char> tapSpkBytes = ParseHex(find_value(vault, "taprootScriptPubKey").get_str());
+    const CScript tapSpk(tapSpkBytes.begin(), tapSpkBytes.end());
+
+    const COutPoint colOut(GetRandHash(), 0);
+    struct CoinCleanup {
+        COutPoint out;
+        ~CoinCleanup()
+        {
+            LOCK(cs_main);
+            if (pcoinsTip) pcoinsTip->SpendCoin(out);
+        }
+    } coinCleanup{colOut};
+    {
+        LOCK(cs_main);
+        BOOST_REQUIRE(pcoinsTip != nullptr);
+        pcoinsTip->AddCoin(colOut, Coin(CTxOut(colAmount, tapSpk), 1, false, false), true);
+    }
+
+    auto makeExitParams = [&](const std::string& cmd, int adminM) {
+        UniValue p(UniValue::VARR);
+        p.push_back(cmd);
+        p.push_back(colOut.hash.ToString());
+        p.push_back(static_cast<int>(colOut.n));
+        p.push_back(43200);
+        p.push_back(adminM);
+        p.push_back(participants);
+        return p;
+    };
+
+    // 2. Build unsigned cooperative exit; outputs must match the CTV exit template byte-for-byte
+    const UniValue coop = CallRPCParams("sharedmn", makeExitParams("build_coop_exit", 2));
+    BOOST_CHECK_EQUAL(find_value(coop, "taprootAddress").get_str(), tapAddr);
+    BOOST_CHECK_EQUAL(find_value(coop, "requiredSigners").get_int(), 3);
+    BOOST_CHECK_EQUAL(find_value(coop, "merkleRoot").get_str(), merkleRootHex);
+    BOOST_CHECK_EQUAL(find_value(coop, "feeSat").get_int64(), refundFee);
+    const std::string coopHex = find_value(coop, "hex").get_str();
+    const std::string msgHex = find_value(coop, "keyPathMsgHash").get_str();
+    BOOST_REQUIRE_EQUAL(msgHex.size(), 64U);
+
+    CTransaction txCoopUnsigned;
+    BOOST_REQUIRE(DecodeHexTx(txCoopUnsigned, coopHex, true));
+    BOOST_REQUIRE_EQUAL(txCoopUnsigned.vin.size(), 1U);
+    BOOST_CHECK(txCoopUnsigned.vin[0].prevout == colOut);
+    BOOST_CHECK_EQUAL(txCoopUnsigned.vin[0].nSequence, sharedmn::COOP_EXIT_SEQUENCE);
+    BOOST_CHECK_EQUAL(txCoopUnsigned.GetValueOut(), colAmount - refundFee);
+
+    UniValue ctvParams = makeExitParams("build_ctv_exit", 2);
+    ctvParams.push_back(refundFee);
+    ctvParams.push_back(false);
+    const UniValue ctv = CallRPCParams("sharedmn", ctvParams);
+    CTransaction txCtv;
+    BOOST_REQUIRE(DecodeHexTx(txCtv, find_value(ctv, "hex").get_str(), true));
+    BOOST_REQUIRE_EQUAL(txCtv.vout.size(), txCoopUnsigned.vout.size());
+    for (size_t i = 0; i < txCtv.vout.size(); ++i) {
+        BOOST_CHECK(txCtv.vout[i] == txCoopUnsigned.vout[i]);
+    }
+
+    // Wrong admin_m derives a different vault -> must be rejected; consortium vaults have no key path
+    BOOST_CHECK_THROW(CallRPCParams("sharedmn", makeExitParams("build_coop_exit", 3)), std::runtime_error);
+    {
+        std::vector<sharedmn::SharedMNParticipant> parts(3);
+        const std::vector<std::pair<std::string, std::string>> raw = {{p1.second, p1.first}, {p2.second, p2.first}, {p3.second, p3.first}};
+        const uint16_t bps[3] = {5000, 3000, 2000};
+        for (size_t i = 0; i < 3; ++i) {
+            const std::vector<unsigned char> pkBytes = ParseHex(raw[i].first);
+            parts[i].controlPubKey = CPubKey(pkBytes.begin(), pkBytes.end());
+            parts[i].nShareBps = bps[i];
+            parts[i].payoutScript = GetScriptForDestination(DecodeDestination(raw[i].second));
+        }
+        sharedmn::SharedMNVault consVault;
+        std::string err;
+        BOOST_REQUIRE_MESSAGE(sharedmn::DeriveSharedMNVault(sharedmn::VaultMode::CONSORTIUM, 43200, 2, colAmount, refundFee, parts, consVault, err), err);
+        CMutableTransaction consTx;
+        uint256 consHash;
+        BOOST_CHECK(!sharedmn::BuildCoopExitTransaction(consVault, colOut, consTx, consHash, err));
+    }
+
+    // 3. 3-of-3 MuSig2 key-path signing round over keyPathMsgHash (reversed signer order on purpose)
+    UniValue pksUnsorted(UniValue::VARR);
+    pksUnsorted.push_back(p3.second);
+    pksUnsorted.push_back(p1.second);
+    pksUnsorted.push_back(p2.second);
+    const std::vector<std::string> signerPks = {p3.second, p1.second, p2.second};
+    std::vector<std::string> handles(3);
+    UniValue pubNonces(UniValue::VARR);
+    for (size_t i = 0; i < 3; ++i) {
+        UniValue ng(UniValue::VARR);
+        ng.push_back("nonce_gen");
+        ng.push_back(signerPks[i]);
+        ng.push_back(msgHex);
+        ng.push_back(pksUnsorted);
+        ng.push_back(merkleRootHex);
+        const UniValue r = CallRPCParams("musig2", ng);
+        handles[i] = find_value(r, "nonceHandle").get_str();
+        pubNonces.push_back(find_value(r, "pubNonce").get_str());
+    }
+    UniValue partialSigs(UniValue::VARR);
+    for (size_t i = 0; i < 3; ++i) {
+        UniValue ps(UniValue::VARR);
+        ps.push_back("partial_sign");
+        ps.push_back(handles[i]);
+        ps.push_back(signerPks[i]);
+        ps.push_back(msgHex);
+        ps.push_back(pksUnsorted);
+        ps.push_back(pubNonces);
+        ps.push_back(merkleRootHex);
+        partialSigs.push_back(find_value(CallRPCParams("musig2", ps), "partialSig").get_str());
+    }
+    UniValue agg(UniValue::VARR);
+    agg.push_back("aggregate");
+    agg.push_back(pksUnsorted);
+    agg.push_back(pubNonces);
+    agg.push_back(msgHex);
+    agg.push_back(partialSigs);
+    agg.push_back(merkleRootHex);
+    const UniValue aggRes = CallRPCParams("musig2", agg);
+    BOOST_REQUIRE(find_value(aggRes, "valid").get_bool());
+    const std::string sigHex = find_value(aggRes, "signature").get_str();
+    BOOST_REQUIRE_EQUAL(sigHex.size(), 128U);
+
+    // 4. Tampered signature and tampered outputs must be rejected by finalize_coop_exit
+    {
+        std::string badSig = sigHex;
+        badSig[0] = (badSig[0] == '0') ? '1' : '0';
+        UniValue fp(UniValue::VARR);
+        fp.push_back("finalize_coop_exit");
+        fp.push_back(coopHex);
+        fp.push_back(badSig);
+        BOOST_CHECK_THROW(CallRPCParams("sharedmn", fp), std::runtime_error);
+
+        CMutableTransaction mtxTamper(txCoopUnsigned);
+        mtxTamper.vout[0].nValue -= 1;
+        UniValue ft(UniValue::VARR);
+        ft.push_back("finalize_coop_exit");
+        ft.push_back(EncodeHexTx(CTransaction(mtxTamper)));
+        ft.push_back(sigHex);
+        BOOST_CHECK_THROW(CallRPCParams("sharedmn", ft), std::runtime_error);
+    }
+
+    // 5. Finalize with the valid aggregate signature; result must pass VerifyScript and consensus CheckInputs
+    UniValue fin(UniValue::VARR);
+    fin.push_back("finalize_coop_exit");
+    fin.push_back(coopHex);
+    fin.push_back(sigHex);
+    const UniValue finRes = CallRPCParams("sharedmn", fin);
+    BOOST_CHECK(find_value(finRes, "verified").get_bool());
+    CTransaction txFinal;
+    BOOST_REQUIRE(DecodeHexTx(txFinal, find_value(finRes, "hex").get_str(), true));
+    BOOST_CHECK(txFinal.GetHash() == txCoopUnsigned.GetHash()); // witness does not change txid
+    BOOST_REQUIRE_EQUAL(txFinal.vin[0].scriptWitness.stack.size(), 1U);
+    BOOST_CHECK_EQUAL(txFinal.vin[0].scriptWitness.stack[0].size(), 64U);
+
+    PrecomputedTransactionData precom(txFinal);
+    precom.Init(txFinal, {CTxOut(colAmount, tapSpk)});
+    ScriptError ser = SCRIPT_ERR_UNKNOWN_ERROR;
+    BOOST_CHECK(VerifyScript(txFinal.vin[0].scriptSig, tapSpk, &txFinal.vin[0].scriptWitness,
+                             STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_SIGPUSHONLY,
+                             TransactionSignatureChecker(&txFinal, 0, colAmount, precom), &ser));
+    {
+        LOCK(cs_main);
+        PrecomputedTransactionData precomCheck(txFinal);
+        CValidationState state;
+        BOOST_CHECK_MESSAGE(CheckInputs(txFinal, state, *pcoinsTip, true, STANDARD_SCRIPT_VERIFY_FLAGS, false, precomCheck),
+                            FormatStateMessage(state));
+    }
+}
+
 BOOST_AUTO_TEST_CASE(rpc_protx_shared_register_upreg_and_info_e2e)
 {
     InitCompressedHDWalletForTest();

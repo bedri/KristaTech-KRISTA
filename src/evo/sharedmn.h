@@ -91,6 +91,26 @@ bool BuildCtvRefundExitTransaction(const SharedMNVault& vault,
                                    bool& fSignedOut,
                                    std::string& strErr);
 
+/** nSequence used by the instant cooperative exit input (no relative timelock, RBF-signalling). */
+static constexpr uint32_t COOP_EXIT_SEQUENCE = 0xfffffffd;
+
+/** Build the unsigned instant cooperative (N-of-N MuSig2 key-path) exit for a TRUSTLESS vault collateral UTXO.
+ *  Outputs are byte-identical to the CTV refund template (same per-participant payouts and fee), but the input
+ *  carries no CSV wait. Returns the BIP-341 SIGHASH_DEFAULT key-path sighash that all co-owners MuSig2-sign. */
+bool BuildCoopExitTransaction(const SharedMNVault& vault,
+                              const COutPoint& collateralOutpoint,
+                              CMutableTransaction& txOut,
+                              uint256& keyPathSigHashOut,
+                              std::string& strErr);
+
+/** Attach a 64-byte BIP-340 Schnorr key-path signature to a single-input Taproot spend of spentOutput,
+ *  verify it against the output key and BIP-341 sighash, and run full standard script verification. */
+bool FinalizeCoopExitTransaction(const CMutableTransaction& txIn,
+                                 const CTxOut& spentOutput,
+                                 const std::vector<unsigned char>& vchSig64,
+                                 CMutableTransaction& txOut,
+                                 std::string& strErr);
+
 } // namespace sharedmn
 
 #endif // KRISTATECH_EVO_SHAREDMN_H
