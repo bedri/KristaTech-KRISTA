@@ -123,6 +123,7 @@ BITCOIN_CORE_H = \
   compat/endian.h \
   compat/sanity.h \
   compressor.h \
+  crypto/musig2.h \
   consensus/consensus.h \
   consensus/merkle.h \
   consensus/validation.h \
@@ -419,6 +420,7 @@ libbitcoin_common_a_SOURCES = \
   consensus/upgrades.cpp \
   coins.cpp \
   compressor.cpp \
+  crypto/musig2.cpp \
   consensus/merkle.cpp \
   blockencodings.cpp \
   primitives/block.cpp \
