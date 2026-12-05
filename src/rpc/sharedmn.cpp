@@ -9,6 +9,7 @@
 #include "crypto/musig2.h"
 #include "evo/deterministicmns.h"
 #include "evo/sharedmn.h"
+#include "evo/sharedmnoffer.h"
 #include "init.h"
 #include "keystore.h"
 #include "main.h"
@@ -23,6 +24,7 @@
 #include "support/cleanse.h"
 #include "sync.h"
 #include "tinyformat.h"
+#include "timedata.h"
 #include "txmempool.h"
 #include "utilstrencodings.h"
 
@@ -1295,6 +1297,280 @@ UniValue HandleSharedMnFinalizeCoopExit(const JSONRPCRequest& request)
     return res;
 }
 
+const char* OfferSourceToString(sharedmn::OfferSource source)
+{
+    switch (source) {
+    case sharedmn::OfferSource::LOCAL: return "local";
+    case sharedmn::OfferSource::IMPORTED: return "imported";
+    case sharedmn::OfferSource::P2P: return "p2p";
+    }
+    return "unknown";
+}
+
+const char* OfferAddResultToString(sharedmn::OfferAddResult res)
+{
+    switch (res) {
+    case sharedmn::OfferAddResult::ADDED: return "added";
+    case sharedmn::OfferAddResult::REPLACED: return "replaced";
+    case sharedmn::OfferAddResult::DUPLICATE: return "duplicate";
+    case sharedmn::OfferAddResult::STALE: return "stale";
+    case sharedmn::OfferAddResult::POOL_FULL: return "pool_full";
+    case sharedmn::OfferAddResult::INVALID: return "invalid";
+    }
+    return "unknown";
+}
+
+bool IsOfferCoordinatorMine(const sharedmn::CSharedMNOffer& offer)
+{
+#ifdef ENABLE_WALLET
+    if (pwalletMain) {
+        LOCK(pwalletMain->cs_wallet);
+        return pwalletMain->HaveKey(offer.coordinatorPubKey.GetID());
+    }
+#endif
+    return false;
+}
+
+UniValue OfferEntryToJSON(const sharedmn::COfferEntry& entry, int64_t nNow)
+{
+    const sharedmn::CSharedMNOffer& offer = entry.offer;
+    const int64_t nSpacing = std::max<int64_t>(1, Params().GetConsensus().nTargetSpacing);
+    UniValue obj(UniValue::VOBJ);
+    obj.push_back(Pair("offerId", offer.GetId().ToString()));
+    obj.push_back(Pair("version", static_cast<int>(offer.nVersion)));
+    obj.push_back(Pair("source", OfferSourceToString(entry.source)));
+    obj.push_back(Pair("isMine", IsOfferCoordinatorMine(offer)));
+    obj.push_back(Pair("coordinatorPubKey", HexStr(offer.coordinatorPubKey.begin(), offer.coordinatorPubKey.end())));
+    obj.push_back(Pair("mode", "trustless"));
+    obj.push_back(Pair("csvLock", static_cast<int64_t>(offer.nCsvLock)));
+    obj.push_back(Pair("csvLockDays", static_cast<double>(offer.nCsvLock & CTxIn::SEQUENCE_LOCKTIME_MASK) * nSpacing / 86400.0));
+    obj.push_back(Pair("adminM", static_cast<int>(offer.nAdminThreshold)));
+    obj.push_back(Pair("collateralAmountSat", static_cast<int64_t>(offer.nCollateral)));
+    obj.push_back(Pair("collateralAmount", ValueFromAmount(offer.nCollateral)));
+    obj.push_back(Pair("refundFeeSat", static_cast<int64_t>(offer.nRefundFeeSat)));
+    obj.push_back(Pair("totalSlots", static_cast<int>(offer.GetTotalSlots())));
+    obj.push_back(Pair("openSlots", static_cast<int>(offer.nOpenSlots)));
+    UniValue slots(UniValue::VARR);
+    for (size_t i = 0; i < offer.vSlotShareBps.size(); ++i) {
+        UniValue s(UniValue::VOBJ);
+        s.push_back(Pair("slot", static_cast<int>(i)));
+        s.push_back(Pair("role", i == 0 ? "coordinator" : "co-owner"));
+        s.push_back(Pair("shareBps", static_cast<int>(offer.vSlotShareBps[i])));
+        s.push_back(Pair("sharePct", strprintf("%.2f%%", static_cast<double>(offer.vSlotShareBps[i]) / 100.0)));
+        s.push_back(Pair("amount", ValueFromAmount(offer.GetSlotAmount(i))));
+        slots.push_back(s);
+    }
+    obj.push_back(Pair("slots", slots));
+    obj.push_back(Pair("createdTime", offer.nCreatedTime));
+    obj.push_back(Pair("expiresAt", offer.nExpiresAt));
+    obj.push_back(Pair("expiresInSecs", std::max<int64_t>(0, offer.nExpiresAt - nNow)));
+    obj.push_back(Pair("fundsTxid", offer.fundsOutpoint.hash.ToString()));
+    obj.push_back(Pair("fundsVout", static_cast<int>(offer.fundsOutpoint.n)));
+    obj.push_back(Pair("contact", offer.strContact));
+    obj.push_back(Pair("firstSeen", entry.nFirstSeen));
+    return obj;
+}
+
+int64_t ParseOfferOptionInt(const UniValue& opts, const std::string& key, int64_t nDefault)
+{
+    const UniValue& v = find_value(opts, key);
+    return v.isNull() ? nDefault : ParseInt64Arg(v, key);
+}
+
+UniValue HandleSharedMnPublishOffer(const JSONRPCRequest& request)
+{
+    if (request.params.size() < 4 || request.params.size() > 5) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER,
+                           "sharedmn publishoffer <funds_txid> <funds_vout> <slot_shares_json> (<options_json>)");
+    }
+#ifndef ENABLE_WALLET
+    throw JSONRPCError(RPC_WALLET_ERROR, "Wallet is not compiled");
+#else
+    if (!pwalletMain) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "Wallet is not available");
+    }
+    EnsureWalletIsUnlocked();
+
+    const uint256 fundsHash = ParseHashV(request.params[1], "funds_txid");
+    const int64_t fundsVout = ParseInt64Arg(request.params[2], "funds_vout");
+    if (fundsVout < 0 || fundsVout > std::numeric_limits<uint32_t>::max()) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "funds_vout must be a non-negative 32-bit integer");
+    }
+    const UniValue sharesArr = ParseJsonArg(request.params[3], "slot_shares_json", /*requireArray=*/true);
+    if (sharesArr.size() < 2 || sharesArr.size() > dip3::MAX_SHARED_MN_PAYEES) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("slot_shares_json must list 2..%u share_bps values (slot 0 = coordinator)",
+                                                           static_cast<unsigned>(dip3::MAX_SHARED_MN_PAYEES)));
+    }
+    const UniValue opts = (request.params.size() > 4 && !request.params[4].isNull())
+        ? ParseJsonArg(request.params[4], "options_json", /*requireArray=*/false, /*requireObject=*/true)
+        : UniValue(UniValue::VOBJ);
+
+    sharedmn::CSharedMNOffer offer;
+    offer.nNetworkMagic = sharedmn::GetActiveNetworkMagic();
+    for (size_t i = 0; i < sharesArr.size(); ++i) {
+        const int64_t bps = ParseInt64Arg(sharesArr[i], "share_bps");
+        if (bps <= 0 || bps > dip3::SHARED_MN_TOTAL_BPS) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "share_bps values must be in 1..10000");
+        }
+        offer.vSlotShareBps.push_back(static_cast<uint16_t>(bps));
+    }
+    const size_t nSlots = offer.vSlotShareBps.size();
+    const int64_t csv = ParseOfferOptionInt(opts, "csv_lock", sharedmn::DEFAULT_OFFER_CSV_LOCK);
+    const int64_t adminM = ParseOfferOptionInt(opts, "admin_m", static_cast<int64_t>(nSlots / 2 + 1));
+    const int64_t openSlots = ParseOfferOptionInt(opts, "open_slots", static_cast<int64_t>(nSlots - 1));
+    const int64_t lifetime = ParseOfferOptionInt(opts, "lifetime_secs", sharedmn::MAX_OFFER_LIFETIME_SECS);
+    const int64_t refundFee = ParseOfferOptionInt(opts, "refund_fee_sat", dip3::DEFAULT_CTV_REFUND_FEE);
+    if (csv <= 0 || csv > std::numeric_limits<uint32_t>::max() || adminM <= 0 || adminM > 0xffff ||
+        openSlots <= 0 || openSlots > 0xff || lifetime < 600 || lifetime > sharedmn::MAX_OFFER_LIFETIME_SECS) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "invalid options (csv_lock, admin_m, open_slots, or lifetime_secs 600..86400)");
+    }
+    offer.nCsvLock = static_cast<uint32_t>(csv);
+    offer.nAdminThreshold = static_cast<uint16_t>(adminM);
+    offer.nOpenSlots = static_cast<uint8_t>(openSlots);
+    offer.nRefundFeeSat = refundFee;
+    const UniValue& contactVal = find_value(opts, "contact");
+    if (!contactVal.isNull()) {
+        if (!contactVal.isStr()) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "contact must be a string");
+        }
+        offer.strContact = contactVal.get_str();
+    }
+    offer.fundsOutpoint = COutPoint(fundsHash, static_cast<uint32_t>(fundsVout));
+
+    Coin fundsCoin;
+    int nTipHeight = 0;
+    {
+        LOCK(cs_main);
+        nTipHeight = std::max(0, chainActive.Height());
+        if (!pcoinsTip || !pcoinsTip->GetCoin(offer.fundsOutpoint, fundsCoin) || fundsCoin.IsSpent()) {
+            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Proof-of-funds UTXO not found or already spent");
+        }
+    }
+    offer.nCollateral = CMasternode::GetMasternodeNodeCollateral(nTipHeight + 1);
+
+    CTxDestination fundsDest;
+    CKeyID fundsKeyId;
+    if (!ExtractDestination(fundsCoin.out.scriptPubKey, fundsDest)) {
+        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Proof-of-funds UTXO must pay to a P2PKH or P2WPKH address");
+    }
+    if (const CKeyID* pKeyId = boost::get<CKeyID>(&fundsDest)) {
+        fundsKeyId = *pKeyId;
+    } else if (const WitnessV0KeyHash* pWpkh = boost::get<WitnessV0KeyHash>(&fundsDest)) {
+        fundsKeyId = CKeyID(static_cast<const uint160&>(*pWpkh));
+    } else {
+        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Proof-of-funds UTXO must pay to a P2PKH or P2WPKH address");
+    }
+
+    {
+        LOCK(pwalletMain->cs_wallet);
+        CKey key;
+        if (!pwalletMain->GetKey(fundsKeyId, key) || !key.IsCompressed()) {
+            throw JSONRPCError(RPC_WALLET_ERROR, "Wallet does not hold the compressed key for the proof-of-funds UTXO");
+        }
+        offer.coordinatorPubKey = key.GetPubKey();
+        offer.nCreatedTime = GetAdjustedTime();
+        offer.nExpiresAt = offer.nCreatedTime + lifetime;
+        if (!offer.Sign(key)) {
+            throw JSONRPCError(RPC_INTERNAL_ERROR, "Failed to sign shared MN offer");
+        }
+    }
+
+    std::string strErr;
+    sharedmn::OfferAddResult res;
+    {
+        LOCK(cs_main);
+        res = sharedmn::g_sharedMNOffers.AddOffer(offer, sharedmn::OfferSource::LOCAL, *pcoinsTip,
+                                                  std::max(0, chainActive.Height()), GetAdjustedTime(), strErr);
+    }
+    if (res == sharedmn::OfferAddResult::INVALID || res == sharedmn::OfferAddResult::STALE ||
+        res == sharedmn::OfferAddResult::POOL_FULL) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Offer rejected (%s): %s", OfferAddResultToString(res), strErr));
+    }
+
+    sharedmn::COfferEntry entry;
+    entry.offer = offer;
+    entry.source = sharedmn::OfferSource::LOCAL;
+    entry.nFirstSeen = GetAdjustedTime();
+    UniValue ret(UniValue::VOBJ);
+    ret.push_back(Pair("result", OfferAddResultToString(res)));
+    ret.push_back(Pair("offerId", offer.GetId().ToString()));
+    ret.push_back(Pair("package", sharedmn::EncodeOfferPackage(offer)));
+    ret.push_back(Pair("offer", OfferEntryToJSON(entry, GetAdjustedTime())));
+    return ret;
+#endif
+}
+
+UniValue HandleSharedMnImportOffer(const JSONRPCRequest& request)
+{
+    if (request.params.size() != 2 || !request.params[1].isStr()) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "sharedmn importoffer <offer_package>");
+    }
+    sharedmn::CSharedMNOffer offer;
+    std::string strErr;
+    if (!sharedmn::DecodeOfferPackage(request.params[1].get_str(), offer, strErr)) {
+        throw JSONRPCError(RPC_DESERIALIZATION_ERROR, strErr);
+    }
+    sharedmn::OfferAddResult res;
+    {
+        LOCK(cs_main);
+        if (!pcoinsTip) {
+            throw JSONRPCError(RPC_INTERNAL_ERROR, "Coins view not available");
+        }
+        res = sharedmn::g_sharedMNOffers.AddOffer(offer, sharedmn::OfferSource::IMPORTED, *pcoinsTip,
+                                                  std::max(0, chainActive.Height()), GetAdjustedTime(), strErr);
+    }
+    if (res == sharedmn::OfferAddResult::INVALID) {
+        throw JSONRPCError(RPC_VERIFY_ERROR, "Offer rejected: " + strErr);
+    }
+    UniValue ret(UniValue::VOBJ);
+    ret.push_back(Pair("result", OfferAddResultToString(res)));
+    ret.push_back(Pair("accepted", res == sharedmn::OfferAddResult::ADDED || res == sharedmn::OfferAddResult::REPLACED ||
+                                       res == sharedmn::OfferAddResult::DUPLICATE));
+    ret.push_back(Pair("offerId", offer.GetId().ToString()));
+    if (!strErr.empty()) {
+        ret.push_back(Pair("message", strErr));
+    }
+    sharedmn::COfferEntry entry;
+    if (sharedmn::g_sharedMNOffers.GetOffer(offer.GetId(), entry)) {
+        ret.push_back(Pair("offer", OfferEntryToJSON(entry, GetAdjustedTime())));
+    }
+    return ret;
+}
+
+UniValue HandleSharedMnListOffers(const JSONRPCRequest& request)
+{
+    if (request.params.size() != 1) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "sharedmn listoffers");
+    }
+    const int64_t nNow = GetAdjustedTime();
+    {
+        LOCK(cs_main);
+        if (pcoinsTip) {
+            sharedmn::g_sharedMNOffers.RemoveStale(*pcoinsTip, std::max(0, chainActive.Height()), nNow);
+        }
+    }
+    UniValue arr(UniValue::VARR);
+    for (const sharedmn::COfferEntry& entry : sharedmn::g_sharedMNOffers.GetOffers()) {
+        arr.push_back(OfferEntryToJSON(entry, nNow));
+    }
+    return arr;
+}
+
+UniValue HandleSharedMnGetOffer(const JSONRPCRequest& request)
+{
+    if (request.params.size() != 2) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "sharedmn getoffer <offer_id>");
+    }
+    const uint256 id = ParseHashV(request.params[1], "offer_id");
+    sharedmn::COfferEntry entry;
+    if (!sharedmn::g_sharedMNOffers.GetOffer(id, entry)) {
+        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Offer not found (expired, filled, or unknown)");
+    }
+    UniValue ret = OfferEntryToJSON(entry, GetAdjustedTime());
+    ret.push_back(Pair("package", sharedmn::EncodeOfferPackage(entry.offer)));
+    return ret;
+}
+
 } // namespace
 
 UniValue rpc_sharedmn(const JSONRPCRequest& request)
@@ -1312,6 +1588,12 @@ UniValue rpc_sharedmn(const JSONRPCRequest& request)
             "      Build the unsigned instant N-of-N MuSig2 key-path exit (trustless vaults; same payouts as CTV exit, no CSV wait)\n"
             "  finalize_coop_exit <tx_hex> <signature64_hex>\n"
             "      Attach and verify the aggregated 64-byte MuSig2 key-path signature for a cooperative exit\n"
+            "  publishoffer <funds_txid> <funds_vout> <slot_shares_json> (<options_json>)\n"
+            "      Sign and publish an open shared MN offer. slot_shares_json = [coordinator_bps, co_owner_bps, ...];\n"
+            "      options_json keys: csv_lock (default 8640), admin_m, open_slots, lifetime_secs (600..86400), contact, refund_fee_sat\n"
+            "  importoffer <offer_package>     Validate and add a KTSMOFFER1 package (pasted or from a .ktsm file)\n"
+            "  listoffers                      List currently valid open shared MN offers\n"
+            "  getoffer <offer_id>             Show one offer and its shareable KTSMOFFER1 package\n"
             "\nExamples:\n" +
             HelpExampleCli("sharedmn", "create_vault trustless 43200 2 '[{\"pubkey\":\"02...\",\"payout\":\"K...\",\"share_bps\":5000},{\"pubkey\":\"03...\",\"payout\":\"K...\",\"share_bps\":5000}]'") +
             HelpExampleRpc("sharedmn", "\"create_vault\", \"trustless\", 43200, 2, [...]"));
@@ -1336,6 +1618,18 @@ UniValue rpc_sharedmn(const JSONRPCRequest& request)
     }
     if (cmd == "finalize_coop_exit") {
         return HandleSharedMnFinalizeCoopExit(request);
+    }
+    if (cmd == "publishoffer") {
+        return HandleSharedMnPublishOffer(request);
+    }
+    if (cmd == "importoffer") {
+        return HandleSharedMnImportOffer(request);
+    }
+    if (cmd == "listoffers") {
+        return HandleSharedMnListOffers(request);
+    }
+    if (cmd == "getoffer") {
+        return HandleSharedMnGetOffer(request);
     }
     throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Unknown sharedmn command '%s'", cmd));
 }

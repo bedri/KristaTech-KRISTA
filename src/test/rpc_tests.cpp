@@ -21,6 +21,7 @@
 #include "evo/deterministicmns.h"
 #include "evo/rewardledger.h"
 #include "evo/sharedmn.h"
+#include "evo/sharedmnoffer.h"
 #include "httpserver.h"
 #include "llmq.h"
 #include "main.h"
@@ -1018,6 +1019,36 @@ BOOST_AUTO_TEST_CASE(rpc_sharedmn_coop_exit_musig2_e2e)
         BOOST_CHECK_MESSAGE(CheckInputs(txFinal, state, *pcoinsTip, true, STANDARD_SCRIPT_VERIFY_FLAGS, false, precomCheck),
                             FormatStateMessage(state));
     }
+}
+
+BOOST_AUTO_TEST_CASE(rpc_sharedmn_offer_rpc_smoke)
+{
+    InitCompressedHDWalletForTest();
+    sharedmn::g_sharedMNOffers.Clear();
+    const UniValue empty = CallRPC("sharedmn listoffers");
+    BOOST_CHECK(empty.isArray() && empty.empty());
+    BOOST_CHECK_THROW(CallRPC("sharedmn importoffer KTSMOFFER1:AAAA:00000000"), std::runtime_error);
+    BOOST_CHECK_THROW(CallRPC("sharedmn importoffer garbage"), std::runtime_error);
+    BOOST_CHECK_THROW(CallRPC("sharedmn getoffer " + GetRandHash().ToString()), std::runtime_error);
+
+    UniValue shares(UniValue::VARR);
+    shares.push_back(5000);
+    shares.push_back(5000);
+    UniValue pub(UniValue::VARR);
+    pub.push_back("publishoffer");
+    pub.push_back(GetRandHash().ToString());
+    pub.push_back(0);
+    pub.push_back(shares);
+    BOOST_CHECK_THROW(CallRPCParams("sharedmn", pub), std::runtime_error); // proof-of-funds UTXO does not exist
+
+    UniValue badShares(UniValue::VARR);
+    badShares.push_back(10000);
+    UniValue pubBad(UniValue::VARR);
+    pubBad.push_back("publishoffer");
+    pubBad.push_back(GetRandHash().ToString());
+    pubBad.push_back(0);
+    pubBad.push_back(badShares);
+    BOOST_CHECK_THROW(CallRPCParams("sharedmn", pubBad), std::runtime_error); // needs >= 2 slots
 }
 
 BOOST_AUTO_TEST_CASE(rpc_protx_shared_register_upreg_and_info_e2e)

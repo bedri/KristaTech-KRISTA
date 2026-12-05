@@ -97,6 +97,7 @@ BITCOIN_CORE_H = \
   evo/deterministicmns.h \
   evo/rewardledger.h \
   evo/sharedmn.h \
+  evo/sharedmnoffer.h \
   addrdb.h \
   addrman.h \
   allocators.h \
@@ -252,6 +253,7 @@ libbitcoin_server_a_SOURCES = \
   evo/deterministicmns.cpp \
   evo/rewardledger.cpp \
   evo/sharedmn.cpp \
+  evo/sharedmnoffer.cpp \
   addrdb.cpp \
   addrman.cpp \
   bloom.cpp \
