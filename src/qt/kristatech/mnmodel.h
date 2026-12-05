@@ -116,6 +116,8 @@ public:
     bool getDip3Meta(const QString& alias, Dip3Meta& out) const;
     // Validate string representing a masternode IP address
     static bool validateMNIP(const QString& addrStr);
+    // Validate string representing a masternode IP[:Port] service endpoint
+    static bool validateMNService(const QString& serviceStr);
 
 
 private:

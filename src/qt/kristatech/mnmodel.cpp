@@ -12,6 +12,7 @@
 #include "main.h"
 #include "masternode-sync.h"
 #include "net.h"        // for validateMasternodeIP
+#include "netbase.h"
 #include "sync.h"
 #include "uint256.h"
 #include "utilstrencodings.h"
@@ -507,4 +508,18 @@ bool MNModel::isMNsNetworkSynced()
 bool MNModel::validateMNIP(const QString& addrStr)
 {
     return validateMasternodeIP(addrStr.toStdString());
+}
+
+bool MNModel::validateMNService(const QString& serviceStr)
+{
+    const std::string trimmed = serviceStr.trimmed().toStdString();
+    if (trimmed.empty()) {
+        return false;
+    }
+    CService resolved;
+    if (!Lookup(trimmed.c_str(), resolved, Params().GetDefaultPort(), false) ||
+        !resolved.IsValid() || resolved.GetPort() == 0) {
+        return false;
+    }
+    return validateMasternodeIP(resolved.ToStringIP());
 }

@@ -976,7 +976,7 @@ public:
         connect(btnCheckPort, &QPushButton::clicked, this, [this, btnCheckPort]() {
             const QString addrText = m_editService->text().trimmed();
             CService testAddr;
-            if (!MNModel::validateMNIP(addrText) ||
+            if (!MNModel::validateMNService(addrText) ||
                 !Lookup(addrText.toStdString().c_str(), testAddr, Params().GetDefaultPort(), false) ||
                 !testAddr.IsValid() || testAddr.GetPort() == 0) {
                 m_lblPortStatus->setStyleSheet(QString("font-size: 11px; color: %1;")
@@ -1169,7 +1169,7 @@ private:
 
         const QString svc = m_editService->text().trimmed();
         CService parsedAddr;
-        if (!MNModel::validateMNIP(svc) ||
+        if (!MNModel::validateMNService(svc) ||
             !Lookup(svc.toStdString().c_str(), parsedAddr, Params().GetDefaultPort(), false) ||
             !parsedAddr.IsValid() || parsedAddr.GetPort() == 0) {
             showError(QObject::tr("Invalid Service Address. Enter a valid IP:Port (for example 157.90.130.224:27999)."));

@@ -2060,6 +2060,17 @@ void URITests::masternodeClickResetCrashTests()
         QVERIFY(informMessages.last().contains(QStringLiteral("cooldown")));
         QVERIFY(informMessages.last().contains(QStringLiteral("115")));
         opSk.Reset();
+
+        // Regression test: ReviveMNDialog IP:Port service validation must accept routable IPv4/IPv6 with ports
+        QVERIFY(MNModel::validateMNService(QStringLiteral("167.233.98.102:27999")));
+        QVERIFY(MNModel::validateMNService(QStringLiteral("157.90.130.224:27999")));
+        QVERIFY(MNModel::validateMNService(QStringLiteral("167.233.98.102")));
+        QVERIFY(MNModel::validateMNService(QStringLiteral("[2a01:4f8::1]:27999")));
+        QVERIFY(!MNModel::validateMNService(QStringLiteral("127.0.0.1:27999")));
+        QVERIFY(!MNModel::validateMNService(QStringLiteral("167.233.98.102:0")));
+        QVERIFY(!MNModel::validateMNService(QStringLiteral("167.233.98.102:99999")));
+        QVERIFY(!MNModel::validateMNService(QStringLiteral("not-an-ip:27999")));
+        QVERIFY(!MNModel::validateMNService(QString()));
     }
 }
 
