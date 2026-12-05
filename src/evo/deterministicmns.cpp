@@ -5,6 +5,7 @@
 #include "evo/deterministicmns.h"
 
 #include "adam.h"
+#include "base58.h"
 #include "chain.h"
 #include "chainparams.h"
 #include "coins.h"
@@ -15,12 +16,14 @@
 #include "main.h"
 #include "masternode.h"
 #include "primitives/block.h"
+#include "script/interpreter.h"
 #include "script/standard.h"
 #include "streams.h"
 #include "util.h"
 #include "utilstrencodings.h"
 
 #include <cstring>
+#include <set>
 
 std::unique_ptr<dip3::CDeterministicMNManager> deterministicMNManager;
 
@@ -40,7 +43,13 @@ uint256 CProRegTx::GetSignHash() const {
     if (nVersion >= 2) {
         hw << blsPoP;
     }
-    hw << keyIDVoting << nOperatorReward << scriptPayout << inputsHash;
+    hw << keyIDVoting << nOperatorReward;
+    if (nVersion >= 3) {
+        hw << vPayees;
+    } else {
+        hw << scriptPayout;
+    }
+    hw << inputsHash;
     return hw.GetHash();
 }
 
@@ -66,7 +75,11 @@ uint256 CProUpRegTx::GetSignHash() const {
     if (nVersion >= 2) {
         hw << blsPoP;
     }
-    hw << keyIDVoting << scriptPayout << inputsHash;
+    hw << keyIDVoting;
+    if (nVersion < 3) {
+        hw << scriptPayout;
+    }
+    hw << inputsHash;
     return hw.GetHash();
 }
 
@@ -86,8 +99,93 @@ std::string CProUpRevTx::ToString() const {
                      nVersion, proTxHash.ToString(), nReason);
 }
 
+uint256 ComputeProTxKeyPathSigHash(const uint256& signHash) {
+    return ComputeTaggedHash("KTProTxKeyPath", signHash.begin(), 32);
+}
+
+uint256 ComputeProTxTapscriptSigHash(const uint256& leafHash, const uint256& signHash) {
+    unsigned char buf[64];
+    std::memcpy(buf, leafHash.begin(), 32);
+    std::memcpy(buf + 32, signHash.begin(), 32);
+    return ComputeTaggedHash("KTProTxTapscript", buf, sizeof(buf));
+}
+
+static bool ValidateLeafBuilderKeys(uint16_t nThreshold, const std::vector<CXOnlyPubKey>& vPubKeys) {
+    if (vPubKeys.empty() || vPubKeys.size() > MAX_SHARED_MN_PAYEES ||
+        nThreshold == 0 || nThreshold > vPubKeys.size()) {
+        return false;
+    }
+    std::set<CXOnlyPubKey> seen;
+    for (const auto& pk : vPubKeys) {
+        if (!pk.IsFullyValid() || !seen.insert(pk).second) {
+            return false;
+        }
+    }
+    return true;
+}
+
+CScript BuildKtProTxAdminLeafScript(uint16_t nThreshold, const std::vector<CXOnlyPubKey>& vPubKeys) {
+    if (!ValidateLeafBuilderKeys(nThreshold, vPubKeys)) {
+        return CScript();
+    }
+    static const std::vector<unsigned char> kAdminTag = {'K', 'T', 'P', 'R', 'O', 'T', 'X'};
+    CScript script;
+    script << OP_FALSE << OP_IF << kAdminTag << static_cast<int64_t>(nThreshold);
+    for (const auto& pk : vPubKeys) {
+        script << std::vector<unsigned char>(pk.begin(), pk.end());
+    }
+    script << OP_ENDIF << OP_FALSE;
+    return script;
+}
+
+CScript BuildTapscriptMultisigLeafScript(uint16_t nThreshold, const std::vector<CXOnlyPubKey>& vPubKeys, bool fExactMatch) {
+    if (!ValidateLeafBuilderKeys(nThreshold, vPubKeys)) {
+        return CScript();
+    }
+    CScript script;
+    script << std::vector<unsigned char>(vPubKeys[0].begin(), vPubKeys[0].end()) << OP_CHECKSIG;
+    if (vPubKeys.size() == 1 && !fExactMatch) {
+        return script;
+    }
+    for (size_t i = 1; i < vPubKeys.size(); ++i) {
+        script << std::vector<unsigned char>(vPubKeys[i].begin(), vPubKeys[i].end()) << OP_CHECKSIGADD;
+    }
+    script << static_cast<int64_t>(nThreshold) << (fExactMatch ? OP_NUMEQUAL : OP_GREATERTHANOREQUAL);
+    return script;
+}
+
+bool IsCanonicalSharedPayoutScript(const CScript& script) {
+    if (script.empty() || script.IsUnspendable()) {
+        return false;
+    }
+    txnouttype whichType = TX_NONSTANDARD;
+    std::vector<std::vector<unsigned char>> vSolutions;
+    if (!Solver(script, whichType, vSolutions)) {
+        return false;
+    }
+    switch (whichType) {
+    case TX_PUBKEYHASH:
+    case TX_SCRIPTHASH:
+    case TX_WITNESS_V0_KEYHASH:
+    case TX_WITNESS_V0_SCRIPTHASH:
+    case TX_WITNESS_V1_TAPROOT:
+        break;
+    default:
+        return false;
+    }
+    CTxDestination dest;
+    if (!ExtractDestination(script, dest) || script != GetScriptForDestination(dest)) {
+        return false;
+    }
+    const std::string strAddr = EncodeDestination(dest);
+    if (strAddr.empty() || Params().GetConsensus().mBurnAddresses.count(strAddr) > 0) {
+        return false;
+    }
+    return true;
+}
+
 bool IsProTxPayloadScript(const CScript& script) {
-    if (script.size() < 10 || script.size() > 640 || script[0] != OP_RETURN) {
+    if (script.size() < 10 || script.size() > MAX_PROTX_PAYLOAD_SCRIPT_SIZE || script[0] != OP_RETURN) {
         return false;
     }
     CScript::const_iterator pc = script.begin() + 1;
@@ -128,6 +226,10 @@ ProTxType ExtractProTxPayload(const CTransaction& tx, std::vector<unsigned char>
         }
         if (std::memcmp(vchData.data(), PROTX_MAGIC, sizeof(PROTX_MAGIC)) != 0) {
             continue;
+        }
+        if (script.size() > MAX_PROTX_PAYLOAD_SCRIPT_SIZE) {
+            fMalformed = true;
+            return PROTX_NONE;
         }
         if (pc != script.end()) {
             fMalformed = true;
@@ -318,7 +420,37 @@ static bool MNStatesEqual(const CDeterministicMNState& a, const CDeterministicMN
            a.keyIDVoting == b.keyIDVoting &&
            a.nOperatorReward == b.nOperatorReward &&
            a.scriptPayout == b.scriptPayout &&
-           a.scriptOperatorPayout == b.scriptOperatorPayout;
+           a.scriptOperatorPayout == b.scriptOperatorPayout &&
+           a.fTaprootCollateral == b.fTaprootCollateral &&
+           a.vPayees == b.vPayees;
+}
+
+static void PopulateDiffEntryMeta(CDeterministicMNListDiff& diffOut, const uint256& proTxHash, const CDeterministicMNState& st) {
+    if (st.nOperatorKeyHeight >= 0) {
+        diffOut.mapOpKeyHeights.emplace(proTxHash, st.nOperatorKeyHeight);
+    }
+    if (st.IsSharedOrTaproot()) {
+        CDeterministicMNSharedMeta meta;
+        meta.nCollateralType = st.fTaprootCollateral ? 1 : 0;
+        meta.vPayees = st.vPayees;
+        diffOut.mapSharedMeta.emplace(proTxHash, std::move(meta));
+    }
+}
+
+static void ApplyDiffEntryMeta(const CDeterministicMNListDiff& diff, const uint256& proTxHash, CDeterministicMNState& st) {
+    auto itH = diff.mapOpKeyHeights.find(proTxHash);
+    st.nOperatorKeyHeight = (itH != diff.mapOpKeyHeights.end()) ? itH->second : -1;
+    auto itM = diff.mapSharedMeta.find(proTxHash);
+    if (itM != diff.mapSharedMeta.end()) {
+        st.fTaprootCollateral = (itM->second.nCollateralType != 0);
+        st.vPayees = itM->second.vPayees;
+        if (!st.vPayees.empty()) {
+            st.scriptPayout = st.vPayees[0].scriptPubKey;
+        }
+    } else {
+        st.fTaprootCollateral = false;
+        st.vPayees.clear();
+    }
 }
 
 static void BuildListDiff(const CDeterministicMNList& base, const CDeterministicMNList& target, CDeterministicMNListDiff& diffOut) {
@@ -330,6 +462,7 @@ static void BuildListDiff(const CDeterministicMNList& base, const CDeterministic
     diffOut.updatedMNs.clear();
     diffOut.removedMNs.clear();
     diffOut.mapOpKeyHeights.clear();
+    diffOut.mapSharedMeta.clear();
 
     for (const auto& kv : base.mapMNs) {
         if (!target.mapMNs.count(kv.first)) {
@@ -340,21 +473,15 @@ static void BuildListDiff(const CDeterministicMNList& base, const CDeterministic
         auto itBase = base.mapMNs.find(kv.first);
         if (itBase == base.mapMNs.end()) {
             diffOut.addedMNs.push_back(kv.second);
-            if (kv.second.state.nOperatorKeyHeight >= 0) {
-                diffOut.mapOpKeyHeights.emplace(kv.first, kv.second.state.nOperatorKeyHeight);
-            }
+            PopulateDiffEntryMeta(diffOut, kv.first, kv.second.state);
         } else if (itBase->second.internalId != kv.second.internalId ||
                    itBase->second.collateralOutpoint != kv.second.collateralOutpoint) {
             diffOut.removedMNs.push_back(kv.first);
             diffOut.addedMNs.push_back(kv.second);
-            if (kv.second.state.nOperatorKeyHeight >= 0) {
-                diffOut.mapOpKeyHeights.emplace(kv.first, kv.second.state.nOperatorKeyHeight);
-            }
+            PopulateDiffEntryMeta(diffOut, kv.first, kv.second.state);
         } else if (!MNStatesEqual(itBase->second.state, kv.second.state)) {
             diffOut.updatedMNs.emplace_back(kv.first, kv.second.state);
-            if (kv.second.state.nOperatorKeyHeight >= 0) {
-                diffOut.mapOpKeyHeights.emplace(kv.first, kv.second.state.nOperatorKeyHeight);
-            }
+            PopulateDiffEntryMeta(diffOut, kv.first, kv.second.state);
         }
     }
 }
@@ -371,14 +498,12 @@ static bool ApplyDiffToList(CDeterministicMNList& list, const CDeterministicMNLi
         list.RemoveMN(remHash);
     }
     for (CDeterministicMN mn : diff.addedMNs) {
-        auto itH = diff.mapOpKeyHeights.find(mn.proTxHash);
-        mn.state.nOperatorKeyHeight = (itH != diff.mapOpKeyHeights.end()) ? itH->second : -1;
+        ApplyDiffEntryMeta(diff, mn.proTxHash, mn.state);
         list.AddMN(mn);
     }
     for (const auto& upd : diff.updatedMNs) {
         CDeterministicMNState st = upd.second;
-        auto itH = diff.mapOpKeyHeights.find(upd.first);
-        st.nOperatorKeyHeight = (itH != diff.mapOpKeyHeights.end()) ? itH->second : -1;
+        ApplyDiffEntryMeta(diff, upd.first, st);
         list.UpdateMN(upd.first, st);
     }
     list.nTotalRegisteredCount = diff.nTotalRegisteredCount;
@@ -625,6 +750,239 @@ static bool IsForbiddenProTxContainer(const CTransaction& tx) {
     return tx.IsCoinBase() || tx.IsCoinStake() || IsZeroCoinPoWTransaction(tx);
 }
 
+struct TapscriptToken {
+    opcodetype op{OP_INVALIDOPCODE};
+    std::vector<unsigned char> data;
+};
+
+static bool ParseSmallTapscriptThreshold(const TapscriptToken& tok, uint16_t& nThresholdOut) {
+    if (!tok.data.empty() || tok.op < OP_1 || tok.op > OP_16) {
+        return false;
+    }
+    const int val = static_cast<int>(tok.op) - static_cast<int>(OP_1) + 1;
+    if (val < 1 || val > static_cast<int>(MAX_SHARED_MN_PAYEES)) {
+        return false;
+    }
+    nThresholdOut = static_cast<uint16_t>(val);
+    return true;
+}
+
+static bool ParseXOnlyKeyToken(const TapscriptToken& tok, CXOnlyPubKey& pkOut, std::set<CXOnlyPubKey>& seenKeys) {
+    if (tok.op != 32 || tok.data.size() != 32) {
+        return false;
+    }
+    CXOnlyPubKey pk(tok.data);
+    if (!pk.IsFullyValid() || !seenKeys.insert(pk).second) {
+        return false;
+    }
+    pkOut = pk;
+    return true;
+}
+
+static bool ParseProTxTapscriptLeaf(const std::vector<unsigned char>& leafBytes,
+                                    bool& fIsAdminTemplateOut,
+                                    uint16_t& nThresholdOut,
+                                    std::vector<CXOnlyPubKey>& vKeysOut,
+                                    bool& fRequireExactCountOut) {
+    fIsAdminTemplateOut = false;
+    nThresholdOut = 0;
+    vKeysOut.clear();
+    fRequireExactCountOut = false;
+
+    if (leafBytes.empty() || leafBytes.size() > MAX_PROTX_TAPSCRIPT_SIZE) {
+        return false;
+    }
+
+    const CScript leaf(leafBytes.begin(), leafBytes.end());
+    std::vector<TapscriptToken> tokens;
+    CScript::const_iterator pc = leaf.begin();
+    while (pc < leaf.end()) {
+        TapscriptToken tok;
+        if (!leaf.GetOp(pc, tok.op, tok.data)) {
+            return false;
+        }
+        tokens.push_back(std::move(tok));
+        if (tokens.size() > 32) {
+            return false;
+        }
+    }
+    if (tokens.empty()) {
+        return false;
+    }
+    if (tokens.size() >= 2 &&
+        (tokens[1].op == OP_CHECKSEQUENCEVERIFY || tokens[1].op == OP_CHECKLOCKTIMEVERIFY)) {
+        return false;
+    }
+
+    std::set<CXOnlyPubKey> seenKeys;
+
+    // Template A (KTPROTX unspendable admin leaf):
+    // OP_FALSE OP_IF <"KTPROTX"> <M> <pk_1>...<pk_N> OP_ENDIF OP_FALSE
+    if (tokens[0].op == OP_FALSE && tokens[0].data.empty()) {
+        static const unsigned char K_ADMIN_TAG[7] = {'K', 'T', 'P', 'R', 'O', 'T', 'X'};
+        if (tokens.size() < 7 || tokens.size() > 6 + MAX_SHARED_MN_PAYEES) {
+            return false;
+        }
+        if (tokens[1].op != OP_IF || !tokens[1].data.empty()) {
+            return false;
+        }
+        if (tokens[2].op != 7 || tokens[2].data.size() != 7 ||
+            std::memcmp(tokens[2].data.data(), K_ADMIN_TAG, 7) != 0) {
+            return false;
+        }
+        if (!ParseSmallTapscriptThreshold(tokens[3], nThresholdOut)) {
+            return false;
+        }
+        if (tokens[tokens.size() - 2].op != OP_ENDIF || !tokens[tokens.size() - 2].data.empty() ||
+            tokens[tokens.size() - 1].op != OP_FALSE || !tokens[tokens.size() - 1].data.empty()) {
+            return false;
+        }
+        for (size_t i = 4; i < tokens.size() - 2; ++i) {
+            CXOnlyPubKey pk;
+            if (!ParseXOnlyKeyToken(tokens[i], pk, seenKeys)) {
+                return false;
+            }
+            vKeysOut.push_back(pk);
+        }
+        if (vKeysOut.empty() || vKeysOut.size() > MAX_SHARED_MN_PAYEES || nThresholdOut > vKeysOut.size()) {
+            return false;
+        }
+        fIsAdminTemplateOut = true;
+        fRequireExactCountOut = false;
+        return true;
+    }
+
+    // Template B (Spendable BIP-342 consortium leaf):
+    // <pk_1> OP_CHECKSIG [<pk_2> OP_CHECKSIGADD ... <pk_N> OP_CHECKSIGADD <M> (OP_NUMEQUAL | OP_GREATERTHANOREQUAL)]
+    if (tokens.size() < 2) {
+        return false;
+    }
+    CXOnlyPubKey pk0;
+    if (!ParseXOnlyKeyToken(tokens[0], pk0, seenKeys) ||
+        tokens[1].op != OP_CHECKSIG || !tokens[1].data.empty()) {
+        return false;
+    }
+    vKeysOut.push_back(pk0);
+    if (tokens.size() == 2) {
+        nThresholdOut = 1;
+        fIsAdminTemplateOut = false;
+        fRequireExactCountOut = false;
+        return true;
+    }
+    if ((tokens.size() % 2) != 0 || tokens.size() < 4 || tokens.size() > 2 * MAX_SHARED_MN_PAYEES + 2) {
+        return false;
+    }
+    for (size_t i = 2; i < tokens.size() - 2; i += 2) {
+        CXOnlyPubKey pk;
+        if (!ParseXOnlyKeyToken(tokens[i], pk, seenKeys) ||
+            tokens[i + 1].op != OP_CHECKSIGADD || !tokens[i + 1].data.empty()) {
+            return false;
+        }
+        vKeysOut.push_back(pk);
+    }
+    if (vKeysOut.size() > MAX_SHARED_MN_PAYEES ||
+        !ParseSmallTapscriptThreshold(tokens[tokens.size() - 2], nThresholdOut) ||
+        nThresholdOut > vKeysOut.size()) {
+        return false;
+    }
+    const TapscriptToken& opTail = tokens.back();
+    if (!opTail.data.empty() || (opTail.op != OP_NUMEQUAL && opTail.op != OP_GREATERTHANOREQUAL)) {
+        return false;
+    }
+    fIsAdminTemplateOut = false;
+    fRequireExactCountOut = (opTail.op == OP_NUMEQUAL);
+    return true;
+}
+
+static bool VerifyProTxAuth(bool fIsReg,
+                            uint8_t nAuthMode,
+                            bool fTaprootCollateral,
+                            const CPubKey& pubKeyOwner,
+                            const uint256& signHash,
+                            const std::vector<unsigned char>& vchSig,
+                            const CProTxTapscriptAuth& tapAuth,
+                            CValidationState& state) {
+    const char* pszSigErr = fIsReg ? "bad-protx-sig" : "bad-proupreg-sig";
+    if (nAuthMode == PROTX_AUTH_ECDSA_P2PKH) {
+        if (fTaprootCollateral) {
+            return state.DoS(100, false, REJECT_INVALID, "bad-protx-auth-mode");
+        }
+        if (!pubKeyOwner.VerifyStrictDER(signHash, vchSig)) {
+            return state.DoS(100, false, REJECT_INVALID, pszSigErr);
+        }
+        return true;
+    }
+    if (!fTaprootCollateral) {
+        return state.DoS(100, false, REJECT_INVALID, "bad-protx-auth-mode");
+    }
+    if (!pubKeyOwner.IsCompressed() || !pubKeyOwner.IsFullyValid() || pubKeyOwner[0] != 0x02) {
+        return state.DoS(100, false, REJECT_INVALID, "bad-protx-owner-key");
+    }
+    const CXOnlyPubKey Q(pubKeyOwner.begin() + 1, 32);
+    if (!Q.IsFullyValid()) {
+        return state.DoS(100, false, REJECT_INVALID, "bad-protx-owner-key");
+    }
+    if (nAuthMode == PROTX_AUTH_TAPROOT_KEYPATH) {
+        if (vchSig.size() != 64) {
+            return state.DoS(100, false, REJECT_INVALID, pszSigErr);
+        }
+        const uint256 msgHash = ComputeProTxKeyPathSigHash(signHash);
+        if (!Q.VerifySchnorr(msgHash, vchSig)) {
+            return state.DoS(100, false, REJECT_INVALID, pszSigErr);
+        }
+        return true;
+    }
+    if (nAuthMode == PROTX_AUTH_TAPROOT_SCRIPT) {
+        if (tapAuth.controlBlock.size() < 33 ||
+            tapAuth.controlBlock.size() > MAX_PROTX_CONTROL_BLOCK_SIZE ||
+            ((tapAuth.controlBlock.size() - 33) % 32) != 0 ||
+            (tapAuth.controlBlock[0] & 0xfe) != 0xc0) {
+            return state.DoS(100, false, REJECT_INVALID, "bad-protx-tapscript-tweak");
+        }
+        if (tapAuth.leafScript.empty() || tapAuth.leafScript.size() > MAX_PROTX_TAPSCRIPT_SIZE) {
+            return state.DoS(100, false, REJECT_INVALID, "bad-protx-tapscript-template");
+        }
+        const CScript leafCScript(tapAuth.leafScript.begin(), tapAuth.leafScript.end());
+        const uint256 leafHash = ComputeTapLeafHash(0xc0, leafCScript);
+        const uint256 merkleRoot = DeriveTaprootMerkleRoot(tapAuth.controlBlock, leafHash);
+        const CXOnlyPubKey internalKey(&tapAuth.controlBlock[1], 32);
+        const bool parity = (tapAuth.controlBlock[0] & 1) != 0;
+        if (!internalKey.IsFullyValid() || !Q.CheckTapTweak(internalKey, merkleRoot, parity)) {
+            return state.DoS(100, false, REJECT_INVALID, "bad-protx-tapscript-tweak");
+        }
+        bool fIsAdminTemplate = false;
+        bool fRequireExactCount = false;
+        uint16_t nThreshold = 0;
+        std::vector<CXOnlyPubKey> vKeys;
+        if (!ParseProTxTapscriptLeaf(tapAuth.leafScript, fIsAdminTemplate, nThreshold, vKeys, fRequireExactCount)) {
+            return state.DoS(100, false, REJECT_INVALID, "bad-protx-tapscript-template");
+        }
+        if (fIsReg && fIsAdminTemplate && nThreshold != vKeys.size()) {
+            return state.DoS(100, false, REJECT_INVALID, "bad-protx-tapscript-template");
+        }
+        if (tapAuth.vchSigs.size() != vKeys.size()) {
+            return state.DoS(100, false, REJECT_INVALID, "bad-protx-tapscript-sig");
+        }
+        const uint256 msgHash = ComputeProTxTapscriptSigHash(leafHash, signHash);
+        size_t nValidSigs = 0;
+        for (size_t i = 0; i < vKeys.size(); ++i) {
+            const std::vector<unsigned char>& sig = tapAuth.vchSigs[i];
+            if (sig.empty()) {
+                continue;
+            }
+            if (sig.size() != 64 || !vKeys[i].VerifySchnorr(msgHash, sig)) {
+                return state.DoS(100, false, REJECT_INVALID, "bad-protx-tapscript-sig");
+            }
+            ++nValidSigs;
+        }
+        if (fRequireExactCount ? (nValidSigs != nThreshold) : (nValidSigs < nThreshold)) {
+            return state.DoS(100, false, REJECT_INVALID, "bad-protx-tapscript-sig");
+        }
+        return true;
+    }
+    return state.DoS(100, false, REJECT_INVALID, "bad-protx-auth-mode");
+}
+
 static bool CheckProRegTx(const CTransaction& tx,
                           const std::vector<unsigned char>& vchPayload,
                           const CBlockIndex* pindexPrev,
@@ -647,8 +1005,14 @@ static bool CheckProRegTx(const CTransaction& tx,
     if (IsForbiddenProTxContainer(tx)) {
         return state.DoS(100, false, REJECT_INVALID, "bad-protx-invalid-tx-type");
     }
-    if (ptxOut.nVersion != 2) {
+    if (ptxOut.nVersion != 2 && ptxOut.nVersion != 3) {
         return state.DoS(100, false, REJECT_INVALID, "bad-protx-version");
+    }
+    if (ptxOut.nVersion == 3 &&
+        ptxOut.nAuthMode != PROTX_AUTH_ECDSA_P2PKH &&
+        ptxOut.nAuthMode != PROTX_AUTH_TAPROOT_KEYPATH &&
+        ptxOut.nAuthMode != PROTX_AUTH_TAPROOT_SCRIPT) {
+        return state.DoS(100, false, REJECT_INVALID, "bad-protx-auth-mode");
     }
     if (ptxOut.inputsHash != CalcProTxInputsHash(tx)) {
         return state.DoS(100, false, REJECT_INVALID, "bad-protx-inputs-hash");
@@ -671,7 +1035,28 @@ static bool CheckProRegTx(const CTransaction& tx,
     if (ptxOut.nOperatorReward > 10000) {
         return state.DoS(100, false, REJECT_INVALID, "bad-protx-operator-reward");
     }
-    if (!IsCanonicalPayoutScript(ptxOut.scriptPayout)) {
+    if (ptxOut.nVersion == 3) {
+        if (ptxOut.vPayees.empty() || ptxOut.vPayees.size() > MAX_SHARED_MN_PAYEES) {
+            return state.DoS(100, false, REJECT_INVALID, "bad-protx-payees-count");
+        }
+        uint32_t nSumBps = 0;
+        std::set<CScript> seenPayeeScripts;
+        for (const auto& entry : ptxOut.vPayees) {
+            if (entry.nShareBps < MIN_SHARED_MN_SHARE_BPS || entry.nShareBps > SHARED_MN_TOTAL_BPS) {
+                return state.DoS(100, false, REJECT_INVALID, "bad-protx-payee-share");
+            }
+            if (!IsCanonicalSharedPayoutScript(entry.scriptPubKey)) {
+                return state.DoS(10, false, REJECT_INVALID, "bad-protx-payee-script");
+            }
+            if (!seenPayeeScripts.insert(entry.scriptPubKey).second) {
+                return state.DoS(100, false, REJECT_INVALID, "bad-protx-dup-payee");
+            }
+            nSumBps += entry.nShareBps;
+        }
+        if (nSumBps != SHARED_MN_TOTAL_BPS) {
+            return state.DoS(100, false, REJECT_INVALID, "bad-protx-payee-sum");
+        }
+    } else if (!IsCanonicalPayoutScript(ptxOut.scriptPayout)) {
         return state.DoS(10, false, REJECT_INVALID, "bad-protx-payout-script");
     }
 
@@ -679,7 +1064,6 @@ static bool CheckProRegTx(const CTransaction& tx,
         return state.DoS(100, false, REJECT_INVALID, "bad-protx-collateral-null");
     }
     const CAmount nExpectedCollateral = CMasternode::GetMasternodeNodeCollateral(nColHeight);
-    const CScript expectedOwnerScript = GetScriptForDestination(ptxOut.pubKeyOwner.GetID());
     resolvedCollateralOut = ptxOut.collateralOutpoint;
 
     Coin coin;
@@ -689,9 +1073,49 @@ static bool CheckProRegTx(const CTransaction& tx,
     if (coin.out.nValue != nExpectedCollateral) {
         return state.DoS(100, false, REJECT_INVALID, "bad-protx-collateral-amount");
     }
-    if (coin.out.scriptPubKey != expectedOwnerScript) {
-        return state.DoS(100, false, REJECT_INVALID, "bad-protx-collateral-owner");
+
+    txnouttype colType = TX_NONSTANDARD;
+    std::vector<std::vector<unsigned char>> colSolutions;
+    Solver(coin.out.scriptPubKey, colType, colSolutions);
+    const bool fColIsP2PKH = (colType == TX_PUBKEYHASH && colSolutions.size() == 1);
+    const bool fColIsTaproot = (colType == TX_WITNESS_V1_TAPROOT && colSolutions.size() == 1 && colSolutions[0].size() == 32);
+
+    bool fTaprootCollateral = false;
+    if (ptxOut.nVersion == 2) {
+        if (!fColIsP2PKH) {
+            return state.DoS(100, false, REJECT_INVALID, "bad-protx-collateral-type");
+        }
+        if (coin.out.scriptPubKey != GetScriptForDestination(ptxOut.pubKeyOwner.GetID())) {
+            return state.DoS(100, false, REJECT_INVALID, "bad-protx-collateral-owner");
+        }
+    } else {
+        if (!fColIsP2PKH && !fColIsTaproot) {
+            return state.DoS(100, false, REJECT_INVALID, "bad-protx-collateral-type");
+        }
+        if (fColIsP2PKH) {
+            if (coin.out.scriptPubKey != GetScriptForDestination(ptxOut.pubKeyOwner.GetID())) {
+                return state.DoS(100, false, REJECT_INVALID, "bad-protx-collateral-owner");
+            }
+            if (ptxOut.nAuthMode != PROTX_AUTH_ECDSA_P2PKH) {
+                return state.DoS(100, false, REJECT_INVALID, "bad-protx-auth-mode");
+            }
+        } else {
+            const CXOnlyPubKey Q(colSolutions[0]);
+            if (!Q.IsFullyValid()) {
+                return state.DoS(100, false, REJECT_INVALID, "bad-protx-collateral-type");
+            }
+            if (ptxOut.pubKeyOwner[0] != 0x02 ||
+                std::memcmp(ptxOut.pubKeyOwner.begin() + 1, Q.begin(), 32) != 0) {
+                return state.DoS(100, false, REJECT_INVALID, "bad-protx-owner-key");
+            }
+            if (ptxOut.nAuthMode != PROTX_AUTH_TAPROOT_KEYPATH &&
+                ptxOut.nAuthMode != PROTX_AUTH_TAPROOT_SCRIPT) {
+                return state.DoS(100, false, REJECT_INVALID, "bad-protx-auth-mode");
+            }
+            fTaprootCollateral = true;
+        }
     }
+
     const int nConfs = pindexPrev ? (pindexPrev->nHeight - (int)coin.nHeight + 1) : 0;
     if (nConfs < PROTX_MIN_COLLATERAL_CONFS) {
         return state.DoS(10, false, REJECT_INVALID, "bad-protx-collateral-confs");
@@ -711,8 +1135,10 @@ static bool CheckProRegTx(const CTransaction& tx,
         IsBLSPubKeyPinnedToOther(ptxOut.pubKeyOwner, ptxOut.blsPubKeyOperator, MakeActiveChainPinPredicate(pindexPrev))) {
         return state.DoS(10, false, REJECT_INVALID, "bad-protx-dup-operator");
     }
-    if (!ptxOut.pubKeyOwner.VerifyStrictDER(ptxOut.GetSignHash(), ptxOut.vchSig)) {
-        return state.DoS(100, false, REJECT_INVALID, "bad-protx-sig");
+    const uint8_t effectiveAuthMode = (ptxOut.nVersion == 2) ? static_cast<uint8_t>(PROTX_AUTH_ECDSA_P2PKH) : ptxOut.nAuthMode;
+    if (!VerifyProTxAuth(true, effectiveAuthMode, fTaprootCollateral, ptxOut.pubKeyOwner,
+                         ptxOut.GetSignHash(), ptxOut.vchSig, ptxOut.tapscriptAuth, state)) {
+        return false;
     }
     if (!ptxOut.blsPoP.VerifyPoP(ptxOut.blsPubKeyOperator)) {
         return state.DoS(100, false, REJECT_INVALID, "bad-protx-bls-pop");
@@ -796,8 +1222,14 @@ static bool CheckProUpRegTx(const CTransaction& tx,
     if (IsForbiddenProTxContainer(tx)) {
         return state.DoS(100, false, REJECT_INVALID, "bad-protx-invalid-tx-type");
     }
-    if (ptxOut.nVersion != 2) {
+    if (ptxOut.nVersion != 2 && ptxOut.nVersion != 3) {
         return state.DoS(100, false, REJECT_INVALID, "bad-proupreg-version");
+    }
+    if (ptxOut.nVersion == 3 &&
+        ptxOut.nAuthMode != PROTX_AUTH_ECDSA_P2PKH &&
+        ptxOut.nAuthMode != PROTX_AUTH_TAPROOT_KEYPATH &&
+        ptxOut.nAuthMode != PROTX_AUTH_TAPROOT_SCRIPT) {
+        return state.DoS(100, false, REJECT_INVALID, "bad-protx-auth-mode");
     }
     if (ptxOut.inputsHash != CalcProTxInputsHash(tx)) {
         return state.DoS(100, false, REJECT_INVALID, "bad-proupreg-inputs-hash");
@@ -808,12 +1240,23 @@ static bool CheckProUpRegTx(const CTransaction& tx,
     if (!ptxOut.blsPoP.IsValid()) {
         return state.DoS(100, false, REJECT_INVALID, "bad-proupreg-bls-pop");
     }
-    if (!IsCanonicalPayoutScript(ptxOut.scriptPayout)) {
+    if (ptxOut.nVersion == 2 && !IsCanonicalPayoutScript(ptxOut.scriptPayout)) {
         return state.DoS(10, false, REJECT_INVALID, "bad-proupreg-payout-script");
     }
     const CDeterministicMN* pmn = prevList.GetMN(ptxOut.proTxHash);
     if (!pmn) {
         return state.DoS(10, false, REJECT_INVALID, "bad-proupreg-missing-mn");
+    }
+    const bool fIsSharedOrTaproot = pmn->state.IsSharedOrTaproot();
+    if ((fIsSharedOrTaproot && ptxOut.nVersion != 3) || (!fIsSharedOrTaproot && ptxOut.nVersion != 2)) {
+        return state.DoS(100, false, REJECT_INVALID, "bad-proupreg-version");
+    }
+    const uint8_t effectiveAuthMode = (ptxOut.nVersion == 2) ? static_cast<uint8_t>(PROTX_AUTH_ECDSA_P2PKH) : ptxOut.nAuthMode;
+    if (!pmn->state.fTaprootCollateral && effectiveAuthMode != PROTX_AUTH_ECDSA_P2PKH) {
+        return state.DoS(100, false, REJECT_INVALID, "bad-protx-auth-mode");
+    }
+    if (pmn->state.fTaprootCollateral && effectiveAuthMode == PROTX_AUTH_ECDSA_P2PKH) {
+        return state.DoS(100, false, REJECT_INVALID, "bad-protx-auth-mode");
     }
     if (ptxOut.blsPubKeyOperator != pmn->state.blsPubKeyOperator) {
         const int nLastOpKeyHeight = (pmn->state.nOperatorKeyHeight >= 0) ? pmn->state.nOperatorKeyHeight : pmn->state.nRegisteredHeight;
@@ -826,8 +1269,9 @@ static bool CheckProUpRegTx(const CTransaction& tx,
         IsBLSPubKeyPinnedToOther(pmn->state.pubKeyOwner, ptxOut.blsPubKeyOperator, MakeActiveChainPinPredicate(pindexPrev))) {
         return state.DoS(10, false, REJECT_INVALID, "bad-proupreg-dup-operator");
     }
-    if (!pmn->state.pubKeyOwner.VerifyStrictDER(ptxOut.GetSignHash(), ptxOut.vchSig)) {
-        return state.DoS(100, false, REJECT_INVALID, "bad-proupreg-sig");
+    if (!VerifyProTxAuth(false, effectiveAuthMode, pmn->state.fTaprootCollateral, pmn->state.pubKeyOwner,
+                         ptxOut.GetSignHash(), ptxOut.vchSig, ptxOut.tapscriptAuth, state)) {
+        return false;
     }
     if (!ptxOut.blsPoP.VerifyPoP(ptxOut.blsPubKeyOperator)) {
         return state.DoS(100, false, REJECT_INVALID, "bad-proupreg-bls-pop");
@@ -926,6 +1370,45 @@ bool CDeterministicMNManager::CheckSpecialTx(const CTransaction& tx,
     }
 }
 
+static CDeterministicMN BuildDeterministicMNFromProReg(const CTransaction& tx,
+                                                        const CProRegTx& ptx,
+                                                        const COutPoint& resolvedCol,
+                                                        int nHeight) {
+    CDeterministicMN mn;
+    mn.proTxHash = tx.GetHash();
+    mn.collateralOutpoint = resolvedCol;
+    mn.state.nRegisteredHeight = nHeight;
+    mn.state.nOperatorKeyHeight = nHeight;
+    mn.state.addr = ptx.addr;
+    mn.state.pubKeyOwner = ptx.pubKeyOwner;
+    mn.state.blsPubKeyOperator = ptx.blsPubKeyOperator;
+    mn.state.keyIDVoting = ptx.keyIDVoting;
+    mn.state.nOperatorReward = ptx.nOperatorReward;
+    if (ptx.nVersion >= 3) {
+        mn.state.fTaprootCollateral = (ptx.nAuthMode != PROTX_AUTH_ECDSA_P2PKH);
+        mn.state.vPayees = ptx.vPayees;
+        mn.state.scriptPayout = ptx.vPayees.empty() ? CScript() : ptx.vPayees[0].scriptPubKey;
+    } else {
+        mn.state.fTaprootCollateral = false;
+        mn.state.vPayees.clear();
+        mn.state.scriptPayout = ptx.scriptPayout;
+    }
+    return mn;
+}
+
+static void ApplyProUpRegToMNState(const CProUpRegTx& ptx, int nHeight, CDeterministicMNState& st) {
+    if (ptx.blsPubKeyOperator != st.blsPubKeyOperator) {
+        st.nOperatorKeyHeight = nHeight;
+    }
+    st.blsPubKeyOperator = ptx.blsPubKeyOperator;
+    st.keyIDVoting = ptx.keyIDVoting;
+    if (ptx.nVersion < 3) {
+        st.scriptPayout = ptx.scriptPayout;
+    }
+    st.scriptOperatorPayout.clear();
+    st.nRevocationReason = 0;
+}
+
 bool CDeterministicMNManager::ApplySpecialTxToList(const CTransaction& tx,
                                                    int nHeight,
                                                    CDeterministicMNList& mnList,
@@ -952,19 +1435,10 @@ bool CDeterministicMNManager::ApplySpecialTxToList(const CTransaction& tx,
             CProRegTx ptx;
             ss >> ptx;
             if (!ss.empty()) return false;
-            CDeterministicMN mn;
-            mn.proTxHash = tx.GetHash();
-            mn.collateralOutpoint = ptx.collateralOutpoint.hash.IsNull()
+            const COutPoint resolvedCol = ptx.collateralOutpoint.hash.IsNull()
                 ? COutPoint(tx.GetHash(), ptx.collateralOutpoint.n)
                 : ptx.collateralOutpoint;
-            mn.state.nRegisteredHeight = nHeight;
-            mn.state.nOperatorKeyHeight = nHeight;
-            mn.state.addr = ptx.addr;
-            mn.state.pubKeyOwner = ptx.pubKeyOwner;
-            mn.state.blsPubKeyOperator = ptx.blsPubKeyOperator;
-            mn.state.keyIDVoting = ptx.keyIDVoting;
-            mn.state.nOperatorReward = ptx.nOperatorReward;
-            mn.state.scriptPayout = ptx.scriptPayout;
+            CDeterministicMN mn = BuildDeterministicMNFromProReg(tx, ptx, resolvedCol, nHeight);
             mnList.AddMN(mn);
             if (pNewCollateralsOut) {
                 pNewCollateralsOut->insert(mn.collateralOutpoint);
@@ -996,14 +1470,7 @@ bool CDeterministicMNManager::ApplySpecialTxToList(const CTransaction& tx,
             const CDeterministicMN* pmn = mnList.GetMN(ptx.proTxHash);
             if (!pmn) return false;
             CDeterministicMNState st = pmn->state;
-            if (ptx.blsPubKeyOperator != st.blsPubKeyOperator) {
-                st.nOperatorKeyHeight = nHeight;
-            }
-            st.blsPubKeyOperator = ptx.blsPubKeyOperator;
-            st.keyIDVoting = ptx.keyIDVoting;
-            st.scriptPayout = ptx.scriptPayout;
-            st.scriptOperatorPayout.clear();
-            st.nRevocationReason = 0;
+            ApplyProUpRegToMNState(ptx, nHeight, st);
             mnList.UpdateMN(ptx.proTxHash, st);
             if (pNewCollateralsOut) {
                 pNewCollateralsOut->insert(pmn->collateralOutpoint);
@@ -1169,17 +1636,7 @@ bool CDeterministicMNManager::ProcessBlock(const CBlock& block,
             if (spentOutpointsInBlock.count(resolvedCol) > 0) {
                 return state.DoS(100, false, REJECT_INVALID, "bad-protx-collateral-spent-in-block");
             }
-            CDeterministicMN mn;
-            mn.proTxHash = tx.GetHash();
-            mn.collateralOutpoint = resolvedCol;
-            mn.state.nRegisteredHeight = pindex->nHeight;
-            mn.state.nOperatorKeyHeight = pindex->nHeight;
-            mn.state.addr = ptx.addr;
-            mn.state.pubKeyOwner = ptx.pubKeyOwner;
-            mn.state.blsPubKeyOperator = ptx.blsPubKeyOperator;
-            mn.state.keyIDVoting = ptx.keyIDVoting;
-            mn.state.nOperatorReward = ptx.nOperatorReward;
-            mn.state.scriptPayout = ptx.scriptPayout;
+            CDeterministicMN mn = BuildDeterministicMNFromProReg(tx, ptx, resolvedCol, pindex->nHeight);
             newList.AddMN(mn);
         } else if (type == PROTX_UPSERV) {
             CProUpServTx ptx;
@@ -1203,14 +1660,7 @@ bool CDeterministicMNManager::ProcessBlock(const CBlock& block,
             }
             const CDeterministicMN* pmn = newList.GetMN(ptx.proTxHash);
             CDeterministicMNState st = pmn->state;
-            if (ptx.blsPubKeyOperator != st.blsPubKeyOperator) {
-                st.nOperatorKeyHeight = pindex->nHeight;
-            }
-            st.blsPubKeyOperator = ptx.blsPubKeyOperator;
-            st.keyIDVoting = ptx.keyIDVoting;
-            st.scriptPayout = ptx.scriptPayout;
-            st.scriptOperatorPayout.clear();
-            st.nRevocationReason = 0;
+            ApplyProUpRegToMNState(ptx, pindex->nHeight, st);
             newList.UpdateMN(ptx.proTxHash, st);
         } else if (type == PROTX_UPREV) {
             CProUpRevTx ptx;

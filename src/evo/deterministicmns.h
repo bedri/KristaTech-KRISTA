@@ -35,6 +35,76 @@ static const char PROTX_MAGIC[6] = {'K', 'T', 'D', 'I', 'P', '3'};
 static const int PROTX_MIN_COLLATERAL_CONFS = 15;
 static const int POSE_MAX_PENALTY = 100;
 
+static const size_t MAX_SHARED_MN_PAYEES = 5;
+static const uint16_t MIN_SHARED_MN_SHARE_BPS = 2000;
+static const uint16_t SHARED_MN_TOTAL_BPS = 10000;
+static const size_t MAX_PROTX_PAYLOAD_SCRIPT_SIZE = 2048;
+static const size_t MAX_PROTX_TAPSCRIPT_SIZE = 520;
+static const size_t MAX_PROTX_CONTROL_BLOCK_DEPTH = 16;
+static const size_t MAX_PROTX_CONTROL_BLOCK_SIZE = 33 + 32 * MAX_PROTX_CONTROL_BLOCK_DEPTH;
+static const CAmount DEFAULT_CTV_REFUND_FEE = 100000;
+
+enum ProTxAuthMode : uint8_t {
+    PROTX_AUTH_ECDSA_P2PKH = 0,
+    PROTX_AUTH_TAPROOT_KEYPATH = 1,
+    PROTX_AUTH_TAPROOT_SCRIPT = 2,
+};
+
+struct CMasternodePayeeShare {
+    CScript scriptPubKey;
+    uint16_t nShareBps{0};
+
+    CMasternodePayeeShare() = default;
+    CMasternodePayeeShare(CScript scriptIn, uint16_t nShareBpsIn)
+        : scriptPubKey(std::move(scriptIn)), nShareBps(nShareBpsIn) {}
+
+    ADD_SERIALIZE_METHODS;
+    template <typename Stream, typename Operation>
+    inline void SerializationOp(Stream& s, Operation ser_action) {
+        READWRITE(*(CScriptBase*)(&scriptPubKey));
+        READWRITE(nShareBps);
+    }
+
+    friend bool operator==(const CMasternodePayeeShare& a, const CMasternodePayeeShare& b) {
+        return a.scriptPubKey == b.scriptPubKey && a.nShareBps == b.nShareBps;
+    }
+    friend bool operator!=(const CMasternodePayeeShare& a, const CMasternodePayeeShare& b) {
+        return !(a == b);
+    }
+};
+
+struct CProTxTapscriptAuth {
+    std::vector<unsigned char> leafScript;
+    std::vector<unsigned char> controlBlock;
+    std::vector<std::vector<unsigned char>> vchSigs;
+
+    ADD_SERIALIZE_METHODS;
+    template <typename Stream, typename Operation>
+    inline void SerializationOp(Stream& s, Operation ser_action) {
+        READWRITE(leafScript);
+        READWRITE(controlBlock);
+        READWRITE(vchSigs);
+    }
+};
+
+struct CDeterministicMNSharedMeta {
+    uint8_t nCollateralType{0}; // 0 = P2PKH, 1 = WitnessV1Taproot
+    std::vector<CMasternodePayeeShare> vPayees;
+
+    ADD_SERIALIZE_METHODS;
+    template <typename Stream, typename Operation>
+    inline void SerializationOp(Stream& s, Operation ser_action) {
+        READWRITE(nCollateralType);
+        READWRITE(vPayees);
+    }
+};
+
+uint256 ComputeProTxKeyPathSigHash(const uint256& signHash);
+uint256 ComputeProTxTapscriptSigHash(const uint256& leafHash, const uint256& signHash);
+CScript BuildKtProTxAdminLeafScript(uint16_t nThreshold, const std::vector<CXOnlyPubKey>& vPubKeys);
+CScript BuildTapscriptMultisigLeafScript(uint16_t nThreshold, const std::vector<CXOnlyPubKey>& vPubKeys, bool fExactMatch = false);
+bool IsCanonicalSharedPayoutScript(const CScript& script);
+
 enum ProTxType : uint8_t {
     PROTX_NONE = 0,
     PROTX_REG = 1,
@@ -72,10 +142,28 @@ public:
         }
         READWRITE(keyIDVoting);
         READWRITE(nOperatorReward);
-        READWRITE(*(CScriptBase*)(&scriptPayout));
-        READWRITE(inputsHash);
-        READWRITE(vchSig);
+        if (nVersion >= 3) {
+            READWRITE(vPayees);
+            READWRITE(inputsHash);
+            READWRITE(nAuthMode);
+            if (nAuthMode == PROTX_AUTH_TAPROOT_SCRIPT) {
+                READWRITE(tapscriptAuth);
+            } else {
+                READWRITE(vchSig);
+            }
+            if (ser_action.ForRead()) {
+                scriptPayout = vPayees.empty() ? CScript() : vPayees[0].scriptPubKey;
+            }
+        } else {
+            READWRITE(*(CScriptBase*)(&scriptPayout));
+            READWRITE(inputsHash);
+            READWRITE(vchSig);
+        }
     }
+
+    uint8_t nAuthMode{PROTX_AUTH_ECDSA_P2PKH};
+    std::vector<CMasternodePayeeShare> vPayees;
+    CProTxTapscriptAuth tapscriptAuth;
 
     uint256 GetSignHash() const;
     std::string ToString() const;
@@ -126,10 +214,23 @@ public:
             READWRITE(blsPoP);
         }
         READWRITE(keyIDVoting);
-        READWRITE(*(CScriptBase*)(&scriptPayout));
-        READWRITE(inputsHash);
-        READWRITE(vchSig);
+        if (nVersion >= 3) {
+            READWRITE(inputsHash);
+            READWRITE(nAuthMode);
+            if (nAuthMode == PROTX_AUTH_TAPROOT_SCRIPT) {
+                READWRITE(tapscriptAuth);
+            } else {
+                READWRITE(vchSig);
+            }
+        } else {
+            READWRITE(*(CScriptBase*)(&scriptPayout));
+            READWRITE(inputsHash);
+            READWRITE(vchSig);
+        }
     }
+
+    uint8_t nAuthMode{PROTX_AUTH_ECDSA_P2PKH};
+    CProTxTapscriptAuth tapscriptAuth;
 
     uint256 GetSignHash() const;
     std::string ToString() const;
@@ -192,6 +293,12 @@ public:
     uint16_t nOperatorReward{0};
     CScript scriptPayout;
     CScript scriptOperatorPayout;
+    bool fTaprootCollateral{false};
+    std::vector<CMasternodePayeeShare> vPayees;
+
+    bool IsSharedOrTaproot() const {
+        return fTaprootCollateral || !vPayees.empty();
+    }
 
     ADD_SERIALIZE_METHODS;
     template <typename Stream, typename Operation>
@@ -264,18 +371,42 @@ public:
                         it->second.state.nOperatorKeyHeight = kv.second;
                     }
                 }
+                try {
+                    std::map<uint256, CDeterministicMNSharedMeta> mapSharedMeta;
+                    READWRITE(mapSharedMeta);
+                    for (const auto& kv : mapSharedMeta) {
+                        auto it = mapMNs.find(kv.first);
+                        if (it != mapMNs.end()) {
+                            it->second.state.fTaprootCollateral = (kv.second.nCollateralType != 0);
+                            it->second.state.vPayees = kv.second.vPayees;
+                            if (!it->second.state.vPayees.empty()) {
+                                it->second.state.scriptPayout = it->second.state.vPayees[0].scriptPubKey;
+                            }
+                        }
+                    }
+                } catch (const std::exception&) {
+                    // Backward compatibility with legacy evodb lists lacking mapSharedMeta
+                }
             } catch (const std::exception&) {
                 // Backward compatibility with legacy evodb lists lacking mapOpKeyHeights
             }
             RebuildIndices();
         } else {
             std::map<uint256, int> mapOpKeyHeights;
+            std::map<uint256, CDeterministicMNSharedMeta> mapSharedMeta;
             for (const auto& kv : mapMNs) {
                 if (kv.second.state.nOperatorKeyHeight >= 0) {
                     mapOpKeyHeights.emplace(kv.first, kv.second.state.nOperatorKeyHeight);
                 }
+                if (kv.second.state.IsSharedOrTaproot()) {
+                    CDeterministicMNSharedMeta meta;
+                    meta.nCollateralType = kv.second.state.fTaprootCollateral ? 1 : 0;
+                    meta.vPayees = kv.second.state.vPayees;
+                    mapSharedMeta.emplace(kv.first, std::move(meta));
+                }
             }
             READWRITE(mapOpKeyHeights);
+            READWRITE(mapSharedMeta);
         }
     }
 
@@ -311,6 +442,7 @@ public:
     std::vector<std::pair<uint256, CDeterministicMNState> > updatedMNs;
     std::vector<uint256> removedMNs;
     std::map<uint256, int> mapOpKeyHeights;
+    std::map<uint256, CDeterministicMNSharedMeta> mapSharedMeta;
 
     ADD_SERIALIZE_METHODS;
     template <typename Stream, typename Operation>
@@ -323,6 +455,16 @@ public:
         READWRITE(updatedMNs);
         READWRITE(removedMNs);
         READWRITE(mapOpKeyHeights);
+        if (ser_action.ForRead()) {
+            mapSharedMeta.clear();
+            try {
+                READWRITE(mapSharedMeta);
+            } catch (const std::exception&) {
+                mapSharedMeta.clear();
+            }
+        } else {
+            READWRITE(mapSharedMeta);
+        }
     }
 };
 

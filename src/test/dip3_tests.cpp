@@ -3,11 +3,13 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include "adam.h"
+#include "base58.h"
 #include "chain.h"
 #include "coins.h"
 #include "consensus/merkle.h"
 #include "consensus/validation.h"
 #include "crypto/bls.h"
+#include "crypto/musig2.h"
 #include "evo/deterministicmns.h"
 #include "hash.h"
 #include "key.h"
@@ -19,6 +21,7 @@
 #include "policy/fees.h"
 #include "primitives/block.h"
 #include "primitives/transaction.h"
+#include "script/interpreter.h"
 #include "script/sign.h"
 #include "script/standard.h"
 #include "streams.h"
@@ -2285,6 +2288,697 @@ BOOST_AUTO_TEST_CASE(s4_protx_trailing_opcode_and_nonpush_rejected_test)
         bool fMalformed = true;
         BOOST_CHECK_EQUAL(dip3::ExtractProTxPayload(txNonPush, vchPayload, fMalformed), dip3::PROTX_NONE);
         BOOST_CHECK(!fMalformed);
+    }
+}
+
+namespace {
+
+CPubKey MakeCanonicalTaprootOwnerKey(const CXOnlyPubKey& q)
+{
+    std::vector<unsigned char> raw(33);
+    raw[0] = 0x02;
+    std::memcpy(raw.data() + 1, q.begin(), 32);
+    CPubKey pk(raw);
+    BOOST_REQUIRE(pk.IsCompressed());
+    BOOST_REQUIRE(pk.IsFullyValid());
+    return pk;
+}
+
+struct SortedMuSigParticipant {
+    CKey key;
+    CPubKey pk;
+    CXOnlyPubKey xonly;
+};
+
+std::vector<SortedMuSigParticipant> BuildSortedMuSigParticipants(size_t nCount)
+{
+    std::vector<SortedMuSigParticipant> parts(nCount);
+    for (size_t i = 0; i < nCount; ++i) {
+        parts[i].key.MakeNewKey(true);
+        parts[i].pk = parts[i].key.GetPubKey();
+        parts[i].xonly = CXOnlyPubKey(parts[i].pk);
+    }
+    std::sort(parts.begin(), parts.end(), [](const SortedMuSigParticipant& a, const SortedMuSigParticipant& b) {
+        return a.pk < b.pk;
+    });
+    return parts;
+}
+
+std::vector<unsigned char> SignMuSig2TapTweakMessage(const std::vector<SortedMuSigParticipant>& parts,
+                                                     const uint256& msgHash,
+                                                     const uint256* pMerkleRoot,
+                                                     CXOnlyPubKey& internalXOnlyOut,
+                                                     CXOnlyPubKey& tweakedQOut,
+                                                     bool& parityOut)
+{
+    std::vector<CPubKey> pubkeys;
+    pubkeys.reserve(parts.size());
+    for (const auto& p : parts) {
+        pubkeys.push_back(p.pk);
+    }
+    musig2::KeyAggCache cache;
+    BOOST_REQUIRE(musig2::KeyAgg(pubkeys, internalXOnlyOut, cache, /*fSort=*/false));
+    BOOST_REQUIRE(musig2::ApplyTapTweak(cache, pMerkleRoot, tweakedQOut, &parityOut));
+
+    std::vector<musig2::SecNonce> secNonces(parts.size());
+    std::vector<musig2::PubNonce> pubNonces(parts.size());
+    for (size_t i = 0; i < parts.size(); ++i) {
+        BOOST_REQUIRE(musig2::NonceGen(&parts[i].key, parts[i].pk, secNonces[i], pubNonces[i], &msgHash, &cache));
+    }
+    musig2::AggNonce aggNonce;
+    BOOST_REQUIRE(musig2::NonceAgg(pubNonces, aggNonce));
+    musig2::Session session;
+    BOOST_REQUIRE(musig2::SessionInit(aggNonce, msgHash, cache, session));
+
+    std::vector<musig2::PartialSig> partialSigs(parts.size());
+    for (size_t i = 0; i < parts.size(); ++i) {
+        BOOST_REQUIRE(musig2::PartialSign(secNonces[i], parts[i].key, cache, session, partialSigs[i]));
+        BOOST_REQUIRE(!secNonces[i].IsAvailable());
+        BOOST_REQUIRE(musig2::PartialSigVerify(partialSigs[i], pubNonces[i], parts[i].pk, cache, session));
+    }
+    std::vector<unsigned char> sig64;
+    BOOST_REQUIRE(musig2::PartialSigAgg(session, partialSigs, sig64));
+    BOOST_REQUIRE_EQUAL(sig64.size(), 64U);
+    return sig64;
+}
+
+std::vector<unsigned char> MakeTwoLeafControlBlock(const CXOnlyPubKey& internalKey,
+                                                   bool parity,
+                                                   const uint256& siblingHash)
+{
+    std::vector<unsigned char> cb;
+    cb.reserve(65);
+    cb.push_back(static_cast<unsigned char>(0xc0 | (parity ? 1 : 0)));
+    cb.insert(cb.end(), internalKey.begin(), internalKey.end());
+    cb.insert(cb.end(), siblingHash.begin(), siblingHash.end());
+    return cb;
+}
+
+CTransaction WrapProRegV3(const dip3::CProRegTx& ptxIn, const COutPoint& feeOut)
+{
+    CMutableTransaction mtx;
+    mtx.vin.push_back(CTxIn(feeOut));
+    dip3::CProRegTx ptx = ptxIn;
+    ptx.inputsHash = dip3::CalcProTxInputsHash(CTransaction(mtx));
+    mtx.vout.push_back(CTxOut(0, dip3::BuildProTxScript(dip3::PROTX_REG, ptx)));
+    return CTransaction(mtx);
+}
+
+} // namespace
+
+BOOST_AUTO_TEST_CASE(proreg_v3_taproot_keypath_musig2_and_proupreg_ktprotx)
+{
+    ECCVerifyHandle verifyHandle;
+    dip3::CDeterministicMNManager mgr(1 << 20, /*fMemory=*/true, /*fWipe=*/true);
+    CCoinsView coinsDummy;
+    CCoinsViewCache view(&coinsDummy);
+
+    const std::vector<SortedMuSigParticipant> coOwners = BuildSortedMuSigParticipants(3);
+    std::vector<CXOnlyPubKey> xOnlyCoOwners;
+    for (const auto& p : coOwners) {
+        xOnlyCoOwners.push_back(p.xonly);
+    }
+
+    // Build 2-leaf Tapscript tree:
+    // Leaf 0: CSV + OP_CTV unilateral refund leaf
+    // Leaf 1: 2-of-3 KTPROTX operational admin leaf
+    const CScript leaf0 = CScript() << static_cast<int64_t>(2880) << OP_CHECKSEQUENCEVERIFY << OP_DROP
+                                    << ToByteVector(GetRandHash()) << OP_CHECKTEMPLATEVERIFY;
+    const CScript leaf1 = dip3::BuildKtProTxAdminLeafScript(2, xOnlyCoOwners);
+    BOOST_REQUIRE(!leaf1.empty());
+    const uint256 hLeaf0 = ComputeTapLeafHash(0xc0, leaf0);
+    const uint256 hLeaf1 = ComputeTapLeafHash(0xc0, leaf1);
+    const uint256 merkleRoot = ComputeTapBranchHash(hLeaf0, hLeaf1);
+
+    // Derive internal aggregate pubkey + tweaked Taproot output key Q
+    std::vector<CPubKey> aggInputPks = {coOwners[0].pk, coOwners[1].pk, coOwners[2].pk};
+    CXOnlyPubKey internalXOnly;
+    musig2::KeyAggCache keyAggCache;
+    BOOST_REQUIRE(musig2::KeyAgg(aggInputPks, internalXOnly, keyAggCache, /*fSort=*/false));
+    CXOnlyPubKey tweakedQ;
+    bool parity = false;
+    BOOST_REQUIRE(musig2::ApplyTapTweak(keyAggCache, &merkleRoot, tweakedQ, &parity));
+
+    const CAmount colAmt = CMasternode::GetMasternodeNodeCollateral(20);
+    const COutPoint colOut(GetRandHash(), 0);
+    const COutPoint feeReg(GetRandHash(), 1);
+    const CScript tapCollateralSpk = GetScriptForDestination(WitnessV1Taproot(tweakedQ));
+    view.AddCoin(colOut, Coin(CTxOut(colAmt, tapCollateralSpk), 1, false, false), false);
+    view.AddCoin(feeReg, Coin(CTxOut(1 * COIN, tapCollateralSpk), 1, false, false), false);
+
+    // Seed pre-registration block idxPrev at height 19
+    CBlockIndex idxPrev;
+    idxPrev.nHeight = 19;
+    uint256 prevHash = GetRandHash();
+    idxPrev.phashBlock = &prevHash;
+    CValidationState stSeed;
+    BOOST_REQUIRE(mgr.ProcessBlock(CBlock(), &idxPrev, stSeed, view, false));
+
+    // Co-owner payout scripts across P2PKH, WitnessV0KeyHash, and WitnessV1Taproot
+    const CScript spkPay0 = GetScriptForDestination(coOwners[0].pk.GetID());
+    const CScript spkPay1 = GetScriptForDestination(WitnessV0KeyHash(coOwners[1].pk.GetID()));
+    const CScript spkPay2 = GetScriptForDestination(WitnessV1Taproot(coOwners[2].xonly));
+
+    CBLSSecretKey opSk1, opSk2;
+    opSk1.MakeNewKey();
+    opSk2.MakeNewKey();
+
+    CMutableTransaction mtxReg;
+    mtxReg.vin.push_back(CTxIn(feeReg));
+    dip3::CProRegTx regPtx;
+    regPtx.nVersion = 3;
+    regPtx.collateralOutpoint = colOut;
+    regPtx.addr = LookupNumeric("198.51.100.40", 27999);
+    regPtx.pubKeyOwner = MakeCanonicalTaprootOwnerKey(tweakedQ);
+    regPtx.blsPubKeyOperator = CBLSPubKey(opSk1);
+    BOOST_REQUIRE(regPtx.blsPoP.SignPoP(opSk1));
+    regPtx.keyIDVoting = coOwners[0].pk.GetID();
+    regPtx.nOperatorReward = 500;
+    regPtx.vPayees = {
+        dip3::CMasternodePayeeShare(spkPay0, 5000),
+        dip3::CMasternodePayeeShare(spkPay1, 3000),
+        dip3::CMasternodePayeeShare(spkPay2, 2000),
+    };
+    regPtx.inputsHash = dip3::CalcProTxInputsHash(CTransaction(mtxReg));
+    regPtx.nAuthMode = dip3::PROTX_AUTH_TAPROOT_KEYPATH;
+
+    const uint256 regKeyPathHash = dip3::ComputeProTxKeyPathSigHash(regPtx.GetSignHash());
+    CXOnlyPubKey signedInternal, signedQ;
+    bool signedParity = false;
+    regPtx.vchSig = SignMuSig2TapTweakMessage(coOwners, regKeyPathHash, &merkleRoot, signedInternal, signedQ, signedParity);
+    BOOST_REQUIRE(signedInternal == internalXOnly);
+    BOOST_REQUIRE(signedQ == tweakedQ);
+    BOOST_REQUIRE_EQUAL(signedParity, parity);
+
+    const CScript regPayloadSpk = dip3::BuildProTxScript(dip3::PROTX_REG, regPtx);
+    BOOST_CHECK(dip3::IsProTxPayloadScript(regPayloadSpk));
+    mtxReg.vout.push_back(CTxOut(0, regPayloadSpk));
+    const CTransaction txReg(mtxReg);
+    const uint256 proTxHash = txReg.GetHash();
+
+    CBlock blkReg;
+    blkReg.vtx.push_back(txReg);
+    CBlockIndex idxReg;
+    idxReg.nHeight = 20;
+    idxReg.pprev = &idxPrev;
+    uint256 regHash = GetRandHash();
+    idxReg.phashBlock = &regHash;
+
+    CValidationState stReg;
+    BOOST_REQUIRE_MESSAGE(mgr.ProcessBlock(blkReg, &idxReg, stReg, view, false), stReg.GetRejectReason());
+    const dip3::CDeterministicMNList listReg = mgr.GetListForBlock(&idxReg);
+    const dip3::CDeterministicMN* dmnReg = listReg.GetMN(proTxHash);
+    BOOST_REQUIRE(dmnReg != nullptr);
+    BOOST_CHECK(dmnReg->state.fTaprootCollateral);
+    BOOST_CHECK(dmnReg->state.IsSharedOrTaproot());
+    BOOST_REQUIRE_EQUAL(dmnReg->state.vPayees.size(), 3U);
+    BOOST_CHECK_EQUAL(dmnReg->state.vPayees[0].nShareBps, 5000);
+    BOOST_CHECK_EQUAL(dmnReg->state.vPayees[1].nShareBps, 3000);
+    BOOST_CHECK_EQUAL(dmnReg->state.vPayees[2].nShareBps, 2000);
+    BOOST_CHECK(dmnReg->state.scriptPayout == spkPay0);
+
+    // Evodb list & diff serialization round-trips must preserve fTaprootCollateral & vPayees
+    {
+        CDataStream ssList(SER_DISK, CLIENT_VERSION);
+        ssList << listReg;
+        dip3::CDeterministicMNList decodedList;
+        ssList >> decodedList;
+        const dip3::CDeterministicMN* dmnDecoded = decodedList.GetMN(proTxHash);
+        BOOST_REQUIRE(dmnDecoded != nullptr);
+        BOOST_CHECK(dmnDecoded->state.fTaprootCollateral);
+        BOOST_CHECK(dmnDecoded->state.vPayees == dmnReg->state.vPayees);
+
+        // Legacy list missing trailing mapSharedMeta catches EOF cleanly and clears shared meta
+        CDataStream ssLegacy(SER_DISK, CLIENT_VERSION);
+        dip3::CDeterministicMNList listEmptyPrev;
+        ssLegacy << listReg.blockHash << listReg.nHeight << listReg.nTotalRegisteredCount << listReg.mapMNs;
+        std::map<uint256, int> mapOpHeights;
+        mapOpHeights.emplace(proTxHash, 20);
+        ssLegacy << mapOpHeights;
+        dip3::CDeterministicMNList decodedLegacy;
+        ssLegacy >> decodedLegacy;
+        const dip3::CDeterministicMN* dmnLegacy = decodedLegacy.GetMN(proTxHash);
+        BOOST_REQUIRE(dmnLegacy != nullptr);
+        BOOST_CHECK(!dmnLegacy->state.fTaprootCollateral);
+        BOOST_CHECK(dmnLegacy->state.vPayees.empty());
+        BOOST_CHECK_EQUAL(dmnLegacy->state.nOperatorKeyHeight, 20);
+
+        // Diff round-trip (BuildListDiff / ApplyDiffToList) preserves mapSharedMeta
+        dip3::CDeterministicMNListDiff diff;
+        diff.baseBlockHash = listEmptyPrev.blockHash;
+        diff.blockHash = listReg.blockHash;
+        diff.nHeight = listReg.nHeight;
+        diff.nTotalRegisteredCount = listReg.nTotalRegisteredCount;
+        diff.addedMNs.push_back(*dmnReg);
+        diff.mapOpKeyHeights.emplace(proTxHash, 20);
+        dip3::CDeterministicMNSharedMeta meta;
+        meta.nCollateralType = 1;
+        meta.vPayees = dmnReg->state.vPayees;
+        diff.mapSharedMeta.emplace(proTxHash, meta);
+        CDataStream ssDiff(SER_DISK, CLIENT_VERSION);
+        ssDiff << diff;
+        dip3::CDeterministicMNListDiff decodedDiff;
+        ssDiff >> decodedDiff;
+        BOOST_CHECK_EQUAL(decodedDiff.mapSharedMeta.size(), 1U);
+        BOOST_CHECK(decodedDiff.mapSharedMeta[proTxHash].vPayees == dmnReg->state.vPayees);
+    }
+
+    // Advance height past ProUpReg cooldown and set scriptOperatorPayout via ProUpServ
+    const int nCooldown = std::max(1, Params().GetConsensus().nProUpRegCooldownBlocks);
+    CBlockIndex idxServ;
+    idxServ.nHeight = 21;
+    idxServ.pprev = &idxReg;
+    uint256 servHash = GetRandHash();
+    idxServ.phashBlock = &servHash;
+    {
+        CMutableTransaction mtxServ;
+        mtxServ.vin.push_back(CTxIn(COutPoint(GetRandHash(), 1)));
+        dip3::CProUpServTx pServ;
+        pServ.nVersion = 1;
+        pServ.proTxHash = proTxHash;
+        pServ.addr = LookupNumeric("198.51.100.41", 27999);
+        pServ.scriptOperatorPayout = GetScriptForDestination(coOwners[1].pk.GetID());
+        pServ.inputsHash = dip3::CalcProTxInputsHash(CTransaction(mtxServ));
+        BOOST_REQUIRE(pServ.blsSig.Sign(opSk1, pServ.GetSignHash(), GetBLSDomainTag(BLSDomain::PROTX_UPSERV)));
+        mtxServ.vout.push_back(CTxOut(0, dip3::BuildProTxScript(dip3::PROTX_UPSERV, pServ)));
+        CBlock blkServ;
+        blkServ.vtx.push_back(CTransaction(mtxServ));
+        CValidationState stServ;
+        BOOST_REQUIRE_MESSAGE(mgr.ProcessBlock(blkServ, &idxServ, stServ, view, false), stServ.GetRejectReason());
+    }
+
+    CBlockIndex idxPreUp;
+    idxPreUp.nHeight = std::max(21, 20 + nCooldown - 1);
+    idxPreUp.pprev = &idxServ;
+    uint256 preUpHash = GetRandHash();
+    idxPreUp.phashBlock = &preUpHash;
+    CValidationState stPreUp;
+    BOOST_REQUIRE(mgr.ProcessBlock(CBlock(), &idxPreUp, stPreUp, view, false));
+
+    // 1. CProUpRegTx v2 downgrade attempt targeting v3 shared MN MUST be rejected with bad-proupreg-version
+    {
+        CMutableTransaction mtxBadV2;
+        mtxBadV2.vin.push_back(CTxIn(COutPoint(GetRandHash(), 1)));
+        dip3::CProUpRegTx upV2;
+        upV2.nVersion = 2;
+        upV2.proTxHash = proTxHash;
+        upV2.blsPubKeyOperator = CBLSPubKey(opSk2);
+        BOOST_REQUIRE(upV2.blsPoP.SignPoP(opSk2));
+        upV2.keyIDVoting = coOwners[1].pk.GetID();
+        upV2.scriptPayout = spkPay2;
+        upV2.inputsHash = dip3::CalcProTxInputsHash(CTransaction(mtxBadV2));
+        BOOST_REQUIRE(coOwners[0].key.Sign(upV2.GetSignHash(), upV2.vchSig));
+        mtxBadV2.vout.push_back(CTxOut(0, dip3::BuildProTxScript(dip3::PROTX_UPREG, upV2)));
+
+        CValidationState stBadV2;
+        BOOST_CHECK(!mgr.CheckSpecialTx(CTransaction(mtxBadV2), &idxPreUp, stBadV2, view));
+        BOOST_CHECK_EQUAL(stBadV2.GetRejectReason(), "bad-proupreg-version");
+    }
+
+    // 2. CProUpRegTx v3 authorized via 2-of-3 KTPROTX Tapscript leaf rotates operator cleanly
+    // while keeping vPayees & fTaprootCollateral strictly immutable
+    CMutableTransaction mtxUpV3;
+    mtxUpV3.vin.push_back(CTxIn(COutPoint(GetRandHash(), 1)));
+    dip3::CProUpRegTx upV3;
+    upV3.nVersion = 3;
+    upV3.proTxHash = proTxHash;
+    upV3.blsPubKeyOperator = CBLSPubKey(opSk2);
+    BOOST_REQUIRE(upV3.blsPoP.SignPoP(opSk2));
+    upV3.keyIDVoting = coOwners[2].pk.GetID();
+    upV3.inputsHash = dip3::CalcProTxInputsHash(CTransaction(mtxUpV3));
+    upV3.nAuthMode = dip3::PROTX_AUTH_TAPROOT_SCRIPT;
+    upV3.tapscriptAuth.leafScript.assign(leaf1.begin(), leaf1.end());
+    upV3.tapscriptAuth.controlBlock = MakeTwoLeafControlBlock(internalXOnly, parity, hLeaf0);
+    const uint256 upTapMsgHash = dip3::ComputeProTxTapscriptSigHash(hLeaf1, upV3.GetSignHash());
+    std::vector<unsigned char> sig0, sig2;
+    BOOST_REQUIRE(coOwners[0].key.SignSchnorr(upTapMsgHash, sig0));
+    BOOST_REQUIRE(coOwners[2].key.SignSchnorr(upTapMsgHash, sig2));
+    upV3.tapscriptAuth.vchSigs = {sig0, {}, sig2};
+    mtxUpV3.vout.push_back(CTxOut(0, dip3::BuildProTxScript(dip3::PROTX_UPREG, upV3)));
+    const CTransaction txUpV3(mtxUpV3);
+
+    CBlock blkUp;
+    blkUp.vtx.push_back(txUpV3);
+    CBlockIndex idxUp;
+    idxUp.nHeight = idxPreUp.nHeight + 1;
+    idxUp.pprev = &idxPreUp;
+    uint256 upHash = GetRandHash();
+    idxUp.phashBlock = &upHash;
+
+    CValidationState stUp;
+    BOOST_REQUIRE_MESSAGE(mgr.ProcessBlock(blkUp, &idxUp, stUp, view, false), stUp.GetRejectReason());
+    const dip3::CDeterministicMNList listUp = mgr.GetListForBlock(&idxUp);
+    const dip3::CDeterministicMN* dmnUp = listUp.GetMN(proTxHash);
+    BOOST_REQUIRE(dmnUp != nullptr);
+    BOOST_CHECK(dmnUp->state.blsPubKeyOperator == CBLSPubKey(opSk2));
+    BOOST_CHECK(dmnUp->state.keyIDVoting == coOwners[2].pk.GetID());
+    BOOST_CHECK(dmnUp->state.scriptOperatorPayout.empty());
+    BOOST_CHECK(dmnUp->state.fTaprootCollateral);
+    BOOST_CHECK(dmnUp->state.vPayees == dmnReg->state.vPayees);
+    BOOST_CHECK(dmnUp->state.scriptPayout == spkPay0);
+
+    // 3. UndoBlock rolls back operator rotation while preserving vPayees & fTaprootCollateral
+    BOOST_REQUIRE(mgr.UndoBlock(blkUp, &idxUp));
+    const dip3::CDeterministicMNList listUndone = mgr.GetListForBlock(&idxPreUp);
+    const dip3::CDeterministicMN* dmnUndone = listUndone.GetMN(proTxHash);
+    BOOST_REQUIRE(dmnUndone != nullptr);
+    BOOST_CHECK(dmnUndone->state.blsPubKeyOperator == CBLSPubKey(opSk1));
+    BOOST_CHECK(dmnUndone->state.fTaprootCollateral);
+    BOOST_CHECK(dmnUndone->state.vPayees == dmnReg->state.vPayees);
+}
+
+BOOST_AUTO_TEST_CASE(proreg_v3_validation_bounds_consortium_and_p2pkh_multi_payee)
+{
+    ECCVerifyHandle verifyHandle;
+    dip3::CDeterministicMNManager mgr(1 << 20, /*fMemory=*/true, /*fWipe=*/true);
+    CCoinsView coinsDummy;
+    CCoinsViewCache view(&coinsDummy);
+
+    CBlockIndex idxPrev;
+    idxPrev.nHeight = 19;
+    uint256 prevHash = GetRandHash();
+    idxPrev.phashBlock = &prevHash;
+    CValidationState stSeed;
+    BOOST_REQUIRE(mgr.ProcessBlock(CBlock(), &idxPrev, stSeed, view, false));
+
+    const CAmount colAmt = CMasternode::GetMasternodeNodeCollateral(20);
+    std::vector<SortedMuSigParticipant> coOwners = BuildSortedMuSigParticipants(3);
+    std::vector<CXOnlyPubKey> xOnly3 = {coOwners[0].xonly, coOwners[1].xonly, coOwners[2].xonly};
+
+    // Single-key Taproot collateral (for negative validation checks)
+    CKey tapKey;
+    tapKey.MakeNewKey(true);
+    const CXOnlyPubKey tapInternal(tapKey.GetPubKey());
+    bool tapParity = false;
+    const CPubKey tapTweakedFull = tapInternal.CreateTapTweak(nullptr, &tapParity);
+    const CXOnlyPubKey tapQ(tapTweakedFull);
+    const COutPoint colTap(GetRandHash(), 0);
+    const CScript spkColTap = GetScriptForDestination(WitnessV1Taproot(tapQ));
+    view.AddCoin(colTap, Coin(CTxOut(colAmt, spkColTap), 1, false, false), false);
+
+    // P2PKH collateral
+    CKey p2pkhKey;
+    p2pkhKey.MakeNewKey(true);
+    const COutPoint colP2pkh(GetRandHash(), 0);
+    const CScript spkColP2pkh = GetScriptForDestination(p2pkhKey.GetPubKey().GetID());
+    view.AddCoin(colP2pkh, Coin(CTxOut(colAmt, spkColP2pkh), 1, false, false), false);
+
+    // Extra keys for payees
+    CKey kExtra[5];
+    CScript paySpk[5];
+    for (int i = 0; i < 5; ++i) {
+        kExtra[i].MakeNewKey(true);
+        paySpk[i] = GetScriptForDestination(kExtra[i].GetPubKey().GetID());
+    }
+
+    auto makeSignedTapBase = [&]() {
+        CBLSSecretKey opSk;
+        opSk.MakeNewKey();
+        dip3::CProRegTx ptx;
+        ptx.nVersion = 3;
+        ptx.collateralOutpoint = colTap;
+        ptx.addr = LookupNumeric("198.51.100.50", 27999);
+        ptx.pubKeyOwner = MakeCanonicalTaprootOwnerKey(tapQ);
+        ptx.blsPubKeyOperator = CBLSPubKey(opSk);
+        BOOST_REQUIRE(ptx.blsPoP.SignPoP(opSk));
+        ptx.keyIDVoting = p2pkhKey.GetPubKey().GetID();
+        ptx.nOperatorReward = 0;
+        ptx.nAuthMode = dip3::PROTX_AUTH_TAPROOT_KEYPATH;
+        ptx.vPayees = {dip3::CMasternodePayeeShare(paySpk[0], 5000), dip3::CMasternodePayeeShare(paySpk[1], 5000)};
+        return ptx;
+    };
+
+    auto checkReject = [&](const CTransaction& tx, const std::string& expectedErr) {
+        CValidationState st;
+        BOOST_CHECK(!mgr.CheckSpecialTx(tx, &idxPrev, st, view));
+        BOOST_CHECK_EQUAL(st.GetRejectReason(), expectedErr);
+    };
+
+    // 1. vPayees count bounds (0 and 6)
+    {
+        auto ptx = makeSignedTapBase();
+        ptx.vPayees.clear();
+        checkReject(WrapProRegV3(ptx, COutPoint(GetRandHash(), 1)), "bad-protx-payees-count");
+
+        CKey k6;
+        k6.MakeNewKey(true);
+        ptx.vPayees.clear();
+        for (int i = 0; i < 5; ++i) ptx.vPayees.emplace_back(paySpk[i], 2000);
+        ptx.vPayees.emplace_back(GetScriptForDestination(k6.GetPubKey().GetID()), 2000);
+        checkReject(WrapProRegV3(ptx, COutPoint(GetRandHash(), 1)), "bad-protx-payees-count");
+    }
+
+    // 2. Min share (1999 bps), non-10000 sum (9999 / 10001), duplicate script
+    {
+        auto ptx = makeSignedTapBase();
+        ptx.vPayees = {dip3::CMasternodePayeeShare(paySpk[0], 1999), dip3::CMasternodePayeeShare(paySpk[1], 8001)};
+        checkReject(WrapProRegV3(ptx, COutPoint(GetRandHash(), 1)), "bad-protx-payee-share");
+
+        ptx.vPayees = {dip3::CMasternodePayeeShare(paySpk[0], 5000), dip3::CMasternodePayeeShare(paySpk[1], 4999)};
+        checkReject(WrapProRegV3(ptx, COutPoint(GetRandHash(), 1)), "bad-protx-payee-sum");
+
+        ptx.vPayees = {dip3::CMasternodePayeeShare(paySpk[0], 5000), dip3::CMasternodePayeeShare(paySpk[0], 5000)};
+        checkReject(WrapProRegV3(ptx, COutPoint(GetRandHash(), 1)), "bad-protx-dup-payee");
+    }
+
+    // 3. Invalid / non-canonical / burn payee scripts
+    {
+        auto ptx = makeSignedTapBase();
+        ptx.vPayees = {dip3::CMasternodePayeeShare(CScript() << OP_RETURN << std::vector<unsigned char>{1, 2, 3}, 5000),
+                       dip3::CMasternodePayeeShare(paySpk[1], 5000)};
+        checkReject(WrapProRegV3(ptx, COutPoint(GetRandHash(), 1)), "bad-protx-payee-script");
+
+        ptx.vPayees[0].scriptPubKey = CScript() << ToByteVector(kExtra[0].GetPubKey()) << OP_CHECKSIG; // bare P2PK
+        checkReject(WrapProRegV3(ptx, COutPoint(GetRandHash(), 1)), "bad-protx-payee-script");
+
+        if (!Params().GetConsensus().mBurnAddresses.empty()) {
+            const CScript burnSpk = GetScriptForDestination(DecodeDestination(Params().GetConsensus().mBurnAddresses.begin()->first));
+            ptx.vPayees[0].scriptPubKey = burnSpk;
+            checkReject(WrapProRegV3(ptx, COutPoint(GetRandHash(), 1)), "bad-protx-payee-script");
+        }
+    }
+
+    // 4. Canonical 0x02 || Q Taproot owner key check & auth mode mismatch checks
+    {
+        auto ptx = makeSignedTapBase();
+        std::vector<unsigned char> oddOwner(33);
+        oddOwner[0] = 0x03;
+        std::memcpy(oddOwner.data() + 1, tapQ.begin(), 32);
+        ptx.pubKeyOwner = CPubKey(oddOwner);
+        checkReject(WrapProRegV3(ptx, COutPoint(GetRandHash(), 1)), "bad-protx-owner-key");
+
+        ptx = makeSignedTapBase();
+        ptx.nAuthMode = dip3::PROTX_AUTH_ECDSA_P2PKH;
+        checkReject(WrapProRegV3(ptx, COutPoint(GetRandHash(), 1)), "bad-protx-auth-mode");
+
+        ptx.nAuthMode = 9;
+        checkReject(WrapProRegV3(ptx, COutPoint(GetRandHash(), 1)), "bad-protx-auth-mode");
+
+        ptx = makeSignedTapBase();
+        ptx.collateralOutpoint = colP2pkh;
+        ptx.pubKeyOwner = p2pkhKey.GetPubKey();
+        ptx.nAuthMode = dip3::PROTX_AUTH_TAPROOT_KEYPATH;
+        checkReject(WrapProRegV3(ptx, COutPoint(GetRandHash(), 1)), "bad-protx-auth-mode");
+    }
+
+    // 5. Consortium OP_CHECKSIGADD leaf + KTPROTX M<N vs M==N + CSV leaf + NULLFAIL + control block
+    {
+        const CScript csvLeaf = CScript() << static_cast<int64_t>(2880) << OP_CHECKSEQUENCEVERIFY << OP_DROP
+                                          << ToByteVector(GetRandHash()) << OP_CHECKTEMPLATEVERIFY;
+        const CScript consortiumLeaf = dip3::BuildTapscriptMultisigLeafScript(2, xOnly3, /*fExactMatch=*/true);
+        const CScript admin2of3Leaf = dip3::BuildKtProTxAdminLeafScript(2, xOnly3);
+        const CScript admin3of3Leaf = dip3::BuildKtProTxAdminLeafScript(3, xOnly3);
+
+        const uint256 hCsv = ComputeTapLeafHash(0xc0, csvLeaf);
+        const uint256 hCons = ComputeTapLeafHash(0xc0, consortiumLeaf);
+        const uint256 hAdm23 = ComputeTapLeafHash(0xc0, admin2of3Leaf);
+        const uint256 hAdm33 = ComputeTapLeafHash(0xc0, admin3of3Leaf);
+
+        // Two-leaf tree {csvLeaf, consortiumLeaf}
+        const uint256 rootCons = ComputeTapBranchHash(hCsv, hCons);
+        std::vector<CPubKey> aggPks = {coOwners[0].pk, coOwners[1].pk, coOwners[2].pk};
+        CXOnlyPubKey intKey, consQ;
+        musig2::KeyAggCache cacheCons;
+        BOOST_REQUIRE(musig2::KeyAgg(aggPks, intKey, cacheCons, /*fSort=*/false));
+        bool consParity = false;
+        BOOST_REQUIRE(musig2::ApplyTapTweak(cacheCons, &rootCons, consQ, &consParity));
+
+        const COutPoint colCons(GetRandHash(), 0);
+        view.AddCoin(colCons, Coin(CTxOut(colAmt, GetScriptForDestination(WitnessV1Taproot(consQ))), 1, false, false), false);
+
+        auto buildConsTx = [&](const CScript& leaf, const uint256& hLeaf, const uint256& sibling,
+                               bool leafParity, const std::vector<size_t>& signers,
+                               bool corruptOneEmpty = false, uint8_t leafVerByte = 0xc0) {
+            CMutableTransaction mtx;
+            mtx.vin.push_back(CTxIn(COutPoint(GetRandHash(), 1)));
+            CBLSSecretKey opSk;
+            opSk.MakeNewKey();
+            dip3::CProRegTx ptx;
+            ptx.nVersion = 3;
+            ptx.collateralOutpoint = colCons;
+            ptx.addr = LookupNumeric("198.51.100.51", 27999);
+            ptx.pubKeyOwner = MakeCanonicalTaprootOwnerKey(consQ);
+            ptx.blsPubKeyOperator = CBLSPubKey(opSk);
+            BOOST_REQUIRE(ptx.blsPoP.SignPoP(opSk));
+            ptx.keyIDVoting = coOwners[0].pk.GetID();
+            ptx.vPayees = {dip3::CMasternodePayeeShare(paySpk[0], 5000), dip3::CMasternodePayeeShare(paySpk[1], 5000)};
+            ptx.inputsHash = dip3::CalcProTxInputsHash(CTransaction(mtx));
+            ptx.nAuthMode = dip3::PROTX_AUTH_TAPROOT_SCRIPT;
+            ptx.tapscriptAuth.leafScript.assign(leaf.begin(), leaf.end());
+            ptx.tapscriptAuth.controlBlock = MakeTwoLeafControlBlock(intKey, leafParity, sibling);
+            ptx.tapscriptAuth.controlBlock[0] = static_cast<unsigned char>(leafVerByte | (leafParity ? 1 : 0));
+            const uint256 msgHash = dip3::ComputeProTxTapscriptSigHash(hLeaf, ptx.GetSignHash());
+            ptx.tapscriptAuth.vchSigs.assign(3, {});
+            for (size_t idx : signers) {
+                BOOST_REQUIRE(coOwners[idx].key.SignSchnorr(msgHash, ptx.tapscriptAuth.vchSigs[idx]));
+            }
+            if (corruptOneEmpty) {
+                for (size_t idx = 0; idx < 3; ++idx) {
+                    if (ptx.tapscriptAuth.vchSigs[idx].empty()) {
+                        ptx.tapscriptAuth.vchSigs[idx].assign(64, 0xab);
+                        break;
+                    }
+                }
+            }
+            mtx.vout.push_back(CTxOut(0, dip3::BuildProTxScript(dip3::PROTX_REG, ptx)));
+            return CTransaction(mtx);
+        };
+
+        // Wrong leaf version byte 0xc2 -> bad-protx-tapscript-tweak
+        checkReject(buildConsTx(consortiumLeaf, hCons, hCsv, consParity, {0, 1}, false, 0xc2), "bad-protx-tapscript-tweak");
+        // CSV leaf fails template parser -> bad-protx-tapscript-template
+        checkReject(buildConsTx(csvLeaf, hCsv, hCons, consParity, {0, 1}), "bad-protx-tapscript-template");
+        // NULLFAIL: non-empty invalid signature -> bad-protx-tapscript-sig
+        checkReject(buildConsTx(consortiumLeaf, hCons, hCsv, consParity, {0, 1}, true), "bad-protx-tapscript-sig");
+        // Insufficient sigs (1 of 2) -> bad-protx-tapscript-sig
+        checkReject(buildConsTx(consortiumLeaf, hCons, hCsv, consParity, {0}), "bad-protx-tapscript-sig");
+        // Too many sigs (3 of 2 under OP_NUMEQUAL) -> bad-protx-tapscript-sig
+        checkReject(buildConsTx(consortiumLeaf, hCons, hCsv, consParity, {0, 1, 2}), "bad-protx-tapscript-sig");
+
+        // Exact 2-of-3 consortium signature SUCCEEDS
+        CValidationState stOkCons;
+        BOOST_CHECK_MESSAGE(mgr.CheckSpecialTx(buildConsTx(consortiumLeaf, hCons, hCsv, consParity, {0, 2}), &idxPrev, stOkCons, view),
+                            stOkCons.GetRejectReason());
+
+        // Two-leaf tree {admin2of3Leaf, admin3of3Leaf}
+        const uint256 rootAdm = ComputeTapBranchHash(hAdm23, hAdm33);
+        musig2::KeyAggCache cacheAdm;
+        CXOnlyPubKey intAdm, admQ;
+        BOOST_REQUIRE(musig2::KeyAgg(aggPks, intAdm, cacheAdm, /*fSort=*/false));
+        bool admParity = false;
+        BOOST_REQUIRE(musig2::ApplyTapTweak(cacheAdm, &rootAdm, admQ, &admParity));
+        const COutPoint colAdm(GetRandHash(), 0);
+        view.AddCoin(colAdm, Coin(CTxOut(colAmt, GetScriptForDestination(WitnessV1Taproot(admQ))), 1, false, false), false);
+
+        auto buildAdmTx = [&](const CScript& leaf, const uint256& hLeaf, const uint256& sibling, const std::vector<size_t>& signers) {
+            CMutableTransaction mtx;
+            mtx.vin.push_back(CTxIn(COutPoint(GetRandHash(), 1)));
+            CBLSSecretKey opSk;
+            opSk.MakeNewKey();
+            dip3::CProRegTx ptx;
+            ptx.nVersion = 3;
+            ptx.collateralOutpoint = colAdm;
+            ptx.addr = LookupNumeric("198.51.100.52", 27999);
+            ptx.pubKeyOwner = MakeCanonicalTaprootOwnerKey(admQ);
+            ptx.blsPubKeyOperator = CBLSPubKey(opSk);
+            BOOST_REQUIRE(ptx.blsPoP.SignPoP(opSk));
+            ptx.keyIDVoting = coOwners[0].pk.GetID();
+            ptx.vPayees = {dip3::CMasternodePayeeShare(paySpk[0], 5000), dip3::CMasternodePayeeShare(paySpk[1], 5000)};
+            ptx.inputsHash = dip3::CalcProTxInputsHash(CTransaction(mtx));
+            ptx.nAuthMode = dip3::PROTX_AUTH_TAPROOT_SCRIPT;
+            ptx.tapscriptAuth.leafScript.assign(leaf.begin(), leaf.end());
+            ptx.tapscriptAuth.controlBlock = MakeTwoLeafControlBlock(intAdm, admParity, sibling);
+            const uint256 msgHash = dip3::ComputeProTxTapscriptSigHash(hLeaf, ptx.GetSignHash());
+            ptx.tapscriptAuth.vchSigs.assign(3, {});
+            for (size_t idx : signers) {
+                BOOST_REQUIRE(coOwners[idx].key.SignSchnorr(msgHash, ptx.tapscriptAuth.vchSigs[idx]));
+            }
+            mtx.vout.push_back(CTxOut(0, dip3::BuildProTxScript(dip3::PROTX_REG, ptx)));
+            return CTransaction(mtx);
+        };
+
+        // KTPROTX M < N (2-of-3) rejected on ProRegTx v3 -> bad-protx-tapscript-template
+        checkReject(buildAdmTx(admin2of3Leaf, hAdm23, hAdm33, {0, 1}), "bad-protx-tapscript-template");
+        // KTPROTX M == N (3-of-3) accepted on ProRegTx v3
+        CValidationState stOkAdm;
+        BOOST_CHECK_MESSAGE(mgr.CheckSpecialTx(buildAdmTx(admin3of3Leaf, hAdm33, hAdm23, {0, 1, 2}), &idxPrev, stOkAdm, view),
+                            stOkAdm.GetRejectReason());
+    }
+
+    // 6. P2PKH collateral v3 multi-payee succeeds; CProUpRegTx v3 on v2 single-owner MN rejected
+    {
+        CMutableTransaction mtxP2pkh;
+        mtxP2pkh.vin.push_back(CTxIn(COutPoint(GetRandHash(), 1)));
+        CBLSSecretKey opSkP2pkh;
+        opSkP2pkh.MakeNewKey();
+        dip3::CProRegTx ptx;
+        ptx.nVersion = 3;
+        ptx.collateralOutpoint = colP2pkh;
+        ptx.addr = LookupNumeric("198.51.100.53", 27999);
+        ptx.pubKeyOwner = p2pkhKey.GetPubKey();
+        ptx.blsPubKeyOperator = CBLSPubKey(opSkP2pkh);
+        BOOST_REQUIRE(ptx.blsPoP.SignPoP(opSkP2pkh));
+        ptx.keyIDVoting = p2pkhKey.GetPubKey().GetID();
+        ptx.vPayees = {dip3::CMasternodePayeeShare(paySpk[0], 6000), dip3::CMasternodePayeeShare(paySpk[1], 4000)};
+        ptx.inputsHash = dip3::CalcProTxInputsHash(CTransaction(mtxP2pkh));
+        ptx.nAuthMode = dip3::PROTX_AUTH_ECDSA_P2PKH;
+        BOOST_REQUIRE(p2pkhKey.Sign(ptx.GetSignHash(), ptx.vchSig));
+        mtxP2pkh.vout.push_back(CTxOut(0, dip3::BuildProTxScript(dip3::PROTX_REG, ptx)));
+        CValidationState stP2pkh;
+        BOOST_CHECK_MESSAGE(mgr.CheckSpecialTx(CTransaction(mtxP2pkh), &idxPrev, stP2pkh, view), stP2pkh.GetRejectReason());
+
+        // Register a legacy v2 MN on colTap->no (on a fresh P2PKH collateral) and ensure v3 ProUpRegTx fails
+        CKey v2Owner;
+        v2Owner.MakeNewKey(true);
+        const COutPoint colV2(GetRandHash(), 0);
+        view.AddCoin(colV2, Coin(CTxOut(colAmt, GetScriptForDestination(v2Owner.GetPubKey().GetID())), 1, false, false), false);
+        CBLSSecretKey opSkV2, opSkV2New;
+        opSkV2.MakeNewKey();
+        opSkV2New.MakeNewKey();
+        const CTransaction txV2Reg = BuildProRegTransaction(
+            colV2, LookupNumeric("198.51.100.54", 27999), v2Owner, opSkV2, paySpk[2], COutPoint(GetRandHash(), 1));
+        CBlock blkV2;
+        blkV2.vtx.push_back(txV2Reg);
+        CBlockIndex idxV2;
+        idxV2.nHeight = 20;
+        idxV2.pprev = &idxPrev;
+        uint256 hV2 = GetRandHash();
+        idxV2.phashBlock = &hV2;
+        CValidationState stV2;
+        BOOST_REQUIRE(mgr.ProcessBlock(blkV2, &idxV2, stV2, view, false));
+
+        CMutableTransaction mtxBadUpV3;
+        mtxBadUpV3.vin.push_back(CTxIn(COutPoint(GetRandHash(), 1)));
+        dip3::CProUpRegTx upV3;
+        upV3.nVersion = 3;
+        upV3.proTxHash = txV2Reg.GetHash();
+        upV3.blsPubKeyOperator = CBLSPubKey(opSkV2New);
+        BOOST_REQUIRE(upV3.blsPoP.SignPoP(opSkV2New));
+        upV3.keyIDVoting = v2Owner.GetPubKey().GetID();
+        upV3.inputsHash = dip3::CalcProTxInputsHash(CTransaction(mtxBadUpV3));
+        upV3.nAuthMode = dip3::PROTX_AUTH_ECDSA_P2PKH;
+        BOOST_REQUIRE(v2Owner.Sign(upV3.GetSignHash(), upV3.vchSig));
+        mtxBadUpV3.vout.push_back(CTxOut(0, dip3::BuildProTxScript(dip3::PROTX_UPREG, upV3)));
+        CValidationState stUpV3;
+        BOOST_CHECK(!mgr.CheckSpecialTx(CTransaction(mtxBadUpV3), &idxV2, stUpV3, view));
+        BOOST_CHECK_EQUAL(stUpV3.GetRejectReason(), "bad-proupreg-version");
+    }
+
+    // 7. IsProTxPayloadScript accepts <= 2048B and rejects > 2048B
+    {
+        std::vector<unsigned char> okPayload(2000, 0x42);
+        std::memcpy(okPayload.data(), dip3::PROTX_MAGIC, sizeof(dip3::PROTX_MAGIC));
+        okPayload[sizeof(dip3::PROTX_MAGIC)] = dip3::PROTX_REG;
+        const CScript okScript = CScript() << OP_RETURN << okPayload;
+        BOOST_CHECK_LE(okScript.size(), dip3::MAX_PROTX_PAYLOAD_SCRIPT_SIZE);
+        BOOST_CHECK(dip3::IsProTxPayloadScript(okScript));
+
+        std::vector<unsigned char> tooBigPayload(2050, 0x42);
+        std::memcpy(tooBigPayload.data(), dip3::PROTX_MAGIC, sizeof(dip3::PROTX_MAGIC));
+        tooBigPayload[sizeof(dip3::PROTX_MAGIC)] = dip3::PROTX_REG;
+        const CScript bigScript = CScript() << OP_RETURN << tooBigPayload;
+        BOOST_CHECK_GT(bigScript.size(), dip3::MAX_PROTX_PAYLOAD_SCRIPT_SIZE);
+        BOOST_CHECK(!dip3::IsProTxPayloadScript(bigScript));
     }
 }
 

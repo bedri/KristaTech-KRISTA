@@ -1237,6 +1237,63 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
     return set_success(serror);
 }
 
+uint256 ComputeTaggedHash(const std::string& strTag, const unsigned char* pData, size_t nSize)
+{
+    unsigned char tag_hash[32];
+    CSHA256 shaTag;
+    if (!strTag.empty()) {
+        shaTag.Write((const unsigned char*)strTag.data(), strTag.size());
+    }
+    shaTag.Finalize(tag_hash);
+
+    CSHA256 sha;
+    sha.Write(tag_hash, 32);
+    sha.Write(tag_hash, 32);
+    if (nSize > 0 && pData != nullptr) {
+        sha.Write(pData, nSize);
+    }
+    unsigned char result_bytes[32];
+    sha.Finalize(result_bytes);
+    return uint256(std::vector<unsigned char>(result_bytes, result_bytes + 32));
+}
+
+uint256 ComputeTapLeafHash(uint8_t leaf_version, const CScript& script)
+{
+    CDataStream ss(SER_NETWORK, PROTOCOL_VERSION);
+    ss << leaf_version;
+    ss << script;
+    const unsigned char* ptr = ss.empty() ? nullptr : reinterpret_cast<const unsigned char*>(&ss[0]);
+    return ComputeTaggedHash("TapLeaf", ptr, ss.size());
+}
+
+uint256 ComputeTapBranchHash(const uint256& left, const uint256& right)
+{
+    unsigned char buf[64];
+    if (std::memcmp(left.begin(), right.begin(), 32) < 0) {
+        std::memcpy(buf, left.begin(), 32);
+        std::memcpy(buf + 32, right.begin(), 32);
+    } else {
+        std::memcpy(buf, right.begin(), 32);
+        std::memcpy(buf + 32, left.begin(), 32);
+    }
+    return ComputeTaggedHash("TapBranch", buf, sizeof(buf));
+}
+
+uint256 DeriveTaprootMerkleRoot(const std::vector<unsigned char>& control_block, const uint256& leaf_hash)
+{
+    uint256 current_hash = leaf_hash;
+    if (control_block.size() < 33) {
+        return current_hash;
+    }
+    size_t path_len = (control_block.size() - 33) / 32;
+    for (size_t i = 0; i < path_len; ++i) {
+        std::vector<unsigned char> sibling_bytes(&control_block[33 + 32 * i], &control_block[33 + 32 * (i + 1)]);
+        uint256 sibling(sibling_bytes);
+        current_hash = ComputeTapBranchHash(current_hash, sibling);
+    }
+    return current_hash;
+}
+
 namespace {
 
 /**
@@ -1466,62 +1523,6 @@ uint256 GetOutputsHash(const CTransaction& txTo) {
         ss << txTo.vout[n];
     }
     return ss.GetHash();
-}
-
-static uint256 ComputeTapLeafHash(uint8_t leaf_version, const CScript& script)
-{
-    unsigned char tag_hash[32];
-    CSHA256 shaTapLeaf;
-    shaTapLeaf.Write((const unsigned char*)"TapLeaf", 7);
-    shaTapLeaf.Finalize(tag_hash);
-
-    CDataStream ss(SER_NETWORK, PROTOCOL_VERSION);
-    ss << leaf_version;
-    ss << script;
-
-    CSHA256 sha;
-    sha.Write(tag_hash, 32);
-    sha.Write(tag_hash, 32);
-    if (ss.size() > 0) {
-        sha.Write((const unsigned char*)&ss[0], ss.size());
-    }
-    unsigned char result_bytes[32];
-    sha.Finalize(result_bytes);
-    return uint256(std::vector<unsigned char>(result_bytes, result_bytes + 32));
-}
-
-static uint256 ComputeTapBranchHash(const uint256& left, const uint256& right)
-{
-    unsigned char tag_hash[32];
-    CSHA256 shaTapBranch;
-    shaTapBranch.Write((const unsigned char*)"TapBranch", 9);
-    shaTapBranch.Finalize(tag_hash);
-
-    CSHA256 sha;
-    sha.Write(tag_hash, 32);
-    sha.Write(tag_hash, 32);
-    if (std::memcmp(left.begin(), right.begin(), 32) < 0) {
-        sha.Write(left.begin(), 32);
-        sha.Write(right.begin(), 32);
-    } else {
-        sha.Write(right.begin(), 32);
-        sha.Write(left.begin(), 32);
-    }
-    unsigned char result_bytes[32];
-    sha.Finalize(result_bytes);
-    return uint256(std::vector<unsigned char>(result_bytes, result_bytes + 32));
-}
-
-static uint256 DeriveTaprootMerkleRoot(const std::vector<unsigned char>& control_block, const uint256& leaf_hash)
-{
-    uint256 current_hash = leaf_hash;
-    size_t path_len = (control_block.size() - 33) / 32;
-    for (size_t i = 0; i < path_len; ++i) {
-        std::vector<unsigned char> sibling_bytes(&control_block[33 + 32 * i], &control_block[33 + 32 * (i + 1)]);
-        uint256 sibling(sibling_bytes);
-        current_hash = ComputeTapBranchHash(current_hash, sibling);
-    }
-    return current_hash;
 }
 
 static bool SignatureHashTaproot(const CTransaction& txTo, unsigned int nIn, int nHashType, SigVersion sigversion, const PrecomputedTransactionData* cache, uint256& hashOut, const uint256* tapleaf_hash = nullptr, uint32_t codesep_pos = 0xffffffff, const uint256* annex_hash = nullptr)

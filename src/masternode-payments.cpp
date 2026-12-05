@@ -127,6 +127,15 @@ static void CoalescePayments(
     }
 }
 
+static CScript ResolveDip3PrimaryPayee(const dip3::CDeterministicMN* dmn)
+{
+    if (!dmn) return CScript();
+    if (!dmn->state.vPayees.empty()) {
+        return dmn->state.vPayees[0].scriptPubKey;
+    }
+    return dmn->state.scriptPayout;
+}
+
 static void AppendDip3OrDirectPayment(
     const dip3::CDeterministicMNList* pDip3List,
     const CPubKey& ownerKey,
@@ -137,23 +146,42 @@ static void AppendDip3OrDirectPayment(
     if (nTotalAmt <= 0) return;
     if (pDip3List && ownerKey.IsValid()) {
         const dip3::CDeterministicMN* dmn = pDip3List->GetMNByOwner(ownerKey);
-        if (dmn && !dmn->state.scriptPayout.empty()) {
+        if (dmn && (!dmn->state.vPayees.empty() || !dmn->state.scriptPayout.empty())) {
+            CAmount nOwnerAmt = nTotalAmt;
+            CAmount nOpAmt = 0;
+            bool fPayOp = false;
             if (dmn->state.nOperatorReward > 0 && dmn->state.nOperatorReward <= 10000 &&
                 !dmn->state.scriptOperatorPayout.empty()) {
                 CTxDestination opDest;
                 if (ExtractDestination(dmn->state.scriptOperatorPayout, opDest)) {
-                    CAmount nOpAmt = (CAmount)(((__int128)nTotalAmt * dmn->state.nOperatorReward) / 10000);
-                    CAmount nOwnerAmt = nTotalAmt - nOpAmt;
-                    if (nOwnerAmt > 0) {
-                        vOut.push_back(std::make_pair(dmn->state.scriptPayout, nOwnerAmt));
-                    }
-                    if (nOpAmt > 0) {
-                        vOut.push_back(std::make_pair(dmn->state.scriptOperatorPayout, nOpAmt));
-                    }
-                    return;
+                    nOpAmt = (CAmount)(((unsigned __int128)nTotalAmt * dmn->state.nOperatorReward) / dip3::SHARED_MN_TOTAL_BPS);
+                    nOwnerAmt = nTotalAmt - nOpAmt;
+                    fPayOp = (nOpAmt > 0);
                 }
             }
-            vOut.push_back(std::make_pair(dmn->state.scriptPayout, nTotalAmt));
+            if (nOwnerAmt > 0) {
+                if (!dmn->state.vPayees.empty()) {
+                    const size_t nCount = dmn->state.vPayees.size();
+                    std::vector<CAmount> vPayeeAmts(nCount, 0);
+                    CAmount nSumDistributed = 0;
+                    for (size_t i = 0; i < nCount; ++i) {
+                        vPayeeAmts[i] = (CAmount)(((unsigned __int128)nOwnerAmt * dmn->state.vPayees[i].nShareBps) / dip3::SHARED_MN_TOTAL_BPS);
+                        nSumDistributed += vPayeeAmts[i];
+                    }
+                    // Deterministic integer floor remainder (0..4 satoshis) goes to vPayees[0]
+                    vPayeeAmts[0] += (nOwnerAmt - nSumDistributed);
+                    for (size_t i = 0; i < nCount; ++i) {
+                        if (vPayeeAmts[i] > 0) {
+                            vOut.push_back(std::make_pair(dmn->state.vPayees[i].scriptPubKey, vPayeeAmts[i]));
+                        }
+                    }
+                } else if (!dmn->state.scriptPayout.empty()) {
+                    vOut.push_back(std::make_pair(dmn->state.scriptPayout, nOwnerAmt));
+                }
+            }
+            if (fPayOp) {
+                vOut.push_back(std::make_pair(dmn->state.scriptOperatorPayout, nOpAmt));
+            }
             return;
         }
     }
@@ -192,9 +220,9 @@ static bool GetModelDPassiveMasternodePayee(int nBlockHeight, const CBlockIndex*
             const CPubKey& winOwner = vActiveMns[winIdx].second;
             if (pWinnerOwnerOut) *pWinnerOwnerOut = winOwner;
             if (fUseDip3 && mnList) {
-                const dip3::CDeterministicMN* dmn = mnList->GetMNByCollateral(winOutpoint);
-                if (dmn && !dmn->state.scriptPayout.empty()) {
-                    payeeOut = dmn->state.scriptPayout;
+                const CScript dip3Payee = ResolveDip3PrimaryPayee(mnList->GetMNByCollateral(winOutpoint));
+                if (!dip3Payee.empty()) {
+                    payeeOut = dip3Payee;
                     return true;
                 }
             }
@@ -216,9 +244,9 @@ static bool GetModelDPassiveMasternodePayee(int nBlockHeight, const CBlockIndex*
     const CPubKey& winKey = vOnChainPool[winIdx];
     if (pWinnerOwnerOut) *pWinnerOwnerOut = winKey;
     if (fUseDip3 && mnList) {
-        const dip3::CDeterministicMN* dmn = mnList->GetMNByOwner(winKey);
-        if (dmn && !dmn->state.scriptPayout.empty()) {
-            payeeOut = dmn->state.scriptPayout;
+        const CScript dip3Payee = ResolveDip3PrimaryPayee(mnList->GetMNByOwner(winKey));
+        if (!dip3Payee.empty()) {
+            payeeOut = dip3Payee;
             return true;
         }
     }

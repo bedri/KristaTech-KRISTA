@@ -1269,4 +1269,510 @@ BOOST_AUTO_TEST_CASE(reward_ledger_breakdown_flush_undo_prune_backfill)
     BOOST_CHECK_EQUAL(backfilledFlush.nCoordPos, 10000000LL);
 }
 
+BOOST_AUTO_TEST_CASE(shared_mn_v3_rewarddb_split_conservation_and_breakdown)
+{
+    ScopedRewardChainParams regScope(CBaseChainParams::REGTEST);
+    LOCK(cs_main);
+
+    std::unique_ptr<dip3::CDeterministicMNManager> origDip3 = std::move(deterministicMNManager);
+    std::unique_ptr<rewardledger::CRewardLedgerManager> origReward = std::move(rewardLedgerManager);
+    const bool origPingInit = g_fAdamStateInitialized;
+    const CAmount origMoneySupply = nMoneySupply;
+    CBlockIndex* const pOrigTip = chainActive.Tip();
+    BOOST_REQUIRE(pOrigTip != nullptr);
+    const uint256 origBestBlock = pcoinsTip->GetBestBlock();
+
+    std::vector<uint256> vHashes;
+    std::vector<CBlockIndex*> vIndices;
+    std::vector<COutPoint> vAddedCoins;
+
+    struct Cleanup {
+        CBlockIndex* origTip;
+        uint256 origCoins;
+        std::unique_ptr<dip3::CDeterministicMNManager>& curDip3;
+        std::unique_ptr<rewardledger::CRewardLedgerManager>& curReward;
+        std::unique_ptr<dip3::CDeterministicMNManager> savedDip3;
+        std::unique_ptr<rewardledger::CRewardLedgerManager> savedReward;
+        bool origPing;
+        CAmount origSupply;
+        std::vector<uint256>& hashes;
+        std::vector<CBlockIndex*>& idxs;
+        std::vector<COutPoint>& coins;
+        ~Cleanup() {
+            BumpAdamStateGen();
+            for (const COutPoint& o : coins) {
+                if (pcoinsTip->HaveCoin(o)) pcoinsTip->SpendCoin(o);
+            }
+            pcoinsTip->SetBestBlock(origCoins);
+            chainActive.SetTip(origTip);
+            for (size_t i = 0; i < idxs.size(); ++i) {
+                mapBlockIndex.erase(hashes[i]);
+                delete idxs[i];
+            }
+            llmq::ClearQuorumCache();
+            nMoneySupply = origSupply;
+            g_fAdamStateInitialized = origPing;
+            curReward = std::move(savedReward);
+            curDip3 = std::move(savedDip3);
+            InitializeAdamMinerRegCache(true);
+        }
+    } cleanup{pOrigTip, origBestBlock, deterministicMNManager, rewardLedgerManager,
+              std::move(origDip3), std::move(origReward), origPingInit, origMoneySupply,
+              vHashes, vIndices, vAddedCoins};
+
+    deterministicMNManager.reset(new dip3::CDeterministicMNManager(1 << 20, true, true));
+    rewardLedgerManager.reset(new rewardledger::CRewardLedgerManager(1 << 20, true, true));
+    g_fAdamStateInitialized = true;
+    nMoneySupply = 0;
+
+    CBlockIndex* pPrev = pOrigTip;
+    unsigned int nextBlkPos = 4096U;
+    auto registerSyntheticBlockIndex = [&](CBlock& blk, int h, CBlockIndex* pParent) -> CBlockIndex* {
+        blk.hashMerkleRoot = BlockMerkleRoot(blk);
+        const uint256 blkHash = blk.GetHash();
+        vHashes.push_back(blkHash);
+        CBlockIndex* pIdx = new CBlockIndex(blk);
+        pIdx->nHeight = h;
+        pIdx->pprev = pParent;
+        auto ins = mapBlockIndex.insert(std::make_pair(blkHash, pIdx));
+        pIdx->phashBlock = &(ins.first->first);
+        pIdx->BuildSkip();
+        CDiskBlockPos diskPos(0, nextBlkPos);
+        BOOST_REQUIRE(WriteBlockToDisk(blk, diskPos));
+        nextBlkPos = diskPos.nPos + ::GetSerializeSize(blk, SER_DISK, CLIENT_VERSION);
+        pIdx->nFile = diskPos.nFile;
+        pIdx->nDataPos = diskPos.nPos;
+        pIdx->nStatus |= BLOCK_HAVE_DATA;
+        vIndices.push_back(pIdx);
+        return pIdx;
+    };
+
+    auto makeP2PKH = [](int seed) -> CScript {
+        return GetScriptForDestination(GetAdamDeterministicKey(seed).GetPubKey().GetID());
+    };
+    auto makeP2SH = [](int seed) -> CScript {
+        CScript redeem = CScript() << ToByteVector(GetAdamDeterministicKey(seed).GetPubKey()) << OP_CHECKSIG;
+        return GetScriptForDestination(CScriptID(redeem));
+    };
+    auto makeP2WPKH = [](int seed) -> CScript {
+        return GetScriptForDestination(WitnessV0KeyHash(GetAdamDeterministicKey(seed).GetPubKey().GetID()));
+    };
+    auto makeP2WSH = [](int seed) -> CScript {
+        CScript witnessScript = CScript() << ToByteVector(GetAdamDeterministicKey(seed).GetPubKey()) << OP_CHECKSIG;
+        return GetScriptForDestination(WitnessV0ScriptHash(witnessScript));
+    };
+    auto makeP2TR = [](int seed) -> CScript {
+        CXOnlyPubKey xpk(GetAdamDeterministicKey(seed).GetPubKey());
+        return GetScriptForDestination(WitnessV1Taproot(xpk));
+    };
+
+    const CScript opPayoutScript = makeP2PKH(90);
+    std::vector<std::vector<dip3::CMasternodePayeeShare>> mnPayeeConfigs = {
+        // MN 0 (Taproot, 5.01% operator reward -> non-divisible remainder guaranteed -> vPayees[0])
+        {{makeP2PKH(30), 3334}, {makeP2WPKH(31), 3333}, {makeP2TR(32), 3333}},
+        // MN 1 (Taproot): 5 payees at minimum 2000 bps each
+        {{makeP2PKH(33), 2000}, {makeP2SH(34), 2000}, {makeP2WPKH(35), 2000}, {makeP2WSH(36), 2000}, {makeP2TR(37), 2000}},
+        // MN 2 (Taproot): 3 payees 4000 / 3500 / 2500
+        {{makeP2TR(38), 4000}, {makeP2WPKH(39), 3500}, {makeP2PKH(40), 2500}},
+        // MN 3 (P2PKH v3): 3 payees 5000 / 3000 / 2000
+        {{makeP2PKH(41), 5000}, {makeP2SH(42), 3000}, {makeP2TR(43), 2000}},
+        // MN 4 (P2PKH v3): 2 payees 6000 / 4000
+        {{makeP2WPKH(44), 6000}, {makeP2PKH(45), 4000}},
+    };
+
+    std::map<CPubKey, CBLSSecretKey> mapMnOpKeys;
+    std::vector<uint256> vMnProTxHashes(5);
+    while (pPrev->nHeight < 849) {
+        const int h = pPrev->nHeight + 1;
+        CBlock blk;
+        blk.nVersion = 12;
+        blk.hashPrevBlock = pPrev->GetBlockHash();
+        blk.nTime = pPrev->nTime + 30;
+        blk.nBits = 0x207fffff;
+        blk.nNonce = static_cast<uint32_t>(h);
+        CMutableTransaction cb;
+        cb.vin.push_back(CTxIn(COutPoint(), CScript() << h << OP_0));
+        cb.vout.push_back(CTxOut(0, CScript()));
+        blk.vtx.push_back(cb);
+
+        if (h == 820) {
+            for (int i = 0; i < 5; ++i) {
+                CKey k = GetAdamDeterministicKey(i);
+                const bool fTap = (i < 3);
+                COutPoint colOut(uint256S("e100000000000000000000000000000000000000000000000000000000000000"), static_cast<uint32_t>(i));
+                COutPoint feeOut(uint256S("e200000000000000000000000000000000000000000000000000000000000000"), static_cast<uint32_t>(i));
+
+                CPubKey ownerPubKey;
+                CScript colScript;
+                if (fTap) {
+                    const CXOnlyPubKey internalPk(k.GetPubKey());
+                    bool parity = false;
+                    const CXOnlyPubKey q(internalPk.CreateTapTweak(nullptr, &parity));
+                    std::vector<unsigned char> ownerRaw(33);
+                    ownerRaw[0] = 0x02;
+                    std::memcpy(ownerRaw.data() + 1, q.begin(), 32);
+                    ownerPubKey = CPubKey(ownerRaw);
+                    colScript = GetScriptForDestination(WitnessV1Taproot(q));
+                } else {
+                    ownerPubKey = k.GetPubKey();
+                    colScript = GetScriptForDestination(ownerPubKey.GetID());
+                }
+                pcoinsTip->AddCoin(colOut, Coin(CTxOut(4200 * COIN, colScript), 10, false, false), true);
+                pcoinsTip->AddCoin(feeOut, Coin(CTxOut(1 * COIN, colScript), 10, false, false), true);
+                vAddedCoins.push_back(colOut);
+                vAddedCoins.push_back(feeOut);
+
+                CBLSSecretKey opSk;
+                opSk.MakeNewKey();
+                mapMnOpKeys[ownerPubKey] = opSk;
+
+                CMutableTransaction mtx;
+                mtx.vin.push_back(CTxIn(feeOut));
+                dip3::CProRegTx ptx;
+                ptx.nVersion = 3;
+                ptx.collateralOutpoint = colOut;
+                ptx.addr = LookupNumeric("192.168.70.10", 27900 + i);
+                ptx.pubKeyOwner = ownerPubKey;
+                ptx.blsPubKeyOperator = CBLSPubKey(opSk);
+                BOOST_REQUIRE(ptx.blsPoP.SignPoP(opSk));
+                ptx.keyIDVoting = ownerPubKey.GetID();
+                ptx.nOperatorReward = (i == 0) ? 501 : 0;
+                ptx.vPayees = mnPayeeConfigs[i];
+                ptx.inputsHash = dip3::CalcProTxInputsHash(CTransaction(mtx));
+                if (fTap) {
+                    ptx.nAuthMode = dip3::PROTX_AUTH_TAPROOT_KEYPATH;
+                    BOOST_REQUIRE(k.SignTaprootKeyPath(dip3::ComputeProTxKeyPathSigHash(ptx.GetSignHash()), ptx.vchSig, nullptr));
+                } else {
+                    ptx.nAuthMode = dip3::PROTX_AUTH_ECDSA_P2PKH;
+                    BOOST_REQUIRE(k.Sign(ptx.GetSignHash(), ptx.vchSig));
+                }
+                mtx.vout.push_back(CTxOut(0, dip3::BuildProTxScript(dip3::PROTX_REG, ptx)));
+                const CTransaction txReg(mtx);
+                vMnProTxHashes[i] = txReg.GetHash();
+                blk.vtx.push_back(txReg);
+            }
+        } else if (h == 821) {
+            const dip3::CDeterministicMNList prevList = deterministicMNManager->GetListForBlock(pPrev);
+            const dip3::CDeterministicMN* dmn0 = prevList.GetMN(vMnProTxHashes[0]);
+            BOOST_REQUIRE(dmn0 != nullptr);
+            CMutableTransaction mtxServ;
+            mtxServ.vin.push_back(CTxIn(COutPoint(uint256S("e300000000000000000000000000000000000000000000000000000000000000"), 0)));
+            dip3::CProUpServTx pServ;
+            pServ.nVersion = 1;
+            pServ.proTxHash = dmn0->proTxHash;
+            pServ.addr = LookupNumeric("192.168.70.10", 27900);
+            pServ.scriptOperatorPayout = opPayoutScript;
+            pServ.inputsHash = dip3::CalcProTxInputsHash(CTransaction(mtxServ));
+            BOOST_REQUIRE(pServ.blsSig.Sign(mapMnOpKeys.at(dmn0->state.pubKeyOwner), pServ.GetSignHash(), GetBLSDomainTag(BLSDomain::PROTX_UPSERV)));
+            mtxServ.vout.push_back(CTxOut(0, dip3::BuildProTxScript(dip3::PROTX_UPSERV, pServ)));
+            blk.vtx.push_back(CTransaction(mtxServ));
+        }
+
+        CBlockIndex* pIdx = registerSyntheticBlockIndex(blk, h, pPrev);
+        pIdx->SetNewStakeModifier(blk.GetHash());
+        chainActive.SetTip(pIdx);
+        CValidationState st;
+        BOOST_REQUIRE_MESSAGE(deterministicMNManager->ProcessBlock(blk, pIdx, st, *pcoinsTip, false), st.GetRejectReason());
+        const uint256 prevL = (h > 1) ? pPrev->GetBlockHash() : uint256();
+        CommitLedgerStep(*rewardLedgerManager, pIdx->GetBlockHash(), prevL, h, {}, rewardledger::CRewardFlushSelection());
+        pPrev = pIdx;
+    }
+    pcoinsTip->SetBestBlock(pPrev->GetBlockHash());
+    InitializeAdamMinerRegCache(true);
+
+    auto findDetKey = [](const CPubKey& pk) -> CKey {
+        for (int i = 0; i < 20; ++i) {
+            CKey k = GetAdamDeterministicKey(i);
+            if (k.GetPubKey() == pk) return k;
+        }
+        return CKey();
+    };
+    auto makeQsig = [&](const uint256& blockHash, const llmq::CQuorum& q, const std::vector<size_t>& signerIndices) -> llmq::CQuorumSignature {
+        llmq::CQuorumSignature qsig;
+        qsig.nFormat = llmq::CQuorumSignature::FORMAT_COMPACT_AGG_BLS;
+        const std::string& dst = GetBLSDomainTag(BLSDomain::LLMQ_BLOCK);
+        std::vector<CBLSSignature> vSigs;
+        for (size_t idx : signerIndices) {
+            const CBLSSecretKey& opSk = mapMnOpKeys.at(q.members[idx].pubKeyMasternode);
+            CBLSSignature sig;
+            BOOST_REQUIRE(sig.Sign(opSk, blockHash, dst));
+            vSigs.push_back(sig);
+            qsig.nSignerMask |= static_cast<uint16_t>(1u << idx);
+        }
+        qsig.nAggMask = qsig.nSignerMask;
+        qsig.aggSig = CBLSSignature::Aggregate(vSigs);
+        return qsig;
+    };
+    auto buildSolvedCommittee = [&](CBlockIndex* pParent, int nHeight, const uint256& seed,
+                                    const std::vector<CPubKey>& vMiners,
+                                    std::vector<std::vector<unsigned char>>& vSolsOut,
+                                    std::vector<CPubKey>& vSolvedOut) {
+        vSolsOut.assign(vMiners.size(), {});
+        vSolvedOut.clear();
+        for (size_t seat = 0; seat < vMiners.size(); ++seat) {
+            const CPubKey& seatPk = vMiners[seat];
+            auto itMap = mapMnOpKeys.find(seatPk);
+            const bool fDip3 = (itMap != mapMnOpKeys.end());
+            CKey seatKey;
+            if (!fDip3) {
+                seatKey = findDetKey(seatPk);
+                BOOST_REQUIRE(seatKey.IsValid());
+            }
+            const CBLSSecretKey blsSk = fDip3 ? itMap->second : DeriveBLSFromCKey(seatKey);
+            const uint32_t nNonce = 2000 + static_cast<uint32_t>(nHeight * 20 + seat);
+            CDataStream ssIn(SER_GETHASH, 0);
+            ssIn << seed << seatPk << nNonce;
+            int a1 = -1, a2 = -1, a3 = -1;
+            GetAdam3PermutationAlgos(pParent->GetBlockHash(), seatPk, a1, a2, a3);
+            const int i_factor = static_cast<int>(seat) + 1;
+            const uint256 h3 = CalculateAdamPuzzleHash(a3, reinterpret_cast<const unsigned char*>(&ssIn[0]), reinterpret_cast<const unsigned char*>(&ssIn[0]) + ssIn.size());
+            const uint256 m1 = ArithToUint256(UintToArith256(h3) * i_factor);
+            const uint256 h2 = CalculateAdamPuzzleHash(a2, m1.begin(), m1.begin() + 32);
+            const uint256 m2 = ArithToUint256(UintToArith256(h2) * i_factor);
+            const uint256 pHash = CalculateAdamPuzzleHash(a1, m2.begin(), m2.begin() + 32);
+            std::vector<unsigned char> vchSig;
+            BOOST_REQUIRE(fDip3 ? SignBLSOperatorOnly(pHash, blsSk, vchSig, GetBLSDomainTag(BLSDomain::ADAM_SOL))
+                                : SignBLSWithECDSAFallback(pHash, seatKey, blsSk, vchSig, GetBLSDomainTag(BLSDomain::ADAM_SOL)));
+            CDataStream ssSol(SER_NETWORK, PROTOCOL_VERSION);
+            ssSol << nNonce << vchSig;
+            vSolsOut[seat] = std::vector<unsigned char>(ssSol.begin(), ssSol.end());
+            vSolvedOut.push_back(seatPk);
+        }
+    };
+
+    {
+        const llmq::CQuorum q849 = llmq::GetActiveQuorum(849, pPrev->pprev, nullptr);
+        LOCK(cs_quorum_sigs);
+        for (size_t i = 0; i < q849.members.size(); ++i) {
+            std::vector<unsigned char> s;
+            BOOST_REQUIRE(SignBLSOperatorOnly(pPrev->GetBlockHash(), mapMnOpKeys.at(q849.members[i].pubKeyMasternode), s, GetBLSDomainTag(BLSDomain::LLMQ_BLOCK)));
+            mapQuorumBlockSigs[pPrev->GetBlockHash()][q849.members[i].collateralOutpoint] = s;
+        }
+    }
+
+    auto addExpectedSplit = [&](const dip3::CDeterministicMN* dmn, CAmount nTotal,
+                                std::map<CScript, CAmount>& mapExpAmt,
+                                std::map<CScript, rewardledger::CRewardBreakdown>& mapExpBd,
+                                int streamKind) {
+        BOOST_REQUIRE(dmn != nullptr);
+        BOOST_REQUIRE(!dmn->state.vPayees.empty());
+        CAmount nOwnerAmt = nTotal;
+        auto creditScript = [&](const CScript& spk, CAmount amt) {
+            if (amt <= 0) return;
+            mapExpAmt[spk] += amt;
+            if (streamKind == 0) mapExpBd[spk].nPassiveMn += amt;
+            else if (streamKind == 1) mapExpBd[spk].nLlmq += amt;
+            else mapExpBd[spk].nCoordPos += amt;
+        };
+        if (dmn->state.nOperatorReward > 0 && !dmn->state.scriptOperatorPayout.empty()) {
+            const CAmount nOpAmt = static_cast<CAmount>((static_cast<unsigned __int128>(nTotal) * dmn->state.nOperatorReward) / dip3::SHARED_MN_TOTAL_BPS);
+            nOwnerAmt = nTotal - nOpAmt;
+            creditScript(dmn->state.scriptOperatorPayout, nOpAmt);
+        }
+        std::vector<CAmount> amts(dmn->state.vPayees.size(), 0);
+        CAmount sumDist = 0;
+        for (size_t i = 0; i < dmn->state.vPayees.size(); ++i) {
+            amts[i] = static_cast<CAmount>((static_cast<unsigned __int128>(nOwnerAmt) * dmn->state.vPayees[i].nShareBps) / dip3::SHARED_MN_TOTAL_BPS);
+            sumDist += amts[i];
+        }
+        amts[0] += (nOwnerAmt - sumDist);
+        CAmount sumCheck = (nTotal - nOwnerAmt);
+        for (size_t i = 0; i < dmn->state.vPayees.size(); ++i) {
+            creditScript(dmn->state.vPayees[i].scriptPubKey, amts[i]);
+            sumCheck += amts[i];
+        }
+        BOOST_CHECK_EQUAL(sumCheck, nTotal);
+    };
+
+    const dip3::CDeterministicMNList activeList849 = deterministicMNManager->GetListForBlock(pPrev);
+
+    // 1. PoW Block at h = 850: Passive MN + LLMQ shared v3 splits + 128-bit conservation in rewarddb
+    std::map<CScript, CAmount> mapExpPow;
+    std::map<CScript, rewardledger::CRewardBreakdown> mapExpPowBd;
+    CBlockIndex* pIdx850 = nullptr;
+    {
+        const int h = 850;
+        const llmq::CQuorum q849 = llmq::GetActiveQuorum(849, pPrev->pprev, nullptr);
+        const llmq::CQuorumSignature qsig849 = makeQsig(pPrev->GetBlockHash(), q849, {0, 1, 2, 3, 4});
+        const uint256 seed = GetAdamSeed(pPrev);
+        std::vector<CPubKey> vMiners;
+        CPubKey coord;
+        BOOST_REQUIRE(SelectAdamNodes(seed, Params().GetConsensus(), vMiners, coord, h, pcoinsTip));
+        std::vector<std::vector<unsigned char>> vSols;
+        std::vector<CPubKey> vSolved;
+        buildSolvedCommittee(pPrev, h, seed, vMiners, vSols, vSolved);
+
+        const CScript producerScript = GetScriptForDestination(coord.GetID());
+        CMutableTransaction cb;
+        cb.vin.push_back(CTxIn(COutPoint(), CScript() << h << OP_0));
+        cb.vout.push_back(CTxOut(0, producerScript));
+        FillBlockPayee(cb, pPrev, false, &vSolved, &coord, &qsig849);
+
+        CBlock blk;
+        blk.nVersion = 12;
+        blk.hashPrevBlock = pPrev->GetBlockHash();
+        blk.nTime = pPrev->nTime + 30;
+        blk.nBits = 0x207fffff;
+        blk.nNonce = static_cast<uint32_t>(h);
+        blk.vAdamMiners = vMiners;
+        blk.vAdamSolutions = vSols;
+        blk.vtx.push_back(cb);
+        blk.hashMerkleRoot = BlockMerkleRoot(blk);
+        blk.fChecked = true;
+
+        CModelDBlockAccounting acctPow;
+        BOOST_REQUIRE(ComputeBlockRewardLedgerAccounting(blk, h, pPrev, pcoinsTip, acctPow, rewardLedgerManager.get(), true));
+
+        pIdx850 = registerSyntheticBlockIndex(blk, h, pPrev);
+        CValidationState stCon;
+        BOOST_REQUIRE_MESSAGE(ConnectBlock(blk, stCon, pIdx850, *pcoinsTip, false, true), stCon.GetRejectReason());
+        chainActive.SetTip(pIdx850);
+
+        const CAmount nVal850 = CMasternode::GetBlockValue(h);
+        const CAmount nTreas850 = GetBlockBaseTreasurySplit(h);
+        const CAmount nNet850 = nVal850 - nTreas850;
+        const CAmount nPassiveAmt = (nNet850 * 10) / 100;
+        const CAmount nLlmqPool = ((nNet850 * 35) / 100 * 5) / 25;
+
+        std::vector<std::pair<COutPoint, CPubKey>> vSortedMns;
+        for (const auto& kv : activeList849.mapMNs) {
+            vSortedMns.emplace_back(kv.second.collateralOutpoint, kv.second.state.pubKeyOwner);
+        }
+        std::sort(vSortedMns.begin(), vSortedMns.end());
+        addExpectedSplit(activeList849.GetMNByOwner(vSortedMns[seed.GetUint64(0) % vSortedMns.size()].second), nPassiveAmt, mapExpPow, mapExpPowBd, 0);
+
+        const CAmount perSigner = nLlmqPool / 5;
+        const CAmount signerRem = nLlmqPool % 5;
+        for (size_t qi = 0; qi < q849.members.size(); ++qi) {
+            addExpectedSplit(activeList849.GetMNByOwner(q849.members[qi].pubKeyMasternode), perSigner + (qi == 0 ? signerRem : 0), mapExpPow, mapExpPowBd, 1);
+        }
+
+        BOOST_CHECK_GT(mapExpPow[opPayoutScript], 0);
+        CAmount sumExpectedPow = 0;
+        for (const auto& kv : mapExpPow) {
+            sumExpectedPow += kv.second;
+            rewardledger::CAccruedRewardEntry entry;
+            BOOST_REQUIRE(rewardLedgerManager->GetEntry(kv.first, entry));
+            BOOST_CHECK_EQUAL(entry.nBalance, kv.second);
+            rewardledger::CRewardBreakdown gotBd;
+            BOOST_REQUIRE(rewardLedgerManager->GetAccruedBreakdown(kv.first, gotBd));
+            BOOST_CHECK_EQUAL(gotBd.nPassiveMn, mapExpPowBd[kv.first].nPassiveMn);
+            BOOST_CHECK_EQUAL(gotBd.nLlmq, mapExpPowBd[kv.first].nLlmq);
+            BOOST_CHECK_EQUAL(gotBd.nCoordPos, 0);
+            BOOST_CHECK_EQUAL(gotBd.Total(), kv.second);
+        }
+        BOOST_CHECK_EQUAL(sumExpectedPow, nPassiveAmt + nLlmqPool);
+        BOOST_CHECK_EQUAL(rewardLedgerManager->GetTotalAccrued(), acctPow.nTotalDeferredCredits);
+    }
+
+    // 2. PoS Block at h = 851: exercises all 3 Model D streams (Passive MN + LLMQ + PoS Coordinator)
+    {
+        const int hPos = 851;
+        const llmq::CQuorum q850 = llmq::GetActiveQuorum(850, pIdx850->pprev, nullptr);
+        const llmq::CQuorumSignature qsig850 = makeQsig(pIdx850->GetBlockHash(), q850, {0, 1, 2, 3, 4});
+        const uint256 seedPos = GetAdamSeed(pIdx850);
+        std::vector<CPubKey> vMinersPos;
+        CPubKey coordPos;
+        BOOST_REQUIRE(SelectAdamNodes(seedPos, Params().GetConsensus(), vMinersPos, coordPos, hPos, pcoinsTip));
+        std::vector<std::vector<unsigned char>> vSolsPos;
+        std::vector<CPubKey> vSolvedPos;
+        buildSolvedCommittee(pIdx850, hPos, seedPos, vMinersPos, vSolsPos, vSolvedPos);
+
+        CKey stakerKey;
+        stakerKey.MakeNewKey(true);
+        const CScript stakerScript = GetScriptForDestination(stakerKey.GetPubKey().GetID());
+        const COutPoint stakeOut(uint256S("e900000000000000000000000000000000000000000000000000000000000000"), 0);
+        const CAmount nStakeIn = 1000 * COIN;
+        pcoinsTip->AddCoin(stakeOut, Coin(CTxOut(nStakeIn, stakerScript), 800, false, false), true);
+        vAddedCoins.push_back(stakeOut);
+
+        const CAmount nValPos = CMasternode::GetBlockValue(hPos);
+        CMutableTransaction cbPos;
+        cbPos.vin.push_back(CTxIn(COutPoint(), CScript() << hPos << OP_0));
+        cbPos.vout.push_back(CTxOut(0, CScript()));
+
+        CMutableTransaction csPos;
+        csPos.vin.push_back(CTxIn(stakeOut));
+        csPos.vout.push_back(CTxOut(0, CScript()));
+        const CAmount nCreditSplit = nStakeIn + nValPos;
+        csPos.vout.push_back(CTxOut(nCreditSplit / 2, stakerScript));
+        csPos.vout.push_back(CTxOut(nCreditSplit - (nCreditSplit / 2), stakerScript));
+        FillBlockPayee(csPos, pIdx850, true, &vSolvedPos, &coordPos, &qsig850);
+
+        CBlock blkPos;
+        blkPos.nVersion = 12;
+        blkPos.hashPrevBlock = pIdx850->GetBlockHash();
+        blkPos.nTime = pIdx850->nTime + 30;
+        blkPos.nBits = 0x207fffff;
+        blkPos.vAdamMiners = vMinersPos;
+        blkPos.vAdamSolutions = vSolsPos;
+        blkPos.vtx.push_back(cbPos);
+        blkPos.vtx.push_back(csPos);
+        blkPos.hashMerkleRoot = BlockMerkleRoot(blkPos);
+
+        BOOST_REQUIRE(IsBlockPayeeValid(blkPos, hPos, pcoinsTip));
+        CModelDBlockAccounting acctPos;
+        BOOST_REQUIRE(ComputeBlockRewardLedgerAccounting(blkPos, hPos, pIdx850, pcoinsTip, acctPos, rewardLedgerManager.get(), true));
+
+        const dip3::CDeterministicMNList list850 = deterministicMNManager->GetListForBlock(pIdx850);
+        const dip3::CDeterministicMN* coordDmn = list850.GetMNByOwner(coordPos);
+        BOOST_REQUIRE(coordDmn != nullptr);
+        const CAmount nNetPos = nValPos - GetBlockBaseTreasurySplit(hPos);
+        const CAmount nPassivePos = (nNetPos * 10) / 100;
+        const CAmount nLlmqPos = ((nNetPos * 35) / 100 * 5) / 25;
+        const CAmount nCoordPosAmt = (nNetPos * 3) / 100;
+
+        std::map<CScript, CAmount> mapExpPosStep;
+        std::map<CScript, rewardledger::CRewardBreakdown> mapExpPosStepBd;
+        std::vector<std::pair<COutPoint, CPubKey>> vSorted850;
+        for (const auto& kv : list850.mapMNs) {
+            vSorted850.emplace_back(kv.second.collateralOutpoint, kv.second.state.pubKeyOwner);
+        }
+        std::sort(vSorted850.begin(), vSorted850.end());
+        addExpectedSplit(list850.GetMNByOwner(vSorted850[seedPos.GetUint64(0) % vSorted850.size()].second), nPassivePos, mapExpPosStep, mapExpPosStepBd, 0);
+        for (size_t qi = 0; qi < q850.members.size(); ++qi) {
+            const CAmount memAmt = (nLlmqPos / 5) + (qi == 0 ? (nLlmqPos % 5) : 0);
+            addExpectedSplit(list850.GetMNByOwner(q850.members[qi].pubKeyMasternode), memAmt, mapExpPosStep, mapExpPosStepBd, 1);
+        }
+        addExpectedSplit(coordDmn, nCoordPosAmt, mapExpPosStep, mapExpPosStepBd, 2);
+
+        const uint256 hPosHash = blkPos.GetHash();
+        rewardledger::CRewardLedgerDiff diffPos;
+        std::string strErr;
+        BOOST_REQUIRE_MESSAGE(
+            rewardLedgerManager->PrepareBlock(hPosHash, pIdx850->GetBlockHash(), hPos,
+                                              acctPos.vCreditedPayments, acctPos.flushes,
+                                              diffPos, &strErr, &acctPos.mapCreditBreakdowns),
+            strErr);
+        BOOST_REQUIRE(rewardLedgerManager->CommitBlock(diffPos, false, false));
+
+        for (const auto& share : coordDmn->state.vPayees) {
+            rewardledger::CRewardBreakdown gotBd;
+            BOOST_REQUIRE(rewardLedgerManager->GetAccruedBreakdown(share.scriptPubKey, gotBd));
+            const CAmount expTotal = mapExpPow[share.scriptPubKey] + mapExpPosStep[share.scriptPubKey];
+            rewardledger::CAccruedRewardEntry entry;
+            BOOST_REQUIRE(rewardLedgerManager->GetEntry(share.scriptPubKey, entry));
+            BOOST_CHECK_EQUAL(entry.nBalance, expTotal);
+            BOOST_CHECK_EQUAL(gotBd.nCoordPos, mapExpPosStepBd[share.scriptPubKey].nCoordPos);
+            BOOST_CHECK_GT(gotBd.nCoordPos, 0);
+            BOOST_CHECK_EQUAL(gotBd.Total(), expTotal);
+        }
+
+        BOOST_REQUIRE(rewardLedgerManager->UndoBlock(hPosHash, pIdx850->GetBlockHash(), false));
+        for (const auto& kv : mapExpPow) {
+            rewardledger::CRewardBreakdown gotBd;
+            BOOST_REQUIRE(rewardLedgerManager->GetAccruedBreakdown(kv.first, gotBd));
+            BOOST_CHECK_EQUAL(gotBd.nCoordPos, 0);
+            rewardledger::CAccruedRewardEntry entry;
+            BOOST_REQUIRE(rewardLedgerManager->GetEntry(kv.first, entry));
+            BOOST_CHECK_EQUAL(entry.nBalance, kv.second);
+        }
+    }
+
+    // 3. DisconnectBlock (850 -> 849) cleanly restores rewarddb & breakdowns back to zero
+    BOOST_REQUIRE(DisconnectBlocks(1));
+    BOOST_REQUIRE_EQUAL(chainActive.Height(), 849);
+    BOOST_CHECK_EQUAL(rewardLedgerManager->GetTotalAccrued(), 0);
+}
+
 BOOST_AUTO_TEST_SUITE_END()

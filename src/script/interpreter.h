@@ -270,4 +270,13 @@ bool VerifyScript(const CScript& scriptSig, const CScript& scriptPubKey, const C
 
 size_t CountWitnessSigOps(const CScript& scriptSig, const CScript& scriptPubKey, const CScriptWitness* witness, unsigned int flags);
 
+/** Compute BIP-340 tagged hash: SHA256(SHA256(tag) || SHA256(tag) || data). */
+uint256 ComputeTaggedHash(const std::string& strTag, const unsigned char* pData, size_t nSize);
+/** Compute BIP-341 TapLeaf hash for a leaf script and version. */
+uint256 ComputeTapLeafHash(uint8_t leaf_version, const CScript& script);
+/** Compute BIP-341 TapBranch hash from two child hashes sorted lexicographically. */
+uint256 ComputeTapBranchHash(const uint256& left, const uint256& right);
+/** Derive BIP-341 Merkle root from a tapscript leaf hash and control block proof path. */
+uint256 DeriveTaprootMerkleRoot(const std::vector<unsigned char>& control_block, const uint256& leaf_hash);
+
 #endif // BITCOIN_SCRIPT_INTERPRETER_H
