@@ -967,6 +967,9 @@ void SendWidget::onSendClicked()
 
 bool SendWidget::send(QList<SendCoinsRecipient> recipients)
 {
+    QPointer<SendWidget> self(this);
+    QPointer<KRISTATECHGUI> safeWindow(window);
+
     // Safety Guard 1: Permanent Burn Address Warning
     for (const SendCoinsRecipient& rec : recipients) {
         const std::string addrStd = rec.address.trimmed().toStdString();
@@ -974,7 +977,7 @@ bool SendWidget::send(QList<SendCoinsRecipient> recipients)
                                 rec.address.trimmed().startsWith("KTburn", Qt::CaseInsensitive);
         if (fKnownBurn) {
             showHideOp(true);
-            DefaultDialog* burnDlg = new DefaultDialog(window);
+            QPointer<DefaultDialog> burnDlg = new DefaultDialog(safeWindow);
             burnDlg->setDanger(true);
             burnDlg->setText(
                 tr("Permanent Coin Burn Warning"),
@@ -986,9 +989,9 @@ bool SendWidget::send(QList<SendCoinsRecipient> recipients)
                 tr("CANCEL")
             );
             burnDlg->adjustSize();
-            bool confirmedBurn = openDialogWithOpaqueBackgroundY(burnDlg, window, 3, 5);
-            burnDlg->deleteLater();
-            if (!confirmedBurn) {
+            bool confirmedBurn = openDialogWithOpaqueBackgroundY(burnDlg, safeWindow, 3, 5);
+            if (burnDlg) burnDlg->deleteLater();
+            if (!self || !confirmedBurn) {
                 return false;
             }
         }
@@ -1041,35 +1044,37 @@ bool SendWidget::send(QList<SendCoinsRecipient> recipients)
         bool fSpendsMNCollateral = false;
         QString matchedOutpointStr;
 
-        LOCK(pwalletMain->cs_wallet);
-        for (const CTxIn& txin : currentTransaction.getTransaction()->vin) {
-            const std::string prevHashHex = txin.prevout.hash.GetHex();
-            CMasternodeWalletRecord mnMeta;
-            if (pwalletMain->GetMasternodeMeta(txin.prevout, mnMeta)) {
-                fSpendsMNCollateral = true;
-                const QString aliasStr = mnMeta.strAlias.empty()
-                    ? tr("Masternode")
-                    : QString::fromStdString(mnMeta.strAlias);
-                matchedOutpointStr = QString("%1 (%2:%3)").arg(aliasStr,
-                                                               QString::fromStdString(prevHashHex).left(14) + "...",
-                                                               QString::number(txin.prevout.n));
-            }
-            if (!fSpendsMNCollateral && mnCollateral > 0) {
-                auto itPrev = pwalletMain->mapWallet.find(txin.prevout.hash);
-                if (itPrev != pwalletMain->mapWallet.end() &&
-                    txin.prevout.n < itPrev->second.vout.size() &&
-                    itPrev->second.vout[txin.prevout.n].nValue == mnCollateral) {
+        {
+            LOCK(pwalletMain->cs_wallet);
+            for (const CTxIn& txin : currentTransaction.getTransaction()->vin) {
+                const std::string prevHashHex = txin.prevout.hash.GetHex();
+                CMasternodeWalletRecord mnMeta;
+                if (pwalletMain->GetMasternodeMeta(txin.prevout, mnMeta)) {
                     fSpendsMNCollateral = true;
-                    matchedOutpointStr = QString("%1:%2").arg(QString::fromStdString(prevHashHex).left(16) + "...",
-                                                              QString::number(txin.prevout.n));
+                    const QString aliasStr = mnMeta.strAlias.empty()
+                        ? tr("Masternode")
+                        : QString::fromStdString(mnMeta.strAlias);
+                    matchedOutpointStr = QString("%1 (%2:%3)").arg(aliasStr,
+                                                                   QString::fromStdString(prevHashHex).left(14) + "...",
+                                                                   QString::number(txin.prevout.n));
                 }
+                if (!fSpendsMNCollateral && mnCollateral > 0) {
+                    auto itPrev = pwalletMain->mapWallet.find(txin.prevout.hash);
+                    if (itPrev != pwalletMain->mapWallet.end() &&
+                        txin.prevout.n < itPrev->second.vout.size() &&
+                        itPrev->second.vout[txin.prevout.n].nValue == mnCollateral) {
+                        fSpendsMNCollateral = true;
+                        matchedOutpointStr = QString("%1:%2").arg(QString::fromStdString(prevHashHex).left(16) + "...",
+                                                                  QString::number(txin.prevout.n));
+                    }
+                }
+                if (fSpendsMNCollateral) break;
             }
-            if (fSpendsMNCollateral) break;
         }
 
         if (fSpendsMNCollateral) {
             showHideOp(true);
-            DefaultDialog* mnDlg = new DefaultDialog(window);
+            QPointer<DefaultDialog> mnDlg = new DefaultDialog(safeWindow);
             mnDlg->setDanger(true);
             mnDlg->setText(
                 tr("Masternode Collateral Input Warning"),
@@ -1082,9 +1087,9 @@ bool SendWidget::send(QList<SendCoinsRecipient> recipients)
                 tr("CANCEL")
             );
             mnDlg->adjustSize();
-            bool confirmedCollateralSpend = openDialogWithOpaqueBackgroundY(mnDlg, window, 3, 5);
-            mnDlg->deleteLater();
-            if (!confirmedCollateralSpend) {
+            bool confirmedCollateralSpend = openDialogWithOpaqueBackgroundY(mnDlg, safeWindow, 3, 5);
+            if (mnDlg) mnDlg->deleteLater();
+            if (!self || !confirmedCollateralSpend) {
                 return false;
             }
             warningStr = tr("Warning: Spends %1 Masternode collateral (%2)")
@@ -1094,11 +1099,15 @@ bool SendWidget::send(QList<SendCoinsRecipient> recipients)
     }
 
     showHideOp(true);
-    TxDetailDialog* dialog = new TxDetailDialog(window, true, warningStr);
+    QPointer<TxDetailDialog> dialog = new TxDetailDialog(safeWindow, true, warningStr);
     dialog->setDisplayUnit(walletModel->getOptionsModel()->getDisplayUnit());
     dialog->setData(walletModel, currentTransaction);
     dialog->adjustSize();
-    openDialogWithOpaqueBackgroundY(dialog, window, 3, 5);
+    openDialogWithOpaqueBackgroundY(dialog, safeWindow, 3, 5);
+    if (!self || !dialog) {
+        if (dialog) dialog->deleteLater();
+        return false;
+    }
 
     if (dialog->isConfirm()) {
         WalletModel::SendCoinsReturn sendStatus = dialog->getStatus();
@@ -1466,10 +1475,11 @@ void SendWidget::onPsbtClicked()
     const QString subCol  = light ? "#475569" : "#CBD5E1";
     const QString border  = light ? "#CBD5E1" : "#263859";
 
-    QDialog dlg(this);
-    dlg.setWindowTitle(tr("KristaTech - Sign & Broadcast PSBT (BIP174)"));
-    dlg.resize(680, 500);
-    dlg.setStyleSheet(QString(
+    QPointer<SendWidget> self(this);
+    QPointer<QDialog> dlg = new QDialog(this);
+    dlg->setWindowTitle(tr("KristaTech - Sign & Broadcast PSBT (BIP174)"));
+    dlg->resize(680, 500);
+    dlg->setStyleSheet(QString(
         "QDialog { background-color: %1; color: %2; }"
         "QLabel { color: %2; background: transparent; }"
         "QPlainTextEdit { background-color: %3; color: %2; border: 1px solid %4; border-radius: 6px; padding: 8px; font-family: monospace; font-size: 12px; }"
@@ -1477,31 +1487,31 @@ void SendWidget::onPsbtClicked()
         "QPushButton:hover { border-color: #5576B2; color: #5576B2; }"
     ).arg(bg, textCol, cardBg, border));
 
-    QVBoxLayout* root = new QVBoxLayout(&dlg);
+    QVBoxLayout* root = new QVBoxLayout(dlg);
     root->setContentsMargins(18, 16, 18, 16);
     root->setSpacing(10);
 
-    QLabel* lblHint = new QLabel(tr("Paste a Base64-encoded BIP174 PSBT or load a .psbt file to inspect, sign with this wallet, or finalize & broadcast."), &dlg);
+    QLabel* lblHint = new QLabel(tr("Paste a Base64-encoded BIP174 PSBT or load a .psbt file to inspect, sign with this wallet, or finalize & broadcast."), dlg);
     lblHint->setWordWrap(true);
     lblHint->setStyleSheet(QString("color: %1; font-size: 12px;").arg(subCol));
 
-    QPlainTextEdit* editPsbt = new QPlainTextEdit(&dlg);
+    QPlainTextEdit* editPsbt = new QPlainTextEdit(dlg);
     editPsbt->setPlaceholderText(tr("cHNidP8BAHECAAAA..."));
     editPsbt->setMinimumHeight(130);
 
-    QPlainTextEdit* editResult = new QPlainTextEdit(&dlg);
+    QPlainTextEdit* editResult = new QPlainTextEdit(dlg);
     editResult->setReadOnly(true);
     editResult->setPlaceholderText(tr("Decoded PSBT summary, signature status, or broadcast TXID will appear here..."));
     editResult->setMinimumHeight(170);
 
     QHBoxLayout* btnRow = new QHBoxLayout();
     btnRow->setSpacing(8);
-    QPushButton* btnLoad   = new QPushButton(tr("Load .psbt"), &dlg);
-    QPushButton* btnDecode = new QPushButton(tr("Inspect"), &dlg);
-    QPushButton* btnSign   = new QPushButton(tr("Sign PSBT"), &dlg);
-    QPushButton* btnCopy   = new QPushButton(tr("Copy PSBT"), &dlg);
-    QPushButton* btnSend   = new QPushButton(tr("Finalize && Broadcast"), &dlg);
-    QPushButton* btnClose  = new QPushButton(tr("Close"), &dlg);
+    QPushButton* btnLoad   = new QPushButton(tr("Load .psbt"), dlg);
+    QPushButton* btnDecode = new QPushButton(tr("Inspect"), dlg);
+    QPushButton* btnSign   = new QPushButton(tr("Sign PSBT"), dlg);
+    QPushButton* btnCopy   = new QPushButton(tr("Copy PSBT"), dlg);
+    QPushButton* btnSend   = new QPushButton(tr("Finalize && Broadcast"), dlg);
+    QPushButton* btnClose  = new QPushButton(tr("Close"), dlg);
 
     btnSign->setStyleSheet(QString(
         "QPushButton { background-color: %1; color: %2; border: 1px solid #7695CD; border-radius: 6px; padding: 6px 14px; font-weight: 600; }"
@@ -1546,9 +1556,10 @@ void SendWidget::onPsbtClicked()
         return tableRPC.execute(req);
     };
 
-    connect(btnLoad, &QPushButton::clicked, &dlg, [&]() {
-        QString path = QFileDialog::getOpenFileName(&dlg, tr("Open PSBT File"), QString(), tr("PSBT Files (*.psbt);;All Files (*)"));
-        if (path.isEmpty()) return;
+    connect(btnLoad, &QPushButton::clicked, dlg.data(), [dlg, editPsbt, editResult]() {
+        if (!dlg) return;
+        QString path = QFileDialog::getOpenFileName(dlg, tr("Open PSBT File"), QString(), tr("PSBT Files (*.psbt);;All Files (*)"));
+        if (!dlg || path.isEmpty()) return;
         QFile f(path);
         if (!f.open(QIODevice::ReadOnly)) {
             editResult->setPlainText(tr("Failed to open file: %1").arg(path));
@@ -1571,7 +1582,62 @@ void SendWidget::onPsbtClicked()
         return msgVal.isStr() ? QString::fromStdString(msgVal.get_str()) : QString::fromStdString(err.write());
     };
 
-    connect(btnDecode, &QPushButton::clicked, &dlg, [&]() {
+    auto buildPsbtSummary = [this, runRpc](const QString& b64, bool& okOut) -> QString {
+        okOut = false;
+        const int dispUnit = (walletModel && walletModel->getOptionsModel())
+            ? walletModel->getOptionsModel()->getDisplayUnit()
+            : BitcoinUnits::PIV;
+        UniValue pDec(UniValue::VARR);
+        pDec.push_back(b64.toStdString());
+        UniValue decRes = runRpc("decodepsbt", pDec);
+        const UniValue& txObj = find_value(decRes, "tx");
+        const UniValue& voutArr = txObj.isObject() ? find_value(txObj, "vout") : NullUniValue;
+        const UniValue& vinArr = txObj.isObject() ? find_value(txObj, "vin") : NullUniValue;
+        const UniValue& feeVal = find_value(decRes, "fee");
+        CAmount totalOut = 0;
+        QStringList destSummaries;
+        if (voutArr.isArray()) {
+            for (unsigned int k = 0; k < voutArr.size(); ++k) {
+                const UniValue& o = voutArr[k];
+                const UniValue& valUv = find_value(o, "value");
+                CAmount amt = 0;
+                if (valUv.isNum()) {
+                    amt = AmountFromValue(valUv);
+                    totalOut += amt;
+                }
+                QString destDesc = tr("(non-address / OP_RETURN / contract)");
+                const UniValue& spkObj = find_value(o, "scriptPubKey");
+                if (spkObj.isObject()) {
+                    const UniValue& addrs = find_value(spkObj, "addresses");
+                    if (addrs.isArray() && !addrs.empty() && addrs[0].isStr()) {
+                        destDesc = QString::fromStdString(addrs[0].get_str());
+                    } else if (find_value(spkObj, "type").isStr()) {
+                        destDesc = QString::fromStdString(find_value(spkObj, "type").get_str());
+                    }
+                }
+                if (destSummaries.size() < 6) {
+                    destSummaries << QString("  • %1 -> %2").arg(BitcoinUnits::formatWithUnit(dispUnit, amt), destDesc);
+                }
+            }
+            if (voutArr.size() > 6) {
+                destSummaries << tr("  ... and %1 more output(s)").arg(voutArr.size() - 6);
+            }
+        }
+        const QString feeStr = feeVal.isNum()
+            ? BitcoinUnits::formatWithUnit(dispUnit, AmountFromValue(feeVal))
+            : tr("WARNING: Unknown fee (missing UTXO data — verify all inputs before signing!)");
+        okOut = true;
+        return tr("• Inputs: %1  |  Outputs: %2\n"
+                  "• Total Output: %3\n"
+                  "• Fee: %4\n%5\n")
+            .arg(vinArr.isArray() ? static_cast<int>(vinArr.size()) : 0)
+            .arg(voutArr.isArray() ? static_cast<int>(voutArr.size()) : 0)
+            .arg(BitcoinUnits::formatWithUnit(dispUnit, totalOut), feeStr,
+                 destSummaries.isEmpty() ? QString() : (tr("• Destinations:\n") + destSummaries.join("\n") + "\n"));
+    };
+
+    connect(btnDecode, &QPushButton::clicked, dlg.data(), [dlg, editPsbt, editResult, runRpc, extractRpcError]() {
+        if (!dlg) return;
         QString b64 = editPsbt->toPlainText().trimmed();
         if (b64.isEmpty()) return;
         try {
@@ -1586,12 +1652,29 @@ void SendWidget::onPsbtClicked()
         }
     });
 
-    connect(btnSign, &QPushButton::clicked, &dlg, [&]() {
+    connect(btnSign, &QPushButton::clicked, dlg.data(), [this, self, dlg, editPsbt, editResult, runRpc, extractRpcError, buildPsbtSummary]() {
+        if (!self || !dlg || !walletModel) return;
         QString b64 = editPsbt->toPlainText().trimmed();
-        if (b64.isEmpty() || !walletModel) return;
-        WalletModel::UnlockContext ctx(walletModel->requestUnlock());
-        if (!ctx.isValid()) return;
+        if (b64.isEmpty()) return;
         try {
+            bool summaryOk = false;
+            const QString summaryLines = buildPsbtSummary(b64, summaryOk);
+            QPointer<DefaultDialog> signConfirm = new DefaultDialog(dlg);
+            signConfirm->setText(
+                tr("Confirm PSBT Signing"),
+                tr("Review and confirm signing this BIP174 PSBT with your wallet keys:\n\n%1")
+                    .arg(summaryOk ? summaryLines : tr("• Summary unavailable\n")),
+                tr("SIGN PSBT"),
+                tr("CANCEL")
+            );
+            signConfirm->adjustSize();
+            const int signRes = signConfirm->exec();
+            if (signConfirm) signConfirm->deleteLater();
+            if (!self || !dlg || signRes != QDialog::Accepted) {
+                return;
+            }
+            WalletModel::UnlockContext ctx(walletModel->requestUnlock());
+            if (!self || !dlg || !ctx.isValid()) return;
             UniValue p(UniValue::VARR);
             p.push_back(b64.toStdString());
             p.push_back(true);
@@ -1601,73 +1684,27 @@ void SendWidget::onPsbtClicked()
             editPsbt->setPlainText(QString::fromStdString(updated));
             editResult->setPlainText(tr("PSBT signed successfully.\nComplete: %1").arg(complete ? tr("Yes (ready to finalize & broadcast)") : tr("No (more signatures required)")));
         } catch (const UniValue& err) {
-            editResult->setPlainText(extractRpcError(err));
+            if (editResult) editResult->setPlainText(extractRpcError(err));
         } catch (const std::exception& e) {
-            editResult->setPlainText(QString::fromStdString(e.what()));
+            if (editResult) editResult->setPlainText(QString::fromStdString(e.what()));
         }
     });
 
-    connect(btnCopy, &QPushButton::clicked, &dlg, [&]() {
+    connect(btnCopy, &QPushButton::clicked, dlg.data(), [this, self, dlg, editPsbt]() {
+        if (!self || !dlg) return;
         GUIUtil::setClipboard(editPsbt->toPlainText().trimmed());
         inform(tr("PSBT copied to clipboard"));
     });
 
-    connect(btnSend, &QPushButton::clicked, &dlg, [&]() {
+    connect(btnSend, &QPushButton::clicked, dlg.data(), [this, self, dlg, editPsbt, editResult, runRpc, extractRpcError, buildPsbtSummary]() {
+        if (!self || !dlg) return;
         QString b64 = editPsbt->toPlainText().trimmed();
         if (b64.isEmpty()) return;
         try {
-            const int dispUnit = (walletModel && walletModel->getOptionsModel())
-                ? walletModel->getOptionsModel()->getDisplayUnit()
-                : BitcoinUnits::PIV;
-
             QString psbtSummaryLines;
             try {
-                UniValue pDec(UniValue::VARR);
-                pDec.push_back(b64.toStdString());
-                UniValue decRes = runRpc("decodepsbt", pDec);
-                const UniValue& txObj = find_value(decRes, "tx");
-                const UniValue& voutArr = txObj.isObject() ? find_value(txObj, "vout") : NullUniValue;
-                const UniValue& vinArr = txObj.isObject() ? find_value(txObj, "vin") : NullUniValue;
-                const UniValue& feeVal = find_value(decRes, "fee");
-                CAmount totalOut = 0;
-                QStringList destSummaries;
-                if (voutArr.isArray()) {
-                    for (unsigned int k = 0; k < voutArr.size(); ++k) {
-                        const UniValue& o = voutArr[k];
-                        const UniValue& valUv = find_value(o, "value");
-                        CAmount amt = 0;
-                        if (valUv.isNum()) {
-                            amt = AmountFromValue(valUv);
-                            totalOut += amt;
-                        }
-                        QString destDesc = tr("(non-address / OP_RETURN / contract)");
-                        const UniValue& spkObj = find_value(o, "scriptPubKey");
-                        if (spkObj.isObject()) {
-                            const UniValue& addrs = find_value(spkObj, "addresses");
-                            if (addrs.isArray() && !addrs.empty() && addrs[0].isStr()) {
-                                destDesc = QString::fromStdString(addrs[0].get_str());
-                            } else if (find_value(spkObj, "type").isStr()) {
-                                destDesc = QString::fromStdString(find_value(spkObj, "type").get_str());
-                            }
-                        }
-                        if (destSummaries.size() < 6) {
-                            destSummaries << QString("  • %1 -> %2").arg(BitcoinUnits::formatWithUnit(dispUnit, amt), destDesc);
-                        }
-                    }
-                    if (voutArr.size() > 6) {
-                        destSummaries << tr("  ... and %1 more output(s)").arg(voutArr.size() - 6);
-                    }
-                }
-                QString feeStr = feeVal.isNum()
-                    ? BitcoinUnits::formatWithUnit(dispUnit, AmountFromValue(feeVal))
-                    : tr("Unknown (verify all UTXOs before broadcasting!)");
-                psbtSummaryLines = tr("• Inputs: %1  |  Outputs: %2\n"
-                                      "• Total Output: %3\n"
-                                      "• Fee: %4\n%5\n")
-                                       .arg(vinArr.isArray() ? static_cast<int>(vinArr.size()) : 0)
-                                       .arg(voutArr.isArray() ? static_cast<int>(voutArr.size()) : 0)
-                                       .arg(BitcoinUnits::formatWithUnit(dispUnit, totalOut), feeStr,
-                                            destSummaries.isEmpty() ? QString() : (tr("• Destinations:\n") + destSummaries.join("\n") + "\n"));
+                bool summaryOk = false;
+                psbtSummaryLines = buildPsbtSummary(b64, summaryOk);
             } catch (...) {
                 psbtSummaryLines = tr("• Outputs/Fee: Unavailable (decodepsbt failed)\n");
             }
@@ -1682,23 +1719,23 @@ void SendWidget::onPsbtClicked()
                 return;
             }
             std::string rawHex = find_value(finRes, "hex").get_str();
-            {
-                DefaultDialog psbtConfirm(&dlg);
-                psbtConfirm.setText(
-                    tr("Confirm PSBT Broadcast"),
-                    tr("Finalize and broadcast this signed BIP174 PSBT transaction to the KristaTech network?\n\n"
-                       "%1"
-                       "• Raw Transaction Size: %2 bytes\n\n"
-                       "Once broadcast, this transaction cannot be reversed.")
-                        .arg(psbtSummaryLines)
-                        .arg(rawHex.size() / 2),
-                    tr("BROADCAST TX"),
-                    tr("CANCEL")
-                );
-                psbtConfirm.adjustSize();
-                if (psbtConfirm.exec() != QDialog::Accepted) {
-                    return;
-                }
+            QPointer<DefaultDialog> psbtConfirm = new DefaultDialog(dlg);
+            psbtConfirm->setText(
+                tr("Confirm PSBT Broadcast"),
+                tr("Finalize and broadcast this signed BIP174 PSBT transaction to the KristaTech network?\n\n"
+                   "%1"
+                   "• Raw Transaction Size: %2 bytes\n\n"
+                   "Once broadcast, this transaction cannot be reversed.")
+                    .arg(psbtSummaryLines)
+                    .arg(rawHex.size() / 2),
+                tr("BROADCAST TX"),
+                tr("CANCEL")
+            );
+            psbtConfirm->adjustSize();
+            const int bcastRes = psbtConfirm->exec();
+            if (psbtConfirm) psbtConfirm->deleteLater();
+            if (!self || !dlg || bcastRes != QDialog::Accepted) {
+                return;
             }
             UniValue pSend(UniValue::VARR);
             pSend.push_back(rawHex);
@@ -1706,14 +1743,17 @@ void SendWidget::onPsbtClicked()
             editResult->setPlainText(tr("Transaction Broadcast Successfully!\nTXID: %1").arg(QString::fromStdString(txid.get_str())));
             inform(tr("PSBT Broadcast! TXID: %1").arg(QString::fromStdString(txid.get_str()).left(20) + "..."));
         } catch (const UniValue& err) {
-            editResult->setPlainText(extractRpcError(err));
+            if (editResult) editResult->setPlainText(extractRpcError(err));
         } catch (const std::exception& e) {
-            editResult->setPlainText(QString::fromStdString(e.what()));
+            if (editResult) editResult->setPlainText(QString::fromStdString(e.what()));
         }
     });
 
-    connect(btnClose, &QPushButton::clicked, &dlg, &QDialog::accept);
-    dlg.exec();
+    connect(btnClose, &QPushButton::clicked, dlg.data(), &QDialog::accept);
+    dlg->exec();
+    if (dlg) {
+        dlg->deleteLater();
+    }
 }
 
 void SendWidget::changeTheme(bool isLightTheme, QString& theme)

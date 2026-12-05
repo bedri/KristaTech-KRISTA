@@ -801,10 +801,16 @@ bool CNode::ReceiveMsgBytes(const char* pch, unsigned int nBytes, bool& complete
     nLastRecv = nTimeMicros / 1000000;
     nRecvBytes += nBytes;
 
+    static constexpr size_t MAX_PRE_HANDSHAKE_MSG_BYTES = 64 * 1024;
+    const bool fPreHandshake = !fSuccessfullyConnected.load();
+
     // BIP324 v2 auto-detect / handshake / decryption path
     std::vector<char> fallbackV1;
     if (fV2AutoDetect || fV2Transport) {
-        if (v2RecvBuf.size() + nBytes > static_cast<size_t>(MAX_PROTOCOL_MESSAGE_LENGTH) + BIP324Cipher::EXPANSION + 65536U) {
+        const size_t nV2Cap = fPreHandshake
+            ? MAX_PRE_HANDSHAKE_MSG_BYTES
+            : (static_cast<size_t>(MAX_PROTOCOL_MESSAGE_LENGTH) + BIP324Cipher::EXPANSION + 65536U);
+        if (nBytes > nV2Cap || v2RecvBuf.size() > nV2Cap - nBytes) {
             LogPrint(BCLog::NET, "BIP324 receive buffer overflow peer=%d, disconnecting\n", id);
             return false;
         }
@@ -837,6 +843,7 @@ bool CNode::ReceiveMsgBytes(const char* pch, unsigned int nBytes, bool& complete
                         if (!pending.second.empty()) vSendMsg.push_back(std::move(pending.second));
                     }
                     v2PendingSend.clear();
+                    nV2PendingSendBytes = 0;
                 }
                 pch = fallbackV1.data();
                 nBytes = static_cast<unsigned int>(fallbackV1.size());
@@ -884,6 +891,7 @@ bool CNode::ReceiveMsgBytes(const char* pch, unsigned int nBytes, bool& complete
                     }
                 }
                 v2PendingSend.clear();
+                nV2PendingSendBytes = 0;
             }
             v2RecvState = V2RecvState::GARBAGE_AND_TERMINATOR;
             fV2NeedsGarbageAAD = true;
@@ -930,6 +938,10 @@ bool CNode::ReceiveMsgBytes(const char* pch, unsigned int nBytes, bool& complete
                     v2ExpectedLen = v2Cipher->DecryptLength(v2RecvBuf.data() + offset);
                     if (v2RecvState == V2RecvState::VERSION_PACKET && v2ExpectedLen > 65536) {
                         LogPrint(BCLog::NET, "Oversized v2 version packet from peer=%i, disconnecting\n", GetId());
+                        return false;
+                    }
+                    if (!fSuccessfullyConnected.load() && v2ExpectedLen > MAX_PRE_HANDSHAKE_MSG_BYTES) {
+                        LogPrint(BCLog::NET, "Oversized pre-handshake v2 message from peer=%i, disconnecting\n", GetId());
                         return false;
                     }
                     if (v2ExpectedLen > MAX_PROTOCOL_MESSAGE_LENGTH + 1 + CMessageHeader::COMMAND_SIZE) {
@@ -1084,6 +1096,10 @@ bool CNode::ReceiveMsgBytes(const char* pch, unsigned int nBytes, bool& complete
         if (handled < 0)
             return false;
 
+        if (msg.in_data && !fSuccessfullyConnected.load() && msg.hdr.nMessageSize > MAX_PRE_HANDSHAKE_MSG_BYTES) {
+            LogPrint(BCLog::NET, "Oversized pre-handshake v1 message from peer=%i, disconnecting\n", GetId());
+            return false;
+        }
         if (msg.in_data && msg.hdr.nMessageSize > MAX_PROTOCOL_MESSAGE_LENGTH) {
             LogPrint(BCLog::NET, "Oversized message from peer=%i, disconnecting", GetId());
             return false;
@@ -1207,7 +1223,7 @@ size_t CConnman::SocketSendData(CNode* pnode)
             if (pnode->nSendOffset == data.size()) {
                 pnode->nSendOffset = 0;
                 pnode->nSendSize -= data.size();
-                pnode->fPauseSend = pnode->nSendSize > nSendBufferMaxSize;
+                pnode->fPauseSend = (pnode->nSendSize + pnode->nV2PendingSendBytes) > nSendBufferMaxSize;
                 it++;
             } else {
                 // could not send full message; stop sending more
@@ -3057,14 +3073,18 @@ void CConnman::PushMessage(CNode* pnode, CSerializedNetMsg&& msg)
                     return;
                 }
             } else {
-                if (pnode->v2PendingSend.size() >= 256) {
+                static constexpr size_t MAX_V2_PENDING_SEND_BYTES = 256 * 1024;
+                if (pnode->v2PendingSend.size() >= 256 ||
+                    nMessageSize > MAX_V2_PENDING_SEND_BYTES ||
+                    pnode->nV2PendingSendBytes > MAX_V2_PENDING_SEND_BYTES - nMessageSize) {
                     LogPrint(BCLog::NET, "BIP324 pending send queue limit reached peer=%d, disconnecting\n", pnode->id);
                     pnode->fDisconnect = true;
                     return;
                 }
+                pnode->nV2PendingSendBytes += nMessageSize;
                 pnode->v2PendingSend.emplace_back(msg.command, std::move(msg.data));
             }
-            if (pnode->nSendSize > nSendBufferMaxSize)
+            if ((pnode->nSendSize + pnode->nV2PendingSendBytes) > nSendBufferMaxSize)
                 pnode->fPauseSend = true;
             if (optimisticSend && !pnode->vSendMsg.empty())
                 nBytesSent = SocketSendData(pnode);

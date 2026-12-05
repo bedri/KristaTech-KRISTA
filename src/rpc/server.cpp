@@ -386,8 +386,8 @@ static const CRPCCommand vRPCCommands[] =
         {"kristatech", "listmasternodes", &listmasternodes, true },
         {"kristatech", "getmasternodecount", &getmasternodecount, true },
         {"kristatech", "protx", &protx, true },
-        {"kristatech", "sharedmn", &rpc_sharedmn, true },
-        {"kristatech", "musig2", &rpc_musig2, true },
+        {"kristatech", "sharedmn", &rpc_sharedmn, false },
+        {"kristatech", "musig2", &rpc_musig2, false },
         {"kristatech", "createmasternodekey", &createmasternodekey, true },
         {"kristatech", "createblsprivkey", &createblsprivkey, true },
         {"kristatech", "getmasternodeoutputs", &getmasternodeoutputs, true },
@@ -575,6 +575,10 @@ UniValue CRPCTable::execute(const JSONRPCRequest &request) const
         throw JSONRPCError(RPC_METHOD_NOT_FOUND, "Method not found");
 
     g_rpcSignals.PreCommand(*pcmd);
+    struct PostCommandGuard {
+        const CRPCCommand* cmd;
+        ~PostCommandGuard() { g_rpcSignals.PostCommand(*cmd); }
+    } postGuard{pcmd};
 
     try {
         // Execute
@@ -582,8 +586,6 @@ UniValue CRPCTable::execute(const JSONRPCRequest &request) const
     } catch (const std::exception& e) {
         throw JSONRPCError(RPC_MISC_ERROR, e.what());
     }
-
-    g_rpcSignals.PostCommand(*pcmd);
 }
 
 std::vector<std::string> CRPCTable::listCommands() const

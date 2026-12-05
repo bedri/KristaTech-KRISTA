@@ -619,6 +619,7 @@ public:
     std::vector<CAddress> vAddrToSend;
     CRollingBloomFilter addrKnown;
     bool fGetAddr;
+    bool fSentAddr{false};
     std::set<uint256> setKnown;
     int64_t nNextAddrSend;
     int64_t nNextLocalAddrSend;
@@ -706,6 +707,7 @@ public:
     uint32_t v2ExpectedLen = 0;
     bool v2HaveLen = false;
     std::vector<std::pair<std::string, std::vector<unsigned char>>> v2PendingSend;
+    size_t nV2PendingSendBytes{0};
     bool SendV2PacketLocked(const std::string& command, const std::vector<unsigned char>& data);
 
     int GetMyStartingHeight() const {

@@ -1278,11 +1278,10 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
 
             CValidationState state;
             PrecomputedTransactionData precomTxData(tx);
-            unsigned int blockScriptFlags = SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_DERSIG | SCRIPT_VERIFY_CHECKSEQUENCEVERIFY | SCRIPT_VERIFY_TAPROOT | SCRIPT_VERIFY_TAPROOT_BIP341;
-            if (Params().GetConsensus().NetworkUpgradeActive(nHeight, Consensus::UPGRADE_MODELD))
-                blockScriptFlags |= SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY;
-            if (nHeight >= 1)
-                blockScriptFlags |= SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_NULLDUMMY;
+            CBlockIndex blockDummyIndex;
+            blockDummyIndex.pprev = pindexPrev;
+            blockDummyIndex.nHeight = nHeight;
+            const unsigned int blockScriptFlags = GetBlockScriptFlags(&blockDummyIndex, Params().GetConsensus());
 
             if (!fZeroCoinPoW) {
                 nTxSigOpsCost = GetTransactionSigOpCost(tx, view, blockScriptFlags);

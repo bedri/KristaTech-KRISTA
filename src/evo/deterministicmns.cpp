@@ -674,18 +674,10 @@ bool CDeterministicMNManager::WriteListToDB(const uint256& blockHash, const CDet
         batch.Erase(std::make_pair('D', blockHash));
     }
     batch.Write('T', blockHash);
-    // Guard against deleting an epoch 'L' snapshot via single-hash pruning (could strand dependent 'D' diffs).
-    const bool fCanPruneSingle = !pruneBlockHash.IsNull() && pruneBlockHash != blockHash &&
-                                 !db->Exists(std::make_pair('L', pruneBlockHash));
-    if (fCanPruneSingle) {
-        batch.Erase(std::make_pair('D', pruneBlockHash));
-    }
+    (void)pruneBlockHash;
 
     if (!db->WriteBatch(batch, fSync)) {
         return false;
-    }
-    if (fCanPruneSingle) {
-        EraseCacheLocked(pruneBlockHash);
     }
     CDeterministicMNListCPtr listPtr(storedList);
     TouchCacheLocked(blockHash, listPtr);
@@ -736,14 +728,7 @@ void CDeterministicMNManager::ApplyPoSePunishment(CDeterministicMNList& list, co
 }
 
 static bool IsCanonicalPayoutScript(const CScript& script) {
-    if (script.empty()) {
-        return false;
-    }
-    CTxDestination dest;
-    if (!ExtractDestination(script, dest)) {
-        return false;
-    }
-    return script == GetScriptForDestination(dest);
+    return IsCanonicalSharedPayoutScript(script);
 }
 
 static bool IsForbiddenProTxContainer(const CTransaction& tx) {
@@ -1135,6 +1120,13 @@ static bool CheckProRegTx(const CTransaction& tx,
         IsBLSPubKeyPinnedToOther(ptxOut.pubKeyOwner, ptxOut.blsPubKeyOperator, MakeActiveChainPinPredicate(pindexPrev))) {
         return state.DoS(10, false, REJECT_INVALID, "bad-protx-dup-operator");
     }
+    if (pindexPrev) {
+        const CAdamMinerPoolSnapshotCPtr poolSnap = GetAdamMinerPoolSnapshot(pindexPrev->nHeight, &view, pindexPrev);
+        auto itPoolOwner = poolSnap->mapBlsToOwner.find(ptxOut.blsPubKeyOperator);
+        if (itPoolOwner != poolSnap->mapBlsToOwner.end() && itPoolOwner->second != ptxOut.pubKeyOwner) {
+            return state.DoS(10, false, REJECT_INVALID, "bad-protx-dup-operator");
+        }
+    }
     const uint8_t effectiveAuthMode = (ptxOut.nVersion == 2) ? static_cast<uint8_t>(PROTX_AUTH_ECDSA_P2PKH) : ptxOut.nAuthMode;
     if (!VerifyProTxAuth(true, effectiveAuthMode, fTaprootCollateral, ptxOut.pubKeyOwner,
                          ptxOut.GetSignHash(), ptxOut.vchSig, ptxOut.tapscriptAuth, state)) {
@@ -1268,6 +1260,13 @@ static bool CheckProUpRegTx(const CTransaction& tx,
     if ((ptxOut.blsPubKeyOperator != pmn->state.blsPubKeyOperator && prevList.HasOperator(ptxOut.blsPubKeyOperator)) ||
         IsBLSPubKeyPinnedToOther(pmn->state.pubKeyOwner, ptxOut.blsPubKeyOperator, MakeActiveChainPinPredicate(pindexPrev))) {
         return state.DoS(10, false, REJECT_INVALID, "bad-proupreg-dup-operator");
+    }
+    if (pindexPrev && ptxOut.blsPubKeyOperator != pmn->state.blsPubKeyOperator) {
+        const CAdamMinerPoolSnapshotCPtr poolSnap = GetAdamMinerPoolSnapshot(pindexPrev->nHeight, nullptr, pindexPrev);
+        auto itPoolOwner = poolSnap->mapBlsToOwner.find(ptxOut.blsPubKeyOperator);
+        if (itPoolOwner != poolSnap->mapBlsToOwner.end() && itPoolOwner->second != pmn->state.pubKeyOwner) {
+            return state.DoS(10, false, REJECT_INVALID, "bad-proupreg-dup-operator");
+        }
     }
     if (!VerifyProTxAuth(false, effectiveAuthMode, pmn->state.fTaprootCollateral, pmn->state.pubKeyOwner,
                          ptxOut.GetSignHash(), ptxOut.vchSig, ptxOut.tapscriptAuth, state)) {
@@ -1705,7 +1704,7 @@ bool CDeterministicMNManager::ProcessBlock(const CBlock& block,
 
 
     if (pPruneHashOut) {
-        *pPruneHashOut = pruneHash;
+        pPruneHashOut->SetNull();
     }
     if (pPreparedListOut) {
         *pPreparedListOut = std::move(newList);
@@ -1786,8 +1785,8 @@ bool CDeterministicMNManager::UndoBlock(const CBlock& block, const CBlockIndex* 
     }
     if (db) {
         CDBBatch batch;
-        batch.Erase(std::make_pair('L', blockHash));
-        batch.Erase(std::make_pair('D', blockHash));
+        // Preserve ('L'/'D', blockHash) during UndoBlock so a crash before pcoinsTip->Flush()
+        // leaves chainstate + evodb idempotently recoverable on restart; stale diffs are overwritten or pruned.
         batch.Write('T', tipBlockHash);
         return db->WriteBatch(batch, fSync);
     }

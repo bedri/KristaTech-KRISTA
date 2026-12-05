@@ -216,9 +216,19 @@ BOOST_AUTO_TEST_CASE(c1_h9_m9_net_hardening_regression)
     const std::string wireBytes = wire.str();
 
     CAddress addr(LookupNumeric("127.0.0.1", 27999), NODE_NETWORK);
+    {
+        std::unique_ptr<CNode> pnodePre(new CNode(998, NODE_NETWORK, 0, INVALID_SOCKET, addr, 0, 0, "", true));
+        pnodePre->fV2AutoDetect = false;
+        pnodePre->fV2Transport = false;
+        bool completePre = false;
+        const unsigned int nPreChunk = static_cast<unsigned int>(std::min<size_t>(65536, wireBytes.size()));
+        BOOST_CHECK(!pnodePre->ReceiveMsgBytes(wireBytes.data(), nPreChunk, completePre));
+    }
+
     std::unique_ptr<CNode> pnode(new CNode(999, NODE_NETWORK, 0, INVALID_SOCKET, addr, 0, 0, "", true));
     pnode->fV2AutoDetect = false;
     pnode->fV2Transport = false;
+    pnode->fSuccessfullyConnected = true;
 
     bool complete = false;
     const size_t chunkSz = 65536;

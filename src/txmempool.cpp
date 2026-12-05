@@ -377,9 +377,12 @@ bool CTxMemPool::addUnchecked(const uint256& hash, const CTxMemPoolEntry &entry,
     cachedInnerUsage += entry.DynamicMemoryUsage();
 
     const CTransaction& tx = newit->GetTx();
+    const bool fZeroCoinTx = IsZeroCoinPoWTransaction(tx);
     std::set<uint256> setParentTransactions;
     for (unsigned int i = 0; i < tx.vin.size(); i++) {
-        mapNextTx[tx.vin[i].prevout] = CInPoint(&tx, i);
+        if (!fZeroCoinTx) {
+            mapNextTx[tx.vin[i].prevout] = CInPoint(&tx, i);
+        }
         setParentTransactions.insert(tx.vin[i].prevout.hash);
     }
     // Don't bother worrying about child transactions of this one.
@@ -410,9 +413,75 @@ bool CTxMemPool::addUnchecked(const uint256& hash, const CTxMemPoolEntry &entry,
     nTransactionsUpdated++;
     totalTxSize += entry.GetTxSize();
     AddProTxIndexLocked(hash, tx);
+    AddMinerRegIndexLocked(hash, tx);
     minerPolicyEstimator->processTransaction(entry, fCurrentEstimate);
 
     return true;
+}
+
+void CTxMemPool::AddMinerRegIndexLocked(const uint256& hash, const CTransaction& tx)
+{
+    MinerRegMemPoolMeta meta;
+    if (IsZeroCoinPoWTransaction(tx) && !tx.vout.empty()) {
+        std::vector<unsigned char> zNonce;
+        uint256 zChallenge;
+        CPubKey zPubKey;
+        int64_t zLockTime = 0;
+        CKeyID zPubKeyHash;
+        CBLSPubKey zBlsPk;
+        CBLSSignature zBlsPoP;
+        if (MatchPoWLockRegistration(tx.vout[0].scriptPubKey, zNonce, zChallenge, zPubKey, zLockTime, zPubKeyHash, &zBlsPk, &zBlsPoP)) {
+            if (zPubKey.IsValid()) {
+                meta.hasZeroCoinPubKey = true;
+                meta.zeroCoinPubKey = zPubKey;
+                mapZeroCoinRegByPubKey[zPubKey] = hash;
+            }
+            if (zBlsPk.IsValid()) {
+                meta.blsBytes.assign(zBlsPk.begin(), zBlsPk.end());
+                mapMinerRegBls[meta.blsBytes] = hash;
+            }
+        }
+    } else if (!tx.IsCoinBase() && !tx.IsCoinStake()) {
+        for (const CTxOut& txout : tx.vout) {
+            CPubKey regPubKey;
+            int64_t nRegLockTime = 0;
+            CKeyID regKeyId;
+            CBLSPubKey regBlsPk;
+            CBLSSignature regBlsPoP;
+            if (MatchCoinLockRegistration(txout.scriptPubKey, regPubKey, nRegLockTime, regKeyId, &regBlsPk, &regBlsPoP)) {
+                if (regBlsPk.IsValid()) {
+                    meta.blsBytes.assign(regBlsPk.begin(), regBlsPk.end());
+                    mapMinerRegBls[meta.blsBytes] = hash;
+                }
+                break;
+            }
+        }
+    }
+    if (meta.hasZeroCoinPubKey || !meta.blsBytes.empty()) {
+        mapMinerRegMetaByTxid[hash] = std::move(meta);
+    }
+}
+
+void CTxMemPool::RemoveMinerRegIndexLocked(const uint256& hash)
+{
+    auto itMeta = mapMinerRegMetaByTxid.find(hash);
+    if (itMeta == mapMinerRegMetaByTxid.end()) {
+        return;
+    }
+    const MinerRegMemPoolMeta& meta = itMeta->second;
+    if (meta.hasZeroCoinPubKey) {
+        auto itZ = mapZeroCoinRegByPubKey.find(meta.zeroCoinPubKey);
+        if (itZ != mapZeroCoinRegByPubKey.end() && itZ->second == hash) {
+            mapZeroCoinRegByPubKey.erase(itZ);
+        }
+    }
+    if (!meta.blsBytes.empty()) {
+        auto itB = mapMinerRegBls.find(meta.blsBytes);
+        if (itB != mapMinerRegBls.end() && itB->second == hash) {
+            mapMinerRegBls.erase(itB);
+        }
+    }
+    mapMinerRegMetaByTxid.erase(itMeta);
 }
 
 void CTxMemPool::AddProTxIndexLocked(const uint256& hash, const CTransaction& tx)
@@ -509,10 +578,13 @@ void CTxMemPool::RemoveProTxIndexLocked(const uint256& hash)
 void CTxMemPool::removeUnchecked(txiter it)
 {
     const uint256 hash = it->GetTx().GetHash();
-    for (const CTxIn& txin : it->GetTx().vin)
-        mapNextTx.erase(txin.prevout);
+    if (!IsZeroCoinPoWTransaction(it->GetTx())) {
+        for (const CTxIn& txin : it->GetTx().vin)
+            mapNextTx.erase(txin.prevout);
+    }
 
     RemoveProTxIndexLocked(hash);
+    RemoveMinerRegIndexLocked(hash);
     totalTxSize -= it->GetTxSize();
     cachedInnerUsage -= it->DynamicMemoryUsage();
     cachedInnerUsage -= memusage::DynamicUsage(mapLinks[it].parents) + memusage::DynamicUsage(mapLinks[it].children);
@@ -623,12 +695,14 @@ void CTxMemPool::removeConflicts(const CTransaction& tx, std::list<CTransaction>
     // Remove transactions which depend on inputs of tx, recursively
     std::list<CTransaction> result;
     LOCK(cs);
-    for (const CTxIn& txin : tx.vin) {
-        std::map<COutPoint, CInPoint>::iterator it = mapNextTx.find(txin.prevout);
-        if (it != mapNextTx.end()) {
-            const CTransaction& txConflict = *it->second.ptx;
-            if (txConflict != tx) {
-                remove(txConflict, removed, true);
+    if (!IsZeroCoinPoWTransaction(tx)) {
+        for (const CTxIn& txin : tx.vin) {
+            std::map<COutPoint, CInPoint>::iterator it = mapNextTx.find(txin.prevout);
+            if (it != mapNextTx.end()) {
+                const CTransaction& txConflict = *it->second.ptx;
+                if (txConflict != tx) {
+                    remove(txConflict, removed, true);
+                }
             }
         }
     }
@@ -671,6 +745,9 @@ void CTxMemPool::_clear()
     mapProRegByOwner.clear();
     mapProByOperator.clear();
     mapProUpByTarget.clear();
+    mapZeroCoinRegByPubKey.clear();
+    mapMinerRegBls.clear();
+    mapMinerRegMetaByTxid.clear();
     totalTxSize = 0;
     cachedInnerUsage = 0;
     lastRollingFeeUpdate = GetTime();
@@ -725,11 +802,13 @@ void CTxMemPool::check(const CCoinsViewCache* pcoins) const
             } else if (!fZeroCoinPoW) {
                 assert(pcoins->HaveCoin(txin.prevout));
             }
-            // Check whether its inputs are marked in mapNextTx.
-            std::map<COutPoint, CInPoint>::const_iterator it3 = mapNextTx.find(txin.prevout);
-            assert(it3 != mapNextTx.end());
-            assert(it3->second.ptx == &tx);
-            assert(it3->second.n == i);
+            // Check whether non-Zero-Coin inputs are marked in mapNextTx.
+            if (!fZeroCoinPoW) {
+                std::map<COutPoint, CInPoint>::const_iterator it3 = mapNextTx.find(txin.prevout);
+                assert(it3 != mapNextTx.end());
+                assert(it3->second.ptx == &tx);
+                assert(it3->second.n == i);
+            }
             i++;
         }
         assert(setParentCheck == GetMemPoolParents(it));

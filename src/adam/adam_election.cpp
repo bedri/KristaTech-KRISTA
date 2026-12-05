@@ -387,8 +387,16 @@ void ResolveAdamCommitteeForTime(
     if (nBlockTimeDiff >= ADAM_COMMITTEE_FALLBACK_TIMEOUT_SECS && !vStandbyMiners.empty()) {
         std::set<CPubKey> localCoinLockKeys;
         if (!pCoinLockKeys) {
+            const CBlockIndex* pindexPrev = nullptr;
+            if (!hashPrevBlock.IsNull()) {
+                LOCK(cs_main);
+                auto miPrev = mapBlockIndex.find(hashPrevBlock);
+                if (miPrev != mapBlockIndex.end()) {
+                    pindexPrev = miPrev->second;
+                }
+            }
             int nPoolHeight = (nHeight > 0) ? (nHeight - 1) : -1;
-            GetAdamMinerPool(nPoolHeight, pView, nullptr, &localCoinLockKeys);
+            GetAdamMinerPool(nPoolHeight, pView, nullptr, &localCoinLockKeys, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, pindexPrev);
             pCoinLockKeys = &localCoinLockKeys;
         }
 
@@ -457,8 +465,16 @@ bool ValidateAdamCommitteeForTime(
 
     std::set<CPubKey> localCoinLockKeys;
     if (!pCoinLockKeys) {
+        const CBlockIndex* pindexPrev = nullptr;
+        if (!hashPrevBlock.IsNull()) {
+            LOCK(cs_main);
+            auto miPrev = mapBlockIndex.find(hashPrevBlock);
+            if (miPrev != mapBlockIndex.end()) {
+                pindexPrev = miPrev->second;
+            }
+        }
         int nPoolHeight = (nHeight > 0) ? (nHeight - 1) : -1;
-        GetAdamMinerPool(nPoolHeight, pView, nullptr, &localCoinLockKeys);
+        GetAdamMinerPool(nPoolHeight, pView, nullptr, &localCoinLockKeys, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, pindexPrev);
         pCoinLockKeys = &localCoinLockKeys;
     }
 

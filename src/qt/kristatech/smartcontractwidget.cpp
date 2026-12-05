@@ -1544,6 +1544,7 @@ SmartContractWidget::SmartContractWidget(KRISTATECHGUI* parent) :
             QLabel* k = new QLabel(key, summaryCard);
             k->setProperty("scInfoKey", true);
             valOut = new QLabel(QStringLiteral("—"), summaryCard);
+            valOut->setTextFormat(Qt::PlainText);
             valOut->setWordWrap(true);
             valOut->setTextInteractionFlags(Qt::TextSelectableByMouse);
             valOut->setProperty(mono ? "scInfoMono" : "scInfoVal", true);
@@ -1868,6 +1869,7 @@ SmartContractWidget::SmartContractWidget(KRISTATECHGUI* parent) :
             QLabel* k = new QLabel(key, runSummaryCard);
             k->setProperty("scInfoKey", true);
             valOut = new QLabel(QStringLiteral("—"), runSummaryCard);
+            valOut->setTextFormat(Qt::PlainText);
             valOut->setWordWrap(true);
             valOut->setTextInteractionFlags(Qt::TextSelectableByMouse);
             valOut->setProperty("scInfoVal", true);
@@ -1882,6 +1884,7 @@ SmartContractWidget::SmartContractWidget(KRISTATECHGUI* parent) :
             noteBoxLayout->setContentsMargins(0, 0, 0, 0);
             noteBoxLayout->setSpacing(8);
             lblRunSumNoteVal = new QLabel(QStringLiteral("—"), noteBox);
+            lblRunSumNoteVal->setTextFormat(Qt::PlainText);
             lblRunSumNoteVal->setWordWrap(true);
             lblRunSumNoteVal->setTextInteractionFlags(Qt::TextSelectableByMouse);
             lblRunSumNoteVal->setProperty("scInfoVal", true);
@@ -3182,8 +3185,12 @@ void SmartContractWidget::onPublishClicked()
 
     // 3. Validate Amount using exact satoshi integer parser (no floating-point rounding)
     CAmount amount = 0;
+    const int displayUnit = (walletModel && walletModel->getOptionsModel())
+        ? walletModel->getOptionsModel()->getDisplayUnit()
+        : BitcoinUnits::PIV;
     const QString rawAmountStr = ui->lineEditAmount->text().trimmed();
-    if (rawAmountStr.isEmpty() || !BitcoinUnits::parse(BitcoinUnits::PIV, rawAmountStr, &amount) || amount <= 0) {
+    if (rawAmountStr.isEmpty() || !BitcoinUnits::parse(displayUnit, rawAmountStr, &amount) ||
+        amount <= 0 || !Params().GetConsensus().MoneyRange(amount)) {
         showThemedNotice(this, tr("Invalid Amount"),
             tr("Please enter a valid positive amount of KRISTA to fund this contract."), true);
         ui->lineEditAmount->setFocus();
@@ -4834,7 +4841,10 @@ void SmartContractWidget::onEditContractMetadataClicked()
         return;
     }
 
-    ContractUtxo& utxo = m_utxos[idx];
+    ContractUtxo utxo = m_utxos[idx];
+    const uint256 targetTxid = utxo.txid;
+    const uint32_t targetVout = utxo.vout;
+    QPointer<SmartContractWidget> self(this);
     int curHeight = 0;
     {
         TRY_LOCK(cs_main, lockMain);
@@ -4864,11 +4874,11 @@ void SmartContractWidget::onEditContractMetadataClicked()
     const QString priHov  = light ? QStringLiteral("#2F4A7D") : QStringLiteral("#5576B2");
     const QString arrow   = light ? QStringLiteral("://ic-arrow-drop-down") : QStringLiteral("://ic-arrow-drop-down-white");
 
-    QDialog dlg(this);
-    dlg.setObjectName(QStringLiteral("scEditMetaDialog"));
-    dlg.setWindowTitle(tr("Edit Contract Label & Template"));
-    dlg.setMinimumWidth(460);
-    dlg.setStyleSheet(QString(
+    QPointer<QDialog> dlg = new QDialog(this);
+    dlg->setObjectName(QStringLiteral("scEditMetaDialog"));
+    dlg->setWindowTitle(tr("Edit Contract Label & Template"));
+    dlg->setMinimumWidth(460);
+    dlg->setStyleSheet(QString(
         "QDialog#scEditMetaDialog { background-color: %1; color: %2; border: 1px solid %3; }"
         "QDialog#scEditMetaDialog QLabel[role=\"title\"] { color: %2; font-size: 15px; font-weight: 600; }"
         "QDialog#scEditMetaDialog QLabel[role=\"desc\"] { color: %4; font-size: 12px; }"
@@ -4888,21 +4898,21 @@ void SmartContractWidget::onEditContractMetadataClicked()
         "QDialog#scEditMetaDialog QPushButton[role=\"pri\"]:hover { background-color: %10; }"
     ).arg(bg, fg, brd, subFg, inBg, inBrd, secBg, secFg, priBg, priHov, arrow));
 
-    QVBoxLayout* v = new QVBoxLayout(&dlg);
+    QVBoxLayout* v = new QVBoxLayout(dlg);
     v->setContentsMargins(20, 18, 20, 18);
     v->setSpacing(10);
 
-    QLabel* lblTitle = new QLabel(tr("Identify This Contract"), &dlg);
+    QLabel* lblTitle = new QLabel(tr("Identify This Contract"), dlg);
     lblTitle->setProperty("role", QStringLiteral("title"));
-    QLabel* lblDesc = new QLabel(tr("Choose the matching creation template and set an optional personal label/note saved locally in your wallet."), &dlg);
+    QLabel* lblDesc = new QLabel(tr("Choose the matching creation template and set an optional personal label/note saved locally in your wallet."), dlg);
     lblDesc->setProperty("role", QStringLiteral("desc"));
     lblDesc->setWordWrap(true);
     v->addWidget(lblTitle);
     v->addWidget(lblDesc);
 
-    QLabel* lblTpl = new QLabel(tr("Contract Template:"), &dlg);
+    QLabel* lblTpl = new QLabel(tr("Contract Template:"), dlg);
     lblTpl->setProperty("role", QStringLiteral("field"));
-    QComboBox* comboTpl = new QComboBox(&dlg);
+    QComboBox* comboTpl = new QComboBox(dlg);
     comboTpl->setView(new QListView());
     comboTpl->setMaxVisibleItems(12);
     if (ui->comboTemplates) {
@@ -4924,9 +4934,9 @@ void SmartContractWidget::onEditContractMetadataClicked()
     v->addWidget(lblTpl);
     v->addWidget(comboTpl);
 
-    QLabel* lblNote = new QLabel(tr("Label / Note:"), &dlg);
+    QLabel* lblNote = new QLabel(tr("Label / Note:"), dlg);
     lblNote->setProperty("role", QStringLiteral("field"));
-    QLineEdit* editNote = new QLineEdit(&dlg);
+    QLineEdit* editNote = new QLineEdit(dlg);
     editNote->setMaxLength(120);
     editNote->setText(curNote);
     editNote->setPlaceholderText(tr("e.g. House Rent Escrow, Family Vault..."));
@@ -4936,10 +4946,10 @@ void SmartContractWidget::onEditContractMetadataClicked()
     QHBoxLayout* btns = new QHBoxLayout();
     btns->setContentsMargins(0, 6, 0, 0);
     btns->addStretch(1);
-    QPushButton* btnCancel = new QPushButton(tr("Cancel"), &dlg);
+    QPushButton* btnCancel = new QPushButton(tr("Cancel"), dlg);
     btnCancel->setProperty("role", QStringLiteral("sec"));
     btnCancel->setCursor(Qt::PointingHandCursor);
-    QPushButton* btnSave = new QPushButton(tr("Save"), &dlg);
+    QPushButton* btnSave = new QPushButton(tr("Save"), dlg);
     btnSave->setProperty("role", QStringLiteral("pri"));
     btnSave->setCursor(Qt::PointingHandCursor);
     btnSave->setDefault(true);
@@ -4947,17 +4957,23 @@ void SmartContractWidget::onEditContractMetadataClicked()
     btns->addWidget(btnSave);
     v->addLayout(btns);
 
-    connect(btnCancel, &QPushButton::clicked, &dlg, &QDialog::reject);
-    connect(btnSave, &QPushButton::clicked, &dlg, &QDialog::accept);
+    connect(btnCancel, &QPushButton::clicked, dlg.data(), &QDialog::reject);
+    connect(btnSave, &QPushButton::clicked, dlg.data(), &QDialog::accept);
 
-    if (dlg.exec() != QDialog::Accepted) {
+    const int execRes = dlg->exec();
+    if (!self || !dlg || execRes != QDialog::Accepted) {
+        if (dlg) dlg->deleteLater();
         return;
     }
 
     const QString newTemplate = comboTpl->currentText().trimmed();
     const QString newNote = editNote->text().trimmed();
     const QString storedTemplate = (newTemplate == customTplLabel) ? QString() : newTemplate;
+    dlg->deleteLater();
 
+    if (!pwalletMain) {
+        return;
+    }
     {
         LOCK(pwalletMain->cs_wallet);
         auto it = pwalletMain->mapWallet.find(utxo.txid);
@@ -4983,19 +4999,32 @@ void SmartContractWidget::onEditContractMetadataClicked()
     utxo.templateName = storedTemplate;
     utxo.userNote = newNote;
 
+    int updatedIdx = -1;
+    for (int i = 0; i < static_cast<int>(m_utxos.size()); ++i) {
+        if (m_utxos[i].txid == targetTxid && m_utxos[i].vout == targetVout) {
+            updatedIdx = i;
+            m_utxos[i].templateName = storedTemplate;
+            m_utxos[i].userNote = newNote;
+            break;
+        }
+    }
+    if (updatedIdx < 0) {
+        return;
+    }
+
     const ContractDisplayInfo updatedInfo = describeContractForDisplay(
-        utxo, curHeight, GetAdjustedTime(), hasOwnedKey, ownedMsig, displayUnit);
+        m_utxos[updatedIdx], curHeight, GetAdjustedTime(), hasOwnedKey, ownedMsig, displayUnit);
     if (listContracts) {
         for (int row = 0; row < listContracts->count(); ++row) {
             QListWidgetItem* item = listContracts->item(row);
-            if (item && item->data(ContractIndexRole).toInt() == idx) {
-                SetContractListItemData(item, idx, updatedInfo, utxo.amount);
+            if (item && item->data(ContractIndexRole).toInt() == updatedIdx) {
+                SetContractListItemData(item, updatedIdx, updatedInfo, m_utxos[updatedIdx].amount);
                 break;
             }
         }
         listContracts->viewport()->update();
     }
-    updateRunSummaryCard(utxo);
+    updateRunSummaryCard(m_utxos[updatedIdx]);
 }
 
 void SmartContractWidget::onRefreshContractsClicked()
@@ -5503,7 +5532,8 @@ void SmartContractWidget::onRunContractClicked()
         return;
     }
 
-    const ContractUtxo& utxo = m_utxos[idx];
+    const ContractUtxo utxo = m_utxos[idx];
+    QPointer<SmartContractWidget> self(this);
 
     if (utxo.amount <= 0) {
         showThemedNotice(this, tr("Zero-Balance Contract"),
@@ -5643,9 +5673,29 @@ void SmartContractWidget::onRunContractClicked()
 
     // ── Unlock Wallet ─────────────────────────────────────────────────────────
     WalletModel::UnlockContext ctx(walletModel->requestUnlock());
+    if (!self) {
+        return;
+    }
     if (!ctx.isValid()) {
         ui->labelRunStatus->setText(tr("Status: Wallet unlock failed."));
         return;
+    }
+
+    std::vector<std::vector<unsigned char>> parsedExtraSigs;
+    if (isMultiSig) {
+        const QString extraSigsText = ui->plainTextExtraSigs->toPlainText().trimmed();
+        if (!extraSigsText.isEmpty()) {
+            const QStringList extraSigs = extraSigsText.split('\n', Qt::SkipEmptyParts);
+            for (const QString& sig : extraSigs) {
+                const std::string sigHex = sig.trimmed().toStdString();
+                if (!IsHex(sigHex)) {
+                    showThemedNotice(this, tr("Invalid Input"),
+                        tr("Extra signature is not valid hex: %1").arg(sig), true);
+                    return;
+                }
+                parsedExtraSigs.push_back(ParseHex(sigHex));
+            }
+        }
     }
 
     // ── Build scriptSig (unlock) ──────────────────────────────────────────────
@@ -5753,20 +5803,10 @@ void SmartContractWidget::onRunContractClicked()
                 if (foundSigs >= multiSigM) break;
             }
             // Append any extra signatures provided manually by user
-            QString extraSigsText = ui->plainTextExtraSigs->toPlainText().trimmed();
-            if (!extraSigsText.isEmpty() && foundSigs < multiSigM) {
-                QStringList extraSigs = extraSigsText.split('\n', Qt::SkipEmptyParts);
-                for (const QString& sig : extraSigs) {
-                    std::string sigHex = sig.trimmed().toStdString();
-                    if (!IsHex(sigHex)) {
-                        showThemedNotice(this, tr("Invalid Input"),
-                            tr("Extra signature is not valid hex: %1").arg(sig), true);
-                        return;
-                    }
-                    sigs.push_back(ParseHex(sigHex));
-                    foundSigs++;
-                    if (foundSigs >= multiSigM) break;
-                }
+            for (const auto& extraSig : parsedExtraSigs) {
+                if (foundSigs >= multiSigM) break;
+                sigs.push_back(extraSig);
+                foundSigs++;
             }
             scriptSig << OP_0;
             for (const auto& sig : sigs) {
@@ -5907,7 +5947,6 @@ void SmartContractWidget::onRunContractClicked()
     CTransaction prevTxFull;
     bool foundPrev = false;
     {
-        LOCK(cs_main);
         LOCK2(cs_main, pwalletMain->cs_wallet);
         auto it = pwalletMain->mapWallet.find(utxo.txid);
         if (it != pwalletMain->mapWallet.end()) {
@@ -5924,7 +5963,7 @@ void SmartContractWidget::onRunContractClicked()
     {
         const int dispUnit = (walletModel->getOptionsModel()) ? walletModel->getOptionsModel()->getDisplayUnit() : BitcoinUnits::PIV;
         showHideOp(true);
-        DefaultDialog* runDlg = new DefaultDialog(window);
+        QPointer<DefaultDialog> runDlg = new DefaultDialog(window);
         runDlg->setText(
             tr("Confirm Smart Contract Execution"),
             tr("Broadcast transaction spending this smart contract UTXO?\n\n"
@@ -5942,13 +5981,17 @@ void SmartContractWidget::onRunContractClicked()
         );
         runDlg->adjustSize();
         const bool confirmedExec = openDialogWithOpaqueBackgroundY(runDlg, window, 3, 5);
-        runDlg->deleteLater();
-        if (!confirmedExec) {
+        if (runDlg) runDlg->deleteLater();
+        if (!self || !confirmedExec) {
             return;
         }
     }
 
     // ── Commit ────────────────────────────────────────────────────────────────
+    if (!pwalletMain) {
+        return;
+    }
+    CWallet::CommitResult res;
     {
         LOCK2(cs_main, pwalletMain->cs_wallet);
 
@@ -5958,22 +6001,24 @@ void SmartContractWidget::onRunContractClicked()
         wtxSpend.fTimeReceivedIsTxTime = 1;
 
         CReserveKey reservekey(pwalletMain);
-        CWallet::CommitResult res = pwalletMain->CommitTransaction(wtxSpend, reservekey, g_connman.get());
-
-        if (res.status != CWallet::CommitStatus::OK) {
-            QString errMsg = QString::fromStdString(res.ToString());
-            showThemedNotice(this, tr("Commit Failed"),
-                tr("Failed to broadcast spending transaction:\n%1\n\nNote: For time-locked contracts, the lock time must have passed.").arg(errMsg), true);
-            return;
-        }
-
-        walletModel->emitBalanceChanged();
-
-        std::string txid = res.hashTx.GetHex();
-        ui->labelRunStatus->setText(tr("Status: Contract executed! Spending TxID: %1")
-                                        .arg(QString::fromStdString(txid)));
-        inform(tr("Contract executed successfully!\nSpending TxID: %1").arg(QString::fromStdString(txid)));
+        res = pwalletMain->CommitTransaction(wtxSpend, reservekey, g_connman.get());
     }
+
+    if (res.status != CWallet::CommitStatus::OK) {
+        QString errMsg = QString::fromStdString(res.ToString());
+        showThemedNotice(this, tr("Commit Failed"),
+            tr("Failed to broadcast spending transaction:\n%1\n\nNote: For time-locked contracts, the lock time must have passed.").arg(errMsg), true);
+        return;
+    }
+
+    if (walletModel) {
+        walletModel->emitBalanceChanged();
+    }
+
+    std::string txid = res.hashTx.GetHex();
+    ui->labelRunStatus->setText(tr("Status: Contract executed! Spending TxID: %1")
+                                    .arg(QString::fromStdString(txid)));
+    inform(tr("Contract executed successfully!\nSpending TxID: %1").arg(QString::fromStdString(txid)));
 
     // Refresh the UTXO list since the contract is now spent
     onRefreshContractsClicked();

@@ -162,6 +162,11 @@ bool CheckAdamBlockConsensus(
         if (nAdamActualHeight == 0) {
             nAdamActualHeight = pindexPrev->nHeight + 1;
         }
+        if (block.nVersion >= 12 && !consensus.NetworkUpgradeActive(nAdamActualHeight, Consensus::UPGRADE_MODELD)) {
+            return state.DoS(100, error("CheckBlock() : rejected v12+ block version %d before UPGRADE_MODELD at height %d",
+                                         block.nVersion, nAdamActualHeight),
+                             REJECT_INVALID, "bad-version");
+        }
         
         uint256 adamSeed = GetAdamSeed(pindexPrev);
         int64_t nBlockTimeDiff = std::max<int64_t>(0, block.GetBlockTime() - pindexPrev->GetBlockTime());
@@ -174,7 +179,7 @@ bool CheckAdamBlockConsensus(
             std::vector<CPubKey> vStandbyMiners;
             CPubKey expectedCoordinator;
 
-            if (!SelectAdamNodes(adamSeed, consensus, vExpectedMiners, expectedCoordinator, nAdamActualHeight, pView, &vStandbyMiners)) {
+            if (!SelectAdamNodes(adamSeed, consensus, vExpectedMiners, expectedCoordinator, nAdamActualHeight, pView, &vStandbyMiners, pindexPrev)) {
                 return state.DoS(100, error("CheckBlock() : failed to select ADAM nodes"),
                     REJECT_INVALID, "bad-adam-election");
             }
@@ -299,7 +304,15 @@ bool CheckAdamBlockConsensus(
                         REJECT_INVALID, "bad-adam-duplicate-miner");
                 }
                 if (!block.vAdamSolutions[i].empty()) {
+                    if (!HasExactAdamSolutionEncoding(block.vAdamSolutions[i])) {
+                        return state.DoS(100, error("CheckBlock() : malformed ADAM solution at index %u during sync", (unsigned int)i),
+                            REJECT_INVALID, "bad-adam-solution-invalid");
+                    }
                     if (VerifyAdamSolution(block.hashPrevBlock, adamSeed, block.vAdamMiners[i], block.vAdamSolutions[i], block.nBits, block.nVersion, pindexPrev->nHeight + 1, (int)i, pView)) {
+                        validSolutionsCount++;
+                    } else if (nBlockTimeDiff >= ADAM_COMMITTEE_FALLBACK_TIMEOUT_SECS) {
+                        // Standby solver uses pool index (vExpectedMiners.size() + s), which may shift after chainActive.Tip();
+                        // defer final standby poolIdx verification to connected ConnectBlock (!block.fChecked).
                         validSolutionsCount++;
                     } else {
                         return state.DoS(100, error("CheckBlock() : invalid non-empty ADAM solution at index %u during sync", (unsigned int)i),
@@ -318,7 +331,7 @@ bool CheckAdamBlockConsensus(
             if (!fSyncCoordValid) {
                 std::vector<CPubKey> vExpectedSyncMiners;
                 CPubKey expectedSyncCoord;
-                if (SelectAdamNodes(adamSeed, consensus, vExpectedSyncMiners, expectedSyncCoord, nAdamActualHeight) &&
+                if (SelectAdamNodes(adamSeed, consensus, vExpectedSyncMiners, expectedSyncCoord, nAdamActualHeight, pView, nullptr, pindexPrev) &&
                     VerifyAdamCoordinatorSig(block, expectedSyncCoord, &hashBlock, nAdamActualHeight, pindexPrev)) {
                     syncCoordinator = expectedSyncCoord;
                     fSyncCoordValid = true;
@@ -334,7 +347,7 @@ bool CheckAdamBlockConsensus(
                 }
             }
             if (!fSyncCoordValid) {
-                std::vector<CPubKey> vSyncPool = GetAdamMinerPool(nAdamActualHeight - 1);
+                std::vector<CPubKey> vSyncPool = GetAdamMinerPool(nAdamActualHeight - 1, pView, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, pindexPrev);
                 for (const auto& candKey : vSyncPool) {
                     if (VerifyAdamCoordinatorSig(block, candKey, &hashBlock, nAdamActualHeight, pindexPrev)) {
                         syncCoordinator = candKey;
@@ -453,11 +466,17 @@ bool ContextualCheckAdamBlockHeader(
             }
         }
         int nonEmptySols = 0;
+        const bool fCanVerifyHeaderStandby = (!fOfflineHeaderSync && fHasDip3HeaderList);
         for (size_t i = 0; i < expectedSols; ++i) {
             if (!block.vAdamSolutions[i].empty()) {
+                if (!HasExactAdamSolutionEncoding(block.vAdamSolutions[i])) {
+                    return state.DoS(100, error("%s : malformed ADAM solution in header at height %d", __func__, nHeight), REJECT_INVALID, "bad-adam-header-solution");
+                }
                 if (!adamSeed.IsNull() &&
                     !VerifyAdamSolution(block.hashPrevBlock, adamSeed, block.vAdamMiners[i], block.vAdamSolutions[i], block.nBits, block.nVersion, nHeight, (int)i)) {
-                    return state.DoS(100, error("%s : invalid ADAM solution in header at height %d", __func__, nHeight), REJECT_INVALID, "bad-adam-header-solution");
+                    if (fCanVerifyHeaderStandby || nHeaderTimeDiff < ADAM_COMMITTEE_FALLBACK_TIMEOUT_SECS) {
+                        return state.DoS(100, error("%s : invalid ADAM solution in header at height %d", __func__, nHeight), REJECT_INVALID, "bad-adam-header-solution");
+                    }
                 }
                 nonEmptySols++;
             }

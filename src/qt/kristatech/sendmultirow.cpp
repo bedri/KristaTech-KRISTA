@@ -44,6 +44,7 @@ SendMultiRow::SendMultiRow(PWidget *parent) :
 
     lblTitle = new QLabel(tr("Recipient"), cardFrame);
     lblAddressStatus = new QLabel(cardFrame);
+    lblAddressStatus->setTextFormat(Qt::PlainText);
     lblAddressStatus->setVisible(false);
 
     btnSaveContact = new QPushButton(tr("Save Contact"), cardFrame);

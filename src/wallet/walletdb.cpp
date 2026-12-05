@@ -751,15 +751,10 @@ DBErrors CWalletDB::LoadWallet(CWallet* pwallet)
     if (fNoncriticalErrors && result == DB_LOAD_OK)
         result = DB_NONCRITICAL_ERROR;
 
-    // Any wallet corruption at all: skip any rewriting or
-    // upgrading, we don't want to make it worse.
-    if (result != DB_LOAD_OK)
-        return result;
-
     // For encrypted wallets (including upgrades from v1.5.8.0 where BLS keys were stored
     // as plaintext "blskey"), never keep unencrypted BLS keys in RAM while locked.
-    // Remove duplicate plaintext "blskey" entries if "cblskey" already exists, and mark
-    // remaining legacy keys for automatic encryption + migration on first Unlock().
+    // Remove duplicate plaintext "blskey" entries if "cblskey" already exists (only when DB_LOAD_OK),
+    // and ALWAYS purge plaintext RAM entries and mark legacy keys for migration on first Unlock().
     const bool fWalletEncrypted = wss.fIsEncrypted || (wss.nCKeys > 0) || pwallet->IsCrypted() ||
                                   !pwallet->mapMasterKeys.empty() || !pwallet->mapCryptedBLSKeys.empty();
     if (fWalletEncrypted && !pwallet->mapBLSKeys.empty()) {
@@ -773,10 +768,16 @@ DBErrors CWalletDB::LoadWallet(CWallet* pwallet)
             kv.second.Reset();
         }
         pwallet->mapBLSKeys.clear();
-        for (const CKeyID& dupId : vDuplicatePlain) {
-            EraseBLSKey(dupId);
+        if (result == DB_LOAD_OK) {
+            for (const CKeyID& dupId : vDuplicatePlain) {
+                EraseBLSKey(dupId);
+            }
         }
     }
+
+    // Any wallet corruption at all: skip any further rewriting or upgrading.
+    if (result != DB_LOAD_OK)
+        return result;
 
     LogPrintf("nFileVersion = %d\n", wss.nFileVersion);
 
@@ -1112,6 +1113,11 @@ bool AttemptBackupWallet(const CWallet& wallet, const fs::path& pathSrc, const f
         }
 
         unsigned char buf[65536];
+        struct BufCleanseGuard {
+            unsigned char* p;
+            size_t n;
+            ~BufCleanseGuard() { memory_cleanse(p, n); }
+        } bufCleanseGuard{buf, sizeof(buf)};
         bool fCopyOk = true;
         while (true) {
             const ssize_t nRead = ::read(srcFd, buf, sizeof(buf));

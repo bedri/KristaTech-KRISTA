@@ -2025,7 +2025,7 @@ BOOST_AUTO_TEST_CASE(mescal_bare_standard_limits_and_prefilter)
         BOOST_CHECK_EQUAL(whichType, TX_MESCAL_CONTRACT);
     }
 
-    // 2. Valid bare MESCAL script exceeding MAX_STANDARD_BARE_MESCAL_SIZE (1650 bytes) solves as TX_MESCAL_CONTRACT but fails IsStandard()
+    // 2. Valid bare MESCAL script exceeding MAX_STANDARD_BARE_MESCAL_SIZE (1650 bytes) is rejected by Solver()/IsStandard() before Decompile()
     {
         const std::string payload400(400, 'a');
         std::string actionsJson;
@@ -2050,10 +2050,15 @@ BOOST_AUTO_TEST_CASE(mescal_bare_standard_limits_and_prefilter)
         BOOST_CHECK_GT(bigScript.size(), MAX_STANDARD_BARE_MESCAL_SIZE);
         BOOST_CHECK_LE(bigScript.GetSigOpCount(true), MAX_STANDARD_BARE_MESCAL_SIGOPS);
 
-        txnouttype whichType = TX_NONSTANDARD;
+        std::string decErr;
+        UniValue decBig = CMescal::Decompile(bigScript, decErr);
+        BOOST_CHECK_MESSAGE(decErr.empty(), decErr);
+        BOOST_CHECK(!decBig.isNull());
+
+        txnouttype whichType = TX_PUBKEYHASH;
         std::vector<std::vector<unsigned char>> vSolutions;
-        BOOST_CHECK(Solver(bigScript, whichType, vSolutions));
-        BOOST_CHECK_EQUAL(whichType, TX_MESCAL_CONTRACT);
+        BOOST_CHECK(!Solver(bigScript, whichType, vSolutions));
+        BOOST_CHECK_EQUAL(whichType, TX_NONSTANDARD);
         BOOST_CHECK(!IsStandard(bigScript, whichType));
     }
 
@@ -2495,6 +2500,115 @@ BOOST_AUTO_TEST_CASE(s4_tapscript_ecdsa_sighash_default_rejected_test)
         const bool fAddOk = VerifyScript(txAddConst.vin[0].scriptSig, tapAddSpk, &txAddConst.vin[0].scriptWitness, blockFlags,
                                          TransactionSignatureChecker(&txAddConst, 0, 5 * COIN, precomAdd), &serror);
         BOOST_CHECK_MESSAGE(fAddOk, ScriptErrorString(serror));
+    }
+}
+
+BOOST_AUTO_TEST_CASE(mescal_h10_small_locktime_and_m12_tapscript_solver_test)
+{
+    CKey key;
+    key.MakeNewKey(true);
+    const std::string pkHex = HexStr(key.GetPubKey());
+    const std::string pkhHex = HexStr(ToByteVector(key.GetPubKey().GetID()));
+    const std::string chHex = uint256S("0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20").GetHex();
+
+    // H-10: Small lockTime in 1..16 uses canonical OP_1..OP_16 and round-trips through Decompile & Solver/Match helpers
+    {
+        const std::string lock1Json = strprintf(R"({
+            "basic": {
+                "Lock1": {"role": "lock-time", "inputs": [{"value": 1}]},
+                "Lock16": {"role": "lock-time", "inputs": [{"value": 16}]},
+                "P2PKH": {"role": "equalverify-checksig", "inputs": [{"name": "PubkeyHash", "type": "pubkeyhash", "value": "%s"}]}
+            },
+            "contract": {"SmallLock": {"actions": [{"type": "basic", "name": "Lock1"}, {"type": "basic", "name": "Lock16"}, {"type": "basic", "name": "P2PKH"}]}},
+            "active_contract": "SmallLock"
+        })", pkhHex);
+        std::string err;
+        const CScript lockScript = CMescal::Compile(lock1Json, err);
+        BOOST_REQUIRE_MESSAGE(err.empty(), err);
+        BOOST_CHECK(lockScript.end() - lockScript.begin() > 0);
+        // Must contain OP_1 and OP_16 opcodes (not 2-byte push 0x01 0x01 / 0x01 0x10)
+        CScript expectedPrefix = CScript() << static_cast<int64_t>(1) << OP_CHECKLOCKTIMEVERIFY << OP_DROP
+                                           << static_cast<int64_t>(16) << OP_CHECKLOCKTIMEVERIFY << OP_DROP;
+        BOOST_CHECK(std::equal(expectedPrefix.begin(), expectedPrefix.end(), lockScript.begin()));
+
+        UniValue dec = CMescal::Decompile(lockScript, err);
+        BOOST_REQUIRE_MESSAGE(err.empty(), err);
+        const CScript recompiled = CMescal::Compile(dec.write(), err);
+        BOOST_REQUIRE_MESSAGE(err.empty(), err);
+        BOOST_CHECK(lockScript == recompiled);
+
+        // M-12: Solver allows bare TX_MESCAL_CONTRACT for legacy scripts, but rejects Tapscript-targeted MESCAL scripts
+        txnouttype mType = TX_NONSTANDARD;
+        std::vector<std::vector<unsigned char>> mSols;
+        BOOST_CHECK(Solver(lockScript, mType, mSols));
+        BOOST_CHECK_EQUAL(mType, TX_MESCAL_CONTRACT);
+
+        const CXOnlyPubKey xOnly(key.GetPubKey());
+        const std::string xOnlyHex = HexStr(xOnly.begin(), xOnly.end());
+        const std::string tapJson = strprintf(R"({
+            "target": "tapscript",
+            "basic": {
+                "Lock1": {"role": "lock-time", "inputs": [{"value": 1}]},
+                "CheckTap": {"role": "check-signature-verification", "inputs": [{"name": "Pubkey", "type": "pubkey", "value": "%s"}]}
+            },
+            "contract": {"TapLock": {"actions": [{"type": "basic", "name": "Lock1"}, {"type": "basic", "name": "CheckTap"}]}},
+            "active_contract": "TapLock"
+        })", xOnlyHex);
+        const CScript tapScript = CMescal::Compile(tapJson, err, MescalCompileTarget::TAPSCRIPT);
+        BOOST_REQUIRE_MESSAGE(err.empty(), err);
+        UniValue tapDec = CMescal::Decompile(tapScript, err);
+        BOOST_REQUIRE_MESSAGE(err.empty(), err);
+        BOOST_CHECK_EQUAL(tapDec["target"].get_str(), "tapscript");
+
+        txnouttype tapType = TX_PUBKEYHASH;
+        std::vector<std::vector<unsigned char>> tapSols;
+        BOOST_CHECK(!Solver(tapScript, tapType, tapSols));
+        BOOST_CHECK_EQUAL(tapType, TX_NONSTANDARD);
+    }
+
+    // H-10: coin-lock-miner with lockTime = 5 and pow-miner with lockTime = 12 match strict decoders cleanly
+    {
+        const std::string coinLockJson = strprintf(R"({
+            "basic": {
+                "CL": {
+                    "role": "coin-lock-miner",
+                    "inputs": [{"value": "%s"}, {"value": 5}, {"value": "%s"}]
+                }
+            },
+            "contract": {"CoinLock5": {"actions": [{"type": "basic", "name": "CL"}]}},
+            "active_contract": "CoinLock5"
+        })", pkHex, pkhHex);
+        std::string err;
+        const CScript clScript = CMescal::Compile(coinLockJson, err);
+        BOOST_REQUIRE_MESSAGE(err.empty(), err);
+        CPubKey outPk;
+        int64_t outLock = 0;
+        CKeyID outId;
+        BOOST_CHECK(MatchCoinLockRegistration(clScript, outPk, outLock, outId));
+        BOOST_CHECK_EQUAL(outLock, 5);
+        UniValue decCl = CMescal::Decompile(clScript, err);
+        BOOST_REQUIRE_MESSAGE(err.empty(), err);
+        BOOST_CHECK(CMescal::Compile(decCl.write(), err) == clScript);
+
+        const std::string powLockJson = strprintf(R"({
+            "basic": {
+                "PL": {
+                    "role": "pow-miner",
+                    "inputs": [{"value": "01020304"}, {"value": "%s"}, {"value": "%s"}, {"value": 12}, {"value": "%s"}]
+                }
+            },
+            "contract": {"PoWLock12": {"actions": [{"type": "basic", "name": "PL"}]}},
+            "active_contract": "PoWLock12"
+        })", chHex, pkHex, pkhHex);
+        const CScript powScript = CMescal::Compile(powLockJson, err);
+        BOOST_REQUIRE_MESSAGE(err.empty(), err);
+        std::vector<unsigned char> outNonce;
+        uint256 outCh;
+        BOOST_CHECK(MatchPoWLockRegistration(powScript, outNonce, outCh, outPk, outLock, outId));
+        BOOST_CHECK_EQUAL(outLock, 12);
+        UniValue decPow = CMescal::Decompile(powScript, err);
+        BOOST_REQUIRE_MESSAGE(err.empty(), err);
+        BOOST_CHECK(CMescal::Compile(decPow.write(), err) == powScript);
     }
 }
 

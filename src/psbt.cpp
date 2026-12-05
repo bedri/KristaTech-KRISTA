@@ -4,6 +4,7 @@
 
 #include "psbt.h"
 
+#include "chainparams.h"
 #include "crypto/musig2.h"
 #include "crypto/sha256.h"
 #include "hash.h"
@@ -53,14 +54,21 @@ bool MergeTapBip32Paths(TapBip32Map& dst, const TapBip32Map& src)
 
 } // namespace
 
+namespace psbt_detail {
+bool IsValidPSBTAmount(CAmount amount)
+{
+    return Params().GetConsensus().MoneyRange(amount);
+}
+} // namespace psbt_detail
+
 bool PSBTInput::IsNull() const
 {
-    return !has_non_witness_utxo && witness_utxo.IsNull() && partial_sigs.empty() &&
+    return !has_non_witness_utxo && !HasWitnessUtxo() && partial_sigs.empty() &&
            unknown.empty() && hd_keypaths.empty() && redeem_script.empty() && witness_script.empty() &&
            final_script_sig.empty() && final_script_witness.IsNull() && tap_key_sig.empty() &&
            tap_internal_key.IsNull() && m_tap_script_sigs.empty() && m_tap_leaf_scripts.empty() &&
            m_tap_bip32_paths.empty() && m_tap_merkle_root.IsNull() && m_musig2_participants.empty() &&
-           m_musig2_pubnonces.empty() && m_musig2_partial_sigs.empty() && sighash_type == 0;
+           m_musig2_pubnonces.empty() && m_musig2_partial_sigs.empty() && !HasSighashType();
 }
 
 void PSBTInput::FillSignatureData(SignatureData& sigdata) const
@@ -86,15 +94,15 @@ void PSBTInput::FromSignatureData(const SignatureData& sigdata)
 bool PSBTInput::Merge(const PSBTInput& input)
 {
     // Prevent mixing full non_witness_utxo with witness_utxo or conflicting metadata
-    if ((has_non_witness_utxo && !input.witness_utxo.IsNull()) ||
-        (!witness_utxo.IsNull() && input.has_non_witness_utxo)) {
+    if ((has_non_witness_utxo && input.HasWitnessUtxo()) ||
+        (HasWitnessUtxo() && input.has_non_witness_utxo)) {
         return false;
     }
     if (has_non_witness_utxo && input.has_non_witness_utxo &&
         non_witness_utxo.GetHash() != input.non_witness_utxo.GetHash()) {
         return false;
     }
-    if (!witness_utxo.IsNull() && !input.witness_utxo.IsNull() &&
+    if (HasWitnessUtxo() && input.HasWitnessUtxo() &&
         !(witness_utxo == input.witness_utxo)) {
         return false;
     }
@@ -106,7 +114,15 @@ bool PSBTInput::Merge(const PSBTInput& input)
         witness_script != input.witness_script) {
         return false;
     }
-    if (sighash_type != 0 && input.sighash_type != 0 &&
+    if (!final_script_sig.empty() && !input.final_script_sig.empty() &&
+        final_script_sig != input.final_script_sig) {
+        return false;
+    }
+    if (!final_script_witness.IsNull() && !input.final_script_witness.IsNull() &&
+        final_script_witness.stack != input.final_script_witness.stack) {
+        return false;
+    }
+    if (HasSighashType() && input.HasSighashType() &&
         sighash_type != input.sighash_type) {
         return false;
     }
@@ -122,6 +138,16 @@ bool PSBTInput::Merge(const PSBTInput& input)
         tap_key_sig != input.tap_key_sig) {
         return false;
     }
+
+    std::map<CKeyID, std::pair<CPubKey, std::vector<unsigned char>>> nextPartialSigs = partial_sigs;
+    if (!MergeMapNoConflict(nextPartialSigs, input.partial_sigs)) return false;
+
+    std::map<CKeyID, std::pair<CPubKey, KeyOriginInfo>> nextHdKeypaths = hd_keypaths;
+    if (!MergeMapNoConflict(nextHdKeypaths, input.hd_keypaths)) return false;
+
+    std::map<std::vector<unsigned char>, std::vector<unsigned char>> nextUnknown = unknown;
+    if (!MergeMapNoConflict(nextUnknown, input.unknown)) return false;
+    if (nextUnknown.size() > MAX_PSBT_UNKNOWN_ENTRIES) return false;
 
     std::map<std::pair<CXOnlyPubKey, uint256>, std::vector<unsigned char>> nextTapScriptSigs = m_tap_script_sigs;
     if (!MergeMapNoConflict(nextTapScriptSigs, input.m_tap_script_sigs)) return false;
@@ -145,12 +171,13 @@ bool PSBTInput::Merge(const PSBTInput& input)
         non_witness_utxo = input.non_witness_utxo;
         has_non_witness_utxo = true;
     }
-    if (witness_utxo.IsNull() && !input.witness_utxo.IsNull()) {
+    if (!HasWitnessUtxo() && input.HasWitnessUtxo()) {
         witness_utxo = input.witness_utxo;
+        has_witness_utxo = true;
     }
-    partial_sigs.insert(input.partial_sigs.begin(), input.partial_sigs.end());
-    hd_keypaths.insert(input.hd_keypaths.begin(), input.hd_keypaths.end());
-    unknown.insert(input.unknown.begin(), input.unknown.end());
+    partial_sigs.swap(nextPartialSigs);
+    hd_keypaths.swap(nextHdKeypaths);
+    unknown.swap(nextUnknown);
     if (redeem_script.empty() && !input.redeem_script.empty()) redeem_script = input.redeem_script;
     if (witness_script.empty() && !input.witness_script.empty()) witness_script = input.witness_script;
     if (final_script_sig.empty() && !input.final_script_sig.empty()) final_script_sig = input.final_script_sig;
@@ -158,7 +185,10 @@ bool PSBTInput::Merge(const PSBTInput& input)
     if (tap_key_sig.empty() && !input.tap_key_sig.empty()) tap_key_sig = input.tap_key_sig;
     if (tap_internal_key.IsNull() && !input.tap_internal_key.IsNull()) tap_internal_key = input.tap_internal_key;
     if (m_tap_merkle_root.IsNull() && !input.m_tap_merkle_root.IsNull()) m_tap_merkle_root = input.m_tap_merkle_root;
-    if (sighash_type == 0 && input.sighash_type != 0) sighash_type = input.sighash_type;
+    if (!HasSighashType() && input.HasSighashType()) {
+        sighash_type = input.sighash_type;
+        has_sighash_type = true;
+    }
     m_tap_script_sigs.swap(nextTapScriptSigs);
     m_tap_leaf_scripts.swap(nextTapLeafScripts);
     m_tap_bip32_paths.swap(nextTapBip32);
@@ -170,7 +200,13 @@ bool PSBTInput::Merge(const PSBTInput& input)
 
 bool PSBTInput::IsSane() const
 {
-    return !(has_non_witness_utxo && !witness_utxo.IsNull());
+    if (has_non_witness_utxo && HasWitnessUtxo()) {
+        return false;
+    }
+    if (HasWitnessUtxo() && !Params().GetConsensus().MoneyRange(witness_utxo.nValue)) {
+        return false;
+    }
+    return true;
 }
 
 bool PSBTOutput::IsNull() const
@@ -194,14 +230,21 @@ bool PSBTOutput::Merge(const PSBTOutput& output)
     if (!m_tap_tree.empty() && !output.m_tap_tree.empty() && m_tap_tree != output.m_tap_tree) {
         return false;
     }
+    std::map<CKeyID, std::pair<CPubKey, KeyOriginInfo>> nextHdKeypaths = hd_keypaths;
+    if (!MergeMapNoConflict(nextHdKeypaths, output.hd_keypaths)) return false;
+
+    std::map<std::vector<unsigned char>, std::vector<unsigned char>> nextUnknown = unknown;
+    if (!MergeMapNoConflict(nextUnknown, output.unknown)) return false;
+    if (nextUnknown.size() > MAX_PSBT_UNKNOWN_ENTRIES) return false;
+
     std::map<CXOnlyPubKey, std::pair<std::set<uint256>, KeyOriginInfo>> nextTapBip32 = m_tap_bip32_paths;
     if (!MergeTapBip32Paths(nextTapBip32, output.m_tap_bip32_paths)) return false;
 
     std::map<CPubKey, std::vector<CPubKey>> nextMusigParts = m_musig2_participants;
     if (!MergeMapNoConflict(nextMusigParts, output.m_musig2_participants)) return false;
 
-    hd_keypaths.insert(output.hd_keypaths.begin(), output.hd_keypaths.end());
-    unknown.insert(output.unknown.begin(), output.unknown.end());
+    hd_keypaths.swap(nextHdKeypaths);
+    unknown.swap(nextUnknown);
     if (redeem_script.empty() && !output.redeem_script.empty()) redeem_script = output.redeem_script;
     if (witness_script.empty() && !output.witness_script.empty()) witness_script = output.witness_script;
     if (tap_internal_key.IsNull() && !output.tap_internal_key.IsNull()) tap_internal_key = output.tap_internal_key;
@@ -240,9 +283,23 @@ bool PartiallySignedTransaction::Merge(const PartiallySignedTransaction& psbt)
             return false;
         }
     }
+    std::map<std::vector<unsigned char>, std::vector<unsigned char>> nextUnknown = unknown;
+    if (!MergeMapNoConflict(nextUnknown, psbt.unknown)) {
+        return false;
+    }
+    size_t totalUnknown = nextUnknown.size();
+    for (const PSBTInput& in : mergedInputs) {
+        totalUnknown += in.unknown.size();
+    }
+    for (const PSBTOutput& out : mergedOutputs) {
+        totalUnknown += out.unknown.size();
+    }
+    if (totalUnknown > MAX_PSBT_UNKNOWN_ENTRIES) {
+        return false;
+    }
     inputs.swap(mergedInputs);
     outputs.swap(mergedOutputs);
-    unknown.insert(psbt.unknown.begin(), psbt.unknown.end());
+    unknown.swap(nextUnknown);
     return IsSane();
 }
 
@@ -250,8 +307,17 @@ bool PartiallySignedTransaction::IsSane() const
 {
     if (!has_tx || inputs.size() != tx.vin.size() || outputs.size() != tx.vout.size()) return false;
     if (inputs.size() > 4096 || outputs.size() > 4096) return false;
-    for (const PSBTInput& in : inputs) {
+    const Consensus::Params& consensus = Params().GetConsensus();
+    for (size_t i = 0; i < inputs.size(); ++i) {
+        const PSBTInput& in = inputs[i];
         if (!in.IsSane()) return false;
+        if (in.has_non_witness_utxo) {
+            if (in.non_witness_utxo.GetHash() != tx.vin[i].prevout.hash ||
+                tx.vin[i].prevout.n >= in.non_witness_utxo.vout.size() ||
+                !consensus.MoneyRange(in.non_witness_utxo.vout[tx.vin[i].prevout.n].nValue)) {
+                return false;
+            }
+        }
     }
     return true;
 }
@@ -264,10 +330,13 @@ bool PartiallySignedTransaction::GetInputUTXO(CTxOut& utxo, int input_index) con
         const uint32_t prevout_n = tx.vin[input_index].prevout.n;
         if (input.non_witness_utxo.GetHash() != tx.vin[input_index].prevout.hash) return false;
         if (prevout_n >= input.non_witness_utxo.vout.size()) return false;
-        utxo = input.non_witness_utxo.vout[prevout_n];
+        const CTxOut& prevOut = input.non_witness_utxo.vout[prevout_n];
+        if (!Params().GetConsensus().MoneyRange(prevOut.nValue)) return false;
+        utxo = prevOut;
         return true;
     }
-    if (!input.witness_utxo.IsNull()) {
+    if (input.HasWitnessUtxo()) {
+        if (!Params().GetConsensus().MoneyRange(input.witness_utxo.nValue)) return false;
         utxo = input.witness_utxo;
         return true;
     }
@@ -346,7 +415,8 @@ CScript PushAllPSBT(const std::vector<std::vector<unsigned char>>& values)
 
 bool BuildStackForInnerScript(const CScript& scriptPubKey, const PSBTInput& input,
                               std::vector<std::vector<unsigned char>>& outStack,
-                              txnouttype& whichType, std::vector<std::vector<unsigned char>>& vSolutions)
+                              txnouttype& whichType, std::vector<std::vector<unsigned char>>& vSolutions,
+                              const TransactionSignatureChecker* checker, SigVersion sigVer)
 {
     if (!Solver(scriptPubKey, whichType, vSolutions)) {
         return false;
@@ -386,6 +456,9 @@ bool BuildStackForInnerScript(const CScript& scriptPubKey, const PSBTInput& inpu
             const CKeyID keyID = CPubKey(vSolutions[k + 1]).GetID();
             const auto it = input.partial_sigs.find(keyID);
             if (it != input.partial_sigs.end() && !it->second.second.empty()) {
+                if (checker != nullptr && !checker->CheckSig(it->second.second, vSolutions[k + 1], scriptPubKey, sigVer)) {
+                    continue;
+                }
                 stack.push_back(it->second.second);
                 ++nFound;
             }
@@ -414,6 +487,7 @@ bool BuildStackForInnerScript(const CScript& scriptPubKey, const PSBTInput& inpu
 }
 
 bool BuildScriptsFromPSBTInput(const CScript& scriptPubKey, const PSBTInput& input,
+                               const TransactionSignatureChecker& checker,
                                CScript& outScriptSig, CScriptWitness& outScriptWitness)
 {
     outScriptSig.clear();
@@ -470,7 +544,7 @@ bool BuildScriptsFromPSBTInput(const CScript& scriptPubKey, const PSBTInput& inp
         std::vector<std::vector<unsigned char>> stack;
         txnouttype innerType;
         std::vector<std::vector<unsigned char>> innerSolutions;
-        if (!BuildStackForInnerScript(input.witness_script, input, stack, innerType, innerSolutions)) {
+        if (!BuildStackForInnerScript(input.witness_script, input, stack, innerType, innerSolutions, &checker, SIGVERSION_WITNESS_V0)) {
             return false;
         }
         stack.emplace_back(input.witness_script.begin(), input.witness_script.end());
@@ -482,7 +556,7 @@ bool BuildScriptsFromPSBTInput(const CScript& scriptPubKey, const PSBTInput& inp
     }
 
     std::vector<std::vector<unsigned char>> stack;
-    if (!BuildStackForInnerScript(evalScript, input, stack, whichType, vSolutions)) {
+    if (!BuildStackForInnerScript(evalScript, input, stack, whichType, vSolutions, &checker, SIGVERSION_BASE)) {
         return false;
     }
     if (fP2SH) {
@@ -704,14 +778,30 @@ bool TryFinalizeTaprootInput(const PartiallySignedTransaction& psbt, size_t inde
                 continue;
             }
 
-            // Pick available signatures respecting exact OP_NUMEQUAL cap when present
+            // Pick verified signatures respecting exact OP_NUMEQUAL cap when present (ignore invalid sigs so NULLFAIL cannot poison quorum)
             std::vector<std::vector<unsigned char>> chosenSigs(leafKeys.size());
             uint16_t usedCount = 0;
             for (size_t k = 0; k < leafKeys.size(); ++k) {
                 const auto itSig = input.m_tap_script_sigs.find(std::make_pair(leafKeys[k], leafHash));
                 if (itSig != input.m_tap_script_sigs.end() && !itSig->second.empty()) {
+                    const std::vector<unsigned char>& candSig = itSig->second;
+                    if (candSig.size() != 64 && candSig.size() != 65) {
+                        continue;
+                    }
+                    const int candHashType = (candSig.size() == 65) ? static_cast<int>(candSig.back()) : 0;
+                    if ((candSig.size() == 65 && candHashType == 0) || !IsValidTaprootSighash(candHashType)) {
+                        continue;
+                    }
+                    uint256 tapscriptSighash;
+                    if (!ComputeTaprootSighash(tx_const, static_cast<unsigned int>(index), candHashType, SIGVERSION_TAPSCRIPT, txdata, tapscriptSighash, &leafHash)) {
+                        continue;
+                    }
+                    const std::vector<unsigned char> sig64(candSig.begin(), candSig.begin() + 64);
+                    if (!leafKeys[k].VerifySchnorr(tapscriptSighash, sig64)) {
+                        continue;
+                    }
                     if (exactLimit == 0 || usedCount < exactLimit) {
-                        chosenSigs[k] = itSig->second;
+                        chosenSigs[k] = candSig;
                         ++usedCount;
                     }
                 }
@@ -752,6 +842,7 @@ bool FinalizePSBTInputWithContext(const PartiallySignedTransaction& psbt, size_t
 
     const bool fIsTaproot = (utxo.scriptPubKey.size() == 34 && utxo.scriptPubKey[0] == OP_1 && utxo.scriptPubKey[1] == 32);
     const unsigned int verifyFlags = STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_SIGPUSHONLY;
+    TransactionSignatureChecker checker(&tx_const, static_cast<unsigned int>(index), utxo.nValue, txdata);
 
     CScript candidateScriptSig = input.final_script_sig;
     CScriptWitness candidateWitness = input.final_script_witness;
@@ -770,7 +861,7 @@ bool FinalizePSBTInputWithContext(const PartiallySignedTransaction& psbt, size_t
             sigdata.scriptWitness = candidateWitness;
             return true;
         }
-        if (!BuildScriptsFromPSBTInput(utxo.scriptPubKey, input, candidateScriptSig, candidateWitness)) {
+        if (!BuildScriptsFromPSBTInput(utxo.scriptPubKey, input, checker, candidateScriptSig, candidateWitness)) {
             return false;
         }
     }
@@ -786,7 +877,6 @@ bool FinalizePSBTInputWithContext(const PartiallySignedTransaction& psbt, size_t
         }
     }
 
-    TransactionSignatureChecker checker(&tx_const, static_cast<unsigned int>(index), utxo.nValue, txdata);
     ScriptError serror = SCRIPT_ERR_OK;
     if (!VerifyScript(candidateScriptSig, utxo.scriptPubKey, &candidateWitness, verifyFlags, checker, &serror)) {
         return false;
@@ -849,11 +939,14 @@ bool FinalizePSBTInput(const PartiallySignedTransaction& psbt, size_t index, Sig
 
 bool FinalizePSBT(PartiallySignedTransaction& psbt)
 {
+    if (!psbt.IsSane()) return false;
+    const std::vector<PSBTInput> origInputs = psbt.inputs;
     const CTransaction tx_const(psbt.tx);
     PrecomputedTransactionData txdata(tx_const);
     BuildSpentOutputsPrecom(psbt, tx_const, txdata);
 
     bool complete = true;
+    bool anyFinalScriptSig = false;
     for (size_t i = 0; i < psbt.inputs.size(); ++i) {
         SignatureData sigdata;
         const bool ok = txdata.m_spent_outputs_ready
@@ -862,11 +955,15 @@ bool FinalizePSBT(PartiallySignedTransaction& psbt)
         if (ok) {
             psbt.inputs[i].final_script_sig = sigdata.scriptSig;
             psbt.inputs[i].final_script_witness = sigdata.scriptWitness;
+            if (!sigdata.scriptSig.empty()) {
+                anyFinalScriptSig = true;
+            }
             psbt.inputs[i].partial_sigs.clear();
             psbt.inputs[i].redeem_script.clear();
             psbt.inputs[i].witness_script.clear();
             psbt.inputs[i].hd_keypaths.clear();
             psbt.inputs[i].sighash_type = 0;
+            psbt.inputs[i].has_sighash_type = false;
             psbt.inputs[i].tap_key_sig.clear();
             psbt.inputs[i].tap_internal_key.SetNull();
             psbt.inputs[i].m_tap_script_sigs.clear();
@@ -878,6 +975,40 @@ bool FinalizePSBT(PartiallySignedTransaction& psbt)
             psbt.inputs[i].m_musig2_partial_sigs.clear();
         } else {
             complete = false;
+        }
+    }
+    if (complete && anyFinalScriptSig) {
+        CMutableTransaction candMtx = psbt.tx;
+        for (size_t i = 0; i < candMtx.vin.size(); ++i) {
+            candMtx.vin[i].scriptSig = psbt.inputs[i].final_script_sig;
+            candMtx.vin[i].scriptWitness = psbt.inputs[i].final_script_witness;
+        }
+        const CTransaction candTx(candMtx);
+        PrecomputedTransactionData candTxData(candTx);
+        const bool haveAll = BuildSpentOutputsPrecom(psbt, candTx, candTxData);
+        const unsigned int verifyFlags = STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_SIGPUSHONLY;
+        for (size_t i = 0; i < psbt.inputs.size(); ++i) {
+            CTxOut utxo;
+            if (!psbt.GetInputUTXO(utxo, static_cast<int>(i))) {
+                psbt.inputs = origInputs;
+                return false;
+            }
+            TransactionSignatureChecker checker(&candTx, static_cast<unsigned int>(i), utxo.nValue, candTxData);
+            ScriptError serror = SCRIPT_ERR_OK;
+            if (!haveAll && utxo.scriptPubKey.size() == 34 && utxo.scriptPubKey[0] == OP_1 && utxo.scriptPubKey[1] == 32) {
+                std::vector<CTxOut> singleSpent(candTx.vin.size());
+                singleSpent[i] = utxo;
+                PrecomputedTransactionData singleData(candTx);
+                singleData.Init(candTx, std::move(singleSpent));
+                TransactionSignatureChecker singleChecker(&candTx, static_cast<unsigned int>(i), utxo.nValue, singleData);
+                if (!VerifyScript(candTx.vin[i].scriptSig, utxo.scriptPubKey, &candTx.vin[i].scriptWitness, verifyFlags, singleChecker, &serror)) {
+                    psbt.inputs = origInputs;
+                    return false;
+                }
+            } else if (!VerifyScript(candTx.vin[i].scriptSig, utxo.scriptPubKey, &candTx.vin[i].scriptWitness, verifyFlags, checker, &serror)) {
+                psbt.inputs = origInputs;
+                return false;
+            }
         }
     }
     return complete;
@@ -906,10 +1037,9 @@ bool SignPSBTInput(const CKeyStore& keystore, PartiallySignedTransaction& psbt, 
     int witVer = 0;
     std::vector<unsigned char> witProg;
     const bool fIsWitnessProgram = utxo.scriptPubKey.IsWitnessProgram(witVer, witProg);
-    const bool fIsP2SHWitness = utxo.scriptPubKey.IsPayToScriptHash() && input.redeem_script.IsWitnessProgram(witVer, witProg);
     const bool fIsTaproot = (fIsWitnessProgram && witVer == 1 && witProg.size() == 32);
-    if (!input.has_non_witness_utxo && !fIsWitnessProgram && !fIsP2SHWitness) {
-        // Non-SegWit inputs must provide full non_witness_utxo to prevent fee-overpayment attacks (BIP-174).
+    if (!input.has_non_witness_utxo && !fIsTaproot) {
+        // Non-Taproot inputs (including SegWit v0) must provide full non_witness_utxo (BIP-174 / H-7).
         return false;
     }
     if (!input.final_script_sig.empty() || !input.final_script_witness.IsNull()) {
@@ -921,7 +1051,7 @@ bool SignPSBTInput(const CKeyStore& keystore, PartiallySignedTransaction& psbt, 
         return true;
     }
 
-    if (input.sighash_type != 0 && input.sighash_type != sighash) {
+    if (input.HasSighashType() && input.sighash_type != sighash) {
         return false;
     }
     const int use_sighash = sighash;

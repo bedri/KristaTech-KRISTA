@@ -1152,11 +1152,27 @@ uint256 FinalizeAndBroadcastPreparedProTx(const std::string& txHex,
     }
 
     bool replaced = false;
+    size_t nOpReturnCount = 0;
+    CAmount nValueOut = 0;
     for (auto& out : mtx.vout) {
         if (out.nValue == 0 && !out.scriptPubKey.empty() && out.scriptPubKey[0] == OP_RETURN) {
-            out.scriptPubKey = finalScript;
-            replaced = true;
-            break;
+            ++nOpReturnCount;
+            if (nOpReturnCount > 1) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "Prepared ProTx cannot contain multiple OP_RETURN outputs");
+            }
+            if (!replaced) {
+                out.scriptPubKey = finalScript;
+                replaced = true;
+            }
+        } else {
+            if (!Params().GetConsensus().MoneyRange(out.nValue) ||
+                !Params().GetConsensus().MoneyRange(nValueOut + out.nValue)) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "Prepared ProTx output value out of range");
+            }
+            if ((pwalletMain->IsMine(out) & ISMINE_SPENDABLE) == 0) {
+                throw JSONRPCError(RPC_WALLET_ERROR, "Prepared ProTx contains non-wallet or non-spendable output");
+            }
+            nValueOut += out.nValue;
         }
     }
     if (!replaced) {
@@ -1166,16 +1182,37 @@ uint256 FinalizeAndBroadcastPreparedProTx(const std::string& txHex,
     LOCK2(cs_main, pwalletMain->cs_wallet);
     ScopedSharedExcludeUnlock excludeGuard(pExcludeOutpoint);
 
+    const dip3::CDeterministicMNList mnList = deterministicMNManager->GetListAtChainTip();
     const CTransaction txConst(mtx);
     std::vector<CTxOut> spentOutputs;
     spentOutputs.reserve(mtx.vin.size());
     CAmount nValueIn = 0;
     for (unsigned int nIn = 0; nIn < mtx.vin.size(); ++nIn) {
-        auto mi = pwalletMain->mapWallet.find(mtx.vin[nIn].prevout.hash);
-        if (mi == pwalletMain->mapWallet.end() || mtx.vin[nIn].prevout.n >= mi->second.vout.size()) {
+        const COutPoint& prevOutpoint = mtx.vin[nIn].prevout;
+        if (pExcludeOutpoint && prevOutpoint == *pExcludeOutpoint) {
+            throw JSONRPCError(RPC_WALLET_ERROR, "Prepared ProTx cannot spend its protected collateral outpoint");
+        }
+        if (pwalletMain->IsLockedCoin(prevOutpoint.hash, prevOutpoint.n)) {
+            throw JSONRPCError(RPC_WALLET_ERROR, "Prepared ProTx attempts to spend a locked coin");
+        }
+        if (mnList.HasCollateral(prevOutpoint)) {
+            throw JSONRPCError(RPC_WALLET_ERROR, "Prepared ProTx attempts to spend an active masternode collateral");
+        }
+        {
+            LOCK(mempool.cs);
+            if (mempool.mapProRegByCollateral.count(prevOutpoint) > 0) {
+                throw JSONRPCError(RPC_WALLET_ERROR, "Prepared ProTx attempts to spend a pending ProRegTx collateral");
+            }
+        }
+        auto mi = pwalletMain->mapWallet.find(prevOutpoint.hash);
+        if (mi == pwalletMain->mapWallet.end() || prevOutpoint.n >= mi->second.vout.size()) {
             throw JSONRPCError(RPC_WALLET_ERROR, "Prepared ProTx input not found in wallet");
         }
-        const CTxOut& prevOut = mi->second.vout[mtx.vin[nIn].prevout.n];
+        const CTxOut& prevOut = mi->second.vout[prevOutpoint.n];
+        if (!Params().GetConsensus().MoneyRange(prevOut.nValue) ||
+            !Params().GetConsensus().MoneyRange(nValueIn + prevOut.nValue)) {
+            throw JSONRPCError(RPC_WALLET_ERROR, "Prepared ProTx input value out of range");
+        }
         spentOutputs.push_back(prevOut);
         nValueIn += prevOut.nValue;
     }
@@ -1201,12 +1238,16 @@ uint256 FinalizeAndBroadcastPreparedProTx(const std::string& txHex,
     }
 
     const unsigned int nFinalVSize = static_cast<unsigned int>(GetVirtualTransactionSize(txSigned, nSigOpCost));
-    const CAmount nActualFee = nValueIn - txSigned.GetValueOut();
+    const CAmount nActualFee = nValueIn - nValueOut;
     const CAmount nMinFinalFee = ::minRelayTxFee.GetFee(nFinalVSize);
-    if (nActualFee < nMinFinalFee) {
+    const CAmount nMaxAllowedFee = std::max<CAmount>(maxTxFee, nMinFinalFee * 10);
+    if (nActualFee < nMinFinalFee || nActualFee > nMaxAllowedFee) {
         throw JSONRPCError(RPC_WALLET_ERROR,
-                           strprintf("Prepared ProTx fee (%lld sat) is below minRelayTxFee (%lld sat for %u vbytes)",
-                                     static_cast<long long>(nActualFee), static_cast<long long>(nMinFinalFee), nFinalVSize));
+                           strprintf("Prepared ProTx fee (%lld sat) outside safe bounds [%lld, %lld] sat for %u vbytes",
+                                     static_cast<long long>(nActualFee),
+                                     static_cast<long long>(nMinFinalFee),
+                                     static_cast<long long>(nMaxAllowedFee),
+                                     nFinalVSize));
     }
 
     CValidationState state;
@@ -1258,16 +1299,16 @@ UniValue ExecuteSharedProTxAuth(dip3::ProTxType proTxType,
         res.push_back(Pair("type", typeLabel));
         res.push_back(Pair("txHex", EncodeHexTx(CTransaction(mtxPrepared))));
         res.push_back(Pair("inputsHash", inputsHash.ToString()));
-        res.push_back(Pair("signHash", signHash.ToString()));
-        res.push_back(Pair("keyPathMsgHash", keyPathMsgHash.ToString()));
+        res.push_back(Pair("signHash", HexStr(signHash.begin(), signHash.end())));
+        res.push_back(Pair("keyPathMsgHash", HexStr(keyPathMsgHash.begin(), keyPathMsgHash.end())));
 
         const std::vector<unsigned char> leafBytes = ParseProTxHexField(authObj, "leafScript", "auth_json", /*allowEmpty=*/true);
         if (!leafBytes.empty()) {
             const CScript leafCScript(leafBytes.begin(), leafBytes.end());
             const uint256 leafHash = ComputeTapLeafHash(0xc0, leafCScript);
             const uint256 tapscriptMsgHash = dip3::ComputeProTxTapscriptSigHash(leafHash, signHash);
-            res.push_back(Pair("leafHash", leafHash.ToString()));
-            res.push_back(Pair("tapscriptMsgHash", tapscriptMsgHash.ToString()));
+            res.push_back(Pair("leafHash", HexStr(leafHash.begin(), leafHash.end())));
+            res.push_back(Pair("tapscriptMsgHash", HexStr(tapscriptMsgHash.begin(), tapscriptMsgHash.end())));
         }
         return res;
     }
@@ -1314,6 +1355,14 @@ UniValue ExecuteSharedProTxAuth(dip3::ProTxType proTxType,
 
         const std::vector<unsigned char> leafBytes = ParseProTxHexField(srcObj, "leafScript", "auth_json");
         const std::vector<unsigned char> controlBlock = ParseProTxHexField(srcObj, "controlBlock", "auth_json");
+        if (leafBytes.empty() || leafBytes.size() > dip3::MAX_PROTX_TAPSCRIPT_SIZE) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "tapscript leafScript exceeds maximum ProTx Tapscript size");
+        }
+        if (controlBlock.size() < 33 || controlBlock.size() > dip3::MAX_PROTX_CONTROL_BLOCK_SIZE ||
+            ((controlBlock.size() - 33) % 32) != 0 || (controlBlock[0] & 0xfe) != 0xc0 ||
+            !CXOnlyPubKey(&controlBlock[1], 32).IsFullyValid()) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid Taproot control block in tapscript auth_json");
+        }
         const UniValue& sigsVal = find_value(srcObj, "signatures");
         if (!sigsVal.isArray() || sigsVal.empty()) {
             throw JSONRPCError(RPC_INVALID_PARAMETER, "tapscript mode requires non-empty 'signatures' JSON array");
@@ -1639,6 +1688,7 @@ UniValue protx(const JSONRPCRequest& request)
         if (!ownerKeyID) {
             throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "ownerAddress must be a P2PKH address");
         }
+        EnsureWalletIsUnlocked();
         CKey ownerKey;
         if (!pwalletMain->GetKey(*ownerKeyID, ownerKey)) {
             throw JSONRPCError(RPC_WALLET_ERROR, "Private key for ownerAddress not found in wallet");
@@ -1776,6 +1826,7 @@ UniValue protx(const JSONRPCRequest& request)
             throw JSONRPCError(RPC_INVALID_PARAMETER, "protx update_registrar requires <proTxHash> <opBlsPub> <voteAddr> <payoutAddr>");
         }
         if (!pwalletMain) throw JSONRPCError(RPC_WALLET_ERROR, "Wallet is not available");
+        EnsureWalletIsUnlocked();
 
         uint256 proTxHash = ParseHashV(request.params[1], "proTxHash");
         const dip3::CDeterministicMN* pmn = mnList.GetMN(proTxHash);

@@ -2193,9 +2193,11 @@ BOOST_AUTO_TEST_CASE(dip3_evodb_diff_storage_and_snapshot_reload)
         BOOST_CHECK_EQUAL(l246->GetMN(txReg1.GetHash())->state.nPoSePenalty, 25);
 
         BOOST_REQUIRE(mgr.UndoBlock(CBlock(), &idx246));
-        BOOST_CHECK(!mgr.HasListForBlock(h246));
+        BOOST_CHECK(mgr.HasListForBlock(h246));
         BOOST_CHECK(mgr.GetTipBlockHash() == vHashes[245]);
         BOOST_CHECK_EQUAL(mgr.GetListAtChainTipPtr()->GetMN(txReg1.GetHash())->state.nPoSePenalty, 0);
+        BOOST_REQUIRE(mgr.PruneLists({h246}));
+        BOOST_CHECK(!mgr.HasListForBlock(h246));
     }
 
     // Epoch-aligned PruneLists preserves snapshot 64 and reconstructs diff 67 from snapshot 64

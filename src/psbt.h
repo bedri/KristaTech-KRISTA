@@ -61,6 +61,11 @@ static constexpr uint8_t PSBT_OUT_PROPRIETARY = 0xFC;
 static constexpr uint8_t PSBT_SEPARATOR = 0x00;
 static constexpr uint32_t PSBT_HIGHEST_VERSION = 0;
 
+static constexpr size_t MAX_PSBT_ENTRIES_PER_MAP = 1024;
+static constexpr size_t MAX_PSBT_TOTAL_ENTRIES = 16384;
+static constexpr size_t MAX_PSBT_UNKNOWN_ENTRIES = 256;
+static constexpr size_t MAX_PSBT_WITNESS_STACK_ITEMS = 1000;
+
 struct TapTreeLeaf {
     uint8_t depth{0};
     uint8_t leaf_version{0xc0};
@@ -99,6 +104,8 @@ struct MuSig2SessionKey {
 };
 
 namespace psbt_detail {
+
+bool IsValidPSBTAmount(CAmount amount);
 
 inline std::vector<unsigned char> SerializeTapBip32PathValue(const std::set<uint256>& leaf_hashes, const KeyOriginInfo& origin) {
     CDataStream ds(SER_NETWORK, PROTOCOL_VERSION);
@@ -247,6 +254,7 @@ struct PSBTInput {
     CTransaction non_witness_utxo;
     bool has_non_witness_utxo{false};
     CTxOut witness_utxo;
+    bool has_witness_utxo{false};
     CScript redeem_script;
     CScript witness_script;
     CScript final_script_sig;
@@ -263,8 +271,11 @@ struct PSBTInput {
     std::map<MuSig2SessionKey, std::vector<unsigned char>> m_musig2_pubnonces;
     std::map<MuSig2SessionKey, std::vector<unsigned char>> m_musig2_partial_sigs;
     int sighash_type{0};
+    bool has_sighash_type{false};
     std::map<std::vector<unsigned char>, std::vector<unsigned char>> unknown;
 
+    bool HasWitnessUtxo() const { return has_witness_utxo || !witness_utxo.IsNull(); }
+    bool HasSighashType() const { return has_sighash_type || sighash_type != 0; }
     bool IsNull() const;
     void FillSignatureData(SignatureData& sigdata) const;
     void FromSignatureData(const SignatureData& sigdata);
@@ -284,7 +295,7 @@ struct PSBTInput {
             ds << non_witness_utxo;
             write_kv(PSBT_IN_NON_WITNESS_UTXO, {}, std::vector<unsigned char>(ds.begin(), ds.end()));
         }
-        if (!witness_utxo.IsNull()) {
+        if (HasWitnessUtxo()) {
             CDataStream ds(SER_NETWORK, PROTOCOL_VERSION);
             ds << witness_utxo;
             write_kv(PSBT_IN_WITNESS_UTXO, {}, std::vector<unsigned char>(ds.begin(), ds.end()));
@@ -294,7 +305,7 @@ struct PSBTInput {
                 std::vector<unsigned char> pub(kv.second.first.begin(), kv.second.first.end());
                 write_kv(PSBT_IN_PARTIAL_SIG, pub, kv.second.second);
             }
-            if (sighash_type > 0) {
+            if (HasSighashType()) {
                 CDataStream ds(SER_NETWORK, PROTOCOL_VERSION);
                 ds << static_cast<uint32_t>(sighash_type);
                 write_kv(PSBT_IN_SIGHASH, {}, std::vector<unsigned char>(ds.begin(), ds.end()));
@@ -366,12 +377,16 @@ struct PSBTInput {
     }
 
     template <typename Stream>
-    inline void Unserialize(Stream& s) {
+    inline void UnserializeWithLimits(Stream& s, size_t& totalEntries, size_t& totalUnknown) {
         std::set<std::vector<unsigned char>> key_lookup;
         std::vector<unsigned char> key;
+        size_t mapEntries = 0;
         while (true) {
             s >> key;
             if (key.empty()) break;
+            if (++mapEntries > MAX_PSBT_ENTRIES_PER_MAP || ++totalEntries > MAX_PSBT_TOTAL_ENTRIES) {
+                throw std::ios_base::failure("PSBTInput map entry limit exceeded");
+            }
             if (!key_lookup.insert(key).second) {
                 throw std::ios_base::failure("Duplicate Key in PSBTInput");
             }
@@ -383,6 +398,9 @@ struct PSBTInput {
                     CDataStream ds(val, SER_NETWORK, PROTOCOL_VERSION);
                     CMutableTransaction mtx;
                     ds >> mtx;
+                    if (!ds.empty()) {
+                        throw std::ios_base::failure("Trailing data in PSBT_IN_NON_WITNESS_UTXO");
+                    }
                     non_witness_utxo = CTransaction(mtx);
                     has_non_witness_utxo = true;
                     break;
@@ -391,6 +409,13 @@ struct PSBTInput {
                     if (key.size() != 1) throw std::ios_base::failure("Invalid PSBT_IN_WITNESS_UTXO key");
                     CDataStream ds(val, SER_NETWORK, PROTOCOL_VERSION);
                     ds >> witness_utxo;
+                    if (!ds.empty()) {
+                        throw std::ios_base::failure("Trailing data in PSBT_IN_WITNESS_UTXO");
+                    }
+                    if (!psbt_detail::IsValidPSBTAmount(witness_utxo.nValue)) {
+                        throw std::ios_base::failure("Invalid amount in PSBT_IN_WITNESS_UTXO");
+                    }
+                    has_witness_utxo = true;
                     break;
                 }
                 case PSBT_IN_PARTIAL_SIG: {
@@ -406,7 +431,14 @@ struct PSBTInput {
                     CDataStream ds(val, SER_NETWORK, PROTOCOL_VERSION);
                     uint32_t sh = 0;
                     ds >> sh;
+                    const uint32_t base = sh & ~static_cast<uint32_t>(SIGHASH_ANYONECANPAY);
+                    const bool validBase = (base == SIGHASH_ALL || base == SIGHASH_NONE || base == SIGHASH_SINGLE);
+                    const bool validBits = (sh == 0) || ((sh & ~(0x03U | static_cast<uint32_t>(SIGHASH_ANYONECANPAY))) == 0 && validBase);
+                    if (!validBits) {
+                        throw std::ios_base::failure("Invalid sighash type in PSBT_IN_SIGHASH");
+                    }
                     sighash_type = static_cast<int>(sh);
+                    has_sighash_type = true;
                     break;
                 }
                 case PSBT_IN_REDEEMSCRIPT: {
@@ -454,6 +486,9 @@ struct PSBTInput {
                     ds >> final_script_witness.stack;
                     if (!ds.empty()) {
                         throw std::ios_base::failure("Trailing data in PSBT_IN_SCRIPTWITNESS");
+                    }
+                    if (final_script_witness.stack.size() > MAX_PSBT_WITNESS_STACK_ITEMS) {
+                        throw std::ios_base::failure("Witness stack exceeds maximum item count in PSBT_IN_SCRIPTWITNESS");
                     }
                     break;
                 }
@@ -537,10 +572,20 @@ struct PSBTInput {
                     break;
                 }
                 default:
+                    if (++totalUnknown > MAX_PSBT_UNKNOWN_ENTRIES) {
+                        throw std::ios_base::failure("Exceeded maximum unknown PSBT entries");
+                    }
                     unknown[key] = val;
                     break;
             }
         }
+    }
+
+    template <typename Stream>
+    inline void Unserialize(Stream& s) {
+        size_t totalEntries = 0;
+        size_t totalUnknown = 0;
+        UnserializeWithLimits(s, totalEntries, totalUnknown);
     }
 };
 
@@ -601,12 +646,16 @@ struct PSBTOutput {
     }
 
     template <typename Stream>
-    inline void Unserialize(Stream& s) {
+    inline void UnserializeWithLimits(Stream& s, size_t& totalEntries, size_t& totalUnknown) {
         std::set<std::vector<unsigned char>> key_lookup;
         std::vector<unsigned char> key;
+        size_t mapEntries = 0;
         while (true) {
             s >> key;
             if (key.empty()) break;
+            if (++mapEntries > MAX_PSBT_ENTRIES_PER_MAP || ++totalEntries > MAX_PSBT_TOTAL_ENTRIES) {
+                throw std::ios_base::failure("PSBTOutput map entry limit exceeded");
+            }
             if (!key_lookup.insert(key).second) {
                 throw std::ios_base::failure("Duplicate Key in PSBTOutput");
             }
@@ -614,7 +663,7 @@ struct PSBTOutput {
             s >> val;
             switch (key[0]) {
                 case PSBT_OUT_REDEEMSCRIPT: {
-                    if (key.size() != 1) throw std::ios_base::failure("Invalid PSBT_OUT_REDEEMSCRIPT key");
+                    if (key.size() != 1 || val.size() > MAX_SCRIPT_SIZE) throw std::ios_base::failure("Invalid PSBT_OUT_REDEEMSCRIPT key");
                     redeem_script.assign(val.begin(), val.end());
                     break;
                 }
@@ -674,10 +723,20 @@ struct PSBTOutput {
                     break;
                 }
                 default:
+                    if (++totalUnknown > MAX_PSBT_UNKNOWN_ENTRIES) {
+                        throw std::ios_base::failure("Exceeded maximum unknown PSBT entries");
+                    }
                     unknown[key] = val;
                     break;
             }
         }
+    }
+
+    template <typename Stream>
+    inline void Unserialize(Stream& s) {
+        size_t totalEntries = 0;
+        size_t totalUnknown = 0;
+        UnserializeWithLimits(s, totalEntries, totalUnknown);
     }
 };
 
@@ -731,9 +790,15 @@ struct PartiallySignedTransaction {
 
         std::set<std::vector<unsigned char>> key_lookup;
         std::vector<unsigned char> key;
+        size_t globalEntries = 0;
+        size_t totalEntries = 0;
+        size_t totalUnknown = 0;
         while (true) {
             s >> key;
             if (key.empty()) break;
+            if (++globalEntries > MAX_PSBT_ENTRIES_PER_MAP || ++totalEntries > MAX_PSBT_TOTAL_ENTRIES) {
+                throw std::ios_base::failure("PSBT global map entry limit exceeded");
+            }
             if (!key_lookup.insert(key).second) {
                 throw std::ios_base::failure("Duplicate Key in PSBT global map");
             }
@@ -744,6 +809,9 @@ struct PartiallySignedTransaction {
                     if (key.size() != 1) throw std::ios_base::failure("Invalid PSBT_GLOBAL_UNSIGNED_TX key");
                     CDataStream ds(val, SER_NETWORK, PROTOCOL_VERSION | SERIALIZE_TRANSACTION_NO_WITNESS);
                     ds >> tx;
+                    if (!ds.empty()) {
+                        throw std::ios_base::failure("Trailing data in PSBT_GLOBAL_UNSIGNED_TX");
+                    }
                     has_tx = true;
                     for (const CTxIn& txin : tx.vin) {
                         if (!txin.scriptSig.empty() || !txin.scriptWitness.IsNull()) {
@@ -762,6 +830,9 @@ struct PartiallySignedTransaction {
                     break;
                 }
                 default:
+                    if (++totalUnknown > MAX_PSBT_UNKNOWN_ENTRIES) {
+                        throw std::ios_base::failure("Exceeded maximum unknown PSBT entries");
+                    }
                     unknown[key] = val;
                     break;
             }
@@ -774,9 +845,9 @@ struct PartiallySignedTransaction {
         }
 
         inputs.resize(tx.vin.size());
-        for (size_t i = 0; i < tx.vin.size(); ++i) s >> inputs[i];
+        for (size_t i = 0; i < tx.vin.size(); ++i) inputs[i].UnserializeWithLimits(s, totalEntries, totalUnknown);
         outputs.resize(tx.vout.size());
-        for (size_t i = 0; i < tx.vout.size(); ++i) s >> outputs[i];
+        for (size_t i = 0; i < tx.vout.size(); ++i) outputs[i].UnserializeWithLimits(s, totalEntries, totalUnknown);
     }
 };
 

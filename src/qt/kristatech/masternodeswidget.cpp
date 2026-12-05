@@ -41,18 +41,21 @@
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QHostAddress>
 #include <QLineEdit>
 #include <QListView>
 #include <QLocale>
 #include <QMetaObject>
+#include <QNetworkProxy>
 #include <QPointer>
 #include <QPushButton>
 #include <QSortFilterProxyModel>
+#include <QTcpSocket>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <algorithm>
 #include <iostream>
 #include <fstream>
-#include <thread>
 
 #define DECORATION_SIZE 52
 #define NUM_ITEMS 3
@@ -1006,31 +1009,69 @@ public:
             QPointer<QPushButton> btnSafe(btnCheckPort);
             QPointer<QLabel> lblSafe(m_lblPortStatus);
             const bool lightTheme = m_light;
-            std::thread([dlgSafe, btnSafe, lblSafe, testAddr, lightTheme]() {
-                SOCKET hSock = INVALID_SOCKET;
-                const bool ok = ConnectSocket(testAddr, hSock, 2000);
-                if (hSock != INVALID_SOCKET) {
-                    CloseSocket(hSock);
+
+            cancelPortCheck();
+
+            QTcpSocket* sock = new QTcpSocket(this);
+            QTimer* timer = new QTimer(this);
+            timer->setSingleShot(true);
+            m_probeSocket = sock;
+            m_probeTimer = timer;
+
+            proxyType netProxy;
+            const Network probeNet = testAddr.IsIPv6() ? NET_IPV6 : NET_IPV4;
+            if (GetProxy(probeNet, netProxy) && netProxy.IsValid()) {
+                sock->setProxy(QNetworkProxy(
+                    QNetworkProxy::Socks5Proxy,
+                    QString::fromStdString(netProxy.proxy.ToStringIP()),
+                    netProxy.proxy.GetPort()));
+            } else {
+                sock->setProxy(QNetworkProxy::NoProxy);
+            }
+
+            auto finishCheck = [dlgSafe, btnSafe, lblSafe, sock, timer, lightTheme](bool ok) {
+                if (timer && timer->isActive()) timer->stop();
+                if (timer) timer->deleteLater();
+                if (sock) {
+                    sock->disconnect();
+                    sock->abort();
+                    sock->deleteLater();
                 }
-                if (QCoreApplication* app = QCoreApplication::instance()) {
-                    QMetaObject::invokeMethod(app, [dlgSafe, btnSafe, lblSafe, ok, lightTheme]() {
-                        if (!dlgSafe || !btnSafe || !lblSafe) return;
-                        btnSafe->setEnabled(true);
-                        btnSafe->setText(QObject::tr("Check Port"));
-                        if (ok) {
-                            lblSafe->setStyleSheet(QString("background: transparent; border: none; font-size: 11px; font-weight: 600; color: %1;")
-                                .arg(lightTheme ? QStringLiteral("#059669") : QStringLiteral("#6EE7B7")));
-                            lblSafe->setText(QObject::tr("Port reachable (TCP handshake succeeded)."));
-                        } else {
-                            lblSafe->setStyleSheet(QString("background: transparent; border: none; font-size: 11px; font-weight: 600; color: %1;")
-                                .arg(lightTheme ? QStringLiteral("#C94A3E") : QStringLiteral("#F5897C")));
-                            lblSafe->setText(QObject::tr("Port unreachable \u2014 verify VPS firewall/daemon before reviving."));
-                        }
-                        lblSafe->setVisible(true);
-                        dlgSafe->adjustSize();
-                    }, Qt::QueuedConnection);
+                if (!dlgSafe || !btnSafe || !lblSafe) return;
+                btnSafe->setEnabled(true);
+                btnSafe->setText(QObject::tr("Check Port"));
+                if (ok) {
+                    lblSafe->setStyleSheet(QString("background: transparent; border: none; font-size: 11px; font-weight: 600; color: %1;")
+                        .arg(lightTheme ? QStringLiteral("#059669") : QStringLiteral("#6EE7B7")));
+                    lblSafe->setText(QObject::tr("Port reachable (TCP handshake succeeded)."));
+                } else {
+                    lblSafe->setStyleSheet(QString("background: transparent; border: none; font-size: 11px; font-weight: 600; color: %1;")
+                        .arg(lightTheme ? QStringLiteral("#C94A3E") : QStringLiteral("#F5897C")));
+                    lblSafe->setText(QObject::tr("Port unreachable \u2014 verify VPS firewall/daemon before reviving."));
                 }
-            }).detach();
+                lblSafe->setVisible(true);
+                dlgSafe->adjustSize();
+            };
+
+            connect(sock, &QTcpSocket::connected, this, [finishCheck]() {
+                finishCheck(true);
+            });
+#if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0)
+            connect(sock, &QAbstractSocket::errorOccurred, this, [finishCheck](QAbstractSocket::SocketError) {
+                finishCheck(false);
+            });
+#else
+            connect(sock, static_cast<void(QAbstractSocket::*)(QAbstractSocket::SocketError)>(&QAbstractSocket::error),
+                    this, [finishCheck](QAbstractSocket::SocketError) {
+                finishCheck(false);
+            });
+#endif
+            connect(timer, &QTimer::timeout, this, [finishCheck]() {
+                finishCheck(false);
+            });
+
+            timer->start(2000);
+            sock->connectToHost(QString::fromStdString(testAddr.ToStringIP()), testAddr.GetPort());
         });
 
         // Operator BLS Key section
@@ -1089,8 +1130,10 @@ public:
             connect(chkUseManualKey, &QCheckBox::toggled, this, [this](bool checked) {
                 m_manualKeyWrap->setVisible(checked);
                 if (!checked && m_editBlsSecret) {
-                    QString prev = m_editBlsSecret->text();
-                    prev.fill(QChar('0'));
+                    const int len = m_editBlsSecret->text().size();
+                    if (len > 0) {
+                        m_editBlsSecret->setText(QString(len, QChar('0')));
+                    }
                     m_editBlsSecret->clear();
                 }
                 if (m_lblError) m_lblError->setVisible(false);
@@ -1149,10 +1192,13 @@ public:
 
     ~ReviveMNDialog() override
     {
+        cancelPortCheck();
         m_manualOpSk.Reset();
         if (m_editBlsSecret) {
-            QString cur = m_editBlsSecret->text();
-            cur.fill(QChar('0'));
+            const int len = m_editBlsSecret->text().size();
+            if (len > 0) {
+                m_editBlsSecret->setText(QString(len, QChar('0')));
+            }
             m_editBlsSecret->clear();
         }
     }
@@ -1225,8 +1271,10 @@ private:
             m_manualOpSk = parsedSk;
             m_useManualKey = true;
             if (m_editBlsSecret) {
-                QString cleared = m_editBlsSecret->text();
-                cleared.fill(QChar('0'));
+                const int len = m_editBlsSecret->text().size();
+                if (len > 0) {
+                    m_editBlsSecret->setText(QString(len, QChar('0')));
+                }
                 m_editBlsSecret->clear();
             }
         }
@@ -1235,9 +1283,26 @@ private:
         accept();
     }
 
+    void cancelPortCheck()
+    {
+        if (m_probeTimer) {
+            m_probeTimer->stop();
+            m_probeTimer->deleteLater();
+            m_probeTimer.clear();
+        }
+        if (m_probeSocket) {
+            m_probeSocket->disconnect();
+            m_probeSocket->abort();
+            m_probeSocket->deleteLater();
+            m_probeSocket.clear();
+        }
+    }
+
     CBLSPubKey m_expectedOpPubKey;
     bool m_hasLocalOpKeyHint{false};
     bool m_light{false};
+    QPointer<QTcpSocket> m_probeSocket;
+    QPointer<QTimer> m_probeTimer;
     QLineEdit* m_editService{nullptr};
     QLabel* m_lblPortStatus{nullptr};
     QWidget* m_manualKeyWrap{nullptr};
@@ -1826,13 +1891,16 @@ void MasterNodesWidget::onDeleteMNClicked()
         return;
     }
     const COutPoint colOut(uint256S(txId.toStdString()), parsedOutIdx);
-    if (!isDip3OnChain && deterministicMNManager) {
-        if (deterministicMNManager->GetListAtChainTip().GetMNByCollateral(colOut) != nullptr) {
-            isDip3OnChain = true;
+    auto isCollateralProtected = [&]() -> bool {
+        if (!masternodeSync.IsBlockchainSynced()) {
+            return true;
         }
-    }
-    bool isPendingProReg = false;
-    {
+        if (isDip3OnChain) {
+            return true;
+        }
+        if (deterministicMNManager && deterministicMNManager->GetListAtChainTip().GetMNByCollateral(colOut) != nullptr) {
+            return true;
+        }
         LOCK(mempool.cs);
         for (const auto& entry : mempool.mapTx) {
             std::vector<unsigned char> vchPayload;
@@ -1843,15 +1911,15 @@ void MasterNodesWidget::onDeleteMNClicked()
                     dip3::CProRegTx pendingPtx;
                     ds >> pendingPtx;
                     if (pendingPtx.collateralOutpoint == colOut) {
-                        isPendingProReg = true;
-                        break;
+                        return true;
                     }
                 } catch (...) {
                 }
             }
         }
-    }
-    const bool isDip3Protected = isDip3OnChain || isPendingProReg;
+        return false;
+    };
+    const bool isDip3ProtectedBefore = isCollateralProtected();
 
     if (!isInWalletMeta) {
         showThemedNotice(
@@ -1864,12 +1932,12 @@ void MasterNodesWidget::onDeleteMNClicked()
     }
 
     const QString shortTx = txId.length() > 16 ? (txId.left(8) + "..." + txId.right(8)) : txId;
-    const QString confirmMsg = isDip3Protected
+    const QString confirmMsg = isDip3ProtectedBefore
         ? tr("WARNING: You are about to remove a KTDIP3 Deterministic Masternode metadata entry from wallet.dat:\n\n"
              "• Alias: %1\n"
              "• Service: %2\n"
              "• Collateral: %3:%4\n\n"
-             "This Masternode is currently ACTIVE OR PENDING ON-CHAIN. Removing it here only deletes the local controller alias; "
+             "This Masternode is currently ACTIVE, PENDING ON-CHAIN, or waiting on blockchain sync. Removing it here only deletes the local controller alias; "
              "the 4,200 KRISTA collateral UTXO will REMAIN LOCKED to prevent accidental spend, and the node will still appear on-chain as 'dip3-<protx>' until revoked via 'protx revoke'.\n\n"
              "Do you want to continue?")
             .arg(qAliasString, address, shortTx, outIndex)
@@ -1887,13 +1955,16 @@ void MasterNodesWidget::onDeleteMNClicked()
         return;
     if (!self) return;
 
+    // Re-check chain/mempool protection AFTER modal confirmation to eliminate TOCTOU race
+    const bool isDip3ProtectedAfter = isCollateralProtected();
+
     if (!walletModel || !walletModel->removeMasternodeMeta(colOut)) {
         inform(tr("Failed to remove Masternode metadata from wallet.dat."));
         return;
     }
 
-    // Unlock collateral ONLY if neither active on-chain nor pending PROTX_REG in mempool
-    if (!isDip3Protected) {
+    // Unlock collateral ONLY when synced and neither active on-chain nor pending PROTX_REG in mempool
+    if (!isDip3ProtectedAfter) {
         COutPoint colOutUnlock(colOut);
         walletModel->unlockCoin(colOutUnlock);
     }
@@ -1907,7 +1978,10 @@ void MasterNodesWidget::onDeleteMNClicked()
 
 void MasterNodesWidget::onCreateMNClicked()
 {
+    QPointer<MasterNodesWidget> self(this);
+    QPointer<KRISTATECHGUI> safeWindow(window);
     WalletModel::UnlockContext ctx(walletModel->requestUnlock());
+    if (!self) return;
     if (!ctx.isValid()) {
         // Unlock wallet was cancelled
         inform(tr("Cannot create Masternode controller, wallet locked"));
@@ -1929,8 +2003,16 @@ void MasterNodesWidget::onCreateMNClicked()
         return;
     }
     showHideOp(true);
-    MasterNodeWizardDialog *dialog = new MasterNodeWizardDialog(walletModel, window);
-    if (openDialogWithOpaqueBackgroundY(dialog, window, 5, 7)) {
+    QPointer<MasterNodeWizardDialog> dialog = new MasterNodeWizardDialog(walletModel, safeWindow);
+    const bool wizardOk = openDialogWithOpaqueBackgroundY(dialog, safeWindow, 5, 7);
+    if (!self || !dialog) {
+        if (dialog) {
+            dialog->createdActiveMnLine.fill(QChar('0'));
+            dialog->deleteLater();
+        }
+        return;
+    }
+    if (wizardOk) {
         if (dialog->isOk) {
             // Update list
             if (dialog->hasRecord) {
@@ -1940,7 +2022,7 @@ void MasterNodesWidget::onCreateMNClicked()
             }
             updateListState();
             if (!dialog->createdActiveMnLine.isEmpty()) {
-                DefaultDialog* copyDlg = new DefaultDialog(window);
+                QPointer<DefaultDialog> copyDlg = new DefaultDialog(safeWindow);
                 QString detailsText = dialog->createdProTxHash.isEmpty()
                     ? tr("%1\n\nactivemasternode.conf:\n%2")
                         .arg(dialog->returnStr, dialog->createdActiveMnLine)
@@ -1952,33 +2034,46 @@ void MasterNodesWidget::onCreateMNClicked()
                     tr("COPY LINE"),
                     tr("CLOSE")
                 );
-                if (openDialogWithOpaqueBackgroundY(copyDlg, window, 5, 7)) {
-                    GUIUtil::setSensitiveClipboard(dialog->createdActiveMnLine);
-                    inform(tr("Copied activemasternode.conf line to clipboard (auto-clears in 60s)."));
-                } else {
-                    inform(dialog->returnStr);
+                const bool copyOk = openDialogWithOpaqueBackgroundY(copyDlg, safeWindow, 5, 7);
+                if (copyDlg) {
+                    copyDlg->setText(QString(), QString());
+                    copyDlg->deleteLater();
                 }
                 detailsText.fill(QChar('0'));
-                copyDlg->deleteLater();
+                if (!self) {
+                    if (dialog) {
+                        dialog->createdActiveMnLine.fill(QChar('0'));
+                        dialog->deleteLater();
+                    }
+                    return;
+                }
+                if (copyOk && dialog) {
+                    GUIUtil::setSensitiveClipboard(dialog->createdActiveMnLine);
+                    inform(tr("Copied activemasternode.conf line to clipboard (auto-clears in 60s)."));
+                } else if (dialog) {
+                    inform(dialog->returnStr);
+                }
             } else {
                 inform(dialog->returnStr);
             }
         } else if (dialog->consolidationPending) {
-            DefaultDialog* infoDlg = new DefaultDialog(window);
+            QPointer<DefaultDialog> infoDlg = new DefaultDialog(safeWindow);
             infoDlg->setText(
                 tr("UTXO Consolidation Broadcast"),
                 dialog->returnStr,
                 tr("OK"),
                 QString()
             );
-            openDialogWithOpaqueBackgroundY(infoDlg, window, 5, 7);
-            infoDlg->deleteLater();
+            openDialogWithOpaqueBackgroundY(infoDlg, safeWindow, 5, 7);
+            if (infoDlg) infoDlg->deleteLater();
         } else {
             warn(tr("Error creating masternode"), dialog->returnStr);
         }
     }
-    dialog->createdActiveMnLine.fill(QChar('0'));
-    dialog->deleteLater();
+    if (dialog) {
+        dialog->createdActiveMnLine.fill(QChar('0'));
+        dialog->deleteLater();
+    }
 }
 
 void MasterNodesWidget::applyModernTheme(bool isLight)

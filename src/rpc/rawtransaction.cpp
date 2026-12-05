@@ -1061,11 +1061,14 @@ UniValue signrawtransaction(const JSONRPCRequest& request)
             break;
         }
     }
+    std::vector<CTxOut> spentOutputsCopy;
     if (fHaveAllUtxos) {
+        spentOutputsCopy = spentOutputs;
         precomTxData.Init(txConst, std::move(spentOutputs));
     }
 
     // Sign what we can:
+    bool fAnyScriptSigModified = false;
     for (unsigned int i = 0; i < mergedTx.vin.size(); i++) {
         CTxIn& txin = mergedTx.vin[i];
         const Coin& coin = view.AccessCoin(txin.prevout);
@@ -1101,6 +1104,9 @@ UniValue signrawtransaction(const JSONRPCRequest& request)
                 }
             }
             UpdateTransaction(mergedTx, i, sigdata);
+            if (mergedTx.vin[i].scriptSig != txConst.vin[i].scriptSig) {
+                fAnyScriptSigModified = true;
+            }
             ScriptError serror = SCRIPT_ERR_OK;
             if (!VerifyScript(txin.scriptSig, prevPubKey, &txin.scriptWitness, STANDARD_SCRIPT_VERIFY_FLAGS, checker, &serror)) {
                 TxInErrorToJSON(txin, vErrors, ScriptErrorString(serror));
@@ -1117,8 +1123,27 @@ UniValue signrawtransaction(const JSONRPCRequest& request)
                 }
             }
             UpdateTransaction(mergedTx, i, sigdata);
+            if (mergedTx.vin[i].scriptSig != txConst.vin[i].scriptSig) {
+                fAnyScriptSigModified = true;
+            }
             ScriptError serror = SCRIPT_ERR_OK;
             if (!VerifyScript(txin.scriptSig, prevPubKey, &txin.scriptWitness, STANDARD_SCRIPT_VERIFY_FLAGS, checker, &serror)) {
+                TxInErrorToJSON(txin, vErrors, ScriptErrorString(serror));
+            }
+        }
+    }
+    if (vErrors.empty() && fAnyScriptSigModified && fHaveAllUtxos) {
+        const CTransaction txFinalConst(mergedTx);
+        PrecomputedTransactionData finalPrecom(txFinalConst);
+        finalPrecom.Init(txFinalConst, std::move(spentOutputsCopy));
+        for (unsigned int i = 0; i < mergedTx.vin.size(); i++) {
+            const CTxIn& txin = mergedTx.vin[i];
+            const Coin& coin = view.AccessCoin(txin.prevout);
+            const CScript& prevPubKey = (Params().IsRegTestNet() && mapPrevOut.count(txin.prevout) != 0 ? mapPrevOut[txin.prevout].first : coin.out.scriptPubKey);
+            const CAmount& amount = (Params().IsRegTestNet() && mapPrevOut.count(txin.prevout) != 0 ? mapPrevOut[txin.prevout].second : coin.out.nValue);
+            const TransactionSignatureChecker finalChecker(&txFinalConst, i, amount, finalPrecom);
+            ScriptError serror = SCRIPT_ERR_OK;
+            if (!VerifyScript(txin.scriptSig, prevPubKey, &txin.scriptWitness, STANDARD_SCRIPT_VERIFY_FLAGS, finalChecker, &serror)) {
                 TxInErrorToJSON(txin, vErrors, ScriptErrorString(serror));
             }
         }
@@ -1270,6 +1295,7 @@ UniValue decodepsbt(const JSONRPCRequest& request)
             "\nArguments:\n"
             "1. \"psbt\"            (string, required) The PSBT base64 string\n");
 
+    RPCTypeCheck(request.params, {UniValue::VSTR});
     PartiallySignedTransaction psbt;
     std::string error;
     if (!DecodeBase64PSBT(psbt, request.params[0].get_str(), error)) {
@@ -1297,7 +1323,7 @@ UniValue decodepsbt(const JSONRPCRequest& request)
             TxToUniv(in.non_witness_utxo, UINT256_ZERO, non_wit);
             in_obj.pushKV("non_witness_utxo", non_wit);
         }
-        if (!in.witness_utxo.IsNull()) {
+        if (in.HasWitnessUtxo()) {
             UniValue wit(UniValue::VOBJ);
             wit.pushKV("amount", ValueFromAmount(in.witness_utxo.nValue));
             UniValue spk(UniValue::VOBJ);
@@ -1322,9 +1348,10 @@ UniValue decodepsbt(const JSONRPCRequest& request)
             }
             in_obj.pushKV("partial_signatures", sigs);
         }
-        if (in.sighash_type != 0) {
+        if (in.HasSighashType()) {
             std::string strSighash;
             switch (in.sighash_type) {
+            case 0: strSighash = "DEFAULT"; break;
             case SIGHASH_ALL: strSighash = "ALL"; break;
             case SIGHASH_NONE: strSighash = "NONE"; break;
             case SIGHASH_SINGLE: strSighash = "SINGLE"; break;
@@ -1506,12 +1533,13 @@ UniValue converttopsbt(const JSONRPCRequest& request)
             "converttopsbt \"hexstring\" ( permitsigdata )\n"
             "\nConverts a network serialized transaction to a PSBT.\n");
 
+    RPCTypeCheck(request.params, {UniValue::VSTR, UniValue::VBOOL}, true);
     CTransaction txDec;
     if (!DecodeHexTx(txDec, request.params[0].get_str(), true)) {
         throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "TX decode failed");
     }
     CMutableTransaction mtx(txDec);
-    bool permitsig = (request.params.size() > 1 && request.params[1].get_bool());
+    bool permitsig = (request.params.size() > 1 && !request.params[1].isNull() && request.params[1].get_bool());
     for (CTxIn& txin : mtx.vin) {
         if (!txin.scriptSig.empty() || !txin.scriptWitness.IsNull()) {
             if (!permitsig) {
@@ -1532,6 +1560,7 @@ UniValue combinepsbt(const JSONRPCRequest& request)
             "combinepsbt [\"psbt\",...]\n"
             "\nCombine multiple partially signed KristaTech transactions into one transaction.\n");
 
+    RPCTypeCheck(request.params, {UniValue::VARR});
     const UniValue txs = request.params[0].get_array();
     if (txs.empty()) {
         throw JSONRPCError(RPC_INVALID_PARAMETER, "Parameter 'txs' cannot be empty");
@@ -1571,6 +1600,7 @@ UniValue finalizepsbt(const JSONRPCRequest& request)
             "finalizepsbt \"psbt\" ( extract )\n"
             "\nFinalize the inputs of a PSBT. If complete, returns the extracted hex transaction.\n");
 
+    RPCTypeCheck(request.params, {UniValue::VSTR, UniValue::VBOOL}, true);
     PartiallySignedTransaction psbt;
     std::string error;
     if (!DecodeBase64PSBT(psbt, request.params[0].get_str(), error)) {
@@ -1579,7 +1609,7 @@ UniValue finalizepsbt(const JSONRPCRequest& request)
     if (psbt.inputs.size() > 4096 || psbt.outputs.size() > 4096) {
         throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "PSBT input/output count exceeds maximum (4096)");
     }
-    bool extract = (request.params.size() > 1) ? request.params[1].get_bool() : true;
+    bool extract = (request.params.size() > 1 && !request.params[1].isNull()) ? request.params[1].get_bool() : true;
     CMutableTransaction mtx;
     const bool complete = FinalizePSBT(psbt);
     UniValue result(UniValue::VOBJ);
@@ -1604,6 +1634,7 @@ UniValue utxoupdatepsbt(const JSONRPCRequest& request)
             "utxoupdatepsbt \"psbt\"\n"
             "\nUpdates all inputs in a PSBT with UTXO data from the UTXO set.\n");
 
+    RPCTypeCheck(request.params, {UniValue::VSTR});
     PartiallySignedTransaction psbt;
     std::string error;
     if (!DecodeBase64PSBT(psbt, request.params[0].get_str(), error)) {
@@ -1619,16 +1650,26 @@ UniValue utxoupdatepsbt(const JSONRPCRequest& request)
     CCoinsViewMemPool viewMempool(pcoinsTip, mempool);
     CCoinsViewCache view(&viewMempool);
     for (size_t i = 0; i < psbt.inputs.size(); ++i) {
-        if (psbt.inputs[i].has_non_witness_utxo || !psbt.inputs[i].witness_utxo.IsNull()) {
+        const Coin& coin = view.AccessCoin(psbt.tx.vin[i].prevout);
+        if (psbt.inputs[i].has_non_witness_utxo || psbt.inputs[i].HasWitnessUtxo()) {
+            CTxOut existingOut;
+            if (!psbt.GetInputUTXO(existingOut, static_cast<int>(i))) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("PSBT input %u contains malformed UTXO metadata", static_cast<unsigned>(i)));
+            }
+            if (!coin.IsSpent() && (existingOut.nValue != coin.out.nValue || existingOut.scriptPubKey != coin.out.scriptPubKey)) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("PSBT input %u UTXO does not match on-chain/mempool output", static_cast<unsigned>(i)));
+            }
             continue;
         }
-        const Coin& coin = view.AccessCoin(psbt.tx.vin[i].prevout);
         if (!coin.IsSpent()) {
             const CScript& spk = coin.out.scriptPubKey;
             int witVer = 0;
             std::vector<unsigned char> witProg;
-            if (spk.IsWitnessProgram(witVer, witProg)) {
+            const bool isWit = spk.IsWitnessProgram(witVer, witProg);
+            const bool isTaproot = isWit && witVer == 1 && witProg.size() == 32;
+            if (isTaproot) {
                 psbt.inputs[i].witness_utxo = coin.out;
+                psbt.inputs[i].has_witness_utxo = true;
             } else {
                 CTransaction txPrev;
                 uint256 hashBlock;
@@ -1637,6 +1678,9 @@ UniValue utxoupdatepsbt(const JSONRPCRequest& request)
                     psbt.tx.vin[i].prevout.n < txPrev.vout.size()) {
                     psbt.inputs[i].non_witness_utxo = txPrev;
                     psbt.inputs[i].has_non_witness_utxo = true;
+                } else if (isWit) {
+                    psbt.inputs[i].witness_utxo = coin.out;
+                    psbt.inputs[i].has_witness_utxo = true;
                 }
             }
         }
@@ -1651,6 +1695,7 @@ UniValue analyzepsbt(const JSONRPCRequest& request)
             "analyzepsbt \"psbt\"\n"
             "\nAnalyzes and provides information about the current status of a PSBT and its inputs.\n");
 
+    RPCTypeCheck(request.params, {UniValue::VSTR});
     PartiallySignedTransaction psbt;
     std::string error;
     if (!DecodeBase64PSBT(psbt, request.params[0].get_str(), error)) {

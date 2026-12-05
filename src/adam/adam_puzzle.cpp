@@ -293,7 +293,7 @@ bool VerifyAdamSolution(const uint256& hashPrevBlock, const uint256& hashAdamSee
                 std::vector<CPubKey> vStandbyMiners;
                 CPubKey expectedCoordinator;
                 int poolIdx = -1;
-                if (SelectAdamNodes(hashAdamSeed, Params().GetConsensus(), vExpectedMiners, expectedCoordinator, nHeight, pView, &vStandbyMiners)) {
+                if (SelectAdamNodes(hashAdamSeed, Params().GetConsensus(), vExpectedMiners, expectedCoordinator, nHeight, pView, &vStandbyMiners, pindexRef)) {
                     for (size_t i = 0; i < vExpectedMiners.size(); ++i) {
                         if (vExpectedMiners[i] == minerKey) {
                             poolIdx = (int)i;

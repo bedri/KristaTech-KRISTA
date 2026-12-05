@@ -12,6 +12,7 @@
 #include "chainparams.h"
 #include "consensus/tx_verify.h"
 #include "crypto/bls.h"
+#include "crypto/musig2.h"
 
 #include "coincontrol.h"
 #include "evo/deterministicmns.h"
@@ -491,16 +492,22 @@ bool CWallet::Unlock(const SecureString& strWalletPassphrase, bool stakingOnly)
 
     {
         LOCK(cs_wallet);
+        const bool prevStakingOnly = fWalletUnlockStaking;
+        fWalletUnlockStaking = stakingOnly;
         for (const MasterKeyMap::value_type& pMasterKey : mapMasterKeys) {
-            if (!crypter.SetKeyFromPassphrase(strWalletPassphrase, pMasterKey.second.vchSalt, pMasterKey.second.nDeriveIterations, pMasterKey.second.nDerivationMethod))
+            if (!crypter.SetKeyFromPassphrase(strWalletPassphrase, pMasterKey.second.vchSalt, pMasterKey.second.nDeriveIterations, pMasterKey.second.nDerivationMethod)) {
+                fWalletUnlockStaking = prevStakingOnly;
                 return false;
+            }
             if (!crypter.Decrypt(pMasterKey.second.vchCryptedKey, vMasterKey))
                 continue; // try another master key
             if (Unlock(vMasterKey)) {
-                fWalletUnlockStaking = stakingOnly;
                 fUnlocked = true;
                 break;
             }
+        }
+        if (!fUnlocked) {
+            fWalletUnlockStaking = prevStakingOnly;
         }
     }
     if (fUnlocked && !stakingOnly && fFileBacked) {
@@ -519,13 +526,18 @@ bool CWallet::Lock()
 
     {
         LOCK2(cs_wallet, cs_KeyStore);
-        vMasterKey.clear();
+        if (!vMasterKey.empty()) {
+            memory_cleanse(vMasterKey.data(), vMasterKey.size());
+            CKeyingMaterial().swap(vMasterKey);
+        }
+        fWalletUnlockStaking = false;
         for (auto& kv : mapBLSKeys) {
             kv.second.Reset();
         }
         mapBLSKeys.clear();
     }
 
+    musig2::ClearActiveMuSig2SecNonces();
     NotifyStatusChanged(this);
     return true;
 }
@@ -616,15 +628,24 @@ bool CWallet::Unlock(const CKeyingMaterial& vMasterKeyIn)
                         } else {
                             LogPrintf("CWallet::Unlock(): Failed to read legacy BLS key %s during migration\n", keyid.ToString());
                         }
+                        legacyKey.Reset();
                     }
                     if (walletdb.TxnCommit()) {
                         fMigratedAny = !vMigrated.empty();
+                        LOCK(cs_KeyStore);
+                        const bool fStillUnlocked = !IsLocked();
                         for (auto& item : vMigrated) {
                             mapCryptedBLSKeys[item.keyid] = std::move(item.vchCryptedSecret);
-                            mapBLSKeys[item.keyid] = item.blsKey;
+                            if (fStillUnlocked) {
+                                mapBLSKeys[item.keyid] = item.blsKey;
+                            }
                             setLegacyUnencryptedBLSKeys.erase(item.keyid);
+                            item.blsKey.Reset();
                         }
                     } else {
+                        for (auto& item : vMigrated) {
+                            item.blsKey.Reset();
+                        }
                         walletdb.TxnAbort();
                         LogPrintf("CWallet::Unlock(): TxnCommit failed during legacy BLS migration\n");
                     }
@@ -1917,8 +1938,20 @@ void CWallet::ReacceptWalletTransactions(bool fFirstLoad)
                 AbandonTransaction(wtx.GetHash());
                 continue;
             }
+            CPubKey zPubKey;
+            {
+                std::vector<unsigned char> zNonce;
+                uint256 zChallenge;
+                int64_t zLockTime = 0;
+                CKeyID zPubKeyHash;
+                if (!wtx.vout.empty()) {
+                    MatchPoWLockRegistration(wtx.vout[0].scriptPubKey, zNonce, zChallenge, zPubKey, zLockTime, zPubKeyHash);
+                }
+            }
             LOCK(mempool.cs);
-            if (mempool.mapNextTx.count(zeroCoinSentinel) > 0 && !mempool.exists(wtx.GetHash())) {
+            if (!mempool.exists(wtx.GetHash()) &&
+                ((zPubKey.IsValid() && mempool.mapZeroCoinRegByPubKey.count(zPubKey) > 0) ||
+                 mempool.mapZeroCoinRegByPubKey.size() >= CTxMemPool::MAX_MEMPOOL_ZEROCOIN_REGS)) {
                 continue;
             }
             wtx.AcceptToMemoryPool(false);
@@ -2047,7 +2080,7 @@ void CWallet::ResendWalletTransactions(CConnman* connman)
                     const int nMinZeroPeriod = GetZeroCoinRegPeriod(nNextHeight);
                     const int nMaxChallengeAge = ADAM_ZEROCOIN_CHALLENGE_WINDOW_V2 - 2;
                     std::vector<uint256> vAbandon;
-                    std::vector<CWalletTx*> vReaccept;
+                    std::vector<std::pair<CWalletTx*, CPubKey>> vReaccept;
                     for (auto& item : mapWallet) {
                         CWalletTx& wtx = item.second;
                         if (!IsZeroCoinPoWTransaction(wtx) || wtx.GetDepthInMainChain() != 0 || wtx.isAbandoned() || wtx.InMempool()) {
@@ -2086,18 +2119,21 @@ void CWallet::ResendWalletTransactions(CConnman* connman)
                         if (!fValid) {
                             vAbandon.push_back(wtx.GetHash());
                         } else {
-                            vReaccept.push_back(&wtx);
+                            vReaccept.emplace_back(&wtx, zPubKey);
                         }
                     }
                     for (const uint256& txid : vAbandon) {
                         LogPrintf("ResendWalletTransactions: Abandoning expired or superseded Zero-Coin PoW registration %s\n", txid.ToString());
                         AbandonTransaction(txid);
                     }
-                    for (CWalletTx* pwtx : vReaccept) {
+                    for (const auto& entry : vReaccept) {
+                        CWalletTx* pwtx = entry.first;
+                        const CPubKey& zPubKey = entry.second;
                         bool fAccepted = false;
                         {
                             LOCK(mempool.cs);
-                            if (mempool.mapNextTx.count(zeroCoinSentinel) == 0) {
+                            if (mempool.mapZeroCoinRegByPubKey.count(zPubKey) == 0 &&
+                                mempool.mapZeroCoinRegByPubKey.size() < CTxMemPool::MAX_MEMPOOL_ZEROCOIN_REGS) {
                                 fAccepted = pwtx->AcceptToMemoryPool(false);
                             }
                         }
@@ -3011,18 +3047,23 @@ bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend,
     CAmount nFeePay)
 {
 
+    const Consensus::Params& consensus = Params().GetConsensus();
     CAmount nValue = 0;
     int nChangePosRequest = nChangePosInOut;
 
     for (const CRecipient& rec : vecSend) {
-        if (rec.nAmount < 0) {
+        if (rec.nAmount < 0 || !consensus.MoneyRange(rec.nAmount) || rec.nAmount > consensus.nMaxMoneyOut - nValue) {
             strFailReason = _("Transaction amounts must be positive");
             return false;
         }
         nValue += rec.nAmount;
     }
-    if (vecSend.empty() || nValue < 0) {
+    if (vecSend.empty() || nValue < 0 || !consensus.MoneyRange(nValue)) {
         strFailReason = _("Transaction amounts must be positive");
+        return false;
+    }
+    if (nFeePay < 0 || !consensus.MoneyRange(nFeePay)) {
+        strFailReason = _("Invalid transaction fee");
         return false;
     }
 
@@ -3050,6 +3091,10 @@ bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend,
                 txNew.nLockTime = 0;
                 wtxNew.fFromMe = true;
 
+                if (!consensus.MoneyRange(nFeeRet) || nFeeRet > consensus.nMaxMoneyOut - nValue) {
+                    strFailReason = _("Transaction fee exceeds maximum money range");
+                    return false;
+                }
                 CAmount nTotalValue = nValue + nFeeRet;
                 double dPriority = 0;
 
@@ -4222,7 +4267,7 @@ void CWallet::AutoCombineDust(CConnman* connman)
 {
     LOCK2(cs_main, cs_wallet);
     const CBlockIndex* tip = chainActive.Tip();
-    if (!tip || tip->nTime < (GetAdjustedTime() - 300) || IsLocked()) {
+    if (!tip || tip->nTime < (GetAdjustedTime() - 300) || IsLocked() || fWalletUnlockStaking) {
         return;
     }
 

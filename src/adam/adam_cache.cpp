@@ -165,6 +165,11 @@ bool CheckRegistrationBlsBinding(
         strRejectReasonOut = "bad-txns-minerreg-dup-bls";
         return false;
     }
+    CBLSPubKey existingPinnedBls;
+    if (GetPinnedBLSPubKey(minerPubKey, existingPinnedBls, pinPred) && existingPinnedBls.IsValid() && existingPinnedBls != blsPk) {
+        strRejectReasonOut = "bad-txns-minerreg-bls-mismatch";
+        return false;
+    }
     if (deterministicMNManager) {
         const CBlockIndex* pListIdx = pindexPrev;
         if (!pListIdx && nHeight > 0) {
@@ -183,11 +188,16 @@ bool CheckRegistrationBlsBinding(
         }
     }
     const int nPoolHeight = pindexPrev ? pindexPrev->nHeight : (nHeight > 0 ? (nHeight - 1) : -1);
-    if (nPoolHeight >= 0) {
-        const CAdamMinerPoolSnapshotCPtr poolSnap = GetAdamMinerPoolSnapshot(nPoolHeight, pView);
+    if (nPoolHeight >= 0 || pindexPrev) {
+        const CAdamMinerPoolSnapshotCPtr poolSnap = GetAdamMinerPoolSnapshot(nPoolHeight, pView, pindexPrev);
         auto itOwner = poolSnap->mapBlsToOwner.find(blsPk);
         if (itOwner != poolSnap->mapBlsToOwner.end() && itOwner->second != minerPubKey) {
             strRejectReasonOut = "bad-txns-minerreg-dup-bls";
+            return false;
+        }
+        auto itPoolBls = poolSnap->mapPoolBlsKeys.find(minerPubKey);
+        if (itPoolBls != poolSnap->mapPoolBlsKeys.end() && itPoolBls->second.IsValid() && itPoolBls->second != blsPk) {
+            strRejectReasonOut = "bad-txns-minerreg-bls-mismatch";
             return false;
         }
     }
@@ -258,7 +268,7 @@ void RegisterBlockAdamActivity(const CBlock& block, int nHeight, const CCoinsVie
                         if (!matchedCoordKey.IsValid() && !prevSeed.IsNull()) {
                             std::vector<CPubKey> vExpectedMiners;
                             CPubKey primaryCoord;
-                            if (SelectAdamNodes(prevSeed, Params().GetConsensus(), vExpectedMiners, primaryCoord, nHeight, pView) &&
+                            if (SelectAdamNodes(prevSeed, Params().GetConsensus(), vExpectedMiners, primaryCoord, nHeight, pView, nullptr, pindexPrev) &&
                                 primaryCoord.IsValid() && primaryCoord.Verify(hashPubKey, signedData.ecdsaSig)) {
                                 matchedCoordKey = primaryCoord;
                             }
@@ -272,7 +282,7 @@ void RegisterBlockAdamActivity(const CBlock& block, int nHeight, const CCoinsVie
                             }
                         }
                         if (!matchedCoordKey.IsValid()) {
-                            std::vector<CPubKey> vPool = GetAdamMinerPool(nHeight - 1, pView);
+                            std::vector<CPubKey> vPool = GetAdamMinerPool(nHeight - 1, pView, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, pindexPrev);
                             for (const auto& candKey : vPool) {
                                 if (candKey.IsValid() && candKey.Verify(hashPubKey, signedData.ecdsaSig)) {
                                     matchedCoordKey = candKey;

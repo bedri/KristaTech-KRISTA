@@ -27,6 +27,7 @@
 #include "checkpoints.h"
 #include "compat/sanity.h"
 #include "consensus/upgrades.h"
+#include "crypto/musig2.h"
 #include "crypto/sha256.h"
 #include "fs.h"
 #include "httpserver.h"
@@ -322,7 +323,8 @@ void Shutdown()
     if (!fRestartRequested) {
         PrepareShutdown();
     }
-    // Shutdown part 2: Stop TOR thread and delete wallet instance
+    // Shutdown part 2: Stop TOR thread, wipe active MuSig2 nonces, and delete wallet instance
+    musig2::ClearActiveMuSig2SecNonces();
     StopTorControl();
 #ifdef ENABLE_WALLET
     delete pwalletMain;
@@ -1672,6 +1674,15 @@ bool AppInit2()
                                              "Only rebuild the block database if you are sure that your computer's date and time are correct");
                             break;
                         }
+                        if (tip && tip->nHeight > 0) {
+                            const bool fMissingEvo = deterministicMNManager && !deterministicMNManager->HasListForBlock(tip->GetBlockHash());
+                            const bool fRewardMismatch = rewardledger::IsRewardLedgerActive(tip->nHeight) && rewardLedgerManager &&
+                                                       rewardLedgerManager->GetTipBlockHash() != tip->GetBlockHash();
+                            if ((fMissingEvo || fRewardMismatch) && !ReplayAuxDatabasesForward(tip)) {
+                                LogPrintf("AppInit2: ReplayAuxDatabasesForward failed at tip height %d (%s)\n",
+                                    tip->nHeight, tip->GetBlockHash().ToString());
+                            }
+                        }
                         if (tip && tip->nHeight > 0 && deterministicMNManager) {
                             if (deterministicMNManager->HasListForBlock(tip->GetBlockHash())) {
                                 if (deterministicMNManager->GetTipBlockHash() != tip->GetBlockHash()) {
@@ -1689,12 +1700,14 @@ bool AppInit2()
                                 auto itRewardTip = mapBlockIndex.find(rewardTipHash);
                                 CBlockIndex* pRewardTip = (itRewardTip != mapBlockIndex.end()) ? itRewardTip->second : nullptr;
                                 if (pRewardTip && pRewardTip->nHeight > tip->nHeight &&
-                                    (pRewardTip->nHeight - tip->nHeight) <= 2000 &&
                                     pRewardTip->GetAncestor(tip->nHeight) == tip) {
                                     int nRewound = 0;
                                     CBlockIndex* pCur = pRewardTip;
                                     while (pCur && pCur->nHeight > tip->nHeight) {
-                                        const uint256 expectedPrev = (pCur->pprev && pCur->pprev->phashBlock) ? pCur->pprev->GetBlockHash() : uint256();
+                                        const uint256 expectedPrev = (pCur->pprev && pCur->pprev->phashBlock &&
+                                                                      rewardledger::IsRewardLedgerActive(pCur->nHeight - 1))
+                                            ? pCur->pprev->GetBlockHash()
+                                            : uint256();
                                         if (!rewardLedgerManager->UndoBlock(pCur->GetBlockHash(), expectedPrev, /*fMemoryOnly=*/false)) {
                                             LogPrintf("AppInit2: Failed to unwind rewarddb at height %d (%s)\n",
                                                 pCur->nHeight, pCur->GetBlockHash().ToString());
@@ -1861,35 +1874,60 @@ bool AppInit2()
                          "Please add txindex=1 to your configuration and start with -reindex");
     }
 
-    if (fMasterNode) {
-        LogPrintf("IS MASTER NODE\n");
-
-        //legacy
-        std::string strLegacyMnPrivKey = GetArg("-masternodeprivkey", "");
-        std::string strLegacyMnBlsPrivKey = GetArg("-masternodeblsprivkey", "");
-        struct LegacyKeyCleanseGuard {
-            std::string& s1;
-            std::string& s2;
-            ~LegacyKeyCleanseGuard() {
-                if (!s1.empty()) memory_cleanse(&s1[0], s1.size());
-                if (!s2.empty()) memory_cleanse(&s2[0], s2.size());
+    {
+        struct PurgeMnPrivArgsGuard {
+            static void purgeArg(const std::string& key)
+            {
+                auto it = mapArgs.find(key);
+                if (it != mapArgs.end()) {
+                    if (!it->second.empty()) memory_cleanse(&it->second[0], it->second.size());
+                    mapArgs.erase(it);
+                }
+                auto mit = mapMultiArgs.find(key);
+                if (mit != mapMultiArgs.end()) {
+                    for (std::string& s : mit->second) {
+                        if (!s.empty()) memory_cleanse(&s[0], s.size());
+                    }
+                    mapMultiArgs.erase(mit);
+                }
             }
-        } legacyCleanseGuard{strLegacyMnPrivKey, strLegacyMnBlsPrivKey};
-        if (!strLegacyMnPrivKey.empty())
-        {
-            if (!AppInitActiveMasternode("legacy", strLegacyMnPrivKey, strLegacyMnBlsPrivKey)) return false;
-        } else {
-            // multinode
-            struct ActiveMnConfigClearGuard {
-                ~ActiveMnConfigClearGuard() { activeMasternodeConfig.clear(); }
-            } activeMnConfigGuard;
-            std::string strErr;
-            if (!activeMasternodeConfig.read(strErr)) {
-                return UIError(strprintf(_("Error reading active masternode configuration file: %s"), strErr));
+            ~PurgeMnPrivArgsGuard()
+            {
+                purgeArg("-masternodeprivkey");
+                purgeArg("-masternodeblsprivkey");
             }
+        } purgeMnArgsGuard;
 
-            for (const auto& ame : activeMasternodeConfig.getEntries()) {
-                if (!AppInitActiveMasternode(ame)) return false;
+        if (fMasterNode) {
+            LogPrintf("IS MASTER NODE\n");
+
+            //legacy
+            std::string strLegacyMnPrivKey = GetArg("-masternodeprivkey", "");
+            std::string strLegacyMnBlsPrivKey = GetArg("-masternodeblsprivkey", "");
+            struct LegacyKeyCleanseGuard {
+                std::string& s1;
+                std::string& s2;
+                ~LegacyKeyCleanseGuard() {
+                    if (!s1.empty()) memory_cleanse(&s1[0], s1.size());
+                    if (!s2.empty()) memory_cleanse(&s2[0], s2.size());
+                }
+            } legacyCleanseGuard{strLegacyMnPrivKey, strLegacyMnBlsPrivKey};
+            if (!strLegacyMnPrivKey.empty())
+            {
+                if (!AppInitActiveMasternode("legacy", strLegacyMnPrivKey, strLegacyMnBlsPrivKey)) return false;
+            } else {
+                // multinode
+                struct ActiveMnConfigClearGuard {
+                    ~ActiveMnConfigClearGuard() { activeMasternodeConfig.clear(); }
+                } activeMnConfigGuard;
+                std::string strErr;
+                if (!activeMasternodeConfig.read(strErr)) {
+                    return UIError(strprintf(_("Error reading active masternode configuration file: %s"), strErr));
+                }
+
+                for (const auto& ame : activeMasternodeConfig.getEntries()) {
+                    if (!AppInitActiveMasternode(ame)) return false;
+                }
             }
         }
     }
@@ -1910,7 +1948,7 @@ bool AppInit2()
                 const dip3::CDeterministicMN& dmn = kv.second;
                 const CWalletTx* colWtx = pwalletMain->GetWalletTx(dmn.collateralOutpoint.hash);
                 const bool hasColOut = (colWtx && dmn.collateralOutpoint.n < colWtx->vout.size() &&
-                                        pwalletMain->IsMine(colWtx->vout[dmn.collateralOutpoint.n]) == ISMINE_SPENDABLE);
+                                        pwalletMain->IsMine(colWtx->vout[dmn.collateralOutpoint.n]) != ISMINE_NO);
                 if (hasColOut) {
                     pwalletMain->LockCoin(dmn.collateralOutpoint);
                 } else if (!walletMetaOutpoints.count(dmn.collateralOutpoint)) {

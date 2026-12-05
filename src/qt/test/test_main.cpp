@@ -10,6 +10,7 @@
 #include "config/kristatech-config.h"
 #endif
 
+#include "chainparams.h"
 #include "util.h"
 #include "uritests.h"
 
@@ -39,6 +40,7 @@ extern void noui_connect();
 int main(int argc, char *argv[])
 {
     SetupEnvironment();
+    SelectParams(CBaseChainParams::MAIN);
     bool fInvalid = false;
 
     // Don't remove this, it's needed to access

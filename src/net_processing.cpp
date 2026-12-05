@@ -66,12 +66,38 @@
 #include <unordered_set>
 
 struct PartiallyDownloadedBlock {
-    CBlockHeaderAndShortTxIDs cmpct;
+    CBlockHeader header;
+    std::vector<unsigned char> vchBlockSig;
     std::vector<CTransaction> vtx;
     std::vector<uint16_t> missing_indexes;
+    int64_t nAddedTime{0};
+    size_t nApproxBytes{0};
 };
 static std::map<std::pair<NodeId, uint256>, PartiallyDownloadedBlock> mapPartiallyDownloadedBlocks;
+static size_t nPartialBlocksTotalBytes = 0;
+static constexpr int64_t PARTIAL_BLOCK_TTL_SECS = 45;
+static constexpr size_t MAX_GLOBAL_PARTIAL_BLOCKS = 24;
+static constexpr size_t MAX_GLOBAL_PARTIAL_BYTES = 48 * 1024 * 1024;
+static constexpr size_t MAX_PEER_PARTIAL_BLOCKS = 4;
 static RecursiveMutex cs_partiallyDownloadedBlocks;
+
+static void ErasePartialBlockLocked(std::map<std::pair<NodeId, uint256>, PartiallyDownloadedBlock>::iterator it) EXCLUSIVE_LOCKS_REQUIRED(cs_partiallyDownloadedBlocks)
+{
+    nPartialBlocksTotalBytes -= std::min(nPartialBlocksTotalBytes, it->second.nApproxBytes);
+    mapPartiallyDownloadedBlocks.erase(it);
+}
+
+static void EvictExpiredPartialBlocksLocked(int64_t nNow) EXCLUSIVE_LOCKS_REQUIRED(cs_partiallyDownloadedBlocks)
+{
+    for (auto it = mapPartiallyDownloadedBlocks.begin(); it != mapPartiallyDownloadedBlocks.end(); ) {
+        if (nNow - it->second.nAddedTime > PARTIAL_BLOCK_TTL_SECS || it->second.nAddedTime > nNow + PARTIAL_BLOCK_TTL_SECS) {
+            nPartialBlocksTotalBytes -= std::min(nPartialBlocksTotalBytes, it->second.nApproxBytes);
+            it = mapPartiallyDownloadedBlocks.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
 
 struct PeerRateLimitEntry {
     int64_t nWindowStart{0};
@@ -352,6 +378,7 @@ struct HeadersSyncState {
     uint256 hashLast;
     size_t nPresyncBytes{0};
     int nLastHeight{0};
+    uint32_t nBaseBits{0};
     uint32_t nLastBits{0};
 };
 static std::map<NodeId, HeadersSyncState> mapHeadersSyncState GUARDED_BY(cs_main);
@@ -642,6 +669,7 @@ void FinalizeNode(NodeId nodeid, bool& fUpdateConnectionTime)
         LOCK(cs_partiallyDownloadedBlocks);
         for (auto it = mapPartiallyDownloadedBlocks.begin(); it != mapPartiallyDownloadedBlocks.end(); ) {
             if (it->first.first == nodeid) {
+                nPartialBlocksTotalBytes -= std::min(nPartialBlocksTotalBytes, it->second.nApproxBytes);
                 it = mapPartiallyDownloadedBlocks.erase(it);
             } else {
                 ++it;
@@ -1255,6 +1283,7 @@ bool ProcessHeadersMessage(CNode* pfrom, CDataStream& vRecv, CConnman& connman)
                         syncState.nAccumulatedWork = arith_uint256(0);
                         syncState.nPresyncBytes = 0;
                         syncState.nLastHeight = pindexPrevFirst->nHeight;
+                        syncState.nBaseBits = pindexPrevFirst->nBits;
                         syncState.nLastBits = pindexPrevFirst->nBits;
                     }
                     const size_t maxPresync = std::max<size_t>(16384, static_cast<size_t>(chainActive.Height()) + 2000);
@@ -1262,6 +1291,7 @@ bool ProcessHeadersMessage(CNode* pfrom, CDataStream& vRecv, CConnman& connman)
                     static constexpr size_t MAX_GLOBAL_PRESYNC_BYTES = 32 * 1024 * 1024;
                     const arith_uint256 powLimit = UintToArith256(Params().GetConsensus().powLimit);
                     const Consensus::Params& presyncConsensus = Params().GetConsensus();
+                    const arith_uint256 maxArith = ~arith_uint256(0);
 
                     for (const CBlockHeader& hdr : headers) {
                         if (!syncState.vHeadersBuffer.empty() && hdr.hashPrevBlock != syncState.hashLast) {
@@ -1309,30 +1339,29 @@ bool ProcessHeadersMessage(CNode* pfrom, CDataStream& vRecv, CConnman& connman)
                         CBlockIndex dummy;
                         dummy.nBits = hdr.nBits;
                         arith_uint256 hdrProof = UintToArith256(GetBlockProof(dummy));
-                        if (fIsAdamOrPoS && syncState.nLastBits != 0) {
-                            // Bound single-header claimed work gain during presync so an unverified v12 header
-                            // cannot bypass presync threshold with fabricated tiny target nBits (e.g. 0x01010000).
-                            CBlockIndex prevBitsIdx;
-                            prevBitsIdx.nBits = syncState.nLastBits;
-                            const arith_uint256 maxStepProof = UintToArith256(GetBlockProof(prevBitsIdx)) * 4;
+                        if (fIsAdamOrPoS && syncState.nBaseBits != 0) {
+                            // Anchor claimed per-header work gain during presync to the fork point's nBaseBits
+                            // rather than ratcheting nLastBits per header.
+                            CBlockIndex baseBitsIdx;
+                            baseBitsIdx.nBits = syncState.nBaseBits;
+                            const arith_uint256 baseProof = UintToArith256(GetBlockProof(baseBitsIdx));
+                            const arith_uint256 maxStepProof = (baseProof > (maxArith >> 2)) ? maxArith : (baseProof * 4);
                             if (hdrProof > maxStepProof) {
                                 hdrProof = maxStepProof;
-                                arith_uint256 bnPrevTarget;
-                                bool fPrevNeg = false, fPrevOvf = false;
-                                bnPrevTarget.SetCompact(syncState.nLastBits, &fPrevNeg, &fPrevOvf);
-                                arith_uint256 bnMinTarget = (!fPrevNeg && !fPrevOvf && bnPrevTarget != 0) ? (bnPrevTarget >> 2) : powLimit;
-                                if (bnMinTarget == 0) bnMinTarget = 1;
-                                syncState.nLastBits = (bnTarget < bnMinTarget) ? bnMinTarget.GetCompact() : hdr.nBits;
-                            } else {
-                                syncState.nLastBits = hdr.nBits;
                             }
-                        } else {
-                            syncState.nLastBits = hdr.nBits;
                         }
+                        syncState.nLastBits = hdr.nBits;
                         syncState.nLastHeight = nHdrHeight;
-                        syncState.nAccumulatedWork += hdrProof;
+                        if (hdrProof > maxArith - syncState.nAccumulatedWork) {
+                            syncState.nAccumulatedWork = maxArith;
+                        } else {
+                            syncState.nAccumulatedWork += hdrProof;
+                        }
                     }
-                    if (syncState.nBaseWork + syncState.nAccumulatedWork < nThresholdWork) {
+                    const arith_uint256 nTotalPresyncWork = (syncState.nBaseWork > maxArith - syncState.nAccumulatedWork)
+                        ? maxArith
+                        : (syncState.nBaseWork + syncState.nAccumulatedWork);
+                    if (nTotalPresyncWork < nThresholdWork) {
                         if (nCount == MAX_HEADERS_RESULTS) {
                             CBlockLocator loc(std::vector<uint256>{syncState.hashLast});
                             connman.PushMessage(pfrom, msgMaker.Make(NetMsgType::GETHEADERS, loc, UINT256_ZERO));
@@ -1483,7 +1512,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             shortFromName.end()
         );
 
-        if (shortName.find(shortFromName) == std::string::npos) {
+        if (shortFromName.empty() || shortName.find(shortFromName) == std::string::npos) {
             LOCK(cs_main);
             Misbehaving(pfrom->GetId(), 100);
             pfrom->fDisconnect = true;
@@ -1706,7 +1735,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
                     vToFetch.size() < MAX_BLOCKS_IN_TRANSIT_PER_PEER) {
                     // Add this to the list of blocks to request (bounded per INV message)
                     vToFetch.push_back(CInv((pfrom->nServices & NODE_WITNESS) ? MSG_WITNESS_BLOCK : MSG_BLOCK, inv.hash));
-                    LogPrint(BCLog::NET, "getblocks (%d) %s to peer=%d\n", pindexBestHeader->nHeight, inv.hash.ToString(), pfrom->id);
+                    LogPrint(BCLog::NET, "getblocks (%d) %s to peer=%d\n", pindexBestHeader ? pindexBestHeader->nHeight : -1, inv.hash.ToString(), pfrom->id);
                 }
             }
         }
@@ -1741,7 +1770,64 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
     }
 
 
-    else if (strCommand == NetMsgType::GETBLOCKS || strCommand == NetMsgType::GETHEADERS) {
+    else if (strCommand == NetMsgType::GETHEADERS) {
+        CBlockLocator locator;
+        uint256 hashStop;
+        vRecv >> locator >> hashStop;
+
+        if (locator.vHave.size() > MAX_LOCATOR_SZ) {
+            LogPrint(BCLog::NET, "getheaders locator size %lld > %d, disconnect peer=%d\n", locator.vHave.size(), MAX_LOCATOR_SZ, pfrom->GetId());
+            pfrom->fDisconnect = true;
+            return true;
+        }
+
+        if (!pfrom->fWhitelisted) {
+            LOCK(cs_p2p_rate);
+            if (!CheckPeerTokenBucketLocked(mapPeerGetBlocksRate, pfrom->GetId(), GetTimeMillis(), 64.0, 8.0)) {
+                return true;
+            }
+        }
+        if (pfrom->fPauseSend) {
+            return true;
+        }
+
+        std::vector<CBlock> vHeaders;
+        {
+            LOCK(cs_main);
+            CBlockIndex* pindex = nullptr;
+            if (locator.IsNull()) {
+                BlockMap::const_iterator mi = mapBlockIndex.find(hashStop);
+                if (mi != mapBlockIndex.end() && chainActive.Contains(mi->second)) {
+                    pindex = mi->second;
+                }
+            } else {
+                pindex = FindForkInGlobalIndex(chainActive, locator);
+                if (pindex) {
+                    pindex = chainActive.Next(pindex);
+                }
+            }
+
+            size_t nPayloadBytes = 8;
+            static constexpr size_t MAX_HEADERS_MSG_PAYLOAD = MAX_PROTOCOL_MESSAGE_LENGTH - 4096;
+            for (; pindex && vHeaders.size() < MAX_HEADERS_RESULTS; pindex = chainActive.Next(pindex)) {
+                CBlock hdrBlk(pindex->GetBlockHeader());
+                const size_t entrySize = ::GetSerializeSize(hdrBlk, SER_NETWORK, PROTOCOL_VERSION);
+                if (!vHeaders.empty() && nPayloadBytes + entrySize > MAX_HEADERS_MSG_PAYLOAD) {
+                    break;
+                }
+                nPayloadBytes += entrySize;
+                vHeaders.push_back(std::move(hdrBlk));
+                if (pindex->GetBlockHash() == hashStop) {
+                    break;
+                }
+            }
+        }
+        LogPrint(BCLog::NET, "getheaders: sending %u headers to peer=%d\n", (unsigned int)vHeaders.size(), pfrom->id);
+        connman.PushMessage(pfrom, msgMaker.Make(NetMsgType::HEADERS, vHeaders));
+    }
+
+
+    else if (strCommand == NetMsgType::GETBLOCKS) {
         CBlockLocator locator;
         uint256 hashStop;
         vRecv >> locator >> hashStop;
@@ -2006,6 +2092,9 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
 
     else if (strCommand == NetMsgType::CMPCTBLOCK && !fImporting && !fReindex)
     {
+        if (IsInitialBlockDownload()) {
+            return true;
+        }
         if (!pfrom->fWhitelisted) {
             LOCK(cs_p2p_rate);
             if (!CheckSlidingRateLimitLocked(mapPeerCmpctBlockRate, pfrom->GetId(), GetTime(), 10, 32)) {
@@ -2019,7 +2108,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         
         {
             CValidationState hdrState;
-            if (!CheckBlockHeader(cmpct.header, hdrState, false)) {
+            if (!CheckBlockHeader(cmpct.header, hdrState, true)) {
                 int nHdrDoS = 0;
                 if (hdrState.IsInvalid(nHdrDoS) && nHdrDoS > 0) {
                     LOCK(cs_main);
@@ -2098,7 +2187,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             LOCK(mempool.cs);
             for (CTxMemPool::indexed_transaction_set::const_iterator mi = mempool.mapTx.begin(); mi != mempool.mapTx.end(); ++mi) {
                 const CTransaction& tx = mi->GetTx();
-                uint64_t sid = cmpct.GetShortID((pfrom->nServices & NODE_WITNESS) ? tx.GetWitnessHash() : tx.GetHash());
+                uint64_t sid = cmpct.GetShortID((pfrom->nCmpctBlockVersion == 2) ? tx.GetWitnessHash() : tx.GetHash());
                 if (neededShortIds.count(sid) == 0) {
                     continue;
                 }
@@ -2130,24 +2219,64 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         }
 
         if (!missing_indexes.empty()) {
-            // Missing transactions, save per-peer state and send getblocktxn
+            size_t nEntryBytes = sizeof(PartiallyDownloadedBlock) +
+                                 cmpct.vchBlockSig.size() +
+                                 block.vtx.size() * sizeof(CTransaction) +
+                                 missing_indexes.size() * sizeof(uint16_t);
+            for (const CTransaction& ptx : block.vtx) {
+                if (!ptx.IsNull()) {
+                    nEntryBytes += ::GetSerializeSize(ptx, SER_NETWORK, PROTOCOL_VERSION);
+                }
+            }
+            if (nEntryBytes > MAX_GLOBAL_PARTIAL_BYTES) {
+                return true;
+            }
+            // Missing transactions, save bounded minimal state and send getblocktxn
             {
                 LOCK(cs_partiallyDownloadedBlocks);
-                size_t peerCount = 0;
-                auto firstPeerIt = mapPartiallyDownloadedBlocks.end();
-                for (auto it = mapPartiallyDownloadedBlocks.begin(); it != mapPartiallyDownloadedBlocks.end(); ++it) {
-                    if (it->first.first == pfrom->GetId()) {
-                        if (firstPeerIt == mapPartiallyDownloadedBlocks.end()) firstPeerIt = it;
-                        ++peerCount;
+                const int64_t nNow = GetTime();
+                EvictExpiredPartialBlocksLocked(nNow);
+                auto key = std::make_pair(pfrom->GetId(), hashBlock);
+                auto existingIt = mapPartiallyDownloadedBlocks.find(key);
+                if (existingIt != mapPartiallyDownloadedBlocks.end()) {
+                    ErasePartialBlockLocked(existingIt);
+                }
+                while (true) {
+                    size_t peerCount = 0;
+                    auto oldestPeerIt = mapPartiallyDownloadedBlocks.end();
+                    for (auto it = mapPartiallyDownloadedBlocks.begin(); it != mapPartiallyDownloadedBlocks.end(); ++it) {
+                        if (it->first.first == pfrom->GetId()) {
+                            ++peerCount;
+                            if (oldestPeerIt == mapPartiallyDownloadedBlocks.end() ||
+                                it->second.nAddedTime < oldestPeerIt->second.nAddedTime) {
+                                oldestPeerIt = it;
+                            }
+                        }
                     }
+                    if (peerCount < MAX_PEER_PARTIAL_BLOCKS || oldestPeerIt == mapPartiallyDownloadedBlocks.end()) {
+                        break;
+                    }
+                    ErasePartialBlockLocked(oldestPeerIt);
                 }
-                if (peerCount >= 4 && firstPeerIt != mapPartiallyDownloadedBlocks.end()) {
-                    mapPartiallyDownloadedBlocks.erase(firstPeerIt);
+                while (!mapPartiallyDownloadedBlocks.empty() &&
+                       (mapPartiallyDownloadedBlocks.size() >= MAX_GLOBAL_PARTIAL_BLOCKS ||
+                        nPartialBlocksTotalBytes + nEntryBytes > MAX_GLOBAL_PARTIAL_BYTES)) {
+                    auto oldestGlobalIt = mapPartiallyDownloadedBlocks.begin();
+                    for (auto it = mapPartiallyDownloadedBlocks.begin(); it != mapPartiallyDownloadedBlocks.end(); ++it) {
+                        if (it->second.nAddedTime < oldestGlobalIt->second.nAddedTime) {
+                            oldestGlobalIt = it;
+                        }
+                    }
+                    ErasePartialBlockLocked(oldestGlobalIt);
                 }
-                PartiallyDownloadedBlock& pdb = mapPartiallyDownloadedBlocks[std::make_pair(pfrom->GetId(), hashBlock)];
-                pdb.cmpct = cmpct;
-                pdb.vtx = block.vtx;
+                PartiallyDownloadedBlock& pdb = mapPartiallyDownloadedBlocks[key];
+                pdb.header = cmpct.header;
+                pdb.vchBlockSig = std::move(cmpct.vchBlockSig);
+                pdb.vtx = std::move(block.vtx);
                 pdb.missing_indexes = missing_indexes;
+                pdb.nAddedTime = nNow;
+                pdb.nApproxBytes = nEntryBytes;
+                nPartialBlocksTotalBytes += nEntryBytes;
             }
             BlockTransactionsRequest req;
             req.blockhash = hashBlock;
@@ -2230,13 +2359,14 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         PartiallyDownloadedBlock pdb;
         {
             LOCK(cs_partiallyDownloadedBlocks);
+            EvictExpiredPartialBlocksLocked(GetTime());
             auto it = mapPartiallyDownloadedBlocks.find(std::make_pair(pfrom->GetId(), resp.blockhash));
             if (it == mapPartiallyDownloadedBlocks.end()) {
-                // Unexpected blocktxn
+                // Unexpected or expired blocktxn
                 return true;
             }
-            pdb = it->second;
-            mapPartiallyDownloadedBlocks.erase(it);
+            pdb = std::move(it->second);
+            ErasePartialBlockLocked(it);
         }
         
         if (resp.txn.size() != pdb.missing_indexes.size()) {
@@ -2245,8 +2375,8 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             return error("blocktxn: transaction count mismatch");
         }
         
-        CBlock block(pdb.cmpct.header);
-        block.vtx = pdb.vtx;
+        CBlock block(pdb.header);
+        block.vtx = std::move(pdb.vtx);
 
         for (size_t i = 0; i < resp.txn.size(); i++) {
             uint16_t idx = pdb.missing_indexes[i];
@@ -2259,7 +2389,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         }
 
         if (block.IsProofOfStake()) {
-            block.vchBlockSig = pdb.cmpct.vchBlockSig;
+            block.vchBlockSig = std::move(pdb.vchBlockSig);
         }
         
         CValidationState state;
@@ -2275,6 +2405,10 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
     // Making users (which are behind NAT and can only make outgoing connections) ignore
     // getaddr message mitigates the attack.
     else if ((strCommand == NetMsgType::GETADDR) && (pfrom->fInbound)) {
+        if (pfrom->fSentAddr) {
+            return true;
+        }
+        pfrom->fSentAddr = true;
         pfrom->vAddrToSend.clear();
         std::vector<CAddress> vAddr = connman.GetAddresses();
         FastRandomContext insecure_rand;
@@ -2640,9 +2774,10 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             
             if (g_connman) {
                 g_connman->ForEachNode([&msg, pfrom](CNode* pnode) {
-                    if (pnode->id != pfrom->id) {
-                        g_connman->PushMessage(pnode, CNetMsgMaker(pnode->GetSendVersion()).Make(NetMsgType::ADAMSOL, msg));
+                    if (pnode == pfrom || pnode->fFeeler || pnode->fPauseSend) {
+                        return;
                     }
+                    g_connman->PushMessage(pnode, CNetMsgMaker(pnode->GetSendVersion()).Make(NetMsgType::ADAMSOL, msg));
                 });
             }
             if (!fGenerateBitcoins) {
@@ -3094,6 +3229,9 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
                 blockHash.ToString(), nHeight);
 
             connman.ForEachNode([&sigShare, &connman](CNode* pnode) {
+                if (pnode->fFeeler || pnode->fPauseSend) {
+                    return;
+                }
                 connman.PushMessage(pnode, CNetMsgMaker(pnode->GetSendVersion()).Make(NetMsgType::QUORUMSIGSHARE, sigShare));
             });
         }
@@ -3237,9 +3375,10 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
 
             // Relay the QUORUMSIGSHARE message to all other peers
             connman.ForEachNode([&msg, pfrom, &connman](CNode* pnode) {
-                if (pnode != pfrom) {
-                    connman.PushMessage(pnode, CNetMsgMaker(pnode->GetSendVersion()).Make(NetMsgType::QUORUMSIGSHARE, msg));
+                if (pnode == pfrom || pnode->fFeeler || pnode->fPauseSend) {
+                    return;
                 }
+                connman.PushMessage(pnode, CNetMsgMaker(pnode->GetSendVersion()).Make(NetMsgType::QUORUMSIGSHARE, msg));
             });
             if (!fIsLateTipShare) {
                 TryFinalizeProposedBlockIfReady(msg.blockHash, connman);
@@ -3539,6 +3678,9 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             reqHash.ToString(), nProposalHeight, msg.targetCoordinator.GetID().ToString());
 
         connman.ForEachNode([&respMsg, &connman](CNode* pnode) {
+            if (pnode->fFeeler || pnode->fPauseSend) {
+                return;
+            }
             connman.PushMessage(pnode, CNetMsgMaker(pnode->GetSendVersion()).Make(NetMsgType::POSCOORDSIG, respMsg));
         });
     }
@@ -3633,9 +3775,10 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         if (fInserted) {
             NotifyPoSCoordSigArrived();
             connman.ForEachNode([&msg, pfrom, &connman](CNode* pnode) {
-                if (pnode != pfrom) {
-                    connman.PushMessage(pnode, CNetMsgMaker(pnode->GetSendVersion()).Make(NetMsgType::POSCOORDSIG, msg));
+                if (pnode == pfrom || pnode->fFeeler || pnode->fPauseSend) {
+                    return;
                 }
+                connman.PushMessage(pnode, CNetMsgMaker(pnode->GetSendVersion()).Make(NetMsgType::POSCOORDSIG, msg));
             });
         }
     }

@@ -245,34 +245,53 @@ bool BitcoinUnits::parse(int unit, const QString& value, CAmount* val_out)
 {
     if (!valid(unit) || value.isEmpty())
         return false; // Refuse to parse invalid unit or empty string
-    int num_decimals = decimals(unit);
+    const int num_decimals = decimals(unit);
 
-    // Ignore spaces and thin spaces when parsing
-    QStringList parts = removeSpaces(value).replace(",", ".").split(".");
+    const QString cleaned = removeSpaces(value);
+    if (cleaned.isEmpty()) {
+        return false;
+    }
 
+    const QStringList parts = cleaned.split('.');
     if (parts.size() > 2) {
         return false; // More than one dot
     }
-    QString whole = parts[0];
-    QString decimals;
-
-    if (parts.size() > 1) {
-        decimals = parts[1];
+    const QString whole = parts[0];
+    const QString decimalsStr = (parts.size() > 1) ? parts[1] : QString();
+    if (parts.size() == 2 && decimalsStr.isEmpty() && whole.isEmpty()) {
+        return false;
     }
-    if (decimals.size() > num_decimals) {
+    if (decimalsStr.size() > num_decimals) {
         return false; // Exceeds max precision
     }
-    bool ok = false;
-    QString str = whole + decimals.leftJustified(num_decimals, '0');
+    auto allAsciiDigits = [](const QString& s) {
+        for (const QChar& ch : s) {
+            if (ch < QLatin1Char('0') || ch > QLatin1Char('9')) {
+                return false;
+            }
+        }
+        return true;
+    };
+    if (!allAsciiDigits(whole) || !allAsciiDigits(decimalsStr)) {
+        return false;
+    }
+    if (whole.isEmpty() && decimalsStr.isEmpty()) {
+        return false;
+    }
 
+    const QString str = whole + decimalsStr.leftJustified(num_decimals, QLatin1Char('0'));
     if (str.size() > 18) {
         return false; // Longer numbers will exceed 63 bits
     }
-    CAmount retvalue(str.toLongLong(&ok));
+    bool ok = false;
+    const CAmount retvalue(str.toLongLong(&ok));
+    if (!ok || !Params().GetConsensus().MoneyRange(retvalue)) {
+        return false;
+    }
     if (val_out) {
         *val_out = retvalue;
     }
-    return ok;
+    return true;
 }
 
 QString BitcoinUnits::getAmountColumnTitle(int unit)

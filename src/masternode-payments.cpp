@@ -237,7 +237,7 @@ static bool GetModelDPassiveMasternodePayee(int nBlockHeight, const CBlockIndex*
         }
     }
 
-    std::vector<CPubKey> vOnChainPool = GetAdamMinerPool(nBlockHeight - 1, coinsView);
+    std::vector<CPubKey> vOnChainPool = GetAdamMinerPool(nBlockHeight - 1, coinsView, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, pindexPrev);
     if (vOnChainPool.empty()) return false;
     uint256 seed = GetAdamSeed(pindexPrev);
     size_t winIdx = seed.GetUint64(0) % vOnChainPool.size();
@@ -575,7 +575,7 @@ bool EvaluateBlockModelDSplits(
                 if (pStrErrOut) *pStrErrOut = "missing-or-malformed-ktlq";
                 return false;
             }
-            const llmq::CQuorum quorumPrev = llmq::GetActiveQuorum(nBlockHeight - 1, out.pindexPrev->pprev, nullptr);
+            const llmq::CQuorum quorumPrev = llmq::GetActiveQuorum(nBlockHeight - 1, out.pindexPrev->pprev, coinsView);
             if (quorumPrev.members.empty() ||
                 (!fSkipLlmqSigVerify &&
                  !qsigReceipt.Verify(out.pindexPrev->GetBlockHash(), quorumPrev, out.pindexPrev->pprev, BLSDomain::LLMQ_BLOCK, out.pindexPrev->nHeight))) {
@@ -597,7 +597,7 @@ bool EvaluateBlockModelDSplits(
         std::vector<CPubKey> vMiners;
         std::vector<CPubKey> vStandbyMiners;
         CPubKey coordinator;
-        SelectAdamNodes(hashAdamSeed, Params().GetConsensus(), vMiners, coordinator, nBlockHeight, coinsView, &vStandbyMiners);
+        SelectAdamNodes(hashAdamSeed, Params().GetConsensus(), vMiners, coordinator, nBlockHeight, coinsView, &vStandbyMiners, out.pindexPrev);
 
         out.hasActiveValidatorSplit = true;
         const std::vector<CPubKey>& vBlockCommittee = block.vAdamMiners;
@@ -1058,7 +1058,7 @@ void FillBlockPayee(CMutableTransaction& txNew, const CBlockIndex* pindexPrev, b
             uint256 hashAdamSeed = GetAdamSeed(pindexPrev);
             std::vector<CPubKey> vMiners;
             CPubKey coordinator;
-            SelectAdamNodes(hashAdamSeed, Params().GetConsensus(), vMiners, coordinator, nHeight, pcoinsTip);
+            SelectAdamNodes(hashAdamSeed, Params().GetConsensus(), vMiners, coordinator, nHeight, pcoinsTip, nullptr, pindexPrev);
             const std::vector<CPubKey>& vEffectivePartMiners = pvValidMiners ? *pvValidMiners : vMiners;
 
             std::vector<std::pair<CScript, CAmount>> vPartPayments;

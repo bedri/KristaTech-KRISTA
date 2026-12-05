@@ -368,7 +368,7 @@ UniValue listlabels(const JSONRPCRequest& request)
     return ret;
 }
 
-CPubKey parseWIFKey(std::string strKey, CWallet* pwallet)
+CPubKey parseWIFKey(const std::string& strKey, CWallet* pwallet)
 {
     CKey key = KeyIO::DecodeSecret(strKey);
     if (!key.IsValid()) {
@@ -455,14 +455,25 @@ UniValue sethdseed(const JSONRPCRequest& request)
 
     EnsureWalletIsUnlocked(false);
 
+    RPCTypeCheck(request.params, {UniValue::VBOOL, UniValue::VSTR}, true);
+
     bool flush_key_pool = true;
-    if (!request.params[0].isNull()) {
+    if (request.params.size() > 0 && !request.params[0].isNull()) {
         flush_key_pool = request.params[0].get_bool();
     }
 
     ScriptPubKeyMan* spk_man = pwallet->GetScriptPubKeyMan();
-    CPubKey master_pub_key = request.params[1].isNull() ?
-            spk_man->GenerateNewSeed() : parseWIFKey(request.params[1].get_str(), pwallet);
+    CPubKey master_pub_key;
+    if (request.params.size() <= 1 || request.params[1].isNull()) {
+        master_pub_key = spk_man->GenerateNewSeed();
+    } else {
+        std::string strSeedWif = request.params[1].get_str();
+        struct SeedCleanseGuard {
+            std::string& s;
+            ~SeedCleanseGuard() { if (!s.empty()) memory_cleanse(&s[0], s.size()); }
+        } seedGuard{strSeedWif};
+        master_pub_key = parseWIFKey(strSeedWif, pwallet);
+    }
 
     spk_man->SetHDSeed(master_pub_key, true);
     if (flush_key_pool) spk_man->NewKeyPool();
@@ -3233,66 +3244,98 @@ UniValue walletprocesspsbt(const JSONRPCRequest& request)
         EnsureWalletIsUnlocked();
     }
 
+    // Pass 1: Populate & cross-verify UTXOs and scripts across ALL inputs first
+    // so multi-input BIP-341 Taproot / SegWit v0 signing has complete spent-output metadata.
+    for (size_t i = 0; i < psbt.inputs.size(); ++i) {
+        const COutPoint& prevout = psbt.tx.vin[i].prevout;
+        bool haveKnownOut = false;
+        CTxOut knownOut;
+        bool haveWalletTx = false;
+        CTransaction walletTx;
+        const auto it = pwalletMain->mapWallet.find(prevout.hash);
+        if (it != pwalletMain->mapWallet.end() && prevout.n < it->second.vout.size()) {
+            walletTx = it->second;
+            knownOut = walletTx.vout[prevout.n];
+            haveKnownOut = true;
+            haveWalletTx = true;
+        } else if (pcoinsTip) {
+            LOCK(mempool.cs);
+            CCoinsViewMemPool viewMemPool(pcoinsTip, mempool);
+            CCoinsViewCache view(&viewMemPool);
+            const Coin& coin = view.AccessCoin(prevout);
+            if (!coin.IsSpent()) {
+                knownOut = coin.out;
+                haveKnownOut = true;
+            }
+        }
+
+        if (psbt.inputs[i].has_non_witness_utxo || psbt.inputs[i].HasWitnessUtxo()) {
+            CTxOut existingOut;
+            if (!psbt.GetInputUTXO(existingOut, static_cast<int>(i))) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("PSBT input %u contains malformed UTXO metadata", static_cast<unsigned>(i)));
+            }
+            if (haveKnownOut && (existingOut.nValue != knownOut.nValue || existingOut.scriptPubKey != knownOut.scriptPubKey)) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("PSBT input %u UTXO does not match known wallet/chain output", static_cast<unsigned>(i)));
+            }
+        } else if (haveKnownOut) {
+            const CScript& spk = knownOut.scriptPubKey;
+            int witVer = 0;
+            std::vector<unsigned char> witProg;
+            const bool isWit = spk.IsWitnessProgram(witVer, witProg);
+            const bool isTaproot = isWit && witVer == 1 && witProg.size() == 32;
+            if (isTaproot) {
+                psbt.inputs[i].witness_utxo = knownOut;
+                psbt.inputs[i].has_witness_utxo = true;
+            } else if (haveWalletTx) {
+                psbt.inputs[i].non_witness_utxo = walletTx;
+                psbt.inputs[i].has_non_witness_utxo = true;
+            } else {
+                CTransaction txPrev;
+                uint256 hashBlock;
+                if (GetTransaction(prevout.hash, txPrev, hashBlock, true) &&
+                    txPrev.GetHash() == prevout.hash &&
+                    prevout.n < txPrev.vout.size()) {
+                    psbt.inputs[i].non_witness_utxo = txPrev;
+                    psbt.inputs[i].has_non_witness_utxo = true;
+                } else if (isWit) {
+                    psbt.inputs[i].witness_utxo = knownOut;
+                    psbt.inputs[i].has_witness_utxo = true;
+                }
+            }
+        }
+
+        // Populate redeem_script / witness_script if known by the wallet
+        CTxOut utxo;
+        if (psbt.GetInputUTXO(utxo, static_cast<int>(i))) {
+            txnouttype utxoType = TX_NONSTANDARD;
+            std::vector<std::vector<unsigned char>> vSolutions;
+            if (Solver(utxo.scriptPubKey, utxoType, vSolutions)) {
+                if (utxoType == TX_SCRIPTHASH && vSolutions.size() == 1 && psbt.inputs[i].redeem_script.empty()) {
+                    CScript redeemScript;
+                    if (pwalletMain->GetCScript(CScriptID(uint160(vSolutions[0])), redeemScript)) {
+                        psbt.inputs[i].redeem_script = redeemScript;
+                    }
+                }
+                if (psbt.inputs[i].witness_script.empty()) {
+                    txnouttype innerType = utxoType;
+                    std::vector<std::vector<unsigned char>> innerSol = vSolutions;
+                    if (utxoType == TX_SCRIPTHASH && !psbt.inputs[i].redeem_script.empty()) {
+                        Solver(psbt.inputs[i].redeem_script, innerType, innerSol);
+                    }
+                    if (innerType == TX_WITNESS_V0_SCRIPTHASH && innerSol.size() == 1 && innerSol[0].size() == 32) {
+                        CScript witnessScript;
+                        if (pwalletMain->GetWitnessScript(uint256(innerSol[0]), witnessScript)) {
+                            psbt.inputs[i].witness_script = witnessScript;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Pass 2: Sign inputs now that all spent outputs and scripts are populated.
     bool complete = true;
     for (size_t i = 0; i < psbt.inputs.size(); ++i) {
-        if (!psbt.inputs[i].has_non_witness_utxo && psbt.inputs[i].witness_utxo.IsNull()) {
-            const auto it = pwalletMain->mapWallet.find(psbt.tx.vin[i].prevout.hash);
-            if (it != pwalletMain->mapWallet.end() && psbt.tx.vin[i].prevout.n < it->second.vout.size()) {
-                psbt.inputs[i].non_witness_utxo = it->second;
-                psbt.inputs[i].has_non_witness_utxo = true;
-            } else if (pcoinsTip) {
-                LOCK(mempool.cs);
-                CCoinsViewMemPool viewMemPool(pcoinsTip, mempool);
-                CCoinsViewCache view(&viewMemPool);
-                const Coin& coin = view.AccessCoin(psbt.tx.vin[i].prevout);
-                if (!coin.IsSpent()) {
-                    const CScript& spk = coin.out.scriptPubKey;
-                    int witVer = 0;
-                    std::vector<unsigned char> witProg;
-                    if (spk.IsWitnessProgram(witVer, witProg)) {
-                        psbt.inputs[i].witness_utxo = coin.out;
-                    } else {
-                        CTransaction txPrev;
-                        uint256 hashBlock;
-                        if (GetTransaction(psbt.tx.vin[i].prevout.hash, txPrev, hashBlock, true) &&
-                            txPrev.GetHash() == psbt.tx.vin[i].prevout.hash &&
-                            psbt.tx.vin[i].prevout.n < txPrev.vout.size()) {
-                            psbt.inputs[i].non_witness_utxo = txPrev;
-                            psbt.inputs[i].has_non_witness_utxo = true;
-                        }
-                    }
-                }
-            }
-        }
-        // Populate redeem_script / witness_script if known by the wallet
-        {
-            CTxOut utxo;
-            if (psbt.GetInputUTXO(utxo, static_cast<int>(i))) {
-                txnouttype utxoType = TX_NONSTANDARD;
-                std::vector<std::vector<unsigned char>> vSolutions;
-                if (Solver(utxo.scriptPubKey, utxoType, vSolutions)) {
-                    if (utxoType == TX_SCRIPTHASH && vSolutions.size() == 1 && psbt.inputs[i].redeem_script.empty()) {
-                        CScript redeemScript;
-                        if (pwalletMain->GetCScript(CScriptID(uint160(vSolutions[0])), redeemScript)) {
-                            psbt.inputs[i].redeem_script = redeemScript;
-                        }
-                    }
-                    if (psbt.inputs[i].witness_script.empty()) {
-                        txnouttype innerType = utxoType;
-                        std::vector<std::vector<unsigned char>> innerSol = vSolutions;
-                        if (utxoType == TX_SCRIPTHASH && !psbt.inputs[i].redeem_script.empty()) {
-                            Solver(psbt.inputs[i].redeem_script, innerType, innerSol);
-                        }
-                        if (innerType == TX_WITNESS_V0_SCRIPTHASH && innerSol.size() == 1 && innerSol[0].size() == 32) {
-                            CScript witnessScript;
-                            if (pwalletMain->GetWitnessScript(uint256(innerSol[0]), witnessScript)) {
-                                psbt.inputs[i].witness_script = witnessScript;
-                            }
-                        }
-                    }
-                }
-            }
-        }
         if (sign) {
             if (!SignPSBTInput(*pwalletMain, psbt, i, nHashType)) {
                 complete = false;

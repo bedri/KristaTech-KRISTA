@@ -97,6 +97,7 @@ struct Params {
     int nAdamDifficultyShiftV2;
     int nAdamBootstrapLimit;
     int nAdamQuorumEnforcementHeight;
+    int nZeroCoinOwnerAuthHeight{1};
 
     int GetAdamMinersCount(int /*nHeight*/) const {
         return ADAM_MODELD_MINERS_COUNT;

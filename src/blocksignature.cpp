@@ -108,22 +108,26 @@ bool CheckBlockSignature(const CBlock& block, const bool enableP2PKH, int nHeigh
         valtype& vchPubKey = vSolutions[0];
         pubkey = CPubKey(vchPubKey);
     } else if (whichType == TX_PUBKEYHASH || whichType == TX_CLTV_TIMELOCK) {
-        if (block.vtx[1].vin.empty())
+        if (block.vtx[1].vin.empty() || vSolutions.empty() || vSolutions[0].size() != 20)
             return false;
         const CTxIn& txin = block.vtx[1].vin[0];
-        // Check if the scriptSig is for a p2pk or a p2pkh
-        if (txin.scriptSig.size() == 73 || txin.scriptSig.empty()) { // Sig size + DER signature size, or empty scriptSig.
-            // If the input is for a p2pk and the output is a p2pkh.
-            // We don't have the pubkey to verify the block sig anywhere in this block.
-            // p2pk scriptsig only contains the signature and p2pkh scriptpubkey only contain the hash.
+        if (txin.scriptSig.size() == 73 || txin.scriptSig.empty()) {
+            // Legacy P2PK scriptsig only contains signature (no pubkey to recover for P2PKH block signature check)
             return false;
-        } else {
-            size_t start = 1 + static_cast<size_t>(txin.scriptSig[0]); // skip sig
-            if (start + 1 >= txin.scriptSig.size())
-                return false;
-            pubkey = CPubKey(txin.scriptSig.begin() + start + 1, txin.scriptSig.end());
-            if (whichType == TX_CLTV_TIMELOCK && (vSolutions.empty() || pubkey.GetID() != CKeyID(uint160(vSolutions[0]))))
-                return false;
+        }
+        CScript::const_iterator pc = txin.scriptSig.begin();
+        opcodetype op1 = OP_INVALIDOPCODE;
+        opcodetype op2 = OP_INVALIDOPCODE;
+        std::vector<unsigned char> vchSigIn;
+        std::vector<unsigned char> vchPubKeyIn;
+        if (!txin.scriptSig.GetOp(pc, op1, vchSigIn) || vchSigIn.empty() ||
+            !txin.scriptSig.GetOp(pc, op2, vchPubKeyIn) || vchPubKeyIn.empty() ||
+            pc != txin.scriptSig.end()) {
+            return false;
+        }
+        pubkey = CPubKey(vchPubKeyIn);
+        if (!pubkey.IsValid() || pubkey.GetID() != CKeyID(uint160(vSolutions[0]))) {
+            return false;
         }
     }
 

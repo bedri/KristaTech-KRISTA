@@ -2061,6 +2061,12 @@ BOOST_AUTO_TEST_CASE(modeld_adam_validator_split_and_tier_payout_test)
             CMutableTransaction mtx;
             mtx.vin.push_back(CTxIn(zeroCoinSentinel));
             mtx.vout.push_back(CTxOut(0, makePoWLockScript(k, chZc, nonce, hZc + 260)));
+            {
+                const uint256 sighash = ComputeZeroCoinOwnerAuthHash(pk, blsPk, chZc, hZc + 260);
+                std::vector<unsigned char> vchSig;
+                BOOST_REQUIRE(k.Sign(sighash, vchSig));
+                mtx.vin[0].scriptSig = CScript() << vchSig;
+            }
             CTransaction ctx(mtx);
             appendBlock({ctx});
         }
@@ -2547,6 +2553,12 @@ BOOST_AUTO_TEST_CASE(llmq_signer_only_payout_and_pose_test)
             CMutableTransaction ztx;
             ztx.vin.push_back(CTxIn(zcSentinel510));
             ztx.vout.push_back(CTxOut(0, zcScript));
+            {
+                const uint256 sighash = ComputeZeroCoinOwnerAuthHash(zcPk, blsPk, chZc, hZc + 260);
+                std::vector<unsigned char> vchSig;
+                BOOST_REQUIRE(zcKey.Sign(sighash, vchSig));
+                ztx.vin[0].scriptSig = CScript() << vchSig;
+            }
 
             CBlock blkZc;
             blkZc.nVersion = 12;

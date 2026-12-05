@@ -256,6 +256,9 @@ void AutoRegisterMiner(CWallet* pwallet, const CPubKey& pubkey)
 
     CScript scriptPubKey;
     CAmount nAmount = 0;
+    uint256 zeroChallengeHash;
+    int64_t zeroLockTime = 0;
+    CBLSPubKey zeroBlsPubKey;
 
     while (true) {
         if (ShutdownRequested() || !fGenerateBitcoins) return;
@@ -319,7 +322,7 @@ void AutoRegisterMiner(CWallet* pwallet, const CPubKey& pubkey)
             }
             scriptPubKey = CScript() << ToByteVector(minerBlsPubKey) << ToByteVector(minerBlsPoP) << OP_2DROP
                                      << std::vector<unsigned char>(pubkey.begin(), pubkey.end()) << OP_DROP
-                                     << CScriptNum(locktime) << OP_CHECKLOCKTIMEVERIFY << OP_DROP
+                                     << locktime << OP_CHECKLOCKTIMEVERIFY << OP_DROP
                                      << OP_DUP << OP_HASH160 << ToByteVector(pubkey.GetID()) << OP_EQUALVERIFY << OP_CHECKSIG;
             nAmount = MINER_REGISTRATION_LOCK_AMOUNT;
             LogPrintf("AutoRegisterMiner: Selecting Coin-Lock (PoL) registration (lock amount: %d KRISTA, locktime: %d blocks)\n", MINER_REGISTRATION_LOCK_AMOUNT / COIN, locktime);
@@ -352,8 +355,9 @@ void AutoRegisterMiner(CWallet* pwallet, const CPubKey& pubkey)
                 nAmount = 0;
                 target = GetAdaptiveZeroCoinPoWLimit(currentHeight + 1, pindexChallenge, nullptr, &extraBits);
                 LOCK(mempool.cs);
-                if (mempool.mapNextTx.count(zeroCoinSentinel) > 0) {
-                    LogPrintf("AutoRegisterMiner: Another Zero-Coin PoW registration is already pending in mempool; deferring until next block.\n");
+                if (mempool.mapZeroCoinRegByPubKey.count(pubkey) > 0 ||
+                    mempool.mapZeroCoinRegByPubKey.size() >= CTxMemPool::MAX_MEMPOOL_ZEROCOIN_REGS) {
+                    LogPrintf("AutoRegisterMiner: Zero-Coin PoW registration for this key or mempool cap reached; deferring until next block.\n");
                     return;
                 }
             }
@@ -415,8 +419,10 @@ void AutoRegisterMiner(CWallet* pwallet, const CPubKey& pubkey)
                     }
                     {
                         LOCK(mempool.cs);
-                        if (nAmount == 0 && mempool.mapNextTx.count(zeroCoinSentinel) > 0) {
-                            LogPrintf("AutoRegisterMiner: Another Zero-Coin PoW registration entered the mempool. Deferring until next block.\n");
+                        if (nAmount == 0 &&
+                            (mempool.mapZeroCoinRegByPubKey.count(pubkey) > 0 ||
+                             mempool.mapZeroCoinRegByPubKey.size() >= CTxMemPool::MAX_MEMPOOL_ZEROCOIN_REGS)) {
+                            LogPrintf("AutoRegisterMiner: Zero-Coin PoW registration for this key or mempool cap reached. Deferring until next block.\n");
                             fAbortExit = true;
                             return true;
                         }
@@ -458,6 +464,9 @@ void AutoRegisterMiner(CWallet* pwallet, const CPubKey& pubkey)
             LogPrintf("AutoRegisterMiner: Found PoW solution! nonce=%u, hash=%s\n", nonce, puzzleHash.ToString());
 
             int64_t locktime = currentHeight + GetZeroCoinRegPeriod(currentHeight + 1) + 20;
+            zeroChallengeHash = challengeHash;
+            zeroLockTime = locktime;
+            zeroBlsPubKey = minerBlsPubKey;
             CDataStream ssNonce(SER_NETWORK, PROTOCOL_VERSION);
             ssNonce << nonce;
             scriptPubKey = CScript() << ToByteVector(minerBlsPubKey) << ToByteVector(minerBlsPoP) << OP_2DROP
@@ -465,7 +474,7 @@ void AutoRegisterMiner(CWallet* pwallet, const CPubKey& pubkey)
                                      << std::vector<unsigned char>(challengeHash.begin(), challengeHash.end())
                                      << std::vector<unsigned char>(pubkey.begin(), pubkey.end())
                                      << OP_DROP << OP_DROP << OP_DROP
-                                     << CScriptNum(locktime) << OP_CHECKLOCKTIMEVERIFY << OP_DROP
+                                     << locktime << OP_CHECKLOCKTIMEVERIFY << OP_DROP
                                      << OP_DUP << OP_HASH160 << ToByteVector(pubkey.GetID()) << OP_EQUALVERIFY << OP_CHECKSIG;
             LogPrintf("AutoRegisterMiner: Selecting Free Entry Zero-Coin PoW registration (amount: %lld, locktime: %d blocks)\n", (long long)nAmount, locktime);
             break;
@@ -485,16 +494,32 @@ void AutoRegisterMiner(CWallet* pwallet, const CPubKey& pubkey)
         static const COutPoint zeroCoinSentinel(uint256S("0000000000000000000000000000000000000000000000000000000000000001"), 0);
         {
             LOCK(mempool.cs);
-            if (mempool.mapNextTx.count(zeroCoinSentinel) > 0) {
-                LogPrintf("AutoRegisterMiner: Another Zero-Coin PoW registration is already in mempool; deferring until next block.\n");
+            if (mempool.mapZeroCoinRegByPubKey.count(pubkey) > 0 ||
+                mempool.mapZeroCoinRegByPubKey.size() >= CTxMemPool::MAX_MEMPOOL_ZEROCOIN_REGS) {
+                LogPrintf("AutoRegisterMiner: Zero-Coin PoW registration for this key or mempool cap reached; deferring until next block.\n");
                 return;
             }
+        }
+        CKey minerPrivKey;
+        {
+            LOCK(pwallet->cs_wallet);
+            if (!pwallet->GetKey(pubkey.GetID(), minerPrivKey) || !minerPrivKey.IsValid()) {
+                LogPrintf("AutoRegisterMiner: Wallet key unavailable to sign Zero-Coin owner auth.\n");
+                return;
+            }
+        }
+        const uint256 authHash = ComputeZeroCoinOwnerAuthHash(pubkey, zeroBlsPubKey, zeroChallengeHash, zeroLockTime);
+        std::vector<unsigned char> vchOwnerSig;
+        if (!minerPrivKey.Sign(authHash, vchOwnerSig) || !pubkey.VerifyStrictDER(authHash, vchOwnerSig)) {
+            LogPrintf("AutoRegisterMiner: Failed to sign Zero-Coin owner auth hash.\n");
+            return;
         }
         CMutableTransaction mtx;
         mtx.nVersion = 1;
         mtx.nLockTime = 0;
         CTxIn txin;
         txin.prevout = zeroCoinSentinel;
+        txin.scriptSig = CScript() << vchOwnerSig;
         mtx.vin.push_back(txin);
         CTxOut txout(0, scriptPubKey);
         mtx.vout.push_back(txout);

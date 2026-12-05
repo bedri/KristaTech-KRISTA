@@ -141,6 +141,7 @@ public:
         consensus.nAdamDifficultyShiftV2 = 6;
         consensus.nAdamBootstrapLimit = 2500;
         consensus.nAdamQuorumEnforcementHeight = 200;
+        consensus.nZeroCoinOwnerAuthHeight = 6500;
 
         // KTDIP3 parameters
         consensus.nPoseReviveCooldownBlocks = 120;
@@ -245,6 +246,7 @@ public:
         consensus.nAdamDifficultyShiftV2 = 6;
         consensus.nAdamBootstrapLimit = 100000;
         consensus.nAdamQuorumEnforcementHeight = 0;
+        consensus.nZeroCoinOwnerAuthHeight = 1;
 
         // KTDIP3 parameters
         consensus.nPoseReviveCooldownBlocks = 12;
@@ -353,6 +355,7 @@ public:
         consensus.nAdamDifficultyShiftV2 = 6;
         consensus.nAdamBootstrapLimit = 1000;
         consensus.nAdamQuorumEnforcementHeight = 0;
+        consensus.nZeroCoinOwnerAuthHeight = 1;
 
         // KTDIP3 parameters
         consensus.nPoseReviveCooldownBlocks = 12;

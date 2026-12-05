@@ -472,6 +472,9 @@ SettingsConsoleWidget::~SettingsConsoleWidget()
     consoleEntries.clear();
     lastReplyText.fill(QChar('0'));
     lastReplyText.clear();
+    for (QString& histEntry : history) {
+        histEntry.fill(QChar('0'));
+    }
     history.clear();
     RPCUnsetTimerInterface(rpcTimerInterface);
     delete rpcTimerInterface;
@@ -764,6 +767,7 @@ void SettingsConsoleWidget::messageInternal(int category, const QString& message
 
     consoleEntries.append(entry);
     if (consoleEntries.size() > 500) {
+        consoleEntries.first().message.fill(QChar('0'));
         consoleEntries.removeFirst();
     }
 
@@ -771,29 +775,69 @@ void SettingsConsoleWidget::messageInternal(int category, const QString& message
     scrollToEnd();
 }
 
-static void ParseConsoleVerbPair(const QString& cmd, QString& verbOut, QString& subOut, bool& hasArgsOrParenOut)
+static void ParseConsoleVerbPair(const QString& cmd, QString& verbOut, QString& subOut, bool& hasArgsOrParenOut, QString* firstTokenRawOut = nullptr)
 {
-    const QString trimmed = cmd.trimmed();
-    const QStringList parts = trimmed.simplified().split(QChar(' '));
     verbOut.clear();
     subOut.clear();
     hasArgsOrParenOut = false;
-    if (parts.isEmpty()) return;
+    if (firstTokenRawOut) firstTokenRawOut->clear();
 
-    QString verbToken = parts[0];
-    const int parenIdx = verbToken.indexOf(QChar('('));
+    std::string cmdStd = cmd.trimmed().toStdString();
+    std::vector<std::string> args;
+    const bool parsed = parseCommandLineSettings(args, cmdStd);
+    if (!cmdStd.empty()) memory_cleanse(&cmdStd[0], cmdStd.size());
+
+    auto cleanseVec = [&]() {
+        for (std::string& a : args) {
+            if (!a.empty()) memory_cleanse(&a[0], a.size());
+        }
+    };
+
+    if (!parsed || args.empty()) {
+        cleanseVec();
+        // Fallback whitespace split (stripping quotes/backslashes) for incomplete quotes
+        QString cleaned = cmd.trimmed();
+        cleaned.remove(QChar('\\'));
+        const QStringList parts = cleaned.simplified().split(QChar(' '));
+        if (parts.isEmpty() || parts[0].isEmpty()) return;
+        QString verbTok = parts[0];
+        const int parenIdx = verbTok.indexOf(QChar('('));
+        if (parenIdx >= 0) {
+            hasArgsOrParenOut = (cleaned.size() > parenIdx + 2);
+            verbTok = verbTok.left(parenIdx);
+        } else if (parts.size() > 1) {
+            hasArgsOrParenOut = true;
+        }
+        if (firstTokenRawOut) *firstTokenRawOut = verbTok;
+        verbOut = verbTok.toLower();
+        verbOut.remove(QChar('"')).remove(QChar('\''));
+        if (parts.size() >= 2 && parenIdx < 0) {
+            subOut = parts[1].toLower();
+            subOut.remove(QChar('"')).remove(QChar('\''));
+        }
+        return;
+    }
+
+    QString tok0 = QString::fromStdString(args[0]);
+    const int parenIdx = tok0.indexOf(QChar('('));
     if (parenIdx >= 0) {
-        hasArgsOrParenOut = (trimmed.size() > parenIdx + 2); // non-empty inside (...)
-        verbToken = verbToken.left(parenIdx);
-    } else if (parts.size() > 1) {
+        const int closeIdx = tok0.lastIndexOf(QChar(')'));
+        const QString inside = (closeIdx > parenIdx + 1) ? tok0.mid(parenIdx + 1, closeIdx - parenIdx - 1).trimmed() : QString();
+        hasArgsOrParenOut = !inside.isEmpty() || args.size() > 1;
+        tok0 = tok0.left(parenIdx);
+        if (subOut.isEmpty() && !inside.isEmpty()) {
+            const int commaIdx = inside.indexOf(QChar(','));
+            QString firstArg = (commaIdx >= 0 ? inside.left(commaIdx) : inside).trimmed();
+            firstArg.remove(QChar('"')).remove(QChar('\'')).remove(QChar('\\'));
+            subOut = firstArg.toLower();
+        }
+    } else if (args.size() > 1) {
         hasArgsOrParenOut = true;
+        subOut = QString::fromStdString(args[1]).toLower();
     }
-    verbOut = verbToken.toLower();
-    verbOut.remove(QChar('"')).remove(QChar('\''));
-    if (parts.size() >= 2 && parenIdx < 0) {
-        subOut = parts[1].toLower();
-        subOut.remove(QChar('"')).remove(QChar('\''));
-    }
+    if (firstTokenRawOut) *firstTokenRawOut = tok0;
+    verbOut = tok0.toLower();
+    cleanseVec();
 }
 
 static bool IsSensitiveConsoleOutputCommand(const QString& cmd)
@@ -807,7 +851,8 @@ static bool IsSensitiveConsoleOutputCommand(const QString& cmd)
         verb == "importprivkey" || verb == "setblsprivkey" ||
         verb == "encryptwallet" || verb == "sethdseed" ||
         verb == "signrawtransaction" || verb == "importmulti" ||
-        verb == "importwallet") {
+        verb == "importwallet" || verb == "createmasternodekey" ||
+        verb == "createblsprivkey") {
         return true;
     }
     if (verb == "protx" && (sub == "bls_generate" || sub == "bls_pop" || sub == "update_service" || sub == "revoke")) {
@@ -821,9 +866,8 @@ static bool PotentiallyDangerousCommand(const QString& cmd)
     QString verb, sub;
     bool hasArgs = false;
     ParseConsoleVerbPair(cmd, verb, sub, hasArgs);
-    if (!hasArgs) return false;
     if (verb == "dumpwallet" || verb == "dumpprivkey" || verb == "bip38decrypt") {
-        return true;
+        return hasArgs;
     }
     if (verb == "protx" && (sub == "bls_generate" || sub == "bls_pop")) {
         return true;
@@ -834,34 +878,30 @@ static bool PotentiallyDangerousCommand(const QString& cmd)
 static QString RedactSensitiveCommand(const QString& cmd)
 {
     const QString trimmed = cmd.trimmed();
-    const QStringList parts = trimmed.simplified().split(QChar(' '));
-    if (parts.isEmpty()) {
+    if (trimmed.isEmpty()) {
         return trimmed;
     }
-    QString verbToken = parts[0];
-    const int parenIdx = verbToken.indexOf(QChar('('));
-    if (parenIdx >= 0) {
-        verbToken = verbToken.left(parenIdx);
-    }
-    QString verb = verbToken.toLower();
-    verb.remove(QChar('"')).remove(QChar('\''));
+    QString verb, sub, firstRaw;
+    bool hasArgs = false;
+    ParseConsoleVerbPair(trimmed, verb, sub, hasArgs, &firstRaw);
+    const bool hasParen = trimmed.contains(QChar('('));
+    const QString dispVerb = firstRaw.isEmpty() ? verb : firstRaw;
     if (verb == "walletpassphrase" || verb == "walletpassphrasechange" ||
         verb == "importprivkey" || verb == "setblsprivkey" ||
         verb == "encryptwallet" || verb == "bip38encrypt" || verb == "bip38decrypt" ||
         verb == "sethdseed" || verb == "signrawtransaction" ||
         verb == "importmulti" || verb == "importwallet" ||
         verb == "dumpprivkey" || verb == "dumpwallet") {
-        if (parenIdx >= 0) {
-            return verbToken + QStringLiteral("(***)");
+        if (hasParen) {
+            return dispVerb + QStringLiteral("(***)");
         }
-        return (parts.size() > 1) ? (parts[0] + QStringLiteral(" ***")) : parts[0];
+        return hasArgs ? (dispVerb + QStringLiteral(" ***")) : dispVerb;
     }
-    if (verb == "protx" && parts.size() >= 2) {
-        QString sub = parts[1].toLower();
-        sub.remove(QChar('"')).remove(QChar('\''));
-        if (sub == "update_service" || sub == "revoke" || sub == "bls_pop") {
-            return (parts.size() > 2) ? (parts[0] + QChar(' ') + parts[1] + QStringLiteral(" ***")) : trimmed;
+    if (verb == "protx" && (sub == "update_service" || sub == "revoke" || sub == "bls_pop")) {
+        if (hasParen) {
+            return dispVerb + QStringLiteral("(") + sub + QStringLiteral(", ***)");
         }
+        return hasArgs ? (dispVerb + QChar(' ') + sub + QStringLiteral(" ***")) : trimmed;
     }
     return trimmed;
 }
@@ -1303,6 +1343,9 @@ void SettingsConsoleWidget::onCommandsClicked()
     if (!clientModel)
         return;
 
-    HelpMessageDialog dlg(this, false);
-    dlg.exec();
+    QPointer<HelpMessageDialog> dlg = new HelpMessageDialog(this, false);
+    dlg->exec();
+    if (dlg) {
+        dlg->deleteLater();
+    }
 }

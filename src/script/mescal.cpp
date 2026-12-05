@@ -229,7 +229,7 @@ static CScript CompileBasicBlock(const UniValue& blockObj, const std::map<std::s
         if (!ParseValidatedLockTime(inputs[0], lockTime, errorStr)) {
             return CScript();
         }
-        script << CScriptNum(lockTime) << OP_CHECKLOCKTIMEVERIFY << OP_DROP;
+        script << lockTime << OP_CHECKLOCKTIMEVERIFY << OP_DROP;
     } else if (role == "add") {
         script << OP_ADD;
     } else if (role == "sub") {
@@ -275,7 +275,7 @@ static CScript CompileBasicBlock(const UniValue& blockObj, const std::map<std::s
         if (!ParseValidatedHash160(inputs[2]["value"].get_str(), pubkeyHashBytes, errorStr)) {
             return CScript();
         }
-        script << pubkeyBytes << OP_DROP << CScriptNum(lockTime) << OP_CHECKLOCKTIMEVERIFY << OP_DROP
+        script << pubkeyBytes << OP_DROP << lockTime << OP_CHECKLOCKTIMEVERIFY << OP_DROP
                << OP_DUP << OP_HASH160 << pubkeyHashBytes << OP_EQUALVERIFY << OP_CHECKSIG;
     } else if (role == "pow-miner") {
         if (inConditionExpr) {
@@ -320,7 +320,7 @@ static CScript CompileBasicBlock(const UniValue& blockObj, const std::map<std::s
             return CScript();
         }
         script << nonceBytes << challengeBytes << pubkeyBytes << OP_DROP << OP_DROP << OP_DROP
-               << CScriptNum(lockTime) << OP_CHECKLOCKTIMEVERIFY << OP_DROP
+               << lockTime << OP_CHECKLOCKTIMEVERIFY << OP_DROP
                << OP_DUP << OP_HASH160 << pubkeyHashBytes << OP_EQUALVERIFY << OP_CHECKSIG;
     } else if (role == "stack-input") {
         if (!inConditionExpr) {
@@ -555,8 +555,20 @@ CScript CMescal::Compile(const std::string& jsonStr, std::string& errorStr, Mesc
     }
 }
 
-UniValue CMescal::Decompile(const CScript& script, std::string& errorStr, int depth) {
-    if (script.size() > MAX_SCRIPT_SIZE) {
+static constexpr int MAX_MESCAL_EC_PUBKEY_CHECKS = 64;
+
+struct MescalSlot {
+    opcodetype op{OP_INVALIDOPCODE};
+    std::vector<unsigned char> data;
+};
+
+static UniValue DecompileRange(const CScript& script,
+                               CScript::const_iterator pcBegin,
+                               CScript::const_iterator pcEnd,
+                               std::string& errorStr,
+                               int depth,
+                               int& ecPubKeyChecks) {
+    if (pcBegin > pcEnd || static_cast<size_t>(pcEnd - pcBegin) > MAX_SCRIPT_SIZE) {
         errorStr = "Script exceeds MAX_SCRIPT_SIZE";
         return UniValue();
     }
@@ -568,7 +580,7 @@ UniValue CMescal::Decompile(const CScript& script, std::string& errorStr, int de
     UniValue root(UniValue::VOBJ);
     UniValue actions(UniValue::VARR);
 
-    CScript::const_iterator pc = script.begin();
+    CScript::const_iterator pc = pcBegin;
     opcodetype opcode;
     std::vector<unsigned char> vch;
 
@@ -591,6 +603,39 @@ UniValue CMescal::Decompile(const CScript& script, std::string& errorStr, int de
             } catch (...) { return false; }
         }
         return false;
+    };
+
+    auto DecodeLockTimeSlot = [](const MescalSlot& slot, int64_t& lockTimeOut) -> bool {
+        if (slot.op == OP_0) {
+            lockTimeOut = 0;
+            return true;
+        }
+        if (slot.op >= OP_1 && slot.op <= OP_16) {
+            lockTimeOut = CScript::DecodeOP_N(slot.op);
+            return true;
+        }
+        if (slot.op >= 1 && slot.op <= 5 && slot.data.size() == static_cast<size_t>(slot.op)) {
+            if (slot.data.size() == 1 && (slot.data[0] == 0 || (slot.data[0] >= 1 && slot.data[0] <= 16))) {
+                return false;
+            }
+            try {
+                lockTimeOut = CScriptNum(slot.data, true, 5).getint64();
+            } catch (...) {
+                return false;
+            }
+            return lockTimeOut >= 0;
+        }
+        return false;
+    };
+
+    auto CheckedIsXOnlyPubKey = [&](const std::vector<unsigned char>& pkBytes) -> bool {
+        if (pkBytes.size() != 32) return false;
+        if (ecPubKeyChecks >= MAX_MESCAL_EC_PUBKEY_CHECKS) {
+            errorStr = "Exceeded maximum EC pubkey parses in MESCAL script";
+            return false;
+        }
+        ++ecPubKeyChecks;
+        return IsXOnlyPubKey(pkBytes);
     };
 
     auto BuildMultiSigBlock = [&](int mVal, int nVal, const std::vector<std::string>& pubkeyHexes) {
@@ -616,11 +661,11 @@ UniValue CMescal::Decompile(const CScript& script, std::string& errorStr, int de
         for (const auto& pkHex : pubkeyHexes) {
             sigsArr.push_back(pkHex);
         }
-        UniValue inSigs(UniValue::VOBJ);
-        inSigs.push_back(Pair("name", "Signatures"));
-        inSigs.push_back(Pair("type", "array"));
-        inSigs.push_back(Pair("value", sigsArr));
-        inputs.push_back(inSigs);
+        UniValue inSigsObj(UniValue::VOBJ);
+        inSigsObj.push_back(Pair("name", "Signatures"));
+        inSigsObj.push_back(Pair("type", "array"));
+        inSigsObj.push_back(Pair("value", sigsArr));
+        inputs.push_back(inSigsObj);
 
         block.push_back(Pair("inputs", inputs));
         state.stack.push_back(block);
@@ -643,16 +688,20 @@ UniValue CMescal::Decompile(const CScript& script, std::string& errorStr, int de
     };
 
     // Helper to peek/match script patterns
-    auto MatchPattern = [&](CScript::const_iterator& temp_pc, const std::vector<opcodetype>& pattern, std::vector<std::vector<unsigned char>>& pushedData) -> bool {
-        pushedData.clear();
+    // OP_PUSHDATA4 matches any byte-push; OP_RESERVED matches integer pushes (OP_0/OP_1..OP_16 or data push)
+    auto MatchPattern = [&](CScript::const_iterator& temp_pc, const std::vector<opcodetype>& pattern, std::vector<MescalSlot>& matchedSlots) -> bool {
+        matchedSlots.clear();
         for (opcodetype expected : pattern) {
+            if (temp_pc >= pcEnd) return false;
             opcodetype op;
             std::vector<unsigned char> data;
-            if (!script.GetOp(temp_pc, op, data)) return false;
+            if (!script.GetOp(temp_pc, op, data) || temp_pc > pcEnd) return false;
             if (expected == OP_PUSHDATA4) {
-                // Wildcard for data push
                 if (!(op >= 0 && op <= OP_PUSHDATA4)) return false;
-                pushedData.push_back(data);
+                matchedSlots.push_back({op, std::move(data)});
+            } else if (expected == OP_RESERVED) {
+                if (!((op >= 0 && op <= OP_PUSHDATA4) || (op >= OP_1 && op <= OP_16))) return false;
+                matchedSlots.push_back({op, std::move(data)});
             } else if (op != expected) {
                 return false;
             }
@@ -660,88 +709,100 @@ UniValue CMescal::Decompile(const CScript& script, std::string& errorStr, int de
         return true;
     };
 
-    while (pc < script.end()) {
+    while (pc < pcEnd) {
         CScript::const_iterator next_pc = pc;
-        std::vector<std::vector<unsigned char>> pushes;
+        std::vector<MescalSlot> slots;
 
         // Pattern: Coin Lock Miner Registration
         next_pc = pc;
-        if (MatchPattern(next_pc, {OP_PUSHDATA4, OP_DROP, OP_PUSHDATA4, OP_CHECKLOCKTIMEVERIFY, OP_DROP, OP_DUP, OP_HASH160, OP_PUSHDATA4, OP_EQUALVERIFY, OP_CHECKSIG}, pushes) && IsPubKey(pushes[0])) {
-            pc = next_pc;
-            CScriptNum lockTimeVal(pushes[1], true, 5);
-            UniValue block(UniValue::VOBJ);
-            block.push_back(Pair("type", "basic"));
-            block.push_back(Pair("name", "coin-lock-miner-" + std::to_string(basicCount++)));
-            block.push_back(Pair("role", "coin-lock-miner"));
-            UniValue inputs(UniValue::VARR);
-            
-            UniValue inPubkey(UniValue::VOBJ);
-            inPubkey.push_back(Pair("type", "pubkey"));
-            inPubkey.push_back(Pair("name", "Pubkey"));
-            inPubkey.push_back(Pair("value", HexStr(pushes[0])));
-            inputs.push_back(inPubkey);
+        {
+            int64_t lockTimeVal = 0;
+            if (MatchPattern(next_pc, {OP_PUSHDATA4, OP_DROP, OP_RESERVED, OP_CHECKLOCKTIMEVERIFY, OP_DROP, OP_DUP, OP_HASH160, OP_PUSHDATA4, OP_EQUALVERIFY, OP_CHECKSIG}, slots) &&
+                IsPubKey(slots[0].data) && slots[0].data.size() == 33 &&
+                slots[2].data.size() == 20 &&
+                DecodeLockTimeSlot(slots[1], lockTimeVal)) {
+                pc = next_pc;
+                UniValue block(UniValue::VOBJ);
+                block.push_back(Pair("type", "basic"));
+                block.push_back(Pair("name", "coin-lock-miner-" + std::to_string(basicCount++)));
+                block.push_back(Pair("role", "coin-lock-miner"));
+                UniValue inputs(UniValue::VARR);
 
-            UniValue inLockTime(UniValue::VOBJ);
-            inLockTime.push_back(Pair("type", "timestamp-or-block-height"));
-            inLockTime.push_back(Pair("name", "Lock-Until"));
-            inLockTime.push_back(Pair("value", lockTimeVal.getint64()));
-            inputs.push_back(inLockTime);
+                UniValue inPubkey(UniValue::VOBJ);
+                inPubkey.push_back(Pair("type", "pubkey"));
+                inPubkey.push_back(Pair("name", "Pubkey"));
+                inPubkey.push_back(Pair("value", HexStr(slots[0].data)));
+                inputs.push_back(inPubkey);
 
-            UniValue inHash(UniValue::VOBJ);
-            inHash.push_back(Pair("type", "pubkeyhash"));
-            inHash.push_back(Pair("name", "PubkeyHash"));
-            inHash.push_back(Pair("value", HexStr(pushes[2])));
-            inputs.push_back(inHash);
+                UniValue inLockTime(UniValue::VOBJ);
+                inLockTime.push_back(Pair("type", "timestamp-or-block-height"));
+                inLockTime.push_back(Pair("name", "Lock-Until"));
+                inLockTime.push_back(Pair("value", lockTimeVal));
+                inputs.push_back(inLockTime);
 
-            block.push_back(Pair("inputs", inputs));
-            state.stack.push_back(block);
-            continue;
+                UniValue inHash(UniValue::VOBJ);
+                inHash.push_back(Pair("type", "pubkeyhash"));
+                inHash.push_back(Pair("name", "PubkeyHash"));
+                inHash.push_back(Pair("value", HexStr(slots[2].data)));
+                inputs.push_back(inHash);
+
+                block.push_back(Pair("inputs", inputs));
+                state.stack.push_back(block);
+                continue;
+            }
         }
 
         // Pattern: PoW Miner Registration
         next_pc = pc;
-        if (MatchPattern(next_pc, {OP_PUSHDATA4, OP_PUSHDATA4, OP_PUSHDATA4, OP_DROP, OP_DROP, OP_DROP, OP_PUSHDATA4, OP_CHECKLOCKTIMEVERIFY, OP_DROP, OP_DUP, OP_HASH160, OP_PUSHDATA4, OP_EQUALVERIFY, OP_CHECKSIG}, pushes) && IsPubKey(pushes[2])) {
-            pc = next_pc;
-            CScriptNum lockTimeVal(pushes[3], true, 5);
-            UniValue block(UniValue::VOBJ);
-            block.push_back(Pair("type", "basic"));
-            block.push_back(Pair("name", "pow-miner-" + std::to_string(basicCount++)));
-            block.push_back(Pair("role", "pow-miner"));
-            UniValue inputs(UniValue::VARR);
-            
-            UniValue inNonce(UniValue::VOBJ);
-            inNonce.push_back(Pair("type", "nonce"));
-            inNonce.push_back(Pair("name", "Nonce"));
-            inNonce.push_back(Pair("value", HexStr(pushes[0])));
-            inputs.push_back(inNonce);
+        {
+            int64_t lockTimeVal = 0;
+            if (MatchPattern(next_pc, {OP_PUSHDATA4, OP_PUSHDATA4, OP_PUSHDATA4, OP_DROP, OP_DROP, OP_DROP, OP_RESERVED, OP_CHECKLOCKTIMEVERIFY, OP_DROP, OP_DUP, OP_HASH160, OP_PUSHDATA4, OP_EQUALVERIFY, OP_CHECKSIG}, slots) &&
+                !slots[0].data.empty() &&
+                slots[1].data.size() == 32 &&
+                IsPubKey(slots[2].data) && slots[2].data.size() == 33 &&
+                slots[4].data.size() == 20 &&
+                DecodeLockTimeSlot(slots[3], lockTimeVal)) {
+                pc = next_pc;
+                UniValue block(UniValue::VOBJ);
+                block.push_back(Pair("type", "basic"));
+                block.push_back(Pair("name", "pow-miner-" + std::to_string(basicCount++)));
+                block.push_back(Pair("role", "pow-miner"));
+                UniValue inputs(UniValue::VARR);
 
-            UniValue inChallenge(UniValue::VOBJ);
-            inChallenge.push_back(Pair("type", "challenge"));
-            inChallenge.push_back(Pair("name", "Challenge"));
-            inChallenge.push_back(Pair("value", HexStr(pushes[1])));
-            inputs.push_back(inChallenge);
+                UniValue inNonce(UniValue::VOBJ);
+                inNonce.push_back(Pair("type", "nonce"));
+                inNonce.push_back(Pair("name", "Nonce"));
+                inNonce.push_back(Pair("value", HexStr(slots[0].data)));
+                inputs.push_back(inNonce);
 
-            UniValue inPubkey(UniValue::VOBJ);
-            inPubkey.push_back(Pair("type", "pubkey"));
-            inPubkey.push_back(Pair("name", "Pubkey"));
-            inPubkey.push_back(Pair("value", HexStr(pushes[2])));
-            inputs.push_back(inPubkey);
+                UniValue inChallenge(UniValue::VOBJ);
+                inChallenge.push_back(Pair("type", "challenge"));
+                inChallenge.push_back(Pair("name", "Challenge"));
+                inChallenge.push_back(Pair("value", HexStr(slots[1].data)));
+                inputs.push_back(inChallenge);
 
-            UniValue inLockTime(UniValue::VOBJ);
-            inLockTime.push_back(Pair("type", "timestamp-or-block-height"));
-            inLockTime.push_back(Pair("name", "Lock-Until"));
-            inLockTime.push_back(Pair("value", lockTimeVal.getint64()));
-            inputs.push_back(inLockTime);
+                UniValue inPubkey(UniValue::VOBJ);
+                inPubkey.push_back(Pair("type", "pubkey"));
+                inPubkey.push_back(Pair("name", "Pubkey"));
+                inPubkey.push_back(Pair("value", HexStr(slots[2].data)));
+                inputs.push_back(inPubkey);
 
-            UniValue inHash(UniValue::VOBJ);
-            inHash.push_back(Pair("type", "pubkeyhash"));
-            inHash.push_back(Pair("name", "PubkeyHash"));
-            inHash.push_back(Pair("value", HexStr(pushes[4])));
-            inputs.push_back(inHash);
+                UniValue inLockTime(UniValue::VOBJ);
+                inLockTime.push_back(Pair("type", "timestamp-or-block-height"));
+                inLockTime.push_back(Pair("name", "Lock-Until"));
+                inLockTime.push_back(Pair("value", lockTimeVal));
+                inputs.push_back(inLockTime);
 
-            block.push_back(Pair("inputs", inputs));
-            state.stack.push_back(block);
-            continue;
+                UniValue inHash(UniValue::VOBJ);
+                inHash.push_back(Pair("type", "pubkeyhash"));
+                inHash.push_back(Pair("name", "PubkeyHash"));
+                inHash.push_back(Pair("value", HexStr(slots[4].data)));
+                inputs.push_back(inHash);
+
+                block.push_back(Pair("inputs", inputs));
+                state.stack.push_back(block);
+                continue;
+            }
         }
 
         // Pattern: Legacy Multi-Signature (<m> <pubkey_1> ... <pubkey_n> <n> OP_CHECKMULTISIG)
@@ -750,12 +811,12 @@ UniValue CMescal::Decompile(const CScript& script, std::string& errorStr, int de
             opcodetype opM;
             std::vector<unsigned char> dataM;
             int mVal = 0;
-            if (script.GetOp(next_pc, opM, dataM) && DecodeScriptInt(opM, dataM, mVal) && mVal > 0 && mVal <= 20) {
+            if (script.GetOp(next_pc, opM, dataM) && next_pc <= pcEnd && DecodeScriptInt(opM, dataM, mVal) && mVal > 0 && mVal <= 20) {
                 std::vector<std::string> pubkeyHexes;
                 opcodetype opNext = OP_INVALIDOPCODE;
                 std::vector<unsigned char> dataNext;
                 bool hasNext = false;
-                while (script.GetOp(next_pc, opNext, dataNext)) {
+                while (next_pc < pcEnd && script.GetOp(next_pc, opNext, dataNext) && next_pc <= pcEnd) {
                     if (opNext > 0 && opNext <= OP_PUSHDATA4 && IsPubKey(dataNext)) {
                         pubkeyHexes.push_back(HexStr(dataNext.begin(), dataNext.end()));
                     } else {
@@ -769,7 +830,8 @@ UniValue CMescal::Decompile(const CScript& script, std::string& errorStr, int de
                 if (hasNext && !pubkeyHexes.empty() &&
                     DecodeScriptInt(opNext, dataNext, nVal) &&
                     nVal == (int)pubkeyHexes.size() && mVal <= nVal &&
-                    script.GetOp(next_pc, opCheck, dataCheck) && opCheck == OP_CHECKMULTISIG) {
+                    next_pc < pcEnd && script.GetOp(next_pc, opCheck, dataCheck) && next_pc <= pcEnd &&
+                    opCheck == OP_CHECKMULTISIG) {
                     pc = next_pc;
                     BuildMultiSigBlock(mVal, nVal, pubkeyHexes);
                     continue;
@@ -782,26 +844,29 @@ UniValue CMescal::Decompile(const CScript& script, std::string& errorStr, int de
         {
             opcodetype opFirstPk = OP_INVALIDOPCODE, opFirstSig = OP_INVALIDOPCODE;
             std::vector<unsigned char> dataFirstPk, dataFirstSig;
-            if (script.GetOp(next_pc, opFirstPk, dataFirstPk) &&
+            if (script.GetOp(next_pc, opFirstPk, dataFirstPk) && next_pc <= pcEnd &&
                 opFirstPk > 0 && opFirstPk <= OP_PUSHDATA4 &&
-                (IsPubKey(dataFirstPk) || IsXOnlyPubKey(dataFirstPk)) &&
-                script.GetOp(next_pc, opFirstSig, dataFirstSig) &&
-                opFirstSig == OP_CHECKSIG) {
+                next_pc < pcEnd && script.GetOp(next_pc, opFirstSig, dataFirstSig) && next_pc <= pcEnd &&
+                opFirstSig == OP_CHECKSIG &&
+                (IsPubKey(dataFirstPk) || CheckedIsXOnlyPubKey(dataFirstPk))) {
+                if (!errorStr.empty()) return UniValue();
                 std::vector<std::string> pubkeyHexes;
                 pubkeyHexes.push_back(HexStr(dataFirstPk.begin(), dataFirstPk.end()));
 
-                while (pubkeyHexes.size() < 20) {
+                while (pubkeyHexes.size() < 20 && next_pc < pcEnd) {
                     CScript::const_iterator step_pc = next_pc;
                     opcodetype opPk = OP_INVALIDOPCODE, opAdd = OP_INVALIDOPCODE;
                     std::vector<unsigned char> dataPk, dataAdd;
-                    if (script.GetOp(step_pc, opPk, dataPk) &&
+                    if (script.GetOp(step_pc, opPk, dataPk) && step_pc <= pcEnd &&
                         opPk > 0 && opPk <= OP_PUSHDATA4 &&
-                        (IsPubKey(dataPk) || IsXOnlyPubKey(dataPk)) &&
-                        script.GetOp(step_pc, opAdd, dataAdd) &&
-                        opAdd == OP_CHECKSIGADD) {
+                        step_pc < pcEnd && script.GetOp(step_pc, opAdd, dataAdd) && step_pc <= pcEnd &&
+                        opAdd == OP_CHECKSIGADD &&
+                        (IsPubKey(dataPk) || CheckedIsXOnlyPubKey(dataPk))) {
+                        if (!errorStr.empty()) return UniValue();
                         pubkeyHexes.push_back(HexStr(dataPk.begin(), dataPk.end()));
                         next_pc = step_pc;
                     } else {
+                        if (!errorStr.empty()) return UniValue();
                         break;
                     }
                 }
@@ -809,42 +874,48 @@ UniValue CMescal::Decompile(const CScript& script, std::string& errorStr, int de
                 opcodetype opM = OP_INVALIDOPCODE, opNumEq = OP_INVALIDOPCODE;
                 std::vector<unsigned char> dataM, dataNumEq;
                 int mVal = 0;
-                if (script.GetOp(next_pc, opM, dataM) &&
+                if (next_pc < pcEnd && script.GetOp(next_pc, opM, dataM) && next_pc <= pcEnd &&
                     DecodeScriptInt(opM, dataM, mVal) &&
                     mVal >= 1 && mVal <= static_cast<int>(pubkeyHexes.size()) &&
-                    script.GetOp(next_pc, opNumEq, dataNumEq) &&
+                    next_pc < pcEnd && script.GetOp(next_pc, opNumEq, dataNumEq) && next_pc <= pcEnd &&
                     opNumEq == OP_NUMEQUAL) {
                     pc = next_pc;
                     fUsedTapscript = true;
                     BuildMultiSigBlock(mVal, static_cast<int>(pubkeyHexes.size()), pubkeyHexes);
                     continue;
                 }
+            } else if (!errorStr.empty()) {
+                return UniValue();
             }
         }
 
         // Pattern 1: lock-time (<expiry> OP_CHECKLOCKTIMEVERIFY OP_DROP)
         next_pc = pc;
-        if (MatchPattern(next_pc, {OP_PUSHDATA4, OP_CHECKLOCKTIMEVERIFY, OP_DROP}, pushes)) {
-            pc = next_pc; // Consume matched instructions
-            CScriptNum val(pushes[0], true, 5);
-            UniValue block(UniValue::VOBJ);
-            block.push_back(Pair("type", "basic"));
-            block.push_back(Pair("name", "lock-time-" + std::to_string(basicCount++)));
-            block.push_back(Pair("role", "lock-time"));
-            UniValue inputs(UniValue::VARR);
-            UniValue input(UniValue::VOBJ);
-            input.push_back(Pair("type", "timestamp-or-block-height"));
-            input.push_back(Pair("name", "Lock-Until"));
-            input.push_back(Pair("value", val.getint64()));
-            inputs.push_back(input);
-            block.push_back(Pair("inputs", inputs));
-            state.stack.push_back(block);
-            continue;
+        {
+            int64_t lockTimeVal = 0;
+            if (MatchPattern(next_pc, {OP_RESERVED, OP_CHECKLOCKTIMEVERIFY, OP_DROP}, slots) &&
+                DecodeLockTimeSlot(slots[0], lockTimeVal)) {
+                pc = next_pc;
+                UniValue block(UniValue::VOBJ);
+                block.push_back(Pair("type", "basic"));
+                block.push_back(Pair("name", "lock-time-" + std::to_string(basicCount++)));
+                block.push_back(Pair("role", "lock-time"));
+                UniValue inputs(UniValue::VARR);
+                UniValue input(UniValue::VOBJ);
+                input.push_back(Pair("type", "timestamp-or-block-height"));
+                input.push_back(Pair("name", "Lock-Until"));
+                input.push_back(Pair("value", lockTimeVal));
+                inputs.push_back(input);
+                block.push_back(Pair("inputs", inputs));
+                state.stack.push_back(block);
+                continue;
+            }
         }
 
-        // Pattern 2: equalverify-checksig (OP_DUP OP_HASH160 <hash> OP_EQUALVERIFY OP_CHECKSIG)
+        // Pattern 2: equalverify-checksig (OP_DUP OP_HASH160 <hash20> OP_EQUALVERIFY OP_CHECKSIG)
         next_pc = pc;
-        if (MatchPattern(next_pc, {OP_DUP, OP_HASH160, OP_PUSHDATA4, OP_EQUALVERIFY, OP_CHECKSIG}, pushes)) {
+        if (MatchPattern(next_pc, {OP_DUP, OP_HASH160, OP_PUSHDATA4, OP_EQUALVERIFY, OP_CHECKSIG}, slots) &&
+            slots[0].data.size() == 20) {
             pc = next_pc;
             UniValue block(UniValue::VOBJ);
             block.push_back(Pair("type", "basic"));
@@ -854,7 +925,7 @@ UniValue CMescal::Decompile(const CScript& script, std::string& errorStr, int de
             UniValue input(UniValue::VOBJ);
             input.push_back(Pair("type", "pubkeyhash"));
             input.push_back(Pair("name", "PubkeyHash"));
-            input.push_back(Pair("value", HexStr(pushes[0].begin(), pushes[0].end())));
+            input.push_back(Pair("value", HexStr(slots[0].data.begin(), slots[0].data.end())));
             inputs.push_back(input);
             block.push_back(Pair("inputs", inputs));
             state.stack.push_back(block);
@@ -863,25 +934,34 @@ UniValue CMescal::Decompile(const CScript& script, std::string& errorStr, int de
 
         // Pattern 3: check-signature-verification (<pubkey> OP_CHECKSIGVERIFY or <pubkey> OP_CHECKSIG)
         next_pc = pc;
-        bool isCheckSigVerify = MatchPattern(next_pc, {OP_PUSHDATA4, OP_CHECKSIGVERIFY}, pushes) && (IsPubKey(pushes[0]) || IsXOnlyPubKey(pushes[0]));
-        if (!isCheckSigVerify) {
-            next_pc = pc;
-            if (MatchPattern(next_pc, {OP_PUSHDATA4, OP_CHECKSIG}, pushes) && (IsPubKey(pushes[0]) || IsXOnlyPubKey(pushes[0]))) {
+        bool isCheckSigVerify = MatchPattern(next_pc, {OP_PUSHDATA4, OP_CHECKSIGVERIFY}, slots);
+        if (isCheckSigVerify) {
+            const bool isLegacyPk = IsPubKey(slots[0].data);
+            const bool isXOnlyPk = !isLegacyPk && CheckedIsXOnlyPubKey(slots[0].data);
+            if (!errorStr.empty()) return UniValue();
+            if (isLegacyPk || isXOnlyPk) {
                 pc = next_pc;
-                if (IsXOnlyPubKey(pushes[0])) fUsedTapscript = true;
-                BuildCheckSigBlock(pushes[0], false);
+                if (isXOnlyPk) fUsedTapscript = true;
+                BuildCheckSigBlock(slots[0].data, true);
                 continue;
             }
-        } else {
-            pc = next_pc;
-            if (IsXOnlyPubKey(pushes[0])) fUsedTapscript = true;
-            BuildCheckSigBlock(pushes[0], true);
-            continue;
+        }
+        next_pc = pc;
+        if (MatchPattern(next_pc, {OP_PUSHDATA4, OP_CHECKSIG}, slots)) {
+            const bool isLegacyPk = IsPubKey(slots[0].data);
+            const bool isXOnlyPk = !isLegacyPk && CheckedIsXOnlyPubKey(slots[0].data);
+            if (!errorStr.empty()) return UniValue();
+            if (isLegacyPk || isXOnlyPk) {
+                pc = next_pc;
+                if (isXOnlyPk) fUsedTapscript = true;
+                BuildCheckSigBlock(slots[0].data, false);
+                continue;
+            }
         }
 
         // Pattern 4a: HTLC hash160 (OP_HASH160 <20-byte-hash> OP_EQUAL)
         next_pc = pc;
-        if (MatchPattern(next_pc, {OP_HASH160, OP_PUSHDATA4, OP_EQUAL}, pushes) && pushes[0].size() == 20) {
+        if (MatchPattern(next_pc, {OP_HASH160, OP_PUSHDATA4, OP_EQUAL}, slots) && slots[0].data.size() == 20) {
             pc = next_pc;
             UniValue block(UniValue::VOBJ);
             block.push_back(Pair("type", "basic"));
@@ -892,7 +972,7 @@ UniValue CMescal::Decompile(const CScript& script, std::string& errorStr, int de
             UniValue input(UniValue::VOBJ);
             input.push_back(Pair("type", "hash160"));
             input.push_back(Pair("name", "hash160"));
-            input.push_back(Pair("value", HexStr(pushes[0].begin(), pushes[0].end())));
+            input.push_back(Pair("value", HexStr(slots[0].data.begin(), slots[0].data.end())));
             inputs.push_back(input);
             block.push_back(Pair("inputs", inputs));
             state.stack.push_back(block);
@@ -901,7 +981,7 @@ UniValue CMescal::Decompile(const CScript& script, std::string& errorStr, int de
 
         // Pattern 4b: Standalone Hash-Lock (OP_HASH160 <20-byte-hash> OP_EQUALVERIFY)
         next_pc = pc;
-        if (MatchPattern(next_pc, {OP_HASH160, OP_PUSHDATA4, OP_EQUALVERIFY}, pushes) && pushes[0].size() == 20) {
+        if (MatchPattern(next_pc, {OP_HASH160, OP_PUSHDATA4, OP_EQUALVERIFY}, slots) && slots[0].data.size() == 20) {
             pc = next_pc;
             UniValue block(UniValue::VOBJ);
             block.push_back(Pair("type", "basic"));
@@ -912,7 +992,7 @@ UniValue CMescal::Decompile(const CScript& script, std::string& errorStr, int de
             UniValue input(UniValue::VOBJ);
             input.push_back(Pair("type", "hash160"));
             input.push_back(Pair("name", "hash160"));
-            input.push_back(Pair("value", HexStr(pushes[0].begin(), pushes[0].end())));
+            input.push_back(Pair("value", HexStr(slots[0].data.begin(), slots[0].data.end())));
             inputs.push_back(input);
             block.push_back(Pair("inputs", inputs));
             state.stack.push_back(block);
@@ -921,7 +1001,7 @@ UniValue CMescal::Decompile(const CScript& script, std::string& errorStr, int de
 
         // Pattern 4: hash160 (<val> OP_HASH160)
         next_pc = pc;
-        if (MatchPattern(next_pc, {OP_PUSHDATA4, OP_HASH160}, pushes)) {
+        if (MatchPattern(next_pc, {OP_PUSHDATA4, OP_HASH160}, slots)) {
             pc = next_pc;
             UniValue block(UniValue::VOBJ);
             block.push_back(Pair("type", "basic"));
@@ -931,7 +1011,7 @@ UniValue CMescal::Decompile(const CScript& script, std::string& errorStr, int de
             UniValue input(UniValue::VOBJ);
             input.push_back(Pair("type", "string-or-number"));
             input.push_back(Pair("name", "String-or-Number-to-Hash"));
-            input.push_back(Pair("value", HexStr(pushes[0].begin(), pushes[0].end())));
+            input.push_back(Pair("value", HexStr(slots[0].data.begin(), slots[0].data.end())));
             inputs.push_back(input);
             block.push_back(Pair("inputs", inputs));
             state.stack.push_back(block);
@@ -939,7 +1019,7 @@ UniValue CMescal::Decompile(const CScript& script, std::string& errorStr, int de
         }
 
         // Parse generic opcode or push
-        if (!script.GetOp(pc, opcode, vch)) {
+        if (!script.GetOp(pc, opcode, vch) || pc > pcEnd) {
             errorStr = "Malformed script";
             return UniValue();
         }
@@ -1049,17 +1129,22 @@ UniValue CMescal::Decompile(const CScript& script, std::string& errorStr, int de
                 exprList.push_back(expr);
             }
 
-            // Find matching ELSE or ENDIF
-            CScript trueScript;
-            CScript falseScript;
+            // Locate contiguous [trueBegin, trueEnd) and [falseBegin, falseEnd) sub-ranges without copying
+            CScript::const_iterator trueBegin = pc;
+            CScript::const_iterator trueEnd = pc;
+            CScript::const_iterator falseBegin = pcEnd;
+            CScript::const_iterator falseEnd = pcEnd;
             bool inFalse = false;
             int ifDepth = 1;
 
-            while (pc < script.end()) {
+            while (pc < pcEnd) {
                 opcodetype innerOp;
                 std::vector<unsigned char> innerVch;
                 CScript::const_iterator mark = pc;
-                if (!script.GetOp(pc, innerOp, innerVch)) break;
+                if (!script.GetOp(pc, innerOp, innerVch) || pc > pcEnd) {
+                    errorStr = "Malformed script inside OP_IF";
+                    return UniValue();
+                }
 
                 if (innerOp == OP_NOTIF) {
                     errorStr = "OP_NOTIF is not supported in MESCAL contracts";
@@ -1072,21 +1157,23 @@ UniValue CMescal::Decompile(const CScript& script, std::string& errorStr, int de
                     }
                 } else if (innerOp == OP_ENDIF) {
                     ifDepth--;
-                    if (ifDepth == 0) break;
+                    if (ifDepth == 0) {
+                        if (inFalse) {
+                            falseEnd = mark;
+                        } else {
+                            trueEnd = mark;
+                        }
+                        break;
+                    }
                 } else if (innerOp == OP_ELSE && ifDepth == 1) {
                     if (inFalse) {
                         errorStr = "Duplicate OP_ELSE in MESCAL contract";
                         return UniValue();
                     }
+                    trueEnd = mark;
+                    falseBegin = pc;
                     inFalse = true;
                     continue;
-                }
-
-                // Append the exact raw instruction bytes [mark, pc)
-                if (inFalse) {
-                    falseScript.insert(falseScript.end(), mark, pc);
-                } else {
-                    trueScript.insert(trueScript.end(), mark, pc);
                 }
             }
 
@@ -1107,7 +1194,7 @@ UniValue CMescal::Decompile(const CScript& script, std::string& errorStr, int de
             condBlock.push_back(Pair("expressions", exprs));
 
             std::string err;
-            UniValue trueDecomp = CMescal::Decompile(trueScript, err, depth + 1);
+            UniValue trueDecomp = DecompileRange(script, trueBegin, trueEnd, err, depth + 1, ecPubKeyChecks);
             if (!err.empty()) {
                 errorStr = err;
                 return UniValue();
@@ -1116,8 +1203,8 @@ UniValue CMescal::Decompile(const CScript& script, std::string& errorStr, int de
                 fUsedTapscript = true;
             }
             condBlock.push_back(Pair("true", trueDecomp.exists("actions") ? trueDecomp["actions"] : UniValue(UniValue::VARR)));
-            if (falseScript.size() > 0) {
-                UniValue falseDecomp = CMescal::Decompile(falseScript, err, depth + 1);
+            if (inFalse && falseBegin < falseEnd) {
+                UniValue falseDecomp = DecompileRange(script, falseBegin, falseEnd, err, depth + 1, ecPubKeyChecks);
                 if (!err.empty()) {
                     errorStr = err;
                     return UniValue();
@@ -1149,4 +1236,9 @@ UniValue CMescal::Decompile(const CScript& script, std::string& errorStr, int de
         errorStr = std::string("MESCAL decompilation error: ") + e.what();
         return UniValue();
     }
+}
+
+UniValue CMescal::Decompile(const CScript& script, std::string& errorStr, int depth) {
+    int ecPubKeyChecks = 0;
+    return DecompileRange(script, script.begin(), script.end(), errorStr, depth, ecPubKeyChecks);
 }

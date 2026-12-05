@@ -16,6 +16,7 @@
 #include "transactiontablemodel.h"
 
 #include "base58.h"
+#include "chainparams.h"
 #include "coincontrol.h"
 #include "db.h"
 #include "evo/deterministicmns.h"
@@ -316,11 +317,12 @@ WalletModel::SendCoinsReturn WalletModel::prepareTransaction(WalletModelTransact
 
     // Pre-check input data for validity
     unsigned int nSubtractFeeCount = 0;
+    const Consensus::Params& consensus = Params().GetConsensus();
     Q_FOREACH (const SendCoinsRecipient& rcp, recipients) {
         if (!validateAddress(rcp.address)) {
             return InvalidAddress;
         }
-        if (rcp.amount <= 0) {
+        if (rcp.amount <= 0 || !consensus.MoneyRange(rcp.amount) || rcp.amount > consensus.nMaxMoneyOut - total) {
             return InvalidAmount;
         }
         setAddress.insert(rcp.address);
@@ -580,10 +582,10 @@ WalletModel::EncryptionStatus WalletModel::getEncryptionStatus() const
 {
     if (!wallet->IsCrypted()) {
         return Unencrypted;
-    } else if (wallet->fWalletUnlockStaking) {
-        return UnlockedForStaking;
     } else if (wallet->IsLocked()) {
         return Locked;
+    } else if (wallet->fWalletUnlockStaking) {
+        return UnlockedForStaking;
     } else {
         return Unlocked;
     }

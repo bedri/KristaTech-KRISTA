@@ -5,6 +5,7 @@
 #ifndef KRISTATECH_CRYPTO_MUSIG2_H
 #define KRISTATECH_CRYPTO_MUSIG2_H
 
+#include "allocators.h"
 #include "key.h"
 #include "pubkey.h"
 #include "uint256.h"
@@ -46,7 +47,7 @@ struct Session {
  */
 class SecNonce {
 private:
-    std::array<unsigned char, SECNONCE_SIZE> data{};
+    std::vector<unsigned char, secure_allocator<unsigned char>> data;
     CPubKey ownerPubKey;
     bool fAvailable{false};
 
@@ -143,6 +144,11 @@ bool PartialSigVerify(const PartialSig& partialSig,
 bool PartialSigAgg(const Session& session,
                    const std::vector<PartialSig>& partialSigs,
                    std::vector<unsigned char>& sig64Out);
+
+/** Registry hooks for server/RPC-managed SecNonce tables to wipe on wallet lock / shutdown. */
+using SecNonceWipeHook = void (*)();
+void RegisterSecNonceWiper(SecNonceWipeHook fn);
+void ClearActiveMuSig2SecNonces();
 
 } // namespace musig2
 

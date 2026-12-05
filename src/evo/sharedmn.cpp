@@ -5,8 +5,10 @@
 #include "evo/sharedmn.h"
 
 #include "base58.h"
+#include "chainparams.h"
 #include "crypto/musig2.h"
 #include "keystore.h"
+#include "main.h"
 #include "policy/policy.h"
 #include "psbt.h"
 #include "script/interpreter.h"
@@ -85,12 +87,12 @@ bool DeriveSharedMNVault(VaultMode mode,
         strErr = strprintf("admin_m (%u) must be in 1..%u", nAdminThreshold, static_cast<unsigned>(participantsIn.size()));
         return false;
     }
-    if (nCollateralAmount <= 0) {
-        strErr = "collateralAmount must be positive";
+    if (nCollateralAmount <= 0 || !Params().GetConsensus().MoneyRange(nCollateralAmount)) {
+        strErr = "collateralAmount must be positive and within valid money range";
         return false;
     }
-    if (nRefundFeeSat < 0 || nRefundFeeSat > MAX_CTV_REFUND_FEE || nRefundFeeSat >= nCollateralAmount) {
-        strErr = strprintf("refund_fee_sat must be in 0..%lld and less than collateral", static_cast<long long>(MAX_CTV_REFUND_FEE));
+    if (nRefundFeeSat <= 0 || nRefundFeeSat > MAX_CTV_REFUND_FEE || nRefundFeeSat >= nCollateralAmount) {
+        strErr = strprintf("refund_fee_sat must be in 1..%lld and less than collateral", static_cast<long long>(MAX_CTV_REFUND_FEE));
         return false;
     }
 
@@ -154,6 +156,12 @@ bool DeriveSharedMNVault(VaultMode mode,
         nDistributed += p.nRefundAmount;
     }
     sortedParts[0].nRefundAmount += (nNetPrincipal - nDistributed);
+    for (const SharedMNParticipant& p : sortedParts) {
+        if (p.nRefundAmount <= 0 || CTxOut(p.nRefundAmount, p.refundScript).IsDust(::minRelayTxFee)) {
+            strErr = "Participant CTV refund amount is zero or below dust threshold";
+            return false;
+        }
+    }
 
     vaultOut.refundTxTemplate = CMutableTransaction();
     vaultOut.refundTxTemplate.nVersion = 2;
@@ -230,6 +238,26 @@ bool DeriveSharedMNVault(VaultMode mode,
 
     vaultOut.leaf0ControlBlock = BuildTwoLeafControlBlock(vaultOut.internalPubKey, vaultOut.fOutputParity, vaultOut.leaf1Hash);
     vaultOut.leaf1ControlBlock = BuildTwoLeafControlBlock(vaultOut.internalPubKey, vaultOut.fOutputParity, vaultOut.leaf0Hash);
+
+    {
+        CMutableTransaction dummyExit = vaultOut.refundTxTemplate;
+        auto& stack = dummyExit.vin[0].scriptWitness.stack;
+        for (size_t i = 0; i + 1 < sortedParts.size(); ++i) {
+            stack.emplace_back();
+        }
+        stack.emplace_back(65, 0);
+        stack.emplace_back(vaultOut.leaf0CtvScript.begin(), vaultOut.leaf0CtvScript.end());
+        stack.push_back(vaultOut.leaf0ControlBlock);
+        const int64_t maxExitVSize = GetVirtualTransactionSize(CTransaction(dummyExit), 0);
+        const CAmount nMinExitFee = std::max<CAmount>(1, ::minRelayTxFee.GetFee(maxExitVSize));
+        if (nRefundFeeSat < nMinExitFee) {
+            strErr = strprintf("refund_fee_sat (%lld sat) is below minimum relay fee (%lld sat for %lld vbytes worst-case CTV exit)",
+                               static_cast<long long>(nRefundFeeSat),
+                               static_cast<long long>(nMinExitFee),
+                               static_cast<long long>(maxExitVSize));
+            return false;
+        }
+    }
 
     const WitnessV1Taproot tapDest(vaultOut.outputPubKey);
     vaultOut.taprootScriptPubKey = GetScriptForDestination(tapDest);

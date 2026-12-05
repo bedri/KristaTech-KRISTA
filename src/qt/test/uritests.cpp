@@ -8,6 +8,7 @@
 #include "uritests.h"
 
 #include "bitcoinaddressvalidator.h"
+#include "bitcoinunits.h"
 #include "chainparams.h"
 #include "coincontrol.h"
 #include "guiutil.h"
@@ -129,7 +130,7 @@ void URITests::uriTests()
     QVERIFY(GUIUtil::parseBitcoinURI(uri, &rv));
 
     uri.setUrl(QString("kristatech:D72dLgywmL73JyTwQBfuU29CADz9yCJ99v?amount=1,000&label=Some Example"));
-    QVERIFY(GUIUtil::parseBitcoinURI(uri, &rv));
+    QVERIFY(!GUIUtil::parseBitcoinURI(uri, &rv));
 
     uri.setUrl(QString("kristatech:D72dLgywmL73JyTwQBfuU29CADz9yCJ99v?amount=1,000.0&label=Some Example"));
     QVERIFY(!GUIUtil::parseBitcoinURI(uri, &rv));
@@ -162,6 +163,21 @@ void URITests::uriTests()
     QCOMPARE(receivedRcp.address, mainAddr);
     QCOMPARE(receivedRcp.amount, CAmount(150000000));
     QCOMPARE(receivedRcp.label, QStringLiteral("BIP21Test"));
+
+    // L-10: Strict URI and BitcoinUnits::parse bounds (reject comma, negative, '+', bare '.', and > nMaxMoneyOut)
+    for (const char* badAmt : {"1,000", "-1", "+1", ".", "210000001"}) {
+        QVERIFY(!GUIUtil::parseBitcoinURI(
+            QString("kristatech:%1?amount=%2").arg(mainAddr, QLatin1String(badAmt)), &rv));
+        CAmount badParsed = -1;
+        QVERIFY(!BitcoinUnits::parse(BitcoinUnits::PIV, QLatin1String(badAmt), &badParsed));
+    }
+    CAmount okParsed = -1;
+    QVERIFY(BitcoinUnits::parse(BitcoinUnits::PIV, QStringLiteral("0"), &okParsed));
+    QCOMPARE(okParsed, CAmount(0));
+    QVERIFY(BitcoinUnits::parse(BitcoinUnits::PIV, QStringLiteral("1.5"), &okParsed));
+    QCOMPARE(okParsed, CAmount(150000000));
+    QVERIFY(BitcoinUnits::parse(BitcoinUnits::PIV, QStringLiteral("210000000"), &okParsed));
+    QCOMPARE(okParsed, CAmount(210000000LL * COIN));
 }
 
 void URITests::transactionRecordTests()

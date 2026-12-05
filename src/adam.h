@@ -102,6 +102,8 @@ void BumpAdamStateGen();
 PinActivePredicate MakeActiveChainPinPredicate(const CBlockIndex* pindexRef = nullptr);
 PinActivePredicate MakeActiveChainPinPredicate(const uint256& prevBlockHash);
 bool CheckRegistrationBlsBinding(const CPubKey& minerPubKey, const CBLSPubKey& blsPk, const CBLSSignature& blsPoP, int nHeight, const CBlockIndex* pindexPrev, const CCoinsViewCache* pView, bool fCheckUniqueness, std::string& strRejectReasonOut);
+uint256 ComputeZeroCoinOwnerAuthHash(const CPubKey& minerPubKey, const CBLSPubKey& blsPk, const uint256& challengeHash, int64_t lockTime);
+bool VerifyZeroCoinInputAuth(const CTransaction& tx, const CPubKey& minerPubKey, const CBLSPubKey& blsPk, const uint256& challengeHash, int64_t lockTime, bool fRequireOwnerSig, std::string& strRejectReasonOut);
 void RegisterBlockAdamActivity(const CBlock& block, int nHeight, const CCoinsViewCache* pView = nullptr, bool fTrustedReplay = false);
 uint256 ComputeNextAdamSeed(const uint256& prevSeed, const std::vector<unsigned char>& vAdamVRFProof);
 

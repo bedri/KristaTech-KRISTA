@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include "allocators.h"
 #include "base58.h"
 #include "chainparams.h"
 #include "core_io.h"
@@ -36,6 +37,7 @@
 #include <deque>
 #include <limits>
 #include <map>
+#include <mutex>
 #include <numeric>
 #include <set>
 #include <string>
@@ -49,6 +51,7 @@ static constexpr size_t MAX_ACTIVE_SECNONCES = 256;
 struct StoredSecNonce {
     musig2::SecNonce secNonce;
     CPubKey ownerPubKey;
+    musig2::PubNonce pubNonce{};
 };
 
 struct ScopedSecNonceWipe {
@@ -57,9 +60,60 @@ struct ScopedSecNonceWipe {
     ~ScopedSecNonceWipe() { nonce.Wipe(); }
 };
 
-static Mutex cs_secnonces;
-static std::map<std::string, StoredSecNonce> mapActiveSecNonces GUARDED_BY(cs_secnonces);
-static std::deque<std::string> queueSecNonceOrder GUARDED_BY(cs_secnonces);
+struct ActiveSecNonceStore {
+    Mutex cs;
+    std::map<std::string, StoredSecNonce> mapActive GUARDED_BY(cs);
+    std::deque<std::string> queueOrder GUARDED_BY(cs);
+    ~ActiveSecNonceStore()
+    {
+        LOCK(cs);
+        for (auto& kv : mapActive) {
+            kv.second.secNonce.Wipe();
+        }
+        mapActive.clear();
+        queueOrder.clear();
+    }
+};
+
+ActiveSecNonceStore& GetActiveSecNonceStore()
+{
+    // Construct LockedPageManager first so LIFO static teardown destroys store
+    // and its secure_allocator SecNonces while LockedPageManager is still alive.
+    (void)LockedPageManager::Instance();
+    static ActiveSecNonceStore store;
+    return store;
+}
+
+void WipeAllActiveSecNoncesImpl()
+{
+    ActiveSecNonceStore& store = GetActiveSecNonceStore();
+    LOCK(store.cs);
+    for (auto& kv : store.mapActive) {
+        kv.second.secNonce.Wipe();
+    }
+    store.mapActive.clear();
+    store.queueOrder.clear();
+}
+
+std::string EncodeWireHash32(const uint256& h)
+{
+    return HexStr(h.begin(), h.end());
+}
+
+uint256 ParseWireHash32(const UniValue& val, const std::string& name)
+{
+    if (!val.isStr()) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("%s must be a 64-char hex string", name));
+    }
+    const std::string& hexStr = val.get_str();
+    if (hexStr.size() != 64 || !IsHex(hexStr)) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("%s must be a 64-char hex 32-byte digest", name));
+    }
+    const std::vector<unsigned char> bytes = ParseHex(hexStr);
+    uint256 out;
+    std::memcpy(out.begin(), bytes.data(), 32);
+    return out;
+}
 
 std::string ToLowerAscii(std::string s)
 {
@@ -78,37 +132,47 @@ std::string GenerateNonceHandle()
     return handle;
 }
 
-void StoreSecNonce(const std::string& handle, const CPubKey& ownerPubKey, musig2::SecNonce&& secNonce)
+void StoreSecNonce(const std::string& handle,
+                   const CPubKey& ownerPubKey,
+                   const musig2::PubNonce& pubNonce,
+                   musig2::SecNonce&& secNonce)
 {
-    LOCK(cs_secnonces);
-    while (queueSecNonceOrder.size() >= MAX_ACTIVE_SECNONCES) {
-        const std::string oldHandle = queueSecNonceOrder.front();
-        queueSecNonceOrder.pop_front();
-        auto oldIt = mapActiveSecNonces.find(oldHandle);
-        if (oldIt != mapActiveSecNonces.end()) {
+    static std::once_flag regWiperOnce;
+    std::call_once(regWiperOnce, []() {
+        musig2::RegisterSecNonceWiper(&WipeAllActiveSecNoncesImpl);
+    });
+    ActiveSecNonceStore& store = GetActiveSecNonceStore();
+    LOCK(store.cs);
+    while (store.queueOrder.size() >= MAX_ACTIVE_SECNONCES) {
+        const std::string oldHandle = store.queueOrder.front();
+        store.queueOrder.pop_front();
+        auto oldIt = store.mapActive.find(oldHandle);
+        if (oldIt != store.mapActive.end()) {
             oldIt->second.secNonce.Wipe();
-            mapActiveSecNonces.erase(oldIt);
+            store.mapActive.erase(oldIt);
         }
     }
     StoredSecNonce entry;
     entry.secNonce = std::move(secNonce);
     entry.ownerPubKey = ownerPubKey;
-    mapActiveSecNonces.emplace(handle, std::move(entry));
-    queueSecNonceOrder.push_back(handle);
+    entry.pubNonce = pubNonce;
+    store.mapActive.emplace(handle, std::move(entry));
+    store.queueOrder.push_back(handle);
 }
 
 bool TakeStoredSecNonce(const std::string& handle, StoredSecNonce& out)
 {
-    LOCK(cs_secnonces);
-    auto it = mapActiveSecNonces.find(handle);
-    if (it == mapActiveSecNonces.end()) {
+    ActiveSecNonceStore& store = GetActiveSecNonceStore();
+    LOCK(store.cs);
+    auto it = store.mapActive.find(handle);
+    if (it == store.mapActive.end()) {
         return false;
     }
     out = std::move(it->second);
-    mapActiveSecNonces.erase(it);
-    auto qIt = std::find(queueSecNonceOrder.begin(), queueSecNonceOrder.end(), handle);
-    if (qIt != queueSecNonceOrder.end()) {
-        queueSecNonceOrder.erase(qIt);
+    store.mapActive.erase(it);
+    auto qIt = std::find(store.queueOrder.begin(), store.queueOrder.end(), handle);
+    if (qIt != store.queueOrder.end()) {
+        store.queueOrder.erase(qIt);
     }
     return true;
 }
@@ -387,9 +451,9 @@ CAmount ParseRefundFeeArg(const UniValue& val)
         return dip3::DEFAULT_CTV_REFUND_FEE;
     }
     const int64_t fee = ParseInt64Arg(val, "refund_fee_sat");
-    if (fee < 0 || fee > sharedmn::MAX_CTV_REFUND_FEE) {
+    if (fee < 1 || fee > sharedmn::MAX_CTV_REFUND_FEE) {
         throw JSONRPCError(RPC_INVALID_PARAMETER,
-                           strprintf("refund_fee_sat must be in 0..%lld", static_cast<long long>(sharedmn::MAX_CTV_REFUND_FEE)));
+                           strprintf("refund_fee_sat must be in 1..%lld", static_cast<long long>(sharedmn::MAX_CTV_REFUND_FEE)));
     }
     return static_cast<CAmount>(fee);
 }
@@ -409,8 +473,8 @@ UniValue VaultToJSON(const sharedmn::SharedMNVault& vault)
     obj.push_back(Pair("internalPubKey", HexStr(vault.internalPubKey.begin(), vault.internalPubKey.end())));
     obj.push_back(Pair("outputPubKey", HexStr(vault.outputPubKey.begin(), vault.outputPubKey.end())));
     obj.push_back(Pair("outputParity", vault.fOutputParity));
-    obj.push_back(Pair("merkleRoot", vault.merkleRoot.ToString()));
-    obj.push_back(Pair("ctvRefundHash", vault.ctvRefundHash.ToString()));
+    obj.push_back(Pair("merkleRoot", EncodeWireHash32(vault.merkleRoot)));
+    obj.push_back(Pair("ctvRefundHash", EncodeWireHash32(vault.ctvRefundHash)));
     obj.push_back(Pair("refundTxTemplateHex", EncodeHexTx(CTransaction(vault.refundTxTemplate))));
 
     if (vault.mode == sharedmn::VaultMode::TRUSTLESS) {
@@ -423,13 +487,13 @@ UniValue VaultToJSON(const sharedmn::SharedMNVault& vault)
     }
 
     UniValue leaf0Obj(UniValue::VOBJ);
-    leaf0Obj.push_back(Pair("leafHash", vault.leaf0Hash.ToString()));
+    leaf0Obj.push_back(Pair("leafHash", EncodeWireHash32(vault.leaf0Hash)));
     leaf0Obj.push_back(Pair("scriptHex", HexStr(vault.leaf0CtvScript.begin(), vault.leaf0CtvScript.end())));
     leaf0Obj.push_back(Pair("controlBlockHex", HexStr(vault.leaf0ControlBlock.begin(), vault.leaf0ControlBlock.end())));
     obj.push_back(Pair("leaf0Ctv", leaf0Obj));
 
     UniValue leaf1Obj(UniValue::VOBJ);
-    leaf1Obj.push_back(Pair("leafHash", vault.leaf1Hash.ToString()));
+    leaf1Obj.push_back(Pair("leafHash", EncodeWireHash32(vault.leaf1Hash)));
     leaf1Obj.push_back(Pair("scriptHex", HexStr(vault.leaf1AdminScript.begin(), vault.leaf1AdminScript.end())));
     leaf1Obj.push_back(Pair("controlBlockHex", HexStr(vault.leaf1ControlBlock.begin(), vault.leaf1ControlBlock.end())));
     obj.push_back(Pair("leaf1Admin", leaf1Obj));
@@ -516,7 +580,7 @@ bool ParseAdminOrConsortiumLeaf(const std::vector<unsigned char>& leafBytes,
     vKeysOut.clear();
     fRequireExactOut = false;
 
-    if (leafBytes.empty() || leafBytes.size() > 512) {
+    if (leafBytes.empty() || leafBytes.size() > dip3::MAX_PROTX_TAPSCRIPT_SIZE) {
         return false;
     }
 
@@ -709,7 +773,7 @@ bool ApplyOptionalTapTweak(const UniValue& merkleArg,
         fTweakedOut = true;
         return true;
     }
-    const uint256 merkleRoot = ParseHashV(merkleArg, "merkle_root");
+    const uint256 merkleRoot = ParseWireHash32(merkleArg, "merkle_root");
     if (!musig2::ApplyTapTweak(cache, &merkleRoot, tweakedOut, &parityOut)) {
         strErr = "Failed to apply BIP-341 TapTweak with merkle_root";
         return false;
@@ -731,11 +795,11 @@ std::vector<size_t> ComputeKeySortPermutation(const std::vector<CPubKey>& pubkey
 
 UniValue HandleSharedMnCreateOrVerify(const JSONRPCRequest& request, bool fVerify)
 {
-    const size_t minParams = fVerify ? 5 : 5;
+    const size_t minParams = fVerify ? 6 : 5;
     if (request.params.size() < minParams) {
         throw JSONRPCError(RPC_INVALID_PARAMETER,
                            fVerify
-                               ? "sharedmn verify_vault <mode> <csv_lock> <admin_m> <participants_json> (<expected_taproot_address>) (<collateral_amount>) (<refund_fee_sat>)"
+                               ? "sharedmn verify_vault <mode> <csv_lock> <admin_m> <participants_json> <expected_taproot_address> (<collateral_amount>) (<refund_fee_sat>)"
                                : "sharedmn create_vault <mode> <csv_lock> <admin_m> <participants_json> (<collateral_amount>) (<refund_fee_sat>)");
     }
 
@@ -746,7 +810,10 @@ UniValue HandleSharedMnCreateOrVerify(const JSONRPCRequest& request, bool fVerif
 
     size_t nextIdx = 5;
     std::string expectedAddr;
-    if (fVerify && request.params.size() > nextIdx && !request.params[nextIdx].isNull()) {
+    if (fVerify) {
+        if (!request.params[nextIdx].isStr() || request.params[nextIdx].get_str().empty()) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "expected_taproot_address must be a non-empty Taproot address string");
+        }
         expectedAddr = request.params[nextIdx].get_str();
         ++nextIdx;
     }
@@ -794,11 +861,16 @@ UniValue HandleSharedMnSignProTxLeaf(const JSONRPCRequest& request)
                            "sharedmn sign_protx_leaf <sign_hash_hex> <leaf_script_hex> <control_block_hex> (<signer_pubkey_or_addr>) (<existing_sigs_json>)");
     }
 
-    const uint256 signHash = ParseHashV(request.params[1], "sign_hash_hex");
+    const uint256 signHash = ParseWireHash32(request.params[1], "sign_hash_hex");
     const std::vector<unsigned char> leafBytes = ParseHexV(request.params[2], "leaf_script_hex");
     const std::vector<unsigned char> controlBlock = ParseHexV(request.params[3], "control_block_hex");
 
-    if (controlBlock.size() < 33 || ((controlBlock.size() - 33) % 32) != 0 || (controlBlock[0] & 0xfe) != 0xc0) {
+    if (leafBytes.empty() || leafBytes.size() > dip3::MAX_PROTX_TAPSCRIPT_SIZE) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "leaf_script_hex exceeds maximum ProTx Tapscript size");
+    }
+    if (controlBlock.size() < 33 || controlBlock.size() > dip3::MAX_PROTX_CONTROL_BLOCK_SIZE ||
+        ((controlBlock.size() - 33) % 32) != 0 || (controlBlock[0] & 0xfe) != 0xc0 ||
+        !CXOnlyPubKey(&controlBlock[1], 32).IsFullyValid()) {
         throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid Taproot leaf control block");
     }
 
@@ -897,9 +969,9 @@ UniValue HandleSharedMnSignProTxLeaf(const JSONRPCRequest& request)
     tapAuthObj.push_back(Pair("signatures", sigsArr));
 
     UniValue res(UniValue::VOBJ);
-    res.push_back(Pair("signHash", signHash.ToString()));
-    res.push_back(Pair("leafHash", leafHash.ToString()));
-    res.push_back(Pair("msgHash", msgHash.ToString()));
+    res.push_back(Pair("signHash", EncodeWireHash32(signHash)));
+    res.push_back(Pair("leafHash", EncodeWireHash32(leafHash)));
+    res.push_back(Pair("msgHash", EncodeWireHash32(msgHash)));
     res.push_back(Pair("isAdminTemplate", fIsAdminTemplate));
     res.push_back(Pair("threshold", static_cast<int>(nThreshold)));
     res.push_back(Pair("requireExactCount", fRequireExactCount));
@@ -938,8 +1010,8 @@ UniValue HandleSharedMnBuildCtvExit(const JSONRPCRequest& request)
         throw JSONRPCError(RPC_INVALID_PARAMETER, "Missing participants_json");
     }
     const std::vector<sharedmn::SharedMNParticipant> participants = ParseParticipantsJSON(request.params[idx++]);
-    const uint16_t adminM = hasExplicitAdminM ? ParseAdminMArg(adminMVal, participants.size())
-                                              : static_cast<uint16_t>(participants.size());
+    uint16_t adminM = hasExplicitAdminM ? ParseAdminMArg(adminMVal, participants.size())
+                                        : static_cast<uint16_t>(participants.size());
 
     const CAmount refundFeeSat = (request.params.size() > idx && !request.params[idx].isNull())
         ? ParseRefundFeeArg(request.params[idx])
@@ -967,6 +1039,9 @@ UniValue HandleSharedMnBuildCtvExit(const JSONRPCRequest& request)
             fFoundCoin = true;
         }
     }
+    if (!fFoundCoin && !hasExplicitAdminM) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "admin_m is required when collateral UTXO is not available on-chain");
+    }
     if (!hasExplicitCollateral) {
         collateralAmount = fFoundCoin ? coin.out.nValue : ResolveDefaultCollateralAmount();
     } else if (fFoundCoin && coin.out.nValue != collateralAmount) {
@@ -982,19 +1057,33 @@ UniValue HandleSharedMnBuildCtvExit(const JSONRPCRequest& request)
     }
 
     if (fFoundCoin && coin.out.scriptPubKey != vault.taprootScriptPubKey) {
+        bool fMatchedOnChain = false;
+        std::vector<sharedmn::VaultMode> modesToTry{mode};
         if (!hasExplicitMode) {
-            sharedmn::SharedMNVault altVault;
-            std::string altErr;
-            const sharedmn::VaultMode altMode = (mode == sharedmn::VaultMode::TRUSTLESS)
-                ? sharedmn::VaultMode::CONSORTIUM
-                : sharedmn::VaultMode::TRUSTLESS;
-            if (sharedmn::DeriveSharedMNVault(altMode, csvLock, adminM, collateralAmount, refundFeeSat, participants, altVault, altErr) &&
-                altVault.taprootScriptPubKey == coin.out.scriptPubKey) {
-                vault = std::move(altVault);
-            } else {
-                throw JSONRPCError(RPC_INVALID_PARAMETER, "Derived vault scriptPubKey does not match on-chain collateral UTXO");
-            }
+            modesToTry.push_back(mode == sharedmn::VaultMode::TRUSTLESS ? sharedmn::VaultMode::CONSORTIUM : sharedmn::VaultMode::TRUSTLESS);
+        }
+        std::vector<uint16_t> adminMsToTry;
+        if (hasExplicitAdminM) {
+            adminMsToTry.push_back(adminM);
         } else {
+            for (uint16_t candM = 1; candM <= static_cast<uint16_t>(participants.size()); ++candM) {
+                adminMsToTry.push_back(candM);
+            }
+        }
+        for (const sharedmn::VaultMode candMode : modesToTry) {
+            for (const uint16_t candM : adminMsToTry) {
+                sharedmn::SharedMNVault candVault;
+                std::string candErr;
+                if (sharedmn::DeriveSharedMNVault(candMode, csvLock, candM, collateralAmount, refundFeeSat, participants, candVault, candErr) &&
+                    candVault.taprootScriptPubKey == coin.out.scriptPubKey) {
+                    vault = std::move(candVault);
+                    fMatchedOnChain = true;
+                    break;
+                }
+            }
+            if (fMatchedOnChain) break;
+        }
+        if (!fMatchedOnChain) {
             throw JSONRPCError(RPC_INVALID_PARAMETER, "Derived vault scriptPubKey does not match on-chain collateral UTXO");
         }
     }
@@ -1055,7 +1144,7 @@ UniValue HandleSharedMnBuildCtvExit(const JSONRPCRequest& request)
     res.push_back(Pair("taprootScriptPubKey", HexStr(vault.taprootScriptPubKey.begin(), vault.taprootScriptPubKey.end())));
     res.push_back(Pair("csvLock", static_cast<int64_t>(vault.nCsvLock)));
     res.push_back(Pair("refundFeeSat", static_cast<int64_t>(vault.nRefundFeeSat)));
-    res.push_back(Pair("ctvRefundHash", vault.ctvRefundHash.ToString()));
+    res.push_back(Pair("ctvRefundHash", EncodeWireHash32(vault.ctvRefundHash)));
     res.push_back(Pair("outputs", outputsArr));
     return res;
 }
@@ -1070,7 +1159,7 @@ UniValue rpc_sharedmn(const JSONRPCRequest& request)
             "KTIP-0013 Rev 3 Trustless & Consortium Shared Masternode vault utilities.\n"
             "\nCommands:\n"
             "  create_vault <mode> <csv_lock> <admin_m> <participants_json> (<collateral_amount>) (<refund_fee_sat>)\n"
-            "  verify_vault <mode> <csv_lock> <admin_m> <participants_json> (<expected_taproot_address>) (<collateral_amount>) (<refund_fee_sat>)\n"
+            "  verify_vault <mode> <csv_lock> <admin_m> <participants_json> <expected_taproot_address> (<collateral_amount>) (<refund_fee_sat>)\n"
             "  sign_protx_leaf <sign_hash_hex> <leaf_script_hex> <control_block_hex> (<signer_pubkey_or_addr>) (<existing_sigs_json>)\n"
             "  build_ctv_exit <col_txid> <col_vout> <csv_lock> [<admin_m>] <participants_json> (<refund_fee_sat>) (<sign_with_wallet>) (<collateral_amount>) (<mode>)\n"
             "\nExamples:\n" +
@@ -1078,6 +1167,7 @@ UniValue rpc_sharedmn(const JSONRPCRequest& request)
             HelpExampleRpc("sharedmn", "\"create_vault\", \"trustless\", 43200, 2, [...]"));
     }
 
+    RPCTypeCheck(request.params, {UniValue::VSTR});
     const std::string cmd = request.params[0].get_str();
     if (cmd == "create_vault") {
         return HandleSharedMnCreateOrVerify(request, /*fVerify=*/false);
@@ -1112,6 +1202,7 @@ UniValue rpc_musig2(const JSONRPCRequest& request)
             HelpExampleRpc("musig2", "\"keyagg\", [\"02...\", \"03...\"]"));
     }
 
+    RPCTypeCheck(request.params, {UniValue::VSTR});
     const std::string cmd = request.params[0].get_str();
 
     if (cmd == "keyagg") {
@@ -1186,7 +1277,7 @@ UniValue rpc_musig2(const JSONRPCRequest& request)
         const uint256* pMsg = nullptr;
         if (request.params.size() > 2 && !request.params[2].isNull()) {
             if (!request.params[2].isStr() || !request.params[2].get_str().empty()) {
-                msgHash = ParseHashV(request.params[2], "msg32_hex");
+                msgHash = ParseWireHash32(request.params[2], "msg32_hex");
                 pMsg = &msgHash;
             }
         }
@@ -1221,7 +1312,7 @@ UniValue rpc_musig2(const JSONRPCRequest& request)
         }
 
         const std::string handle = GenerateNonceHandle();
-        StoreSecNonce(handle, signerPk, std::move(secNonce));
+        StoreSecNonce(handle, signerPk, pubNonce, std::move(secNonce));
 
         UniValue res(UniValue::VOBJ);
         res.push_back(Pair("nonceHandle", handle));
@@ -1261,7 +1352,7 @@ UniValue rpc_musig2(const JSONRPCRequest& request)
             throw JSONRPCError(RPC_INVALID_PARAMETER, "nonce_handle does not belong to signer_pubkey_or_addr");
         }
 
-        const uint256 msgHash = ParseHashV(request.params[3], "msg32_hex");
+        const uint256 msgHash = ParseWireHash32(request.params[3], "msg32_hex");
         const std::vector<CPubKey> rawPks = ParseCompressedPubKeysArray(request.params[4], "pubkeys_json");
         const UniValue noncesArr = ParseJsonArg(request.params[5], "pubnonces_json", /*requireArray=*/true);
         if (noncesArr.size() != rawPks.size()) {
@@ -1280,15 +1371,22 @@ UniValue rpc_musig2(const JSONRPCRequest& request)
         sortedPks.reserve(perm.size());
         sortedNonces.reserve(perm.size());
         bool fSignerInGroup = false;
+        bool fMatchedSignerPubNonce = false;
         for (size_t idx : perm) {
             sortedPks.push_back(rawPks[idx]);
             sortedNonces.push_back(rawNonces[idx]);
             if (rawPks[idx] == signerPk) {
                 fSignerInGroup = true;
+                if (rawNonces[idx] == stored.pubNonce) {
+                    fMatchedSignerPubNonce = true;
+                }
             }
         }
         if (!fSignerInGroup) {
             throw JSONRPCError(RPC_INVALID_PARAMETER, "signer_pubkey_or_addr is not present in pubkeys_json");
+        }
+        if (!fMatchedSignerPubNonce) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "pubnonces_json does not include the signer's matching pubNonce for nonce_handle");
         }
 
         CXOnlyPubKey internalXOnly;
@@ -1313,6 +1411,10 @@ UniValue rpc_musig2(const JSONRPCRequest& request)
             !musig2::PartialSign(stored.secNonce, secKey, cache, session, partialSig)) {
             throw JSONRPCError(RPC_INTERNAL_ERROR, "MuSig2 PartialSign failed");
         }
+        if (!musig2::PartialSigVerify(partialSig, stored.pubNonce, signerPk, cache, session)) {
+            memory_cleanse(partialSig.data(), partialSig.size());
+            throw JSONRPCError(RPC_INTERNAL_ERROR, "Generated MuSig2 partial signature failed self-verification");
+        }
 
         UniValue res(UniValue::VOBJ);
         res.push_back(Pair("partialSig", HexStr(partialSig.begin(), partialSig.end())));
@@ -1332,7 +1434,7 @@ UniValue rpc_musig2(const JSONRPCRequest& request)
 
         const std::vector<CPubKey> rawPks = ParseCompressedPubKeysArray(request.params[1], "pubkeys_json");
         const UniValue noncesArr = ParseJsonArg(request.params[2], "pubnonces_json", /*requireArray=*/true);
-        const uint256 msgHash = ParseHashV(request.params[3], "msg32_hex");
+        const uint256 msgHash = ParseWireHash32(request.params[3], "msg32_hex");
         const UniValue sigsArr = ParseJsonArg(request.params[4], "partial_sigs_json", /*requireArray=*/true);
 
         if (noncesArr.size() != rawPks.size() || sigsArr.size() != rawPks.size()) {

@@ -608,15 +608,40 @@ BOOST_AUTO_TEST_CASE(segwit_psbt_p2wpkh_and_p2sh_p2wpkh)
     BOOST_REQUIRE(ks.AddCScript(wrappedRedeem));
     const CScript p2shP2wpkhSpk = GetScriptForDestination(CScriptID(wrappedRedeem));
 
+    CMutableTransaction prevTx0;
+    prevTx0.nVersion = 2;
+    prevTx0.vin.emplace_back(COutPoint(uint256S("30"), 0));
+    prevTx0.vout.emplace_back(10 * COIN, p2wpkhSpk);
+
+    CMutableTransaction prevTx1;
+    prevTx1.nVersion = 2;
+    prevTx1.vin.emplace_back(COutPoint(uint256S("31"), 0));
+    prevTx1.vout.emplace_back(10 * COIN, p2shP2wpkhSpk);
+
     CMutableTransaction txSpend;
     txSpend.nVersion = 2;
-    txSpend.vin.emplace_back(COutPoint(uint256S("31"), 0));
-    txSpend.vin.emplace_back(COutPoint(uint256S("32"), 0));
+    txSpend.vin.emplace_back(COutPoint(prevTx0.GetHash(), 0));
+    txSpend.vin.emplace_back(COutPoint(prevTx1.GetHash(), 0));
     txSpend.vout.emplace_back(19 * COIN, p2wpkhSpk);
 
+    // H-7: SegWit v0 signing requires full non_witness_utxo (not witness_utxo alone),
+    // and PSBTInput::IsSane forbids setting both UTXO fields on the same input.
+    {
+        PartiallySignedTransaction psbtWitnessOnly(txSpend);
+        psbtWitnessOnly.inputs[0].witness_utxo = CTxOut(10 * COIN, p2wpkhSpk);
+        psbtWitnessOnly.inputs[0].has_witness_utxo = true;
+        psbtWitnessOnly.inputs[1].witness_utxo = CTxOut(10 * COIN, p2shP2wpkhSpk);
+        psbtWitnessOnly.inputs[1].has_witness_utxo = true;
+        psbtWitnessOnly.inputs[1].redeem_script = wrappedRedeem;
+        BOOST_CHECK(!SignPSBTInput(ks, psbtWitnessOnly, 0, SIGHASH_ALL));
+        BOOST_CHECK(!SignPSBTInput(ks, psbtWitnessOnly, 1, SIGHASH_ALL));
+    }
+
     PartiallySignedTransaction psbt(txSpend);
-    psbt.inputs[0].witness_utxo = CTxOut(10 * COIN, p2wpkhSpk);
-    psbt.inputs[1].witness_utxo = CTxOut(10 * COIN, p2shP2wpkhSpk);
+    psbt.inputs[0].non_witness_utxo = CTransaction(prevTx0);
+    psbt.inputs[0].has_non_witness_utxo = true;
+    psbt.inputs[1].non_witness_utxo = CTransaction(prevTx1);
+    psbt.inputs[1].has_non_witness_utxo = true;
     psbt.inputs[1].redeem_script = wrappedRedeem;
 
     BOOST_CHECK(SignPSBTInput(ks, psbt, 0, SIGHASH_ALL));
@@ -632,7 +657,7 @@ BOOST_AUTO_TEST_CASE(segwit_psbt_p2wpkh_and_p2sh_p2wpkh)
 
     const CTransaction txConst(extracted);
     PrecomputedTransactionData precom(txConst);
-    precom.Init(txConst, {psbt.inputs[0].witness_utxo, psbt.inputs[1].witness_utxo});
+    precom.Init(txConst, {prevTx0.vout[0], prevTx1.vout[0]});
 
     ScriptError serror = SCRIPT_ERR_UNKNOWN_ERROR;
     BOOST_CHECK(txConst.vin[0].scriptSig.empty());

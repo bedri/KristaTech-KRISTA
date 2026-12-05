@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cstring>
+#include <mutex>
 
 namespace musig2 {
 
@@ -80,7 +81,7 @@ SecNonce::~SecNonce()
 }
 
 SecNonce::SecNonce(SecNonce&& other) noexcept
-    : data(other.data), ownerPubKey(other.ownerPubKey), fAvailable(other.fAvailable)
+    : data(std::move(other.data)), ownerPubKey(other.ownerPubKey), fAvailable(other.fAvailable)
 {
     other.Wipe();
 }
@@ -89,7 +90,7 @@ SecNonce& SecNonce::operator=(SecNonce&& other) noexcept
 {
     if (this != &other) {
         Wipe();
-        data = other.data;
+        data = std::move(other.data);
         ownerPubKey = other.ownerPubKey;
         fAvailable = other.fAvailable;
         other.Wipe();
@@ -99,7 +100,10 @@ SecNonce& SecNonce::operator=(SecNonce&& other) noexcept
 
 void SecNonce::Wipe()
 {
-    memory_cleanse(data.data(), data.size());
+    if (!data.empty()) {
+        memory_cleanse(data.data(), data.size());
+    }
+    std::vector<unsigned char, secure_allocator<unsigned char>>().swap(data);
     ownerPubKey = CPubKey();
     fAvailable = false;
 }
@@ -353,6 +357,7 @@ bool NonceGen(const CKey* pSecKey,
         return false;
     }
 
+    secNonceOut.data.assign(SECNONCE_SIZE, 0);
     std::memcpy(secNonceOut.data.data(), &rawSecNonce, sizeof(rawSecNonce));
     memory_cleanse(&rawSecNonce, sizeof(rawSecNonce));
     secNonceOut.ownerPubKey = pubKey;
@@ -437,6 +442,10 @@ bool PartialSign(SecNonce& secNonce,
     }
 
     secp256k1_musig_secnonce rawSecNonce;
+    if (secNonce.data.size() != sizeof(rawSecNonce)) {
+        memory_cleanse(&keypair, sizeof(keypair));
+        return false;
+    }
     std::memcpy(&rawSecNonce, secNonce.data.data(), sizeof(rawSecNonce));
     // Immediately scrub secNonce before calling libsecp256k1 so even partial failure cannot reuse it.
     secNonce.Wipe();
@@ -519,6 +528,45 @@ bool PartialSigAgg(const Session& session,
     }
     sig64Out = std::move(out);
     return true;
+}
+
+namespace {
+std::mutex& GetSecNonceWipersMutex()
+{
+    static std::mutex csSecNonceWipers;
+    return csSecNonceWipers;
+}
+std::vector<SecNonceWipeHook>& GetSecNonceWipers()
+{
+    static std::vector<SecNonceWipeHook> wipers;
+    return wipers;
+}
+} // namespace
+
+void RegisterSecNonceWiper(SecNonceWipeHook fn)
+{
+    if (fn == nullptr) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(GetSecNonceWipersMutex());
+    auto& wipers = GetSecNonceWipers();
+    if (std::find(wipers.begin(), wipers.end(), fn) == wipers.end()) {
+        wipers.push_back(fn);
+    }
+}
+
+void ClearActiveMuSig2SecNonces()
+{
+    std::vector<SecNonceWipeHook> snapshot;
+    {
+        std::lock_guard<std::mutex> lock(GetSecNonceWipersMutex());
+        snapshot = GetSecNonceWipers();
+    }
+    for (SecNonceWipeHook fn : snapshot) {
+        if (fn != nullptr) {
+            fn();
+        }
+    }
 }
 
 } // namespace musig2

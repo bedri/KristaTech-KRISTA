@@ -10,6 +10,7 @@
 #include "coincontrol.h"
 #include "consensus/merkle.h"
 #include "consensus/tx_verify.h"
+#include "crypto/musig2.h"
 #include "interface/wallet.h"
 #include "policy/policy.h"
 #include "script/interpreter.h"
@@ -524,7 +525,7 @@ BOOST_AUTO_TEST_CASE(wallet_miner_registration_locked_coins_test)
     // Expired Coin-Lock registration (locked until block 1)
     CScript expiredCoinLockScript = CScript() << std::vector<unsigned char>(minerPubKey.begin(), minerPubKey.end())
                                               << OP_DROP
-                                              << CScriptNum(1) << OP_CHECKLOCKTIMEVERIFY << OP_DROP
+                                              << static_cast<int64_t>(1) << OP_CHECKLOCKTIMEVERIFY << OP_DROP
                                               << OP_DUP << OP_HASH160 << ToByteVector(*pKeyID) << OP_EQUALVERIFY << OP_CHECKSIG;
 
     CTxOut outActiveCoinLock(1000 * COIN, activeCoinLockScript);
@@ -668,7 +669,7 @@ BOOST_AUTO_TEST_CASE(wallet_stakeable_coins_excludes_expired_locks_test)
     // Expired Coin-Lock (lockTime=1)
     CScript expiredCoinLock = CScript() << std::vector<unsigned char>(minerPubKey.begin(), minerPubKey.end())
                                         << OP_DROP
-                                        << CScriptNum(1) << OP_CHECKLOCKTIMEVERIFY << OP_DROP
+                                        << static_cast<int64_t>(1) << OP_CHECKLOCKTIMEVERIFY << OP_DROP
                                         << OP_DUP << OP_HASH160 << ToByteVector(*pKeyID) << OP_EQUALVERIFY << OP_CHECKSIG;
 
     // Expired Funded PoW-Lock (lockTime=1)
@@ -680,7 +681,7 @@ BOOST_AUTO_TEST_CASE(wallet_stakeable_coins_excludes_expired_locks_test)
                                        << std::vector<unsigned char>(challenge.begin(), challenge.end())
                                        << std::vector<unsigned char>(minerPubKey.begin(), minerPubKey.end())
                                        << OP_DROP << OP_DROP << OP_DROP
-                                       << CScriptNum(1) << OP_CHECKLOCKTIMEVERIFY << OP_DROP
+                                       << static_cast<int64_t>(1) << OP_CHECKLOCKTIMEVERIFY << OP_DROP
                                        << OP_DUP << OP_HASH160 << ToByteVector(*pKeyID) << OP_EQUALVERIFY << OP_CHECKSIG;
 
     CTxOut outExpCoinLock(250 * COIN, expiredCoinLock);
@@ -1061,6 +1062,46 @@ BOOST_AUTO_TEST_CASE(mescal_bare_multisig_create_tx_fee_test)
     const int64_t nWeightOnlyVSize = GetVirtualTransactionSize(wtxPublish, 0);
     BOOST_CHECK_GT(nMempoolVSize, nWeightOnlyVSize);
     BOOST_CHECK_GE(nFeeRequired, ::minRelayTxFee.GetFee(static_cast<size_t>(nMempoolVSize)));
+}
+
+static size_t g_nMuSig2WipeCallsForTest = 0;
+static void CountMuSig2WipeHookForTest()
+{
+    ++g_nMuSig2WipeCallsForTest;
+}
+
+BOOST_AUTO_TEST_CASE(wallet_h12_h13_lock_clears_staking_and_wipes_musig2_nonces)
+{
+    musig2::RegisterSecNonceWiper(&CountMuSig2WipeHookForTest);
+
+    CWallet& wallet = *pwalletMain;
+    CKey kTest;
+    kTest.MakeNewKey(true);
+    const CKeyID kId = kTest.GetPubKey().GetID();
+    {
+        LOCK(wallet.cs_wallet);
+        wallet.SetMinVersion(FEATURE_PRE_SPLIT_KEYPOOL);
+        wallet.SetupSPKM(false);
+        BOOST_REQUIRE(wallet.AddKeyPubKey(kTest, kTest.GetPubKey()));
+    }
+
+    const SecureString pass("LockAuditPass#2026");
+    BOOST_REQUIRE(wallet.EncryptWallet(pass));
+    BOOST_CHECK(wallet.IsCrypted());
+    BOOST_CHECK(wallet.IsLocked());
+
+    BOOST_REQUIRE(wallet.Unlock(pass, /*stakingOnly=*/true));
+    BOOST_CHECK(!wallet.IsLocked());
+    BOOST_CHECK(wallet.fWalletUnlockStaking);
+
+    const size_t nBefore = g_nMuSig2WipeCallsForTest;
+    BOOST_CHECK(wallet.Lock());
+    BOOST_CHECK(wallet.IsLocked());
+    BOOST_CHECK(!wallet.fWalletUnlockStaking);
+    BOOST_CHECK_GT(g_nMuSig2WipeCallsForTest, nBefore);
+
+    CKey fetched;
+    BOOST_CHECK(!wallet.GetKey(kId, fetched));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

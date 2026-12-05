@@ -16,7 +16,6 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
-#include <sstream>
 #ifndef WIN32
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -54,6 +53,12 @@ void CActiveMasternodeConfig::remove(const std::string& strAlias)
         }
     }
     if (pos != -1) {
+        if (!vEntries[pos].strMasterNodePrivKey.empty()) {
+            memory_cleanse(&vEntries[pos].strMasterNodePrivKey[0], vEntries[pos].strMasterNodePrivKey.size());
+        }
+        if (!vEntries[pos].strMasterNodeBLSPrivKey.empty()) {
+            memory_cleanse(&vEntries[pos].strMasterNodeBLSPrivKey[0], vEntries[pos].strMasterNodeBLSPrivKey.size());
+        }
         vEntries.erase(vEntries.begin() + pos);
     }
 }
@@ -112,6 +117,7 @@ bool CActiveMasternodeConfig::read(std::string& strErr)
         strErr = _("Could not open activemasternode.conf");
         return false;
     }
+    std::setvbuf(cfgFp, nullptr, _IONBF, 0);
     struct FileCloser {
         FILE* fp;
         ~FileCloser() { if (fp) std::fclose(fp); }
@@ -166,15 +172,27 @@ bool CActiveMasternodeConfig::read(std::string& strErr)
 
         if (line.empty()) continue;
 
-        std::istringstream iss(line);
+        auto nextTokenSlice = [&](size_t& cur, std::string& tokOut) -> bool {
+            while (cur < line.size() && std::isspace(static_cast<unsigned char>(line[cur]))) {
+                ++cur;
+            }
+            if (cur >= line.size()) {
+                return false;
+            }
+            const size_t start = cur;
+            while (cur < line.size() && !std::isspace(static_cast<unsigned char>(line[cur]))) {
+                ++cur;
+            }
+            tokOut.assign(line, start, cur - start);
+            return true;
+        };
 
-        if (iss >> comment) {
-            if (comment.at(0) == '#') continue;
-            iss.str(line);
-            iss.clear();
-        }
+        size_t pos = 0;
+        if (!nextTokenSlice(pos, comment)) continue;
+        if (comment[0] == '#') continue;
 
-        if (!(iss >> strAlias >> strMasterNodePrivKey)) {
+        pos = 0;
+        if (!nextTokenSlice(pos, strAlias) || !nextTokenSlice(pos, strMasterNodePrivKey)) {
             strErr = _("Could not parse activemasternode.conf") + "\n" +
                      strprintf(_("Line: %d"), linenumber);
             return false;
@@ -185,7 +203,7 @@ bool CActiveMasternodeConfig::read(std::string& strErr)
             return false;
         }
 
-        iss >> strMasterNodeBLSPrivKey;
+        nextTokenSlice(pos, strMasterNodeBLSPrivKey);
         add(strAlias, strMasterNodePrivKey, strMasterNodeBLSPrivKey);
     }
 

@@ -123,7 +123,7 @@ uint256 GetAdaptiveZeroCoinPoWLimit(int nSpendHeight, const CBlockIndex* pindexC
     }
 
     size_t nActiveCount = 0;
-    GetAdamMinerPool(pindexChallenge->nHeight, pView, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &nActiveCount);
+    GetAdamMinerPool(pindexChallenge->nHeight, pView, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &nActiveCount, pindexChallenge);
 
     const int extraBits = GetAdaptivePoWExtraBits(nActiveCount, true);
     if (pExtraBitsOut) *pExtraBitsOut = extraBits;
@@ -385,9 +385,50 @@ static const std::vector<CCachedBlockRegEntry>& InsertBlockRegCacheLocked(const 
     return inserted->second.first;
 }
 
-static void ExtractBlockMinerRegEntries(const CBlock& block, int /*nBlockHeight*/, std::vector<CCachedBlockRegEntry>& vecEntriesOut) {
+uint256 ComputeZeroCoinOwnerAuthHash(const CPubKey& minerPubKey, const CBLSPubKey& blsPk, const uint256& challengeHash, int64_t lockTime)
+{
+    CHashWriter ss(SER_GETHASH, 0);
+    ss << std::string("KRISTA_ZEROCOIN_OWNER_AUTH_V1") << minerPubKey << blsPk << challengeHash << lockTime;
+    return ss.GetHash();
+}
+
+bool VerifyZeroCoinInputAuth(const CTransaction& tx, const CPubKey& minerPubKey, const CBLSPubKey& blsPk, const uint256& challengeHash, int64_t lockTime, bool fRequireOwnerSig, std::string& strRejectReasonOut)
+{
+    strRejectReasonOut.clear();
+    if (tx.vin.size() != 1 || !tx.vin[0].scriptWitness.IsNull()) {
+        strRejectReasonOut = "bad-txns-zerocoin-witness";
+        return false;
+    }
+    const CScript& scriptSig = tx.vin[0].scriptSig;
+    if (scriptSig.empty()) {
+        if (fRequireOwnerSig) {
+            strRejectReasonOut = "bad-txns-zerocoin-missing-owner-sig";
+            return false;
+        }
+        return true;
+    }
+    CScript::const_iterator pc = scriptSig.begin();
+    opcodetype op = OP_INVALIDOPCODE;
+    std::vector<unsigned char> vchSig;
+    if (!scriptSig.GetOp(pc, op, vchSig) ||
+        pc != scriptSig.end() ||
+        vchSig.size() < 8 || vchSig.size() > 72 ||
+        op != static_cast<opcodetype>(vchSig.size())) {
+        strRejectReasonOut = "bad-txns-zerocoin-owner-sig";
+        return false;
+    }
+    const uint256 authHash = ComputeZeroCoinOwnerAuthHash(minerPubKey, blsPk, challengeHash, lockTime);
+    if (!minerPubKey.IsValid() || !minerPubKey.IsCompressed() || !minerPubKey.VerifyStrictDER(authHash, vchSig)) {
+        strRejectReasonOut = "bad-txns-zerocoin-owner-sig";
+        return false;
+    }
+    return true;
+}
+
+static void ExtractBlockMinerRegEntries(const CBlock& block, int nBlockHeight, std::vector<CCachedBlockRegEntry>& vecEntriesOut) {
     vecEntriesOut.clear();
     const uint256 zeroCoinTarget = GetZeroCoinPoWLimit(Params().NetworkIDString());
+    const bool fRequireZeroCoinOwnerSig = (nBlockHeight >= Params().GetConsensus().nZeroCoinOwnerAuthHeight);
     int nZeroCoinTxInBlock = 0;
     int nCoinLockTxInBlock = 0;
     std::map<CBLSPubKey, CPubKey> seenBlockBlsKeys;
@@ -440,6 +481,8 @@ static void ExtractBlockMinerRegEntries(const CBlock& block, int /*nBlockHeight*
                     if (pubkey.GetID() != pubkeyHash) continue;
                     if (nonce.size() != 4) continue;
                     if (!pubkey.IsCompressed()) continue;
+                    std::string strZeroAuthErr;
+                    if (!VerifyZeroCoinInputAuth(tx, pubkey, blsPk, challenge, lockTime, fRequireZeroCoinOwnerSig, strZeroAuthErr)) continue;
                     if (!blsPk.IsValid() || !blsPoP.IsValid() || !blsPoP.VerifyPoP(blsPk)) continue;
                     auto itBls = seenBlockBlsKeys.find(blsPk);
                     if (itBls != seenBlockBlsKeys.end() && itBls->second != pubkey) continue;
@@ -879,7 +922,9 @@ CAdamMinerPoolSnapshotCPtr GetAdamMinerPoolSnapshot(int nHeight, const CCoinsVie
                     if (!mapZeroCoinBls.count(entry.pubkey)) {
                         mapZeroCoinBls[entry.pubkey] = entry.blsPubKey;
                     }
-                    if (zeroCoinKeys.insert(entry.pubkey).second && zeroCoinKeysOrdered.size() < maxZeroCoinOrdered) {
+                    if (!fundedValidatorKeys.count(entry.pubkey) &&
+                        zeroCoinKeys.insert(entry.pubkey).second &&
+                        zeroCoinKeysOrdered.size() < maxZeroCoinOrdered * 4) {
                         zeroCoinKeysOrdered.push_back(entry.pubkey);
                     }
 

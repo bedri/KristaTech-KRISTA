@@ -942,6 +942,9 @@ UniValue getblocktemplate(const JSONRPCRequest& request)
         if (lpval.isStr()) {
             // Format: <hashBestChain><nTransactionsUpdatedLast>
             std::string lpstr = lpval.get_str();
+            if (lpstr.size() < 64) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid longpollid");
+            }
 
             hashWatchedChain.SetHex(lpstr.substr(0, 64));
             nTransactionsUpdatedLastLP = atoi64(lpstr.substr(64));
@@ -1386,8 +1389,11 @@ UniValue submitblock(const JSONRPCRequest& request)
     CValidationState state;
     submitblock_StateCatcher sc(block.GetHash());
     RegisterValidationInterface(&sc);
+    struct ValidationUnregisterGuard {
+        submitblock_StateCatcher* catcher;
+        ~ValidationUnregisterGuard() { UnregisterValidationInterface(catcher); }
+    } scGuard{&sc};
     bool fAccepted = ProcessNewBlock(state, nullptr, &block, nullptr, g_connman.get());
-    UnregisterValidationInterface(&sc);
     if (fBlockPresent) {
         if (fAccepted && !sc.found)
             return "duplicate-inconclusive";
@@ -1827,6 +1833,9 @@ UniValue registerminer(const JSONRPCRequest& request)
 
     CScript scriptPubKey;
     CAmount nAmount = 0;
+    uint256 zeroChallengeHash;
+    int64_t zeroLockTime = 0;
+    CBLSPubKey zeroBlsPubKey;
 
     if (type == "lock") {
         int64_t locktime = 0;
@@ -1876,7 +1885,7 @@ UniValue registerminer(const JSONRPCRequest& request)
         }
         scriptPubKey = CScript() << ToByteVector(minerBlsPubKey) << ToByteVector(blsPoP) << OP_2DROP
                                  << std::vector<unsigned char>(pubkey.begin(), pubkey.end()) << OP_DROP
-                                 << CScriptNum(locktime) << OP_CHECKLOCKTIMEVERIFY << OP_DROP
+                                 << locktime << OP_CHECKLOCKTIMEVERIFY << OP_DROP
                                  << OP_DUP << OP_HASH160 << ToByteVector(pubkey.GetID()) << OP_EQUALVERIFY << OP_CHECKSIG;
         nAmount = MINER_REGISTRATION_LOCK_AMOUNT;
     } else if (type == "pow") {
@@ -1960,8 +1969,9 @@ UniValue registerminer(const JSONRPCRequest& request)
             nAmount = 0;
             target = GetAdaptiveZeroCoinPoWLimit(currentHeight + 1, pindexChallenge, nullptr, &extraBits);
             LOCK(mempool.cs);
-            if (mempool.mapNextTx.count(zeroCoinSentinel) > 0) {
-                throw JSONRPCError(RPC_MISC_ERROR, "Another Zero-Coin PoW registration is already pending in mempool for the next block; please retry after the next block");
+            if (mempool.mapZeroCoinRegByPubKey.count(pubkey) > 0 ||
+                mempool.mapZeroCoinRegByPubKey.size() >= CTxMemPool::MAX_MEMPOOL_ZEROCOIN_REGS) {
+                throw JSONRPCError(RPC_MISC_ERROR, "A Zero-Coin PoW registration for this key is already pending or mempool limit reached; please retry after the next block");
             }
         }
 
@@ -1994,7 +2004,8 @@ UniValue registerminer(const JSONRPCRequest& request)
                 if ((pollCount++ & 0x7U) == 0) {
                     {
                         LOCK(mempool.cs);
-                        if (mempool.mapNextTx.count(zeroCoinSentinel) > 0) {
+                        if (mempool.mapZeroCoinRegByPubKey.count(pubkey) > 0 ||
+                            mempool.mapZeroCoinRegByPubKey.size() >= CTxMemPool::MAX_MEMPOOL_ZEROCOIN_REGS) {
                             fMempoolConflict = true;
                             return true;
                         }
@@ -2014,7 +2025,7 @@ UniValue registerminer(const JSONRPCRequest& request)
                 throw JSONRPCError(RPC_INTERNAL_ERROR, "PoW search cancelled");
             }
             if (fMempoolConflict) {
-                throw JSONRPCError(RPC_MISC_ERROR, "Another Zero-Coin PoW registration entered mempool for the next block; please retry after the next block");
+                throw JSONRPCError(RPC_MISC_ERROR, "A Zero-Coin PoW registration for this key or mempool limit reached; please retry after the next block");
             }
             if (fDrifted || (!fSolved && fAutoChallenge)) {
                 LOCK(cs_main);
@@ -2036,6 +2047,9 @@ UniValue registerminer(const JSONRPCRequest& request)
         LogPrintf("registerminer pow: Found solution! nonce=%u, hash=%s\n", nonce, puzzleHash.ToString());
 
         int64_t locktime = currentHeight + GetZeroCoinRegPeriod(currentHeight + 1) + 20;
+        zeroChallengeHash = challengeHash;
+        zeroLockTime = locktime;
+        zeroBlsPubKey = minerBlsPubKey;
 
         CDataStream ssNonce(SER_NETWORK, PROTOCOL_VERSION);
         ssNonce << nonce;
@@ -2044,7 +2058,7 @@ UniValue registerminer(const JSONRPCRequest& request)
                                  << std::vector<unsigned char>(challengeHash.begin(), challengeHash.end())
                                  << std::vector<unsigned char>(pubkey.begin(), pubkey.end())
                                  << OP_DROP << OP_DROP << OP_DROP
-                                 << CScriptNum(locktime) << OP_CHECKLOCKTIMEVERIFY << OP_DROP
+                                 << locktime << OP_CHECKLOCKTIMEVERIFY << OP_DROP
                                  << OP_DUP << OP_HASH160 << ToByteVector(pubkey.GetID()) << OP_EQUALVERIFY << OP_CHECKSIG;
     }
 
@@ -2112,15 +2126,26 @@ UniValue registerminer(const JSONRPCRequest& request)
             static const COutPoint zeroCoinSentinel(uint256S("0000000000000000000000000000000000000000000000000000000000000001"), 0);
             {
                 LOCK(mempool.cs);
-                if (mempool.mapNextTx.count(zeroCoinSentinel) > 0) {
-                    throw JSONRPCError(RPC_MISC_ERROR, "Another Zero-Coin PoW registration is already pending in mempool for the next block; please retry after the next block");
+                if (mempool.mapZeroCoinRegByPubKey.count(pubkey) > 0 ||
+                    mempool.mapZeroCoinRegByPubKey.size() >= CTxMemPool::MAX_MEMPOOL_ZEROCOIN_REGS) {
+                    throw JSONRPCError(RPC_MISC_ERROR, "A Zero-Coin PoW registration for this key or mempool limit reached; please retry after the next block");
                 }
+            }
+            CKey minerPrivKey;
+            if (!pwalletMain->GetKey(pubkey.GetID(), minerPrivKey) || !minerPrivKey.IsValid()) {
+                throw JSONRPCError(RPC_WALLET_UNLOCK_NEEDED, "Wallet key unavailable to sign Zero-Coin PoW owner authentication");
+            }
+            const uint256 authHash = ComputeZeroCoinOwnerAuthHash(pubkey, zeroBlsPubKey, zeroChallengeHash, zeroLockTime);
+            std::vector<unsigned char> vchOwnerSig;
+            if (!minerPrivKey.Sign(authHash, vchOwnerSig) || !pubkey.VerifyStrictDER(authHash, vchOwnerSig)) {
+                throw JSONRPCError(RPC_WALLET_ERROR, "Failed to sign Zero-Coin PoW owner authentication");
             }
             CMutableTransaction mtx;
             mtx.nVersion = 1;
             mtx.nLockTime = 0;
             CTxIn txin;
             txin.prevout = zeroCoinSentinel;
+            txin.scriptSig = CScript() << vchOwnerSig;
             mtx.vin.push_back(txin);
             CTxOut txout(0, scriptPubKey);
             mtx.vout.push_back(txout);

@@ -164,6 +164,33 @@ static bool ConsumeOptionalV4BlsPrefix(const CScript& script, CScript::const_ite
     return true;
 }
 
+static bool DecodeMinimalNonNegativeLockTime(const CScript& script, CScript::const_iterator& pc, int64_t& lockTimeOut)
+{
+    opcodetype op;
+    std::vector<unsigned char> vchLockTime;
+    if (!script.GetOp(pc, op, vchLockTime)) return false;
+    if (op == OP_0) {
+        lockTimeOut = 0;
+        return true;
+    }
+    if (op >= OP_1 && op <= OP_16) {
+        lockTimeOut = CScript::DecodeOP_N(op);
+        return true;
+    }
+    if (op >= 1 && op <= 5 && vchLockTime.size() == static_cast<size_t>(op)) {
+        if (vchLockTime.size() == 1 && (vchLockTime[0] == 0 || (vchLockTime[0] >= 1 && vchLockTime[0] <= 16))) {
+            return false;
+        }
+        try {
+            lockTimeOut = CScriptNum(vchLockTime, true, 5).getint64();
+        } catch (...) {
+            return false;
+        }
+        return lockTimeOut >= 0;
+    }
+    return false;
+}
+
 bool MatchCoinLockRegistration(const CScript& script, CPubKey& pubkeyOut, int64_t& lockTimeOut, CKeyID& pubkeyHashOut, CBLSPubKey* pBlsPubKeyOut, CBLSSignature* pBlsPoPOut) {
     if (pBlsPubKeyOut) pBlsPubKeyOut->Reset();
     if (pBlsPoPOut) pBlsPoPOut->Reset();
@@ -172,15 +199,14 @@ bool MatchCoinLockRegistration(const CScript& script, CPubKey& pubkeyOut, int64_
     if (!ConsumeOptionalV4BlsPrefix(script, pc, pBlsPubKeyOut, pBlsPoPOut)) return false;
     opcodetype op;
     std::vector<unsigned char> vchPubKey;
-    std::vector<unsigned char> vchLockTime;
     std::vector<unsigned char> vchHash;
 
-    // 1. <pubkey>
-    if (!script.GetOp(pc, op, vchPubKey) || vchPubKey.size() != 33) return false;
+    // 1. <pubkey> (33-byte compressed push)
+    if (!script.GetOp(pc, op, vchPubKey) || op != 33 || vchPubKey.size() != 33) return false;
     // 2. OP_DROP
     if (!script.GetOp(pc, op) || op != OP_DROP) return false;
-    // 3. <locktime>
-    if (!script.GetOp(pc, op, vchLockTime)) return false;
+    // 3. <locktime> (minimal non-negative integer)
+    if (!DecodeMinimalNonNegativeLockTime(script, pc, lockTimeOut)) return false;
     // 4. OP_CHECKLOCKTIMEVERIFY
     if (!script.GetOp(pc, op) || op != OP_CHECKLOCKTIMEVERIFY) return false;
     // 5. OP_DROP
@@ -189,8 +215,8 @@ bool MatchCoinLockRegistration(const CScript& script, CPubKey& pubkeyOut, int64_
     if (!script.GetOp(pc, op) || op != OP_DUP) return false;
     // 7. OP_HASH160
     if (!script.GetOp(pc, op) || op != OP_HASH160) return false;
-    // 8. <pubkeyhash>
-    if (!script.GetOp(pc, op, vchHash) || vchHash.size() != 20) return false;
+    // 8. <pubkeyhash> (20-byte push)
+    if (!script.GetOp(pc, op, vchHash) || op != 20 || vchHash.size() != 20) return false;
     // 9. OP_EQUALVERIFY
     if (!script.GetOp(pc, op) || op != OP_EQUALVERIFY) return false;
     // 10. OP_CHECKSIG
@@ -200,12 +226,6 @@ bool MatchCoinLockRegistration(const CScript& script, CPubKey& pubkeyOut, int64_
 
     pubkeyOut = CPubKey(vchPubKey);
     if (!pubkeyOut.IsValid()) return false;
-
-    try {
-        lockTimeOut = CScriptNum(vchLockTime, true, 5).getint64();
-    } catch (...) {
-        return false;
-    }
 
     pubkeyHashOut = CKeyID(uint160(vchHash));
     return true;
@@ -221,23 +241,22 @@ bool MatchPoWLockRegistration(const CScript& script, std::vector<unsigned char>&
     std::vector<unsigned char> vchNonce;
     std::vector<unsigned char> vchChallenge;
     std::vector<unsigned char> vchPubKey;
-    std::vector<unsigned char> vchLockTime;
     std::vector<unsigned char> vchHash;
 
-    // 1. <nonce>
-    if (!script.GetOp(pc, op, vchNonce) || vchNonce.empty()) return false;
-    // 2. <challenge>
-    if (!script.GetOp(pc, op, vchChallenge) || vchChallenge.size() != 32) return false;
-    // 3. <pubkey>
-    if (!script.GetOp(pc, op, vchPubKey) || vchPubKey.size() != 33) return false;
+    // 1. <nonce> (canonical minimal push, non-empty <= 8 bytes)
+    if (!script.GetOp(pc, op, vchNonce) || vchNonce.empty() || vchNonce.size() > 8 || op != static_cast<opcodetype>(vchNonce.size())) return false;
+    // 2. <challenge> (32-byte push)
+    if (!script.GetOp(pc, op, vchChallenge) || op != 32 || vchChallenge.size() != 32) return false;
+    // 3. <pubkey> (33-byte push)
+    if (!script.GetOp(pc, op, vchPubKey) || op != 33 || vchPubKey.size() != 33) return false;
     // 4. OP_DROP
     if (!script.GetOp(pc, op) || op != OP_DROP) return false;
     // 5. OP_DROP
     if (!script.GetOp(pc, op) || op != OP_DROP) return false;
     // 6. OP_DROP
     if (!script.GetOp(pc, op) || op != OP_DROP) return false;
-    // 7. <locktime>
-    if (!script.GetOp(pc, op, vchLockTime)) return false;
+    // 7. <locktime> (minimal non-negative integer)
+    if (!DecodeMinimalNonNegativeLockTime(script, pc, lockTimeOut)) return false;
     // 8. OP_CHECKLOCKTIMEVERIFY
     if (!script.GetOp(pc, op) || op != OP_CHECKLOCKTIMEVERIFY) return false;
     // 9. OP_DROP
@@ -246,8 +265,8 @@ bool MatchPoWLockRegistration(const CScript& script, std::vector<unsigned char>&
     if (!script.GetOp(pc, op) || op != OP_DUP) return false;
     // 11. OP_HASH160
     if (!script.GetOp(pc, op) || op != OP_HASH160) return false;
-    // 12. <pubkeyhash>
-    if (!script.GetOp(pc, op, vchHash) || vchHash.size() != 20) return false;
+    // 12. <pubkeyhash> (20-byte push)
+    if (!script.GetOp(pc, op, vchHash) || op != 20 || vchHash.size() != 20) return false;
     // 13. OP_EQUALVERIFY
     if (!script.GetOp(pc, op) || op != OP_EQUALVERIFY) return false;
     // 14. OP_CHECKSIG
@@ -260,12 +279,6 @@ bool MatchPoWLockRegistration(const CScript& script, std::vector<unsigned char>&
     pubkeyOut = CPubKey(vchPubKey);
     if (!pubkeyOut.IsValid()) return false;
 
-    try {
-        lockTimeOut = CScriptNum(vchLockTime, true, 5).getint64();
-    } catch (...) {
-        return false;
-    }
-
     pubkeyHashOut = CKeyID(uint160(vchHash));
     return true;
 }
@@ -276,28 +289,10 @@ bool MatchPoLTimelockScript(const CScript& script, int64_t& lockTimeOut, CKeyID&
     if (script.size() < 28 || script.size() > 35) return false;
     CScript::const_iterator pc = script.begin();
     opcodetype op;
-    std::vector<unsigned char> vchLockTime;
     std::vector<unsigned char> vchHash;
 
     // 1. <lockTime>
-    if (!script.GetOp(pc, op, vchLockTime)) return false;
-    if (op == OP_0) {
-        lockTimeOut = 0;
-    } else if (op >= OP_1 && op <= OP_16) {
-        lockTimeOut = CScript::DecodeOP_N(op);
-    } else if (op >= 1 && op <= 5 && vchLockTime.size() == static_cast<size_t>(op)) {
-        if (vchLockTime.size() == 1 && (vchLockTime[0] == 0 || (vchLockTime[0] >= 1 && vchLockTime[0] <= 16))) {
-            return false;
-        }
-        try {
-            lockTimeOut = CScriptNum(vchLockTime, true, 5).getint64();
-        } catch (...) {
-            return false;
-        }
-        if (lockTimeOut < 0) return false;
-    } else {
-        return false;
-    }
+    if (!DecodeMinimalNonNegativeLockTime(script, pc, lockTimeOut)) return false;
     // 2. OP_CHECKLOCKTIMEVERIFY
     if (!script.GetOp(pc, op) || op != OP_CHECKLOCKTIMEVERIFY) return false;
     // 3. OP_DROP
@@ -323,7 +318,7 @@ bool MatchPoLTimelockScript(const CScript& script, int64_t& lockTimeOut, CKeyID&
  */
 static bool IsPlausibleMescalScript(const CScript& script)
 {
-    if (script.size() > 4096) {
+    if (script.size() > MAX_STANDARD_BARE_MESCAL_SIZE) {
         return false;
     }
     CScript::const_iterator pc = script.begin();
@@ -493,10 +488,13 @@ bool Solver(const CScript& scriptPubKey, txnouttype& typeRet, std::vector<std::v
         return true;
     }
 
-    if (!scriptPubKey.IsPushOnly() && scriptPubKey.size() <= MAX_SCRIPT_SIZE && IsPlausibleMescalScript(scriptPubKey)) {
+    if (!scriptPubKey.IsPushOnly() && scriptPubKey.size() <= MAX_STANDARD_BARE_MESCAL_SIZE && IsPlausibleMescalScript(scriptPubKey)) {
         std::string mescalErr;
         UniValue decompiled = CMescal::Decompile(scriptPubKey, mescalErr);
-        if (mescalErr.empty() && !decompiled.isNull() && decompiled.exists("actions") && decompiled["actions"].size() > 0) {
+        const bool fTapscriptTarget = !decompiled.isNull() && decompiled.exists("target") &&
+                                      decompiled["target"].isStr() && decompiled["target"].get_str() == "tapscript";
+        if (!fTapscriptTarget && mescalErr.empty() && !decompiled.isNull() &&
+            decompiled.exists("actions") && decompiled["actions"].size() > 0) {
             typeRet = TX_MESCAL_CONTRACT;
             return true;
         }

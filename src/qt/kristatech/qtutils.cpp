@@ -103,36 +103,41 @@ bool openDialogWithOpaqueBackgroundY(QDialog* widget, KRISTATECHGUI* gui, double
 {
     Q_UNUSED(posX);
     Q_UNUSED(posY);
-    if (gui) {
-        gui->showHide(true);
-        if (widget->parentWidget() != gui) {
-            widget->setParent(gui);
+    if (!widget) {
+        return false;
+    }
+    QPointer<KRISTATECHGUI> safeGui(gui);
+    QPointer<QDialog> safeWidget(widget);
+    if (safeGui) {
+        safeGui->showHide(true);
+        if (safeWidget->parentWidget() != safeGui) {
+            safeWidget->setParent(safeGui);
         }
     }
-    widget->setWindowFlags(Qt::CustomizeWindowHint);
-    widget->setAttribute(Qt::WA_TranslucentBackground, true);
+    safeWidget->setWindowFlags(Qt::CustomizeWindowHint);
+    safeWidget->setAttribute(Qt::WA_TranslucentBackground, true);
 
-    if (gui) {
-        const int maxW = std::max(320, gui->width() - 32);
-        const int maxH = std::max(240, gui->height() - 32);
-        if (widget->width() > maxW || widget->height() > maxH) {
-            widget->resize(std::min(widget->width(), maxW), std::min(widget->height(), maxH));
+    if (safeGui) {
+        const int maxW = std::max(320, safeGui->width() - 32);
+        const int maxH = std::max(240, safeGui->height() - 32);
+        if (safeWidget->width() > maxW || safeWidget->height() > maxH) {
+            safeWidget->resize(std::min(safeWidget->width(), maxW), std::min(safeWidget->height(), maxH));
         }
     }
 
-    const int xPos = gui ? std::max(16, (gui->width() - widget->width()) / 2) : 0;
-    const int yPos = gui ? std::max(16, (gui->height() - widget->height()) / 2) : 0;
-    QPropertyAnimation* animation = new QPropertyAnimation(widget, "pos");
+    const int xPos = safeGui ? std::max(16, (safeGui->width() - safeWidget->width()) / 2) : 0;
+    const int yPos = safeGui ? std::max(16, (safeGui->height() - safeWidget->height()) / 2) : 0;
+    QPropertyAnimation* animation = new QPropertyAnimation(safeWidget, "pos");
     animation->setDuration(240);
-    animation->setStartValue(QPoint(xPos, gui ? std::min(gui->height(), yPos + 80) : yPos));
+    animation->setStartValue(QPoint(xPos, safeGui ? std::min(safeGui->height(), yPos + 80) : yPos));
     animation->setEndValue(QPoint(xPos, yPos));
     animation->setEasingCurve(QEasingCurve::OutQuad);
     animation->start(QAbstractAnimation::DeleteWhenStopped);
-    widget->raise();
-    widget->activateWindow();
-    bool res = widget->exec();
-    if (gui) gui->showHide(false);
-    return res;
+    safeWidget->raise();
+    safeWidget->activateWindow();
+    const bool res = (safeWidget->exec() == QDialog::Accepted);
+    if (safeGui) safeGui->showHide(false);
+    return safeWidget ? res : false;
 }
 
 bool openDialogWithOpaqueBackground(QDialog* widget, KRISTATECHGUI* gui, double posX)
@@ -144,24 +149,30 @@ bool showThemedConfirm(QWidget* parent, const QString& title, const QString& mes
 {
     const QString okLabel = okText.trimmed().isEmpty() ? QObject::tr("OK") : okText;
     const QString cancelLabel = cancelText;
-    KRISTATECHGUI* gui = qobject_cast<KRISTATECHGUI*>(parent ? parent->window() : nullptr);
-    if (gui && gui->isVisible()) {
-        DefaultDialog* dialog = new DefaultDialog(gui);
+    QPointer<KRISTATECHGUI> safeGui(qobject_cast<KRISTATECHGUI*>(parent ? parent->window() : nullptr));
+    if (safeGui && safeGui->isVisible()) {
+        QPointer<DefaultDialog> dialog = new DefaultDialog(safeGui);
         dialog->setText(title, message, okLabel, cancelLabel);
         if (isDanger) dialog->setDanger(true);
-        bool res = openDialogWithOpaqueBackgroundY(dialog, gui, 3, 5);
-        dialog->deleteLater();
+        const bool res = openDialogWithOpaqueBackgroundY(dialog, safeGui, 3, 5);
+        if (dialog) {
+            dialog->deleteLater();
+        }
         return res;
     }
 
-    DefaultDialog dialog(parent);
-    dialog.setText(title, message, okLabel, cancelLabel);
-    if (isDanger) dialog.setDanger(true);
-    dialog.setWindowTitle(title);
-    dialog.setWindowFlags(Qt::Dialog | Qt::FramelessWindowHint);
-    dialog.setAttribute(Qt::WA_TranslucentBackground, true);
-    dialog.exec();
-    return dialog.isOk;
+    QPointer<DefaultDialog> dialog = new DefaultDialog(parent);
+    dialog->setText(title, message, okLabel, cancelLabel);
+    if (isDanger) dialog->setDanger(true);
+    dialog->setWindowTitle(title);
+    dialog->setWindowFlags(Qt::Dialog | Qt::FramelessWindowHint);
+    dialog->setAttribute(Qt::WA_TranslucentBackground, true);
+    dialog->exec();
+    const bool ok = dialog && dialog->isOk;
+    if (dialog) {
+        dialog->deleteLater();
+    }
+    return ok;
 }
 
 void showThemedNotice(QWidget* parent, const QString& title, const QString& message, bool isDanger, const QString& okText)
@@ -171,31 +182,36 @@ void showThemedNotice(QWidget* parent, const QString& title, const QString& mess
 
 bool openDialogWithOpaqueBackgroundFullScreen(QDialog* widget, KRISTATECHGUI* gui)
 {
-    if (gui) {
-        gui->showHide(true);
-        if (widget->parentWidget() != gui) {
-            widget->setParent(gui);
+    if (!widget) {
+        return false;
+    }
+    QPointer<KRISTATECHGUI> safeGui(gui);
+    QPointer<QDialog> safeWidget(widget);
+    if (safeGui) {
+        safeGui->showHide(true);
+        if (safeWidget->parentWidget() != safeGui) {
+            safeWidget->setParent(safeGui);
         }
     }
-    widget->setWindowFlags(Qt::CustomizeWindowHint);
-    widget->setAttribute(Qt::WA_TranslucentBackground, true);
+    safeWidget->setWindowFlags(Qt::CustomizeWindowHint);
+    safeWidget->setAttribute(Qt::WA_TranslucentBackground, true);
 
-    if (gui) {
-        widget->resize(gui->width(), gui->height());
+    if (safeGui) {
+        safeWidget->resize(safeGui->width(), safeGui->height());
     }
 
-    QPropertyAnimation* animation = new QPropertyAnimation(widget, "pos");
+    QPropertyAnimation* animation = new QPropertyAnimation(safeWidget, "pos");
     animation->setDuration(240);
     int xPos = 0;
-    animation->setStartValue(QPoint(xPos, gui ? gui->height() : 0));
+    animation->setStartValue(QPoint(xPos, safeGui ? safeGui->height() : 0));
     animation->setEndValue(QPoint(xPos, 0));
     animation->setEasingCurve(QEasingCurve::OutQuad);
     animation->start(QAbstractAnimation::DeleteWhenStopped);
-    widget->raise();
-    widget->activateWindow();
-    bool res = widget->exec();
-    if (gui) gui->showHide(false);
-    return res;
+    safeWidget->raise();
+    safeWidget->activateWindow();
+    const bool res = (safeWidget->exec() == QDialog::Accepted);
+    if (safeGui) safeGui->showHide(false);
+    return safeWidget ? res : false;
 }
 
 QPixmap encodeToQr(QString str, QString& errorStr, QColor qrColor)

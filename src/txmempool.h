@@ -453,8 +453,11 @@ private:
     void UpdateChild(txiter entry, txiter child, bool add);
     void AddProTxIndexLocked(const uint256& hash, const CTransaction& tx);
     void RemoveProTxIndexLocked(const uint256& hash);
+    void AddMinerRegIndexLocked(const uint256& hash, const CTransaction& tx);
+    void RemoveMinerRegIndexLocked(const uint256& hash);
 
 public:
+    static constexpr size_t MAX_MEMPOOL_ZEROCOIN_REGS = 16;
     struct ProTxMemPoolMeta {
         uint8_t proType{0};
         bool hasCollateral{false};
@@ -463,12 +466,20 @@ public:
         std::vector<unsigned char> operatorBlsBytes;
         uint256 targetProTxHash;
     };
+    struct MinerRegMemPoolMeta {
+        bool hasZeroCoinPubKey{false};
+        CPubKey zeroCoinPubKey;
+        std::vector<unsigned char> blsBytes;
+    };
     std::set<uint256> setProTxIds;
     std::map<uint256, ProTxMemPoolMeta> mapProTxMetaByTxid;
     std::map<COutPoint, std::set<uint256>> mapProRegByCollateral;
     std::map<std::vector<unsigned char>, std::set<uint256>> mapProRegByOwner;
     std::map<std::vector<unsigned char>, std::set<uint256>> mapProByOperator;
     std::map<uint256, std::set<uint256>> mapProUpByTarget;
+    std::map<CPubKey, uint256> mapZeroCoinRegByPubKey;
+    std::map<std::vector<unsigned char>, uint256> mapMinerRegBls;
+    std::map<uint256, MinerRegMemPoolMeta> mapMinerRegMetaByTxid;
     std::map<COutPoint, CInPoint> mapNextTx;
     std::map<uint256, std::pair<double, CAmount> > mapDeltas;
 

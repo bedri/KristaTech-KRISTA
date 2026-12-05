@@ -471,4 +471,38 @@ BOOST_AUTO_TEST_CASE(ctv_block_flags_and_opcode_aliases)
     BOOST_CHECK_EQUAL(std::string(GetOpName(OP_CHECKTEMPLATEVERIFY)), "OP_CHECKTEMPLATEVERIFY");
 }
 
+BOOST_AUTO_TEST_CASE(c1_negative_tx_version_enforces_csv_sequence_locks)
+{
+    CCoinsView dummyView;
+    CCoinsViewCache view(&dummyView);
+
+    const COutPoint coinOut(uint256S("4242424242424242424242424242424242424242424242424242424242424242"), 0);
+    view.AddCoin(coinOut, Coin(CTxOut(50 * COIN, CScript() << OP_TRUE), 100, false, false), false);
+
+    std::vector<CBlockIndex> chain(110);
+    for (int h = 0; h < 110; ++h) {
+        chain[h].nHeight = h;
+        chain[h].pprev = (h > 0) ? &chain[h - 1] : nullptr;
+        chain[h].nTime = 1700000000 + h * 30;
+        chain[h].BuildSkip();
+    }
+
+    CMutableTransaction mtx;
+    mtx.nVersion = -1; // Unsigned nVersion is >= 2; must enforce BIP-68 CSV locks
+    mtx.vin.emplace_back(coinOut, CScript(), 10U);
+    mtx.vout.emplace_back(49 * COIN, CScript() << OP_TRUE);
+
+    // At height 106 (pindexPrev=105): 100 + 10 - 1 = 109 > 105 -> immature
+    BOOST_CHECK(!CheckSequenceLocks(CTransaction(mtx), view, &chain[105]));
+    // At height 110 (pindexPrev=109): 109 <= 109 -> mature
+    BOOST_CHECK(CheckSequenceLocks(CTransaction(mtx), view, &chain[109]));
+
+    mtx.nVersion = 2;
+    BOOST_CHECK(!CheckSequenceLocks(CTransaction(mtx), view, &chain[105]));
+    BOOST_CHECK(CheckSequenceLocks(CTransaction(mtx), view, &chain[109]));
+
+    mtx.nVersion = 1;
+    BOOST_CHECK(CheckSequenceLocks(CTransaction(mtx), view, &chain[105]));
+}
+
 BOOST_AUTO_TEST_SUITE_END()

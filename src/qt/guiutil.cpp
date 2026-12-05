@@ -10,6 +10,7 @@
 
 #include "bitcoinaddressvalidator.h"
 #include "bitcoinunits.h"
+#include "chainparams.h"
 #include "qvalidatedlineedit.h"
 #include "walletmodel.h"
 
@@ -41,7 +42,9 @@
 #include "shlobj.h"
 #include "shlwapi.h"
 #else
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 #include <QAbstractItemView>
@@ -153,7 +156,7 @@ void setupAddressWidget(QValidatedLineEdit* widget, QWidget* parent)
 
 void setupAmountWidget(QLineEdit* widget, QWidget* parent)
 {
-    QRegularExpression rx("^(\\d{0,8})((\\.|,)\\d{1,8})?$");
+    QRegularExpression rx("^(\\d{0,8})(\\.\\d{1,8})?$");
     QValidator *validator = new QRegularExpressionValidator(rx, widget);
     widget->setValidator(validator);
 }
@@ -199,7 +202,32 @@ bool parseBitcoinURI(const QUrl& uri, SendCoinsRecipient* out)
             fShouldReturnFalse = false;
         } else if (i->first == "amount") {
             if (!i->second.isEmpty()) {
-                if (!BitcoinUnits::parse(BitcoinUnits::PIV, i->second, &rv.amount)) {
+                const QString& amtStr = i->second;
+                bool validUriAmt = true;
+                bool seenDot = false;
+                int digitsBeforeDot = 0;
+                int digitsAfterDot = 0;
+                for (const QChar& ch : amtStr) {
+                    if (ch >= QLatin1Char('0') && ch <= QLatin1Char('9')) {
+                        if (seenDot) {
+                            ++digitsAfterDot;
+                        } else {
+                            ++digitsBeforeDot;
+                        }
+                    } else if (ch == QLatin1Char('.') && !seenDot) {
+                        seenDot = true;
+                    } else {
+                        validUriAmt = false;
+                        break;
+                    }
+                }
+                if (!validUriAmt || digitsBeforeDot == 0 || (seenDot && digitsAfterDot == 0)) {
+                    return false;
+                }
+                if (!BitcoinUnits::parse(BitcoinUnits::PIV, amtStr, &rv.amount)) {
+                    return false;
+                }
+                if (rv.amount < 0 || !Params().GetConsensus().MoneyRange(rv.amount)) {
                     return false;
                 }
             }
@@ -513,19 +541,28 @@ bool openActiveMNConfigfile()
 {
     fs::path activePath = GetActiveMasternodeConfigFile();
     if (!fs::exists(activePath)) {
+        const std::string header =
+            "# KristaTech Hot Multi-Masternode Configuration (Single-IP Multi-MN)\n"
+            "# IMPORTANT: Never put masternodeprivkey=... inside kristatech.conf!\n"
+            "# Format: <alias> <activemasternodeprivkey_wif> [optional_bls_privkey_hex]\n"
+            "# Example:\n"
+            "# mn1 7TSBtVu...your_operator_wif_key_here\n";
+#ifndef WIN32
+        const int fd = ::open(activePath.string().c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, S_IRUSR | S_IWUSR);
+        FILE* fp = nullptr;
+        if (fd >= 0) {
+            (void)::fchmod(fd, S_IRUSR | S_IWUSR);
+            fp = ::fdopen(fd, "w");
+            if (!fp) {
+                ::close(fd);
+            }
+        }
+#else
         FILE* fp = fopen(activePath.string().c_str(), "w");
+#endif
         if (fp) {
-            const std::string header =
-                "# KristaTech Hot Multi-Masternode Configuration (Single-IP Multi-MN)\n"
-                "# IMPORTANT: Never put masternodeprivkey=... inside kristatech.conf!\n"
-                "# Format: <alias> <activemasternodeprivkey_wif> [optional_bls_privkey_hex]\n"
-                "# Example:\n"
-                "# mn1 7TSBtVu...your_operator_wif_key_here\n";
             fwrite(header.data(), 1, header.size(), fp);
             fclose(fp);
-#ifndef WIN32
-            chmod(activePath.string().c_str(), 0600);
-#endif
         }
     }
     return openFile(activePath, true);
@@ -686,12 +723,10 @@ bool ToolTipToRichTextFilter::eventFilter(QObject* obj, QEvent* evt)
     if (evt->type() == QEvent::ToolTipChange) {
         QWidget* widget = static_cast<QWidget*>(obj);
         QString tooltip = widget->toolTip();
-        if (tooltip.size() > size_threshold && !tooltip.startsWith("<qt")) {
-            // Escape the current message as HTML and replace \n by <br> if it's not rich text
-            if (!Qt::mightBeRichText(tooltip))
-                tooltip = HtmlEscape(tooltip, true);
-            // Envelop with <qt></qt> to make sure Qt detects every tooltip as rich text
-            tooltip = "<qt>" + tooltip + "</qt>";
+        if (tooltip.size() > size_threshold && widget->property("_krista_esc_tip").toString() != tooltip) {
+            // Unconditionally escape HTML metacharacters so untrusted metadata cannot inject rich text
+            tooltip = "<qt>" + HtmlEscape(tooltip, true) + "</qt>";
+            widget->setProperty("_krista_esc_tip", tooltip);
             widget->setToolTip(tooltip);
             return true;
         }

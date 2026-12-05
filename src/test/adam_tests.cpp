@@ -114,6 +114,27 @@ CScript BuildTestPoWLockScript(const CKey& key, const uint256& chHash, uint32_t 
                               << OP_DUP << OP_HASH160 << ToByteVector(pk.GetID()) << OP_EQUALVERIFY << OP_CHECKSIG;
     return fWithV4Bls ? PrependTestV4Bls(key, inner) : inner;
 }
+void SignZeroCoinTxForTest(CMutableTransaction& mtx, const CKey& key)
+{
+    if (mtx.vin.empty() || mtx.vout.empty()) {
+        return;
+    }
+    std::vector<unsigned char> nonce;
+    uint256 challengeHash;
+    CPubKey pubkey;
+    int64_t lockTime = 0;
+    CKeyID pubkeyHash;
+    CBLSPubKey blsPk;
+    CBLSSignature blsPoP;
+    if (!MatchPoWLockRegistration(mtx.vout[0].scriptPubKey, nonce, challengeHash, pubkey, lockTime, pubkeyHash, &blsPk, &blsPoP)) {
+        return;
+    }
+    const uint256 sighash = ComputeZeroCoinOwnerAuthHash(pubkey, blsPk, challengeHash, lockTime);
+    std::vector<unsigned char> vchSig;
+    if (key.Sign(sighash, vchSig)) {
+        mtx.vin[0].scriptSig = CScript() << vchSig;
+    }
+}
 struct ScopedChainParams {
     CBaseChainParams::Network prevNetwork;
     explicit ScopedChainParams(CBaseChainParams::Network network) : prevNetwork(Params().NetworkID()) {
@@ -527,8 +548,36 @@ BOOST_AUTO_TEST_CASE(adam_v12_pre_modeld_early_rotation_rejected_k2_test)
         }
     } cleanup{parentHash, pindexParent};
 
+    // C-2: Pre-ModelD nVersion=12 header and block MUST be rejected at height 51 (< UPGRADE_MODELD = 200)
+    {
+        CBlock blkPre;
+        blkPre.nVersion = 12;
+        blkPre.hashPrevBlock = parentHash;
+        blkPre.nTime = pindexParent->nTime + 30;
+        blkPre.nBits = 0x207fffff;
+        CMutableTransaction cbPre;
+        cbPre.vin.resize(1);
+        cbPre.vin[0].prevout.SetNull();
+        cbPre.vin[0].scriptSig = CScript() << 51 << OP_0;
+        cbPre.vout.resize(1);
+        cbPre.vout[0].nValue = 50 * COIN;
+        cbPre.vout[0].scriptPubKey = CScript() << OP_TRUE;
+        blkPre.vtx.push_back(cbPre);
+        blkPre.hashMerkleRoot = BlockMerkleRoot(blkPre);
+
+        CValidationState stHdrPre;
+        BOOST_CHECK(!ContextualCheckBlockHeader(blkPre, stHdrPre, pindexParent, false));
+        BOOST_CHECK_EQUAL(stHdrPre.GetRejectReason(), "bad-version");
+
+        CValidationState stBlkPre;
+        BOOST_CHECK(!CheckBlock(blkPre, stBlkPre, false, false, false));
+        BOOST_CHECK_EQUAL(stBlkPre.GetRejectReason(), "bad-version");
+    }
+
+    // Advance parent height to 199 so nHeight=200 has UPGRADE_MODELD active and !IsAdamActive(199) gives seed=parentHash
+    pindexParent->nHeight = 199;
     const int nHeight = pindexParent->nHeight + 1;
-    BOOST_REQUIRE(!IsModelDActive(nHeight));
+    BOOST_REQUIRE(IsModelDActive(nHeight));
 
     const uint256 adamSeed = GetAdamSeed(pindexParent);
     std::vector<CPubKey> vExpectedMiners;
@@ -544,23 +593,30 @@ BOOST_AUTO_TEST_CASE(adam_v12_pre_modeld_early_rotation_rejected_k2_test)
         return CKey();
     };
 
+    const uint256 regPowLimit = Params().GetConsensus().powLimit;
     auto makeV12Sol = [&](size_t idx, const CPubKey& minerPk) -> std::vector<unsigned char> {
         CKey k = findDetKey(minerPk);
         BOOST_REQUIRE(k.IsValid());
         CBLSSecretKey bls = DeriveBLSFromCKey(k);
-        uint32_t nonce = 1;
-        CDataStream ssIn(SER_GETHASH, 0);
-        ssIn << adamSeed << minerPk << nonce;
         int a1 = -1, a2 = -1, a3 = -1;
         GetAdam3PermutationAlgos(parentHash, minerPk, a1, a2, a3);
         int factor = (int)idx + 1;
-        uint256 h3 = CalculateAdamPuzzleHash(a3,
-            reinterpret_cast<const unsigned char*>(&ssIn[0]),
-            reinterpret_cast<const unsigned char*>(&ssIn[0]) + ssIn.size());
-        uint256 m1 = ArithToUint256(UintToArith256(h3) * factor);
-        uint256 h2 = CalculateAdamPuzzleHash(a2, m1.begin(), m1.begin() + 32);
-        uint256 m2 = ArithToUint256(UintToArith256(h2) * factor);
-        uint256 pHash = CalculateAdamPuzzleHash(a1, m2.begin(), m2.begin() + 32);
+        uint32_t nonce = 1;
+        uint256 pHash;
+        for (;; ++nonce) {
+            CDataStream ssIn(SER_GETHASH, 0);
+            ssIn << adamSeed << minerPk << nonce;
+            uint256 h3 = CalculateAdamPuzzleHash(a3,
+                reinterpret_cast<const unsigned char*>(&ssIn[0]),
+                reinterpret_cast<const unsigned char*>(&ssIn[0]) + ssIn.size());
+            uint256 m1 = ArithToUint256(UintToArith256(h3) * factor);
+            uint256 h2 = CalculateAdamPuzzleHash(a2, m1.begin(), m1.begin() + 32);
+            uint256 m2 = ArithToUint256(UintToArith256(h2) * factor);
+            pHash = CalculateAdamPuzzleHash(a1, m2.begin(), m2.begin() + 32);
+            if (UintToArith256(pHash) <= UintToArith256(regPowLimit)) {
+                break;
+            }
+        }
         std::vector<unsigned char> sig;
         BOOST_REQUIRE(SignBLSWithECDSAFallback(pHash, k, bls, sig, GetBLSDomainTag(BLSDomain::ADAM_SOL)));
         CDataStream ssSol(SER_NETWORK, PROTOCOL_VERSION);
@@ -622,7 +678,10 @@ BOOST_AUTO_TEST_CASE(adam_v12_pre_modeld_early_rotation_rejected_k2_test)
         blkFallback.nTime = pindexParent->nTime + 45;
         CPubKey activeFallback, prevFallback;
         int rotIdx = 0;
-        BOOST_REQUIRE(GetAdamFallbackCoordinatorForSlot(adamSeed, nHeight, 45, vExpectedMiners, mapSols, activeFallback, prevFallback, rotIdx, pindexParent));
+        const std::vector<CPubKey> vFbCands = GetAdamFallbackCoordinatorCandidates(
+            nHeight, expectedCoordinator, vExpectedMiners, pindexParent);
+        const std::map<CPubKey, std::vector<unsigned char>> emptySolutions;
+        BOOST_REQUIRE(GetAdamFallbackCoordinatorForSlot(adamSeed, nHeight, 45, vFbCands, emptySolutions, activeFallback, prevFallback, rotIdx, pindexParent));
         CKey fbKey = findDetKey(activeFallback);
         BOOST_REQUIRE(fbKey.IsValid());
         CBLSSecretKey fbBls = DeriveBLSFromCKey(fbKey);
@@ -653,6 +712,7 @@ BOOST_AUTO_TEST_CASE(adam_zerocoin_mempool_check_no_abort_k3_test)
     mtx.nVersion = 1;
     mtx.vin.push_back(CTxIn(COutPoint(uint256S("0000000000000000000000000000000000000000000000000000000000000001"), 0)));
     mtx.vout.push_back(CTxOut(0, regScript));
+    SignZeroCoinTxForTest(mtx, key);
     CTransaction tx(mtx);
     BOOST_REQUIRE(IsZeroCoinPoWTransaction(tx));
 
@@ -994,12 +1054,14 @@ BOOST_AUTO_TEST_CASE(rev44_hardening_llmq_regcache_zerocoin_and_ping_test)
                 CMutableTransaction ztx;
                 ztx.vin.push_back(CTxIn(zeroCoinSentinel));
                 ztx.vout.push_back(CTxOut(0, makePoWRegScript(vZeroCoinKeys[i], freshChallenge, h + 260)));
+                SignZeroCoinTxForTest(ztx, vZeroCoinKeys[i]);
                 blk.vtx.push_back(ztx);
             } else if (i == 16) {
                 // Attempt LOCKTIME_THRESHOLD Unix timestamp bypass (500,000,100)
                 CMutableTransaction badTx;
                 badTx.vin.push_back(CTxIn(zeroCoinSentinel));
                 badTx.vout.push_back(CTxOut(0, makePoWRegScript(badUnixLockKey, freshChallenge, LOCKTIME_THRESHOLD + 100)));
+                SignZeroCoinTxForTest(badTx, badUnixLockKey);
                 blk.vtx.push_back(badTx);
             }
             blk.hashMerkleRoot = BlockMerkleRoot(blk);
@@ -1137,6 +1199,7 @@ BOOST_AUTO_TEST_CASE(rev45_hardening_v2_zerocoin_sybil_defense_test)
         CMutableTransaction validMtx;
         validMtx.vin.push_back(CTxIn(zeroCoinSentinel));
         validMtx.vout.push_back(CTxOut(0, makeRegScriptWithNonce(validKey, chHash, validNonce, 300)));
+        SignZeroCoinTxForTest(validMtx, validKey);
         CTransaction validTx(validMtx);
         PrecomputedTransactionData precomValid(validTx);
         CValidationState stValid;
@@ -1158,6 +1221,7 @@ BOOST_AUTO_TEST_CASE(rev45_hardening_v2_zerocoin_sybil_defense_test)
         CMutableTransaction legacyShaMtx;
         legacyShaMtx.vin.push_back(CTxIn(zeroCoinSentinel));
         legacyShaMtx.vout.push_back(CTxOut(0, makeRegScriptWithNonce(validKey, chHash, shaOnlyNonce, 300)));
+        SignZeroCoinTxForTest(legacyShaMtx, validKey);
         CTransaction legacyShaTx(legacyShaMtx);
         PrecomputedTransactionData precomLegacy(legacyShaTx);
         CValidationState stLegacy;
@@ -1285,12 +1349,14 @@ BOOST_AUTO_TEST_CASE(rev45_hardening_v2_zerocoin_sybil_defense_test)
             freshKey10, hashAge10,
             SolveZeroCoinPoWForTest(freshKey10.GetPubKey(), hashAge10, targetTestV2, freshBls10),
             hRegChallengeTest + 2900))); // intentionally huge lockTime to also verify 240-block effective TTL cap!
+        SignZeroCoinTxForTest(txFresh10, freshKey10);
 
         txStale11.vin.push_back(CTxIn(zeroCoinSentinel));
         txStale11.vout.push_back(CTxOut(0, makeRegScriptWithNonce(
             staleKey11, hashAge11,
             SolveZeroCoinPoWForTest(staleKey11.GetPubKey(), hashAge11, targetTestV2, staleBls11),
             hRegChallengeTest + 2900)));
+        SignZeroCoinTxForTest(txStale11, staleKey11);
 
         appendTestBlock({CTransaction(txFresh10), CTransaction(txStale11)});
         {
@@ -1333,6 +1399,7 @@ BOOST_AUTO_TEST_CASE(rev45_hardening_v2_zerocoin_sybil_defense_test)
             freshModelDKey, chModelDReg,
             SolveZeroCoinPoWForTest(freshModelDKey.GetPubKey(), chModelDReg, targetTestV2, freshModelDBls),
             hModelDReg + 2900)));
+        SignZeroCoinTxForTest(txModelDReg, freshModelDKey);
         appendTestBlock({CTransaction(txModelDReg)});
         while (pPrev->nHeight < hModelDReg + 49) {
             appendTestBlock({});
@@ -1365,6 +1432,7 @@ BOOST_AUTO_TEST_CASE(rev45_hardening_v2_zerocoin_sybil_defense_test)
                 sybilKeys[i], ch,
                 SolveZeroCoinPoWForTest(sybilKeys[i].GetPubKey(), ch, targetTestV2, sybilBls),
                 hNext + 260)));
+            SignZeroCoinTxForTest(ztx, sybilKeys[i]);
             appendTestBlock({CTransaction(ztx)});
         }
 
@@ -1766,6 +1834,7 @@ BOOST_AUTO_TEST_CASE(adam_fairness_overflow_and_weighted_coordinator_test)
             CMutableTransaction mtx;
             mtx.vin.push_back(CTxIn(zcSentinelCoordTest));
             mtx.vout.push_back(CTxOut(0, makePoWLockScript(k, chZc, nonceZc, hZc + 260)));
+            SignZeroCoinTxForTest(mtx, k);
             CTransaction ctx(mtx);
             appendTestBlock({ctx});
         }
@@ -2145,6 +2214,7 @@ BOOST_AUTO_TEST_CASE(adam_create_new_block_pow_lock_cap_and_depth_test)
         CMutableTransaction zcMtx;
         zcMtx.vin.push_back(CTxIn(COutPoint(uint256S("0000000000000000000000000000000000000000000000000000000000000001"), 0), CScript() << OP_0));
         zcMtx.vout.push_back(CTxOut(0, makePoWLockScript(zcKey, chHash, zcNonce, pPrev->nHeight + 50)));
+        SignZeroCoinTxForTest(zcMtx, zcKey);
         CTransaction zcCtx(zcMtx);
         BOOST_REQUIRE(IsZeroCoinPoWTransaction(zcCtx));
         mempool.addUnchecked(zcCtx.GetHash(), entry.Fee(0).Time(GetTime()).Priority(1e9).Height(pPrev->nHeight).FromTx(zcMtx, &mempool));
@@ -2282,16 +2352,25 @@ BOOST_AUTO_TEST_CASE(model_d_pre_quorum_header_check_test)
     hdr.nBits = GetNextWorkRequired(&prevIdx, &hdr);
     hdr.nNonce = 0;
 
+    auto makeCanonicalSol = [&](const CKey& k, const CBLSSecretKey& bls) -> std::vector<unsigned char> {
+        std::vector<unsigned char> sig;
+        BOOST_REQUIRE(SignBLSWithECDSAFallback(prevHash, k, bls, sig, GetBLSDomainTag(BLSDomain::ADAM_SOL)));
+        CDataStream ssSol(SER_NETWORK, PROTOCOL_VERSION);
+        ssSol << static_cast<uint32_t>(0) << sig;
+        return std::vector<unsigned char>(ssSol.begin(), ssSol.end());
+    };
+
     CKey coordKey;
     coordKey.MakeNewKey(true);
     CBLSSecretKey coordBls = DeriveBLSFromCKey(coordKey);
     hdr.vAdamMiners.push_back(coordKey.GetPubKey());
-    hdr.vAdamSolutions.emplace_back(64, 0x01);
+    hdr.vAdamSolutions.push_back(makeCanonicalSol(coordKey, coordBls));
     for (int i = 1; i < 5; ++i) {
         CKey k;
         k.MakeNewKey(true);
+        CBLSSecretKey bls = DeriveBLSFromCKey(k);
         hdr.vAdamMiners.push_back(k.GetPubKey());
-        hdr.vAdamSolutions.emplace_back(64, static_cast<unsigned char>(i + 1));
+        hdr.vAdamSolutions.push_back(makeCanonicalSol(k, bls));
     }
 
     BOOST_REQUIRE(SignBLSWithECDSAFallback(prevHash, coordKey, coordBls, hdr.vAdamVRFProof, GetBLSDomainTag(BLSDomain::ADAM_VRF)));
@@ -2329,6 +2408,16 @@ BOOST_AUTO_TEST_CASE(model_d_pre_quorum_header_check_test)
     hdr.vQuorumSig.assign(ssQ.begin(), ssQ.end());
     CValidationState st5;
     BOOST_CHECK(ContextualCheckBlockHeader(hdr, st5, &prevIdx, true));
+
+    // 6. Malformed raw-byte ADAM solution (non-canonical encoding) must fail with bad-adam-header-solution
+    {
+        CBlockHeader hdrBadSol = hdr;
+        hdrBadSol.vAdamSolutions[0].assign(64, 0x01);
+        BOOST_REQUIRE(SignBLSWithECDSAFallback(hdrBadSol.GetHash(), coordKey, coordBls, hdrBadSol.vAdamCoordinatorSig, GetBLSDomainTag(BLSDomain::ADAM_COORD)));
+        CValidationState stBadSol;
+        BOOST_CHECK(!ContextualCheckBlockHeader(hdrBadSol, stBadSol, &prevIdx, false));
+        BOOST_CHECK_EQUAL(stBadSol.GetRejectReason(), "bad-adam-header-solution");
+    }
 
     {
         LOCK(cs_recent_vrf_proofs);
@@ -2521,6 +2610,7 @@ BOOST_AUTO_TEST_CASE(adam_phase2_coord_llmq_cache_regression_test)
             CMutableTransaction ztx;
             ztx.vin.push_back(CTxIn(zcSentinel));
             ztx.vout.push_back(CTxOut(0, BuildTestPoWLockScript(mk, ch, nonce, hNext + 260)));
+            SignZeroCoinTxForTest(ztx, mk);
             pushBlock({CTransaction(ztx)});
         }
     }
@@ -4122,6 +4212,7 @@ BOOST_AUTO_TEST_CASE(adaptive_pow_curve_and_consensus_test)
         CMutableTransaction ztx;
         ztx.vin.push_back(CTxIn(zeroCoinSentinel));
         ztx.vout.push_back(CTxOut(0, BuildTestPoWLockScript(poolZeroKeys[i], ch, zNonce, hNext + 260)));
+        SignZeroCoinTxForTest(ztx, poolZeroKeys[i]);
         appendRegtestBlock({CTransaction(ztx)});
     }
     // Block height is now 798; append block 799 cleanly so chainActive.Height() == 799 (nSpendHeight == 800)
@@ -4162,6 +4253,7 @@ BOOST_AUTO_TEST_CASE(adaptive_pow_curve_and_consensus_test)
         CMutableTransaction mtxWeak;
         mtxWeak.vin.push_back(CTxIn(zeroCoinSentinel));
         mtxWeak.vout.push_back(CTxOut(0, BuildTestPoWLockScript(probeKey, ch799, weakNonce, 800 + 260)));
+        SignZeroCoinTxForTest(mtxWeak, probeKey);
         CTransaction txWeak(mtxWeak);
         PrecomputedTransactionData preWeak(txWeak);
         CValidationState stWeak;
@@ -4179,6 +4271,7 @@ BOOST_AUTO_TEST_CASE(adaptive_pow_curve_and_consensus_test)
         CMutableTransaction mtxStale;
         mtxStale.vin.push_back(CTxIn(zeroCoinSentinel));
         mtxStale.vout.push_back(CTxOut(0, BuildTestPoWLockScript(probeKey, ch779, staleNonce, 800 + 260)));
+        SignZeroCoinTxForTest(mtxStale, probeKey);
         CTransaction txStale(mtxStale);
         PrecomputedTransactionData preStale(txStale);
         CValidationState stStale;
@@ -4196,6 +4289,7 @@ BOOST_AUTO_TEST_CASE(adaptive_pow_curve_and_consensus_test)
         CMutableTransaction mtxOk;
         mtxOk.vin.push_back(CTxIn(zeroCoinSentinel));
         mtxOk.vout.push_back(CTxOut(0, BuildTestPoWLockScript(probeKey, ch780, validNonce, 800 + 260)));
+        SignZeroCoinTxForTest(mtxOk, probeKey);
         CTransaction txOk(mtxOk);
         PrecomputedTransactionData preOk(txOk);
         CValidationState stOk;
@@ -4505,6 +4599,7 @@ BOOST_AUTO_TEST_CASE(adam_pool_snapshot_and_select_lru_test)
         CMutableTransaction mtx;
         mtx.vin.push_back(CTxIn(zcSentinelCoordSnapTest));
         mtx.vout.push_back(CTxOut(0, BuildTestPoWLockScript(k, chZc, nonceZc, hZc + 260)));
+        SignZeroCoinTxForTest(mtx, k);
         appendBlock({CTransaction(mtx)});
     }
 
@@ -5001,6 +5096,7 @@ BOOST_AUTO_TEST_CASE(adam_header_only_reg_cache_no_poison_test)
     CMutableTransaction mtxZero;
     mtxZero.vin.push_back(CTxIn(zeroCoinSentinel));
     mtxZero.vout.push_back(CTxOut(0, BuildTestPoWLockScript(zeroKey, ch204, zNonce, hTarget + GetZeroCoinRegPeriod(hTarget) + 50)));
+    SignZeroCoinTxForTest(mtxZero, zeroKey);
 
     CBlock blk205;
     blk205.nVersion = 12;
@@ -5061,6 +5157,230 @@ BOOST_AUTO_TEST_CASE(adam_header_only_reg_cache_no_poison_test)
     InitializeAdamMinerRegCache(false);
     std::vector<CPubKey> poolReloaded = GetAdamMinerPool(hTarget, pcoinsTip);
     BOOST_CHECK(std::find(poolReloaded.begin(), poolReloaded.end(), zeroPubKey) != poolReloaded.end());
+}
+
+BOOST_AUTO_TEST_CASE(security_audit_h1_h2_m11_regression_test)
+{
+    ScopedChainParams regParams(CBaseChainParams::REGTEST);
+    static const COutPoint zeroCoinSentinel(uint256S("0000000000000000000000000000000000000000000000000000000000000001"), 0);
+
+    CKey kOwner, kOther;
+    kOwner.MakeNewKey(true);
+    kOther.MakeNewKey(true);
+    const CPubKey pkOwner = kOwner.GetPubKey();
+    const CPubKey pkOther = kOther.GetPubKey();
+    const CBLSSecretKey blsOwner = DeriveBLSFromCKey(kOwner);
+    const CBLSPubKey blsPkOwner(blsOwner);
+    CBLSSignature blsPopOwner;
+    BOOST_REQUIRE(blsPopOwner.SignPoP(blsOwner));
+
+    const uint256 chHash = uint256S("abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789");
+    const int64_t lockHeight = 500;
+    const CScript zcScript = BuildTestPoWLockScript(kOwner, chHash, 42, lockHeight, /*fWithV4Bls=*/true);
+
+    // H-1 & H-2: VerifyZeroCoinInputAuth rejects non-null witness, multi-push/oversized scriptSig, missing sig, and wrong key
+    {
+        CMutableTransaction mtx;
+        mtx.vin.emplace_back(zeroCoinSentinel);
+        mtx.vout.emplace_back(0, zcScript);
+        std::string reason;
+
+        BOOST_CHECK(!VerifyZeroCoinInputAuth(CTransaction(mtx), pkOwner, blsPkOwner, chHash, lockHeight, true, reason));
+        BOOST_CHECK_EQUAL(reason, "bad-txns-zerocoin-missing-owner-sig");
+
+        SignZeroCoinTxForTest(mtx, kOther);
+        BOOST_CHECK(!VerifyZeroCoinInputAuth(CTransaction(mtx), pkOwner, blsPkOwner, chHash, lockHeight, true, reason));
+        BOOST_CHECK_EQUAL(reason, "bad-txns-zerocoin-owner-sig");
+
+        SignZeroCoinTxForTest(mtx, kOwner);
+        CMutableTransaction mtxMultiPush = mtx;
+        mtxMultiPush.vin[0].scriptSig << OP_TRUE;
+        BOOST_CHECK(!VerifyZeroCoinInputAuth(CTransaction(mtxMultiPush), pkOwner, blsPkOwner, chHash, lockHeight, true, reason));
+        BOOST_CHECK_EQUAL(reason, "bad-txns-zerocoin-owner-sig");
+
+        CMutableTransaction mtxWit = mtx;
+        mtxWit.vin[0].scriptWitness.stack.push_back(std::vector<unsigned char>(32, 0x11));
+        BOOST_CHECK(!VerifyZeroCoinInputAuth(CTransaction(mtxWit), pkOwner, blsPkOwner, chHash, lockHeight, true, reason));
+        BOOST_CHECK_EQUAL(reason, "bad-txns-zerocoin-witness");
+
+        BOOST_CHECK(VerifyZeroCoinInputAuth(CTransaction(mtx), pkOwner, blsPkOwner, chHash, lockHeight, true, reason));
+    }
+
+    // H-2: Pinning prevents another miner pubkey from reusing an already-bound BLS key
+    {
+        const uint256 h300 = uint256S("0000000000000000000000000000000000000000000000000000000000000300");
+        const PinActivePredicate pinPred = [&h300](int nPinH, const uint256& pinHash) {
+            return nPinH == 300 && pinHash == h300;
+        };
+        BOOST_REQUIRE(PinBLSPubKey(pkOwner, blsPkOwner, 300, h300, pinPred));
+        BOOST_CHECK(!IsBLSPubKeyPinnedToOther(pkOwner, blsPkOwner, pinPred));
+        BOOST_CHECK(IsBLSPubKeyPinnedToOther(pkOther, blsPkOwner, pinPred));
+        UnpinBLSPubKeysAtHeight(300, h300);
+        BOOST_CHECK(!IsBLSPubKeyPinnedToOther(pkOther, blsPkOwner, pinPred));
+    }
+
+    // H-2: Funded Coin-Lock validator also holding a Zero-Coin reg is excluded from zeroCoinKeysOrdered quota
+    {
+        LOCK(cs_main);
+        CBlockIndex* const pOrigTip = chainActive.Tip();
+        BOOST_REQUIRE(pOrigTip != nullptr);
+        const uint256 origBestBlock = pcoinsTip->GetBestBlock();
+        std::unique_ptr<dip3::CDeterministicMNManager> origMgr = std::move(deterministicMNManager);
+        const bool fOrigInit = g_fAdamStateInitialized;
+        std::vector<uint256> vHashes;
+        std::vector<CBlockIndex*> vIndices;
+        struct Cleanup {
+            CBlockIndex* origTip;
+            uint256 origBest;
+            std::unique_ptr<dip3::CDeterministicMNManager> origM;
+            bool origInit;
+            std::vector<uint256>& hashes;
+            std::vector<CBlockIndex*>& indices;
+            ~Cleanup() {
+                g_fAdamStateInitialized = origInit;
+                BumpAdamStateGen();
+                pcoinsTip->SetBestBlock(origBest);
+                for (const uint256& h : hashes) mapBlockIndex.erase(h);
+                chainActive.SetTip(origTip);
+                for (CBlockIndex* p : indices) delete p;
+                deterministicMNManager = std::move(origM);
+                InitializeAdamMinerRegCache(true);
+                llmq::ClearQuorumCache();
+            }
+        } cleanup{pOrigTip, origBestBlock, std::move(origMgr), fOrigInit, vHashes, vIndices};
+
+        deterministicMNManager.reset(new dip3::CDeterministicMNManager(1 << 20, true, true));
+        BumpAdamStateGen();
+        InitializeAdamMinerRegCache(true);
+        llmq::ClearQuorumCache();
+        g_fAdamStateInitialized = true;
+
+        CCoinsViewCache localCoins(pcoinsTip);
+        CBlockIndex* pPrev = pOrigTip;
+        auto pushBlock = [&](const std::vector<CTransaction>& extraTxs) -> CBlockIndex* {
+            const int h = pPrev->nHeight + 1;
+            CBlock blk;
+            blk.nVersion = 12;
+            blk.hashPrevBlock = pPrev->GetBlockHash();
+            blk.nTime = pPrev->nTime + 30;
+            blk.nNonce = static_cast<uint32_t>(h);
+            CMutableTransaction cb;
+            cb.vin.emplace_back(COutPoint(), CScript() << h << OP_0);
+            cb.vout.emplace_back(0, CScript());
+            blk.vtx.push_back(CTransaction(cb));
+            for (const auto& tx : extraTxs) blk.vtx.push_back(tx);
+            blk.hashMerkleRoot = BlockMerkleRoot(blk);
+            vHashes.push_back(blk.GetHash());
+            CBlockIndex* idx = new CBlockIndex(blk);
+            idx->nHeight = h;
+            idx->pprev = pPrev;
+            auto ins = mapBlockIndex.insert(std::make_pair(vHashes.back(), idx));
+            idx->phashBlock = &(ins.first->first);
+            idx->BuildSkip();
+            idx->nStatus |= BLOCK_HAVE_DATA | BLOCK_VALID_TRANSACTIONS | BLOCK_VALID_TREE;
+            vIndices.push_back(idx);
+            chainActive.SetTip(idx);
+            localCoins.SetBestBlock(vHashes.back());
+            CValidationState stDip3;
+            BOOST_REQUIRE(deterministicMNManager->ProcessBlock(blk, idx, stDip3, localCoins, false));
+            RegisterBlockAdamActivity(blk, h, &localCoins);
+            pPrev = idx;
+            return idx;
+        };
+
+        CKey kFunded, kFree;
+        kFunded.MakeNewKey(true);
+        kFree.MakeNewKey(true);
+        const CPubKey pkFunded = kFunded.GetPubKey();
+        const CPubKey pkFree = kFree.GetPubKey();
+        const CBLSPubKey blsFunded = DeriveTestBlsPubKey(kFunded);
+        const CBLSPubKey blsFree = DeriveTestBlsPubKey(kFree);
+
+        CMutableTransaction mtxCl;
+        mtxCl.vin.emplace_back(COutPoint(uint256S("aa"), 0));
+        mtxCl.vout.emplace_back(MINER_REGISTRATION_LOCK_AMOUNT, BuildTestCoinLockScript(kFunded, pOrigTip->nHeight + 4000));
+        const CTransaction txCl(mtxCl);
+        CBlockIndex* idxCl = pushBlock({txCl});
+        localCoins.AddCoin(COutPoint(txCl.GetHash(), 0), Coin(txCl.vout[0], idxCl->nHeight, false, false), false);
+
+        for (int i = 0; i < ADAM_COIN_LOCK_MIN_INPUT_DEPTH + 1; ++i) {
+            pushBlock({});
+        }
+
+        const uint256 zcTarget = GetZeroCoinPoWLimit(Params().NetworkIDString());
+        const uint256 ch1 = pPrev->GetBlockHash();
+        const uint32_t nonceFunded = SolveZeroCoinPoWForTest(pkFunded, ch1, zcTarget, blsFunded);
+        CMutableTransaction mtxZcFunded;
+        mtxZcFunded.vin.emplace_back(zeroCoinSentinel);
+        mtxZcFunded.vout.emplace_back(0, BuildTestPoWLockScript(kFunded, ch1, nonceFunded, pPrev->nHeight + 250));
+        SignZeroCoinTxForTest(mtxZcFunded, kFunded);
+        pushBlock({CTransaction(mtxZcFunded)});
+
+        const uint256 ch2 = pPrev->GetBlockHash();
+        const uint32_t nonceFree = SolveZeroCoinPoWForTest(pkFree, ch2, zcTarget, blsFree);
+        CMutableTransaction mtxZcFree;
+        mtxZcFree.vin.emplace_back(zeroCoinSentinel);
+        mtxZcFree.vout.emplace_back(0, BuildTestPoWLockScript(kFree, ch2, nonceFree, pPrev->nHeight + 250));
+        SignZeroCoinTxForTest(mtxZcFree, kFree);
+        CBlockIndex* idxTip = pushBlock({CTransaction(mtxZcFree)});
+
+        std::set<CPubKey> coinLockKeysOut;
+        size_t nZeroCount = 0;
+        const std::vector<CPubKey> pool = GetAdamMinerPool(
+            idxTip->nHeight, &localCoins, nullptr, &coinLockKeysOut,
+            nullptr, nullptr, nullptr, nullptr, nullptr, &nZeroCount, idxTip);
+        BOOST_CHECK_EQUAL(coinLockKeysOut.count(pkFunded), 1U);
+        BOOST_CHECK_EQUAL(nZeroCount, 1U);
+        BOOST_CHECK(std::find(pool.begin(), pool.end(), pkFree) != pool.end());
+    }
+
+    // M-11: DecodeMinimalNonNegativeLockTime rejects non-minimal pushes and accepts canonical OP_0 / OP_1 / OP_16
+    {
+        const std::vector<unsigned char> chVec(chHash.begin(), chHash.end());
+        const std::vector<unsigned char> nonce4(4, 0x05);
+        const CKeyID pkId = pkOwner.GetID();
+        CPubKey outPk;
+        int64_t outLock = -1;
+        CKeyID outId;
+        std::vector<unsigned char> outNonce;
+        uint256 outCh;
+
+        for (int64_t canonicalLock : {int64_t(0), int64_t(1), int64_t(16)}) {
+            const CScript clScript = CScript() << ToByteVector(pkOwner) << OP_DROP
+                                               << canonicalLock << OP_CHECKLOCKTIMEVERIFY << OP_DROP
+                                               << OP_DUP << OP_HASH160 << ToByteVector(pkId) << OP_EQUALVERIFY << OP_CHECKSIG;
+            BOOST_CHECK(MatchCoinLockRegistration(clScript, outPk, outLock, outId));
+            BOOST_CHECK_EQUAL(outLock, canonicalLock);
+
+            const CScript powScript = CScript() << nonce4 << chVec << ToByteVector(pkOwner)
+                                                << OP_DROP << OP_DROP << OP_DROP
+                                                << canonicalLock << OP_CHECKLOCKTIMEVERIFY << OP_DROP
+                                                << OP_DUP << OP_HASH160 << ToByteVector(pkId) << OP_EQUALVERIFY << OP_CHECKSIG;
+            BOOST_CHECK(MatchPoWLockRegistration(powScript, outNonce, outCh, outPk, outLock, outId));
+            BOOST_CHECK_EQUAL(outLock, canonicalLock);
+
+            const CScript polScript = CScript() << canonicalLock << OP_CHECKLOCKTIMEVERIFY << OP_DROP
+                                                << OP_DUP << OP_HASH160 << ToByteVector(pkId) << OP_EQUALVERIFY << OP_CHECKSIG;
+            BOOST_CHECK(MatchPoLTimelockScript(polScript, outLock, outId));
+            BOOST_CHECK_EQUAL(outLock, canonicalLock);
+        }
+
+        const CScript nonMinCl = CScript() << ToByteVector(pkOwner) << OP_DROP
+                                           << CScriptNum(1) << OP_CHECKLOCKTIMEVERIFY << OP_DROP
+                                           << OP_DUP << OP_HASH160 << ToByteVector(pkId) << OP_EQUALVERIFY << OP_CHECKSIG;
+        BOOST_CHECK(!MatchCoinLockRegistration(nonMinCl, outPk, outLock, outId));
+
+        const CScript negPoW = CScript() << nonce4 << chVec << ToByteVector(pkOwner)
+                                         << OP_DROP << OP_DROP << OP_DROP
+                                         << CScriptNum(-1) << OP_CHECKLOCKTIMEVERIFY << OP_DROP
+                                         << OP_DUP << OP_HASH160 << ToByteVector(pkId) << OP_EQUALVERIFY << OP_CHECKSIG;
+        BOOST_CHECK(!MatchPoWLockRegistration(negPoW, outNonce, outCh, outPk, outLock, outId));
+
+        const std::vector<unsigned char> paddedOne = {0x01, 0x00};
+        const CScript paddedPol = CScript() << paddedOne << OP_CHECKLOCKTIMEVERIFY << OP_DROP
+                                            << OP_DUP << OP_HASH160 << ToByteVector(pkId) << OP_EQUALVERIFY << OP_CHECKSIG;
+        BOOST_CHECK(!MatchPoLTimelockScript(paddedPol, outLock, outId));
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()
