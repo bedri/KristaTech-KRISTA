@@ -8,12 +8,14 @@
 #include "activemasternode.h"
 #include "activemasternodeman.h"
 #include "chainparams.h"
+#include "consensus/tx_verify.h"
 #include "db.h"
 #include "init.h"
 #include "main.h"
 #include "masternode.h"
 #include "masternode-sync.h"
 #include "netbase.h"
+#include "policy/policy.h"
 #include "rpc/server.h"
 #include "utilmoneystr.h"
 #include "utilstrencodings.h"
@@ -21,8 +23,14 @@
 #include "llmq.h"
 #include "adam.h"
 #include "base58.h"
+#include "core_io.h"
 #include "evo/deterministicmns.h"
+#include "script/interpreter.h"
 #include "script/sign.h"
+#include "script/standard.h"
+#include "tinyformat.h"
+
+#include <cctype>
 #ifdef ENABLE_WALLET
 #include "wallet/wallet.h"
 #endif
@@ -431,8 +439,14 @@ static UniValue DeterministicMNToJSON(const dip3::CDeterministicMN& mn)
     obj.push_back(Pair("proTxHash", mn.proTxHash.ToString()));
     obj.push_back(Pair("collateralHash", mn.collateralOutpoint.hash.ToString()));
     obj.push_back(Pair("collateralIndex", (int)mn.collateralOutpoint.n));
+    obj.push_back(Pair("collateralType", mn.state.fTaprootCollateral ? "taproot" : "p2pkh"));
+    obj.push_back(Pair("shared", mn.state.IsSharedOrTaproot()));
     obj.push_back(Pair("service", mn.state.addr.ToString()));
     obj.push_back(Pair("ownerAddress", EncodeDestination(mn.state.pubKeyOwner.GetID())));
+    if (mn.state.fTaprootCollateral && mn.state.pubKeyOwner.IsCompressed() && mn.state.pubKeyOwner.size() == 33) {
+        const CXOnlyPubKey q(mn.state.pubKeyOwner.begin() + 1, 32);
+        obj.push_back(Pair("taprootCollateralAddress", EncodeDestination(WitnessV1Taproot(q))));
+    }
     obj.push_back(Pair("votingAddress", EncodeDestination(mn.state.keyIDVoting)));
     obj.push_back(Pair("operatorPubKey", HexStr(mn.state.blsPubKeyOperator.begin(), mn.state.blsPubKeyOperator.end())));
     obj.push_back(Pair("operatorReward", (int)mn.state.nOperatorReward));
@@ -440,6 +454,19 @@ static UniValue DeterministicMNToJSON(const dip3::CDeterministicMN& mn)
     if (ExtractDestination(mn.state.scriptPayout, payoutDest)) {
         obj.push_back(Pair("payoutAddress", EncodeDestination(payoutDest)));
     }
+    UniValue payeesArr(UniValue::VARR);
+    for (const auto& payee : mn.state.vPayees) {
+        UniValue pObj(UniValue::VOBJ);
+        CTxDestination pDest;
+        if (ExtractDestination(payee.scriptPubKey, pDest)) {
+            pObj.push_back(Pair("address", EncodeDestination(pDest)));
+        }
+        pObj.push_back(Pair("scriptPubKey", HexStr(payee.scriptPubKey.begin(), payee.scriptPubKey.end())));
+        pObj.push_back(Pair("shareBps", (int)payee.nShareBps));
+        pObj.push_back(Pair("sharePct", strprintf("%.2f%%", static_cast<double>(payee.nShareBps) / 100.0)));
+        payeesArr.push_back(pObj);
+    }
+    obj.push_back(Pair("payees", payeesArr));
     obj.push_back(Pair("registeredHeight", mn.state.nRegisteredHeight));
     obj.push_back(Pair("lastPaidHeight", mn.state.nLastPaidHeight));
     obj.push_back(Pair("PoSePenalty", mn.state.nPoSePenalty));
@@ -740,6 +767,451 @@ bool RegisterDip3MasternodeFromWallet(const COutPoint& colOut,
         return false;
     }
 }
+
+namespace {
+
+struct ScopedSharedExcludeUnlock {
+    const COutPoint* outpoint;
+    bool locked{false};
+    explicit ScopedSharedExcludeUnlock(const COutPoint* p) : outpoint(p)
+    {
+        if (pwalletMain && outpoint && !outpoint->IsNull() &&
+            !pwalletMain->IsLockedCoin(outpoint->hash, outpoint->n)) {
+            pwalletMain->LockCoin(*outpoint);
+            locked = true;
+        }
+    }
+    void dismiss() { locked = false; }
+    ~ScopedSharedExcludeUnlock()
+    {
+        if (locked && pwalletMain && outpoint) {
+            pwalletMain->UnlockCoin(*outpoint);
+        }
+    }
+};
+
+std::string ProTxToLowerAscii(std::string s)
+{
+    for (char& ch : s) {
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    }
+    return s;
+}
+
+UniValue ParseProTxObjectArg(const UniValue& val, const std::string& name)
+{
+    if (val.isObject()) {
+        return val;
+    }
+    if (val.isStr()) {
+        const std::string lower = ProTxToLowerAscii(val.get_str());
+        if (lower == "prepare") {
+            UniValue obj(UniValue::VOBJ);
+            obj.push_back(Pair("mode", "prepare"));
+            return obj;
+        }
+        UniValue parsed;
+        if (!parsed.read(val.get_str()) || !parsed.isObject()) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Invalid JSON object for %s", name));
+        }
+        return parsed;
+    }
+    throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("%s must be a JSON object", name));
+}
+
+std::vector<unsigned char> ParseProTxHexField(const UniValue& obj, const char* key, const std::string& label, bool allowEmpty = false)
+{
+    const UniValue& v = find_value(obj, key);
+    if (v.isNull()) {
+        if (allowEmpty) {
+            return {};
+        }
+        throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Missing '%s' in %s", key, label));
+    }
+    if (!v.isStr()) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("'%s' in %s must be hex string", key, label));
+    }
+    const std::string& hexStr = v.get_str();
+    if (hexStr.empty()) {
+        if (allowEmpty) {
+            return {};
+        }
+        throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("'%s' in %s must not be empty", key, label));
+    }
+    if ((hexStr.size() % 2) != 0 || !IsHex(hexStr)) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Invalid hex for '%s' in %s", key, label));
+    }
+    return ParseHex(hexStr);
+}
+
+CPubKey ParseSharedOwnerPubKey(const std::string& ownerArg)
+{
+    if (IsHex(ownerArg)) {
+        const std::vector<unsigned char> raw = ParseHex(ownerArg);
+        if (raw.size() == 33) {
+            const CPubKey pk(raw);
+            if (!pk.IsCompressed() || !pk.IsFullyValid()) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid 33-byte compressed owner public key");
+            }
+            return pk;
+        }
+        if (raw.size() == 32) {
+            const CXOnlyPubKey q(raw);
+            if (!q.IsFullyValid()) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid 32-byte x-only Taproot owner public key");
+            }
+            std::vector<unsigned char> canonical(33);
+            canonical[0] = 0x02;
+            std::memcpy(canonical.data() + 1, q.begin(), 32);
+            const CPubKey pk(canonical);
+            if (!pk.IsCompressed() || !pk.IsFullyValid()) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "Failed to derive canonical owner public key from x-only key");
+            }
+            return pk;
+        }
+    }
+
+    const CTxDestination dest = DecodeDestination(ownerArg);
+    if (const WitnessV1Taproot* pTap = boost::get<WitnessV1Taproot>(&dest)) {
+        if (!pTap->IsFullyValid()) {
+            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid Taproot owner address");
+        }
+        std::vector<unsigned char> canonical(33);
+        canonical[0] = 0x02;
+        std::memcpy(canonical.data() + 1, pTap->begin(), 32);
+        const CPubKey pk(canonical);
+        if (!pk.IsCompressed() || !pk.IsFullyValid()) {
+            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Failed to derive canonical owner pubkey from Taproot address");
+        }
+        return pk;
+    }
+    if (const CKeyID* pKeyId = boost::get<CKeyID>(&dest)) {
+        if (!pwalletMain) {
+            throw JSONRPCError(RPC_WALLET_ERROR, "Wallet is not available");
+        }
+        CPubKey pk;
+        LOCK(pwalletMain->cs_wallet);
+        if (!pwalletMain->GetPubKey(*pKeyId, pk) || !pk.IsCompressed() || !pk.IsFullyValid()) {
+            throw JSONRPCError(RPC_WALLET_ERROR, "Compressed public key for P2PKH ownerAddress not found in wallet");
+        }
+        return pk;
+    }
+
+    throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY,
+                       "owner must be a 33-byte compressed pubkey hex, 32-byte x-only pubkey hex, Taproot address, or wallet P2PKH address");
+}
+
+void PrepareUnsignedProTx(const CScript& dummyScript,
+                          size_t nReservePayloadBytes,
+                          const COutPoint* pExcludeOutpoint,
+                          CMutableTransaction& mtxOut,
+                          uint256& inputsHashOut)
+{
+    if (!pwalletMain) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "Wallet is not available");
+    }
+    EnsureWalletIsUnlocked();
+
+    LOCK2(cs_main, pwalletMain->cs_wallet);
+    ScopedSharedExcludeUnlock excludeGuard(pExcludeOutpoint);
+
+    const size_t nEstimatedPayload = std::max<size_t>(dummyScript.size(), nReservePayloadBytes);
+    const CAmount nFeePay = ::minRelayTxFee.GetFee(nEstimatedPayload + 512);
+
+    CWalletTx wtx;
+    CReserveKey reservekey(pwalletMain);
+    CAmount nFeeRequired = 0;
+    std::string strError;
+    if (!pwalletMain->CreateTransaction(dummyScript, 0, wtx, reservekey, nFeeRequired, strError, nullptr, ALL_COINS, nFeePay)) {
+        throw JSONRPCError(RPC_WALLET_ERROR, strError.empty() ? "CreateTransaction failed" : strError);
+    }
+    reservekey.KeepKey();
+
+    CMutableTransaction mtx(static_cast<const CTransaction&>(wtx));
+    for (CTxIn& txin : mtx.vin) {
+        txin.scriptSig.clear();
+        txin.scriptWitness.SetNull();
+    }
+    inputsHashOut = dip3::CalcProTxInputsHash(CTransaction(mtx));
+    mtxOut = std::move(mtx);
+}
+
+uint256 FinalizeAndBroadcastPreparedProTx(const std::string& txHex,
+                                          const uint256& expectedInputsHash,
+                                          const CScript& finalScript,
+                                          const COutPoint* pExcludeOutpoint)
+{
+    if (!pwalletMain) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "Wallet is not available");
+    }
+    if (!deterministicMNManager) {
+        throw JSONRPCError(RPC_INTERNAL_ERROR, "Deterministic MN manager not initialized");
+    }
+    EnsureWalletIsUnlocked();
+
+    CTransaction txDecoded;
+    if (!DecodeHexTx(txDecoded, txHex)) {
+        throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "Failed to decode prepared ProTx hex");
+    }
+    CMutableTransaction mtx(txDecoded);
+    if (dip3::CalcProTxInputsHash(txDecoded) != expectedInputsHash) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Prepared ProTx inputsHash mismatch");
+    }
+
+    bool replaced = false;
+    for (auto& out : mtx.vout) {
+        if (out.nValue == 0 && !out.scriptPubKey.empty() && out.scriptPubKey[0] == OP_RETURN) {
+            out.scriptPubKey = finalScript;
+            replaced = true;
+            break;
+        }
+    }
+    if (!replaced) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Failed to locate OP_RETURN output in prepared ProTx");
+    }
+
+    LOCK2(cs_main, pwalletMain->cs_wallet);
+    ScopedSharedExcludeUnlock excludeGuard(pExcludeOutpoint);
+
+    const CTransaction txConst(mtx);
+    std::vector<CTxOut> spentOutputs;
+    spentOutputs.reserve(mtx.vin.size());
+    CAmount nValueIn = 0;
+    for (unsigned int nIn = 0; nIn < mtx.vin.size(); ++nIn) {
+        auto mi = pwalletMain->mapWallet.find(mtx.vin[nIn].prevout.hash);
+        if (mi == pwalletMain->mapWallet.end() || mtx.vin[nIn].prevout.n >= mi->second.vout.size()) {
+            throw JSONRPCError(RPC_WALLET_ERROR, "Prepared ProTx input not found in wallet");
+        }
+        const CTxOut& prevOut = mi->second.vout[mtx.vin[nIn].prevout.n];
+        spentOutputs.push_back(prevOut);
+        nValueIn += prevOut.nValue;
+    }
+
+    PrecomputedTransactionData precom(txConst);
+    precom.Init(txConst, std::vector<CTxOut>(spentOutputs));
+    for (unsigned int nIn = 0; nIn < mtx.vin.size(); ++nIn) {
+        SignatureData sigdata;
+        if (!ProduceSignature(TransactionSignatureCreator(pwalletMain, &txConst, nIn, spentOutputs[nIn].nValue, precom, SIGHASH_ALL),
+                              spentOutputs[nIn].scriptPubKey, sigdata)) {
+            throw JSONRPCError(RPC_WALLET_ERROR, "Failed to sign prepared ProTx wallet input");
+        }
+        UpdateTransaction(mtx, nIn, sigdata);
+    }
+
+    const CTransaction txSigned(mtx);
+    int64_t nSigOpCost = static_cast<int64_t>(GetLegacySigOpCount(txSigned)) * WITNESS_SCALE_FACTOR;
+    for (unsigned int nIn = 0; nIn < txSigned.vin.size(); ++nIn) {
+        if (spentOutputs[nIn].scriptPubKey.IsPayToScriptHash()) {
+            nSigOpCost += static_cast<int64_t>(spentOutputs[nIn].scriptPubKey.GetSigOpCount(txSigned.vin[nIn].scriptSig)) * WITNESS_SCALE_FACTOR;
+        }
+        nSigOpCost += CountWitnessSigOps(txSigned.vin[nIn].scriptSig, spentOutputs[nIn].scriptPubKey, &txSigned.vin[nIn].scriptWitness, STANDARD_SCRIPT_VERIFY_FLAGS);
+    }
+
+    const unsigned int nFinalVSize = static_cast<unsigned int>(GetVirtualTransactionSize(txSigned, nSigOpCost));
+    const CAmount nActualFee = nValueIn - txSigned.GetValueOut();
+    const CAmount nMinFinalFee = ::minRelayTxFee.GetFee(nFinalVSize);
+    if (nActualFee < nMinFinalFee) {
+        throw JSONRPCError(RPC_WALLET_ERROR,
+                           strprintf("Prepared ProTx fee (%lld sat) is below minRelayTxFee (%lld sat for %u vbytes)",
+                                     static_cast<long long>(nActualFee), static_cast<long long>(nMinFinalFee), nFinalVSize));
+    }
+
+    CValidationState state;
+    if (!deterministicMNManager->CheckSpecialTx(txSigned, chainActive.Tip(), state, *pcoinsTip)) {
+        throw JSONRPCError(RPC_VERIFY_ERROR, strprintf("ProTx rejected by consensus validation: %s", FormatStateMessage(state)));
+    }
+
+    CReserveKey dummyReserve(pwalletMain);
+    CWalletTx wtxSigned(pwalletMain, txSigned);
+    CWallet::CommitResult res = pwalletMain->CommitTransaction(wtxSigned, dummyReserve, g_connman.get());
+    if (res.status != CWallet::CommitStatus::OK) {
+        throw JSONRPCError(RPC_WALLET_ERROR, res.ToString());
+    }
+    excludeGuard.dismiss();
+    return wtxSigned.GetHash();
+}
+
+template <typename ProTxT>
+UniValue ExecuteSharedProTxAuth(dip3::ProTxType proTxType,
+                                  const char* typeLabel,
+                                  ProTxT& ptx,
+                                  const CPubKey& ownerPubKey,
+                                  const UniValue& authArg,
+                                  const COutPoint* pExcludeOutpoint)
+{
+    const UniValue authObj = ParseProTxObjectArg(authArg, "auth_json");
+    const UniValue& modeVal = find_value(authObj, "mode");
+    if (!modeVal.isStr() || modeVal.get_str().empty()) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "auth_json requires string field 'mode' ('prepare'|'keypath'|'tapscript'|'ecdsa')");
+    }
+    const std::string mode = ProTxToLowerAscii(modeVal.get_str());
+
+    if (mode == "prepare") {
+        ptx.nAuthMode = dip3::PROTX_AUTH_TAPROOT_KEYPATH;
+        ptx.vchSig.resize(64, 0);
+        const CScript dummyScript = dip3::BuildProTxScript(proTxType, ptx);
+
+        CMutableTransaction mtxPrepared;
+        uint256 inputsHash;
+        PrepareUnsignedProTx(dummyScript, 1024, pExcludeOutpoint, mtxPrepared, inputsHash);
+
+        ptx.inputsHash = inputsHash;
+        ptx.vchSig.clear();
+        const uint256 signHash = ptx.GetSignHash();
+        const uint256 keyPathMsgHash = dip3::ComputeProTxKeyPathSigHash(signHash);
+
+        UniValue res(UniValue::VOBJ);
+        res.push_back(Pair("prepared", true));
+        res.push_back(Pair("type", typeLabel));
+        res.push_back(Pair("txHex", EncodeHexTx(CTransaction(mtxPrepared))));
+        res.push_back(Pair("inputsHash", inputsHash.ToString()));
+        res.push_back(Pair("signHash", signHash.ToString()));
+        res.push_back(Pair("keyPathMsgHash", keyPathMsgHash.ToString()));
+
+        const std::vector<unsigned char> leafBytes = ParseProTxHexField(authObj, "leafScript", "auth_json", /*allowEmpty=*/true);
+        if (!leafBytes.empty()) {
+            const CScript leafCScript(leafBytes.begin(), leafBytes.end());
+            const uint256 leafHash = ComputeTapLeafHash(0xc0, leafCScript);
+            const uint256 tapscriptMsgHash = dip3::ComputeProTxTapscriptSigHash(leafHash, signHash);
+            res.push_back(Pair("leafHash", leafHash.ToString()));
+            res.push_back(Pair("tapscriptMsgHash", tapscriptMsgHash.ToString()));
+        }
+        return res;
+    }
+
+    if (mode == "keypath") {
+        if (!ownerPubKey.IsCompressed() || !ownerPubKey.IsFullyValid() || ownerPubKey[0] != 0x02) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "keypath mode requires canonical even-Y Taproot ownerPubKey (0x02 || Q)");
+        }
+        const UniValue& txHexVal = find_value(authObj, "txHex");
+        if (!txHexVal.isStr() || txHexVal.get_str().empty()) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "keypath mode requires 'txHex' from auth_json.mode='prepare'");
+        }
+        const std::vector<unsigned char> sigBytes = ParseProTxHexField(authObj, "signature", "auth_json");
+        if (sigBytes.size() != 64) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "keypath 'signature' must be 64-byte Schnorr signature");
+        }
+        CTransaction txDecoded;
+        if (!DecodeHexTx(txDecoded, txHexVal.get_str())) {
+            throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "Invalid 'txHex' in auth_json");
+        }
+        const uint256 inputsHash = dip3::CalcProTxInputsHash(txDecoded);
+        ptx.inputsHash = inputsHash;
+        ptx.nAuthMode = dip3::PROTX_AUTH_TAPROOT_KEYPATH;
+        ptx.vchSig = sigBytes;
+        ptx.tapscriptAuth = dip3::CProTxTapscriptAuth();
+
+        const CXOnlyPubKey Q(ownerPubKey.begin() + 1, 32);
+        const uint256 msgHash = dip3::ComputeProTxKeyPathSigHash(ptx.GetSignHash());
+        if (!Q.VerifySchnorr(msgHash, ptx.vchSig)) {
+            throw JSONRPCError(RPC_VERIFY_ERROR, "keypath Schnorr signature failed verification against Taproot owner key Q");
+        }
+
+        const CScript finalScript = dip3::BuildProTxScript(proTxType, ptx);
+        return FinalizeAndBroadcastPreparedProTx(txHexVal.get_str(), inputsHash, finalScript, pExcludeOutpoint).ToString();
+    }
+
+    if (mode == "tapscript") {
+        const UniValue& txHexVal = find_value(authObj, "txHex");
+        if (!txHexVal.isStr() || txHexVal.get_str().empty()) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "tapscript mode requires 'txHex' from auth_json.mode='prepare'");
+        }
+        const UniValue& nestedTapVal = find_value(authObj, "tapscriptAuth");
+        const UniValue& srcObj = nestedTapVal.isObject() ? nestedTapVal : authObj;
+
+        const std::vector<unsigned char> leafBytes = ParseProTxHexField(srcObj, "leafScript", "auth_json");
+        const std::vector<unsigned char> controlBlock = ParseProTxHexField(srcObj, "controlBlock", "auth_json");
+        const UniValue& sigsVal = find_value(srcObj, "signatures");
+        if (!sigsVal.isArray() || sigsVal.empty()) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "tapscript mode requires non-empty 'signatures' JSON array");
+        }
+
+        std::vector<std::vector<unsigned char>> vchSigs;
+        vchSigs.reserve(sigsVal.size());
+        for (size_t i = 0; i < sigsVal.size(); ++i) {
+            if (!sigsVal[i].isStr()) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("tapscript signatures[%u] must be hex string", static_cast<unsigned>(i)));
+            }
+            const std::string& s = sigsVal[i].get_str();
+            if (s.empty()) {
+                vchSigs.emplace_back();
+            } else {
+                if (s.size() != 128 || !IsHex(s)) {
+                    throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("tapscript signatures[%u] must be empty or 64-byte Schnorr signature hex", static_cast<unsigned>(i)));
+                }
+                vchSigs.push_back(ParseHex(s));
+            }
+        }
+
+        CTransaction txDecoded;
+        if (!DecodeHexTx(txDecoded, txHexVal.get_str())) {
+            throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "Invalid 'txHex' in auth_json");
+        }
+        const uint256 inputsHash = dip3::CalcProTxInputsHash(txDecoded);
+        ptx.inputsHash = inputsHash;
+        ptx.nAuthMode = dip3::PROTX_AUTH_TAPROOT_SCRIPT;
+        ptx.vchSig.clear();
+        ptx.tapscriptAuth.leafScript = leafBytes;
+        ptx.tapscriptAuth.controlBlock = controlBlock;
+        ptx.tapscriptAuth.vchSigs = std::move(vchSigs);
+
+        const CScript finalScript = dip3::BuildProTxScript(proTxType, ptx);
+        return FinalizeAndBroadcastPreparedProTx(txHexVal.get_str(), inputsHash, finalScript, pExcludeOutpoint).ToString();
+    }
+
+    if (mode == "ecdsa") {
+        ptx.nAuthMode = dip3::PROTX_AUTH_ECDSA_P2PKH;
+        ptx.tapscriptAuth = dip3::CProTxTapscriptAuth();
+
+        const UniValue& txHexVal = find_value(authObj, "txHex");
+        const UniValue& sigVal = find_value(authObj, "signature");
+        if (!txHexVal.isNull() || !sigVal.isNull()) {
+            if (!txHexVal.isStr() || txHexVal.get_str().empty() || !sigVal.isStr() || sigVal.get_str().empty()) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "Prepared ecdsa mode requires both 'txHex' and 'signature'");
+            }
+            const std::vector<unsigned char> sigBytes = ParseProTxHexField(authObj, "signature", "auth_json");
+            CTransaction txDecoded;
+            if (!DecodeHexTx(txDecoded, txHexVal.get_str())) {
+                throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "Invalid 'txHex' in auth_json");
+            }
+            const uint256 inputsHash = dip3::CalcProTxInputsHash(txDecoded);
+            ptx.inputsHash = inputsHash;
+            ptx.vchSig = sigBytes;
+            if (!ownerPubKey.VerifyStrictDER(ptx.GetSignHash(), ptx.vchSig)) {
+                throw JSONRPCError(RPC_VERIFY_ERROR, "ecdsa signature failed strict DER verification against ownerPubKey");
+            }
+            const CScript finalScript = dip3::BuildProTxScript(proTxType, ptx);
+            return FinalizeAndBroadcastPreparedProTx(txHexVal.get_str(), inputsHash, finalScript, pExcludeOutpoint).ToString();
+        }
+
+        if (!pwalletMain) {
+            throw JSONRPCError(RPC_WALLET_ERROR, "Wallet is not available");
+        }
+        EnsureWalletIsUnlocked();
+        CKey ownerKey;
+        {
+            LOCK(pwalletMain->cs_wallet);
+            if (!pwalletMain->GetKey(ownerPubKey.GetID(), ownerKey)) {
+                throw JSONRPCError(RPC_WALLET_ERROR, "Owner private key not found in wallet for ECDSA signing");
+            }
+        }
+        ptx.vchSig.resize(72, 0);
+        const CScript dummyScript = dip3::BuildProTxScript(proTxType, ptx);
+        const uint256 txHash = CreateAndSendProTx(dummyScript, [&](const uint256& inputsHash) {
+            ptx.inputsHash = inputsHash;
+            ptx.vchSig.clear();
+            if (!ownerKey.Sign(ptx.GetSignHash(), ptx.vchSig)) {
+                throw JSONRPCError(RPC_WALLET_ERROR, "Failed to ECDSA-sign ProTx with owner key");
+            }
+            return dip3::BuildProTxScript(proTxType, ptx);
+        }, pExcludeOutpoint);
+        return txHash.ToString();
+    }
+
+    throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Invalid auth_json mode '%s' (expected prepare|keypath|tapscript|ecdsa)", mode));
+}
+
+} // namespace
 #endif // ENABLE_WALLET
 
 static int ParseProTxIntArg(const UniValue& val, const std::string& name)
@@ -756,20 +1228,114 @@ static int ParseProTxIntArg(const UniValue& val, const std::string& name)
     throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Invalid integer for %s", name));
 }
 
+static UniValue ParseProTxJsonArg(const UniValue& val, const std::string& name, bool requireArray = false, bool requireObject = false)
+{
+    UniValue parsed;
+    if (val.isArray() || val.isObject()) {
+        parsed = val;
+    } else if (val.isStr()) {
+        if (!parsed.read(val.get_str())) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Invalid JSON for %s", name));
+        }
+    } else {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("%s must be JSON text, array, or object", name));
+    }
+    if (requireArray && !parsed.isArray()) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("%s must be a JSON array", name));
+    }
+    if (requireObject && !parsed.isObject()) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("%s must be a JSON object", name));
+    }
+    return parsed;
+}
+
+static std::vector<dip3::CMasternodePayeeShare> ParseProTxPayeesJSON(const UniValue& val)
+{
+    const UniValue arr = ParseProTxJsonArg(val, "payees_json", /*requireArray=*/true);
+    if (arr.empty() || arr.size() > dip3::MAX_SHARED_MN_PAYEES) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER,
+                           strprintf("payees_json must contain 1..%u payees", static_cast<unsigned>(dip3::MAX_SHARED_MN_PAYEES)));
+    }
+
+    std::vector<dip3::CMasternodePayeeShare> vPayees;
+    std::set<CScript> seenScripts;
+    uint32_t nTotalBps = 0;
+    vPayees.reserve(arr.size());
+
+    for (size_t i = 0; i < arr.size(); ++i) {
+        const UniValue& item = arr[i];
+        if (!item.isObject()) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("payees[%u] must be an object", static_cast<unsigned>(i)));
+        }
+
+        const UniValue& bpsVal = !find_value(item, "share_bps").isNull() ? find_value(item, "share_bps")
+                               : !find_value(item, "shareBps").isNull() ? find_value(item, "shareBps")
+                               : find_value(item, "bps");
+        if (bpsVal.isNull()) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("payees[%u] missing 'share_bps'", static_cast<unsigned>(i)));
+        }
+        const int nShareBps = ParseProTxIntArg(bpsVal, strprintf("payees[%u].share_bps", static_cast<unsigned>(i)));
+        if (nShareBps < dip3::MIN_SHARED_MN_SHARE_BPS || nShareBps > dip3::SHARED_MN_TOTAL_BPS) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER,
+                               strprintf("payees[%u].share_bps must be in %u..%u",
+                                         static_cast<unsigned>(i), dip3::MIN_SHARED_MN_SHARE_BPS, dip3::SHARED_MN_TOTAL_BPS));
+        }
+
+        CScript scriptPayout;
+        const UniValue& spkVal = !find_value(item, "scriptPubKey").isNull() ? find_value(item, "scriptPubKey") : find_value(item, "payoutScript");
+        if (!spkVal.isNull()) {
+            if (!spkVal.isStr() || spkVal.get_str().empty() || (spkVal.get_str().size() % 2) != 0 || !IsHex(spkVal.get_str())) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Invalid scriptPubKey hex in payees[%u]", static_cast<unsigned>(i)));
+            }
+            const std::vector<unsigned char> bytes = ParseHex(spkVal.get_str());
+            scriptPayout = CScript(bytes.begin(), bytes.end());
+        } else {
+            const UniValue& addrVal = !find_value(item, "address").isNull() ? find_value(item, "address")
+                                    : !find_value(item, "payout").isNull() ? find_value(item, "payout")
+                                    : find_value(item, "payoutAddress");
+            if (!addrVal.isStr() || addrVal.get_str().empty()) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("payees[%u] missing 'address' or 'scriptPubKey'", static_cast<unsigned>(i)));
+            }
+            const CTxDestination dest = DecodeDestination(addrVal.get_str());
+            if (!IsValidDestination(dest)) {
+                throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, strprintf("Invalid address in payees[%u]: %s", static_cast<unsigned>(i), addrVal.get_str()));
+            }
+            scriptPayout = GetScriptForDestination(dest);
+        }
+
+        if (!dip3::IsCanonicalSharedPayoutScript(scriptPayout)) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Non-canonical payout script in payees[%u]", static_cast<unsigned>(i)));
+        }
+        if (!seenScripts.insert(scriptPayout).second) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Duplicate payout script in payees[%u]", static_cast<unsigned>(i)));
+        }
+        nTotalBps += static_cast<uint32_t>(nShareBps);
+        vPayees.emplace_back(std::move(scriptPayout), static_cast<uint16_t>(nShareBps));
+    }
+
+    if (nTotalBps != dip3::SHARED_MN_TOTAL_BPS) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER,
+                           strprintf("payees_json share_bps must sum to %u (got %u)", dip3::SHARED_MN_TOTAL_BPS, nTotalBps));
+    }
+    return vPayees;
+}
+
 UniValue protx(const JSONRPCRequest& request)
 {
     if (request.fHelp || request.params.size() < 1) {
         throw std::runtime_error(
             "protx \"command\" ...\n"
-            "Manage and query KTIP-0014 (DIP3) deterministic masternodes.\n"
+            "Manage and query KTIP-0014 (DIP3) and KTIP-0013 (Shared MN) deterministic masternodes.\n"
             "Commands:\n"
             "  bls_generate                                                              Generate a fresh BLS12-381 operator keypair & PoP\n"
             "  bls_pop <opBlsSecret>                                                     Compute BLS12-381 Proof-of-Possession for an existing secret key\n"
             "  list [registered|valid|detailed]                                          List deterministic masternodes at chain tip\n"
             "  info <proTxHash>                                                          Show detailed info for a deterministic masternode\n"
             "  register <colHash> <colIdx> <ip:port> <ownerAddr> <opBlsPub> <voteAddr> <opRewardBps> <payoutAddr> (<opBlsPoP>)\n"
+            "  register_shared <colHash> <colIdx> <ip:port> <ownerPubKeyOrTaproot> <opBlsPub> <voteAddr> <opRewardBps> <payees_json> <auth_json> (<opBlsPoP>)\n"
             "  update_service <proTxHash> <ip:port> <opBlsSecret> (<opPayoutAddr>)       Update service IP:port / revive PoSe ban\n"
             "  update_registrar <proTxHash> <opBlsPub> <voteAddr> <payoutAddr> (<opBlsPoP>) Update operator / voting / payout\n"
+            "  update_registrar_shared <proTxHash> <opBlsPub> <voteAddr> <auth_json> (<opBlsPoP>) Update shared MN operator / voting\n"
             "  revoke <proTxHash> <opBlsSecret> (<reason>)                               Revoke operator BLS key\n"
             "  wallet_list                                                               List wallet-managed masternodes & drafts (wallet.dat)\n"
             "  set_alias <outpoint_or_protxhash> <alias>                                 Set or rename local alias in wallet.dat\n"
@@ -1091,6 +1657,170 @@ UniValue protx(const JSONRPCRequest& request)
             return dip3::BuildProTxScript(dip3::PROTX_UPREG, ptx);
         });
         return txHash.ToString();
+    }
+
+    if (cmd == "register_shared") {
+        if (request.params.size() < 10) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER,
+                               "protx register_shared requires <colHash> <colIdx> <ip:port> <ownerPubKeyOrTaproot> <opBlsPub> <voteAddr> <opRewardBps> <payees_json> <auth_json> (<opBlsPoP>)");
+        }
+        if (!pwalletMain) {
+            throw JSONRPCError(RPC_WALLET_ERROR, "Wallet is not available");
+        }
+
+        const uint256 colHash = ParseHashV(request.params[1], "collateralHash");
+        const int colIdx = ParseProTxIntArg(request.params[2], "collateralIndex");
+        if (colIdx < 0) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid collateralIndex");
+        }
+        const COutPoint colOut(colHash, static_cast<uint32_t>(colIdx));
+
+        CService addr;
+        if (!Lookup(request.params[3].get_str().c_str(), addr, Params().GetDefaultPort(), false) || !addr.IsValid() || addr.GetPort() == 0) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid ipAndPort");
+        }
+
+        if (!request.params[4].isStr() || request.params[4].get_str().empty()) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "ownerPubKeyOrTaproot must be a non-empty string");
+        }
+        const CPubKey ownerPubKey = ParseSharedOwnerPubKey(request.params[4].get_str());
+
+        const std::vector<unsigned char> vchOpPub = ParseHexV(request.params[5], "operatorPubKey");
+        CBLSPubKey opPubKey;
+        if (!opPubKey.SetBuf(vchOpPub.data(), vchOpPub.size()) || !opPubKey.IsValid()) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid 48-byte BLS operatorPubKey");
+        }
+
+        const CTxDestination voteDest = DecodeDestination(request.params[6].get_str());
+        const CKeyID* voteKeyID = boost::get<CKeyID>(&voteDest);
+        if (!voteKeyID) {
+            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "votingAddress must be a P2PKH address");
+        }
+
+        const int opReward = ParseProTxIntArg(request.params[7], "operatorReward");
+        if (opReward < 0 || opReward > 10000) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "operatorReward must be 0..10000 (bps)");
+        }
+
+        const std::vector<dip3::CMasternodePayeeShare> vPayees = ParseProTxPayeesJSON(request.params[8]);
+
+        CBLSSignature blsPoP;
+        if (request.params.size() > 10 && !request.params[10].isNull() &&
+            !(request.params[10].isStr() && request.params[10].get_str().empty())) {
+            const std::vector<unsigned char> vchPoP = ParseHexV(request.params[10], "operatorBlsPoP");
+            if (vchPoP.size() != 96 || !blsPoP.SetBuf(vchPoP.data(), vchPoP.size()) || !blsPoP.VerifyPoP(opPubKey)) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid 96-byte BLS operatorBlsPoP for operatorPubKey");
+            }
+        } else {
+            TryResolveLocalOperatorPoP(&colOut, opPubKey, blsPoP);
+        }
+        if (!blsPoP.IsValid() || !blsPoP.VerifyPoP(opPubKey)) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "KTDIP3 ProRegTx v3 requires <operatorBlsPoP> (10th param) or local operator secret key");
+        }
+
+        dip3::CProRegTx ptx;
+        ptx.nVersion = 3;
+        ptx.collateralOutpoint = colOut;
+        ptx.addr = addr;
+        ptx.pubKeyOwner = ownerPubKey;
+        ptx.blsPubKeyOperator = opPubKey;
+        ptx.blsPoP = blsPoP;
+        ptx.keyIDVoting = *voteKeyID;
+        ptx.nOperatorReward = static_cast<uint16_t>(opReward);
+        ptx.vPayees = vPayees;
+        ptx.scriptPayout = vPayees[0].scriptPubKey;
+
+        const UniValue result = ExecuteSharedProTxAuth(dip3::PROTX_REG, "proreg", ptx, ownerPubKey, request.params[9], &colOut);
+        if (result.isStr()) {
+            const uint256 txHash = uint256S(result.get_str());
+            CMasternodeWalletRecord metaRec;
+            if (pwalletMain->GetMasternodeMeta(colOut, metaRec)) {
+                pwalletMain->UpdateMasternodeProTxHash(colOut, txHash, addr.ToString(), HexStr(opPubKey.begin(), opPubKey.end()));
+            } else {
+                bool fTrackInWallet = false;
+                {
+                    LOCK(pwalletMain->cs_wallet);
+                    if (pwalletMain->HaveKey(ownerPubKey.GetID()) || pwalletMain->HaveKey(*voteKeyID)) {
+                        fTrackInWallet = true;
+                    } else {
+                        auto itCol = pwalletMain->mapWallet.find(colOut.hash);
+                        if (itCol != pwalletMain->mapWallet.end() && colOut.n < itCol->second.vout.size() &&
+                            pwalletMain->IsMine(itCol->second.vout[colOut.n]) != ISMINE_NO) {
+                            fTrackInWallet = true;
+                        }
+                    }
+                }
+                if (fTrackInWallet) {
+                    metaRec.collateralOutpoint = colOut;
+                    metaRec.strService = addr.ToString();
+                    metaRec.strOperatorBlsPubKey = HexStr(opPubKey.begin(), opPubKey.end());
+                    metaRec.strOperatorBlsPoP = HexStr(blsPoP.begin(), blsPoP.end());
+                    metaRec.proTxHash = txHash;
+                    metaRec.nOperatorRewardBps = static_cast<uint16_t>(opReward);
+                    CTxDestination firstDest;
+                    if (ExtractDestination(vPayees[0].scriptPubKey, firstDest)) {
+                        metaRec.strPayoutAddress = EncodeDestination(firstDest);
+                    }
+                    metaRec.nCreateTime = GetTime();
+                    pwalletMain->AddOrUpdateMasternodeMeta(metaRec);
+                }
+            }
+        }
+        return result;
+    }
+
+    if (cmd == "update_registrar_shared") {
+        if (request.params.size() < 5) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER,
+                               "protx update_registrar_shared requires <proTxHash> <opBlsPub> <voteAddr> <auth_json> (<opBlsPoP>)");
+        }
+        if (!pwalletMain) {
+            throw JSONRPCError(RPC_WALLET_ERROR, "Wallet is not available");
+        }
+
+        const uint256 proTxHash = ParseHashV(request.params[1], "proTxHash");
+        const dip3::CDeterministicMN* pmn = mnList.GetMN(proTxHash);
+        if (!pmn) {
+            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "ProTx not found");
+        }
+        if (!pmn->state.IsSharedOrTaproot()) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "Target masternode is not a KTIP-0013 shared/Taproot masternode; use 'protx update_registrar'");
+        }
+
+        const std::vector<unsigned char> vchOpPub = ParseHexV(request.params[2], "operatorPubKey");
+        CBLSPubKey opPubKey;
+        if (!opPubKey.SetBuf(vchOpPub.data(), vchOpPub.size()) || !opPubKey.IsValid()) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid 48-byte BLS operatorPubKey");
+        }
+
+        const CTxDestination voteDest = DecodeDestination(request.params[3].get_str());
+        const CKeyID* voteKeyID = boost::get<CKeyID>(&voteDest);
+        if (!voteKeyID) {
+            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "votingAddress must be P2PKH");
+        }
+
+        CBLSSignature blsPoP;
+        if (request.params.size() > 5 && !request.params[5].isNull() &&
+            !(request.params[5].isStr() && request.params[5].get_str().empty())) {
+            const std::vector<unsigned char> vchPoP = ParseHexV(request.params[5], "operatorBlsPoP");
+            if (vchPoP.size() != 96 || !blsPoP.SetBuf(vchPoP.data(), vchPoP.size()) || !blsPoP.VerifyPoP(opPubKey)) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid 96-byte BLS operatorBlsPoP for operatorPubKey");
+            }
+        } else {
+            TryResolveLocalOperatorPoP(&pmn->collateralOutpoint, opPubKey, blsPoP);
+        }
+        if (!blsPoP.IsValid() || !blsPoP.VerifyPoP(opPubKey)) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "KTDIP3 ProUpRegTx v3 requires <operatorBlsPoP> (5th param) or local operator secret key");
+        }
+
+        dip3::CProUpRegTx ptx;
+        ptx.nVersion = 3;
+        ptx.proTxHash = proTxHash;
+        ptx.blsPubKeyOperator = opPubKey;
+        ptx.blsPoP = blsPoP;
+        ptx.keyIDVoting = *voteKeyID;
+
+        return ExecuteSharedProTxAuth(dip3::PROTX_UPREG, "proupreg", ptx, pmn->state.pubKeyOwner, request.params[4], &pmn->collateralOutpoint);
     }
 
     if (cmd == "revoke") {

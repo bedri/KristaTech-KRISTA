@@ -8,17 +8,31 @@
 #include "rpc/server.h"
 #include "rpc/client.h"
 
+#include "adam.h"
 #include "base58.h"
 #include "chainparams.h"
 #include "chainparamsbase.h"
+#include "consensus/merkle.h"
+#include "consensus/validation.h"
+#include "core_io.h"
+#include "crypto/bls.h"
 #include "evo/deterministicmns.h"
 #include "httpserver.h"
+#include "main.h"
+#include "masternode.h"
 #include "netbase.h"
+#include "policy/policy.h"
+#include "primitives/transaction.h"
+#include "random.h"
+#include "script/interpreter.h"
+#include "script/standard.h"
+#include "txmempool.h"
 #include "util.h"
 
 #include "test/test_kristatech.h"
 #ifdef ENABLE_WALLET
 #include "wallet/test/wallet_test_fixture.h"
+#include "wallet/wallet.h"
 #endif
 
 #include <boost/algorithm/string.hpp>
@@ -545,6 +559,574 @@ BOOST_AUTO_TEST_CASE(rpc_overflow_and_timer_cancel_guards)
     BOOST_CHECK(genZero.isArray() && genZero.empty());
     BOOST_CHECK_THROW(CallRPC("generate -1"), std::runtime_error);
     BOOST_CHECK_THROW(CallRPC("generate 2147483647"), std::runtime_error);
+}
+
+static UniValue CallRPCParams(const std::string& method, const UniValue& params)
+{
+    JSONRPCRequest request;
+    request.strMethod = method;
+    request.params = params;
+    request.fHelp = false;
+    BOOST_REQUIRE(tableRPC[method]);
+    try {
+        return (*tableRPC[method]->actor)(request);
+    } catch (const UniValue& objError) {
+        throw std::runtime_error(find_value(objError, "message").get_str());
+    }
+}
+
+static std::pair<std::string, std::string> NewBech32AddrAndPubKey()
+{
+    UniValue params(UniValue::VARR);
+    params.push_back("");
+    params.push_back("bech32");
+    const std::string addr = CallRPCParams("getnewaddress", params).get_str();
+    const std::string pubHex = find_value(CallRPC("validateaddress " + addr), "pubkey").get_str();
+    BOOST_REQUIRE_EQUAL(pubHex.size(), 66U);
+    return {addr, pubHex};
+}
+
+static void InitCompressedHDWalletForTest()
+{
+    BOOST_REQUIRE(pwalletMain != nullptr);
+    LOCK2(cs_main, pwalletMain->cs_wallet);
+    pwalletMain->SetMinVersion(FEATURE_PRE_SPLIT_KEYPOOL);
+    pwalletMain->SetupSPKM(false);
+}
+
+BOOST_AUTO_TEST_CASE(rpc_sharedmn_vault_musig2_and_ctv_exit_e2e)
+{
+    InitCompressedHDWalletForTest();
+    const auto p1 = NewBech32AddrAndPubKey();
+    const auto p2 = NewBech32AddrAndPubKey();
+    const auto p3 = NewBech32AddrAndPubKey();
+    const std::string& addr1 = p1.first;
+    const std::string& addr2 = p2.first;
+    const std::string& addr3 = p3.first;
+    const std::string& pk1 = p1.second;
+    const std::string& pk2 = p2.second;
+    const std::string& pk3 = p3.second;
+
+    UniValue participants(UniValue::VARR);
+    auto makePart = [](const std::string& pk, const std::string& addr, int bps) {
+        UniValue p(UniValue::VOBJ);
+        p.push_back(Pair("pubkey", pk));
+        p.push_back(Pair("payout", addr));
+        p.push_back(Pair("share_bps", bps));
+        return p;
+    };
+    participants.push_back(makePart(pk1, addr1, 5000));
+    participants.push_back(makePart(pk2, addr2, 3000));
+    participants.push_back(makePart(pk3, addr3, 2000));
+
+    // 1. Derive trustless vault via sharedmn create_vault & verify via sharedmn verify_vault
+    UniValue createParams(UniValue::VARR);
+    createParams.push_back("create_vault");
+    createParams.push_back("trustless");
+    createParams.push_back(43200);
+    createParams.push_back(2);
+    createParams.push_back(participants);
+    const UniValue vaultTrustless = CallRPCParams("sharedmn", createParams);
+
+    const std::string tapAddr = find_value(vaultTrustless, "taprootAddress").get_str();
+    const std::string merkleRootHex = find_value(vaultTrustless, "merkleRoot").get_str();
+    const std::string outputPkHex = find_value(vaultTrustless, "outputPubKey").get_str();
+    const std::string tapSpkHex = find_value(vaultTrustless, "taprootScriptPubKey").get_str();
+    BOOST_CHECK(!tapAddr.empty());
+    BOOST_CHECK_EQUAL(find_value(vaultTrustless, "mode").get_str(), "trustless");
+    BOOST_CHECK_EQUAL(find_value(vaultTrustless, "payees").get_array().size(), 3U);
+
+    UniValue verifyParams(UniValue::VARR);
+    verifyParams.push_back("verify_vault");
+    verifyParams.push_back("trustless");
+    verifyParams.push_back(43200);
+    verifyParams.push_back(2);
+    verifyParams.push_back(participants);
+    verifyParams.push_back(tapAddr);
+    const UniValue verifyOk = CallRPCParams("sharedmn", verifyParams);
+    BOOST_CHECK(find_value(verifyOk, "valid").get_bool());
+    BOOST_CHECK(find_value(verifyOk, "addressMatched").get_bool());
+
+    // Consortium mode derives distinct NUMS vault and verify detects address mismatch against trustless addr
+    UniValue verifyMismatchParams(UniValue::VARR);
+    verifyMismatchParams.push_back("verify_vault");
+    verifyMismatchParams.push_back("consortium");
+    verifyMismatchParams.push_back(43200);
+    verifyMismatchParams.push_back(2);
+    verifyMismatchParams.push_back(participants);
+    verifyMismatchParams.push_back(tapAddr);
+    const UniValue verifyBad = CallRPCParams("sharedmn", verifyMismatchParams);
+    BOOST_CHECK(!find_value(verifyBad, "valid").get_bool());
+    BOOST_CHECK(!find_value(verifyBad, "addressMatched").get_bool());
+    BOOST_CHECK(find_value(verifyBad, "taprootAddress").get_str() != tapAddr);
+
+    // 2. MuSig2 keyagg & 3-of-3 Taproot-tweaked signing (with intentionally reversed key order)
+    UniValue pksUnsorted(UniValue::VARR);
+    pksUnsorted.push_back(pk3);
+    pksUnsorted.push_back(pk1);
+    pksUnsorted.push_back(pk2);
+
+    UniValue keyaggParams(UniValue::VARR);
+    keyaggParams.push_back("keyagg");
+    keyaggParams.push_back(pksUnsorted);
+    keyaggParams.push_back(merkleRootHex);
+    const UniValue keyaggRes = CallRPCParams("musig2", keyaggParams);
+    BOOST_CHECK_EQUAL(find_value(keyaggRes, "tweakedOutputPubKey").get_str(), outputPkHex);
+    BOOST_CHECK_EQUAL(find_value(keyaggRes, "taprootAddress").get_str(), tapAddr);
+
+    const std::string msg32 = GetRandHash().ToString();
+    std::vector<std::string> signerPks = {pk3, pk1, pk2};
+    std::vector<std::string> handles(3);
+    UniValue pubNonces(UniValue::VARR);
+    for (size_t i = 0; i < 3; ++i) {
+        UniValue ngParams(UniValue::VARR);
+        ngParams.push_back("nonce_gen");
+        ngParams.push_back(signerPks[i]);
+        ngParams.push_back(msg32);
+        ngParams.push_back(pksUnsorted);
+        ngParams.push_back(merkleRootHex);
+        const UniValue ngRes = CallRPCParams("musig2", ngParams);
+        handles[i] = find_value(ngRes, "nonceHandle").get_str();
+        pubNonces.push_back(find_value(ngRes, "pubNonce").get_str());
+    }
+
+    UniValue partialSigs(UniValue::VARR);
+    for (size_t i = 0; i < 3; ++i) {
+        UniValue psParams(UniValue::VARR);
+        psParams.push_back("partial_sign");
+        psParams.push_back(handles[i]);
+        psParams.push_back(signerPks[i]);
+        psParams.push_back(msg32);
+        psParams.push_back(pksUnsorted);
+        psParams.push_back(pubNonces);
+        psParams.push_back(merkleRootHex);
+        const UniValue psRes = CallRPCParams("musig2", psParams);
+        partialSigs.push_back(find_value(psRes, "partialSig").get_str());
+    }
+
+    // SecNonce handle must be permanently scrubbed after first partial_sign attempt
+    {
+        UniValue reuseParams(UniValue::VARR);
+        reuseParams.push_back("partial_sign");
+        reuseParams.push_back(handles[0]);
+        reuseParams.push_back(signerPks[0]);
+        reuseParams.push_back(msg32);
+        reuseParams.push_back(pksUnsorted);
+        reuseParams.push_back(pubNonces);
+        reuseParams.push_back(merkleRootHex);
+        BOOST_CHECK_THROW(CallRPCParams("musig2", reuseParams), std::runtime_error);
+    }
+
+    UniValue aggParams(UniValue::VARR);
+    aggParams.push_back("aggregate");
+    aggParams.push_back(pksUnsorted);
+    aggParams.push_back(pubNonces);
+    aggParams.push_back(msg32);
+    aggParams.push_back(partialSigs);
+    aggParams.push_back(merkleRootHex);
+    const UniValue aggRes = CallRPCParams("musig2", aggParams);
+    BOOST_CHECK(find_value(aggRes, "valid").get_bool());
+    BOOST_CHECK_EQUAL(find_value(aggRes, "pubKey").get_str(), outputPkHex);
+    const std::vector<unsigned char> aggSigBytes = ParseHex(find_value(aggRes, "signature").get_str());
+    BOOST_REQUIRE_EQUAL(aggSigBytes.size(), 64U);
+    const CXOnlyPubKey outXOnly(ParseHex(outputPkHex));
+    BOOST_CHECK(outXOnly.VerifySchnorr(uint256S(msg32), aggSigBytes));
+
+    // 3. Unilateral OP_CTV + CSV exit build (with explicit admin_m AND omitted admin_m default) & VerifyScript
+    const uint256 colHash = GetRandHash();
+    const CAmount colAmount = CMasternode::GetMasternodeNodeCollateral(0);
+    const CAmount refundFeeSat = 100000;
+
+    UniValue ctvParamsDefault(UniValue::VARR);
+    ctvParamsDefault.push_back("build_ctv_exit");
+    ctvParamsDefault.push_back(colHash.ToString());
+    ctvParamsDefault.push_back(0);
+    ctvParamsDefault.push_back(43200);
+    ctvParamsDefault.push_back(participants);
+    ctvParamsDefault.push_back(refundFeeSat);
+    ctvParamsDefault.push_back(false);
+    const UniValue ctvUnsigned = CallRPCParams("sharedmn", ctvParamsDefault);
+    BOOST_CHECK(!find_value(ctvUnsigned, "signed").get_bool());
+
+    UniValue ctvParamsSigned(UniValue::VARR);
+    ctvParamsSigned.push_back("build_ctv_exit");
+    ctvParamsSigned.push_back(colHash.ToString());
+    ctvParamsSigned.push_back(0);
+    ctvParamsSigned.push_back(43200);
+    ctvParamsSigned.push_back(2);
+    ctvParamsSigned.push_back(participants);
+    ctvParamsSigned.push_back(refundFeeSat);
+    ctvParamsSigned.push_back(true);
+    const UniValue ctvSigned = CallRPCParams("sharedmn", ctvParamsSigned);
+    BOOST_CHECK(find_value(ctvSigned, "signed").get_bool());
+    BOOST_CHECK_EQUAL(find_value(ctvSigned, "taprootAddress").get_str(), tapAddr);
+
+    CTransaction txExit;
+    BOOST_REQUIRE(DecodeHexTx(txExit, find_value(ctvSigned, "hex").get_str()));
+    BOOST_CHECK_EQUAL(txExit.nVersion, 2);
+    BOOST_REQUIRE_EQUAL(txExit.vin.size(), 1U);
+    BOOST_CHECK(txExit.vin[0].prevout.hash == colHash);
+    BOOST_CHECK_EQUAL(txExit.vin[0].prevout.n, 0U);
+    BOOST_CHECK_EQUAL(txExit.vin[0].nSequence, 43200U);
+    BOOST_CHECK_EQUAL(txExit.GetValueOut(), colAmount - refundFeeSat);
+
+    const std::vector<unsigned char> tapSpkBytes = ParseHex(tapSpkHex);
+    const CScript tapSpk(tapSpkBytes.begin(), tapSpkBytes.end());
+    PrecomputedTransactionData precomExit(txExit);
+    precomExit.Init(txExit, {CTxOut(colAmount, tapSpk)});
+    ScriptError exitSer = SCRIPT_ERR_UNKNOWN_ERROR;
+    BOOST_CHECK(VerifyScript(txExit.vin[0].scriptSig,
+                             tapSpk,
+                             &txExit.vin[0].scriptWitness,
+                             STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_SIGPUSHONLY,
+                             TransactionSignatureChecker(&txExit, 0, colAmount, precomExit),
+                             &exitSer));
+}
+
+BOOST_AUTO_TEST_CASE(rpc_protx_shared_register_upreg_and_info_e2e)
+{
+    InitCompressedHDWalletForTest();
+
+    CBlockIndex* pOrigTip = nullptr;
+    {
+        LOCK(cs_main);
+        pOrigTip = chainActive.Tip();
+    }
+    BOOST_REQUIRE(pOrigTip != nullptr);
+
+    std::vector<uint256> vHashes;
+    std::vector<CBlockIndex*> vIdxs;
+    std::vector<COutPoint> vCoinsAdded;
+    std::unique_ptr<dip3::CDeterministicMNManager> origMgr = std::move(deterministicMNManager);
+    const CFeeRate origPayTxFee = payTxFee;
+    const bool origSendFree = fSendFreeTransactions;
+
+    struct SharedProTxCleanup {
+        CBlockIndex* origTip;
+        std::unique_ptr<dip3::CDeterministicMNManager> origMgr;
+        CFeeRate origFee;
+        bool origSendFree;
+        std::vector<uint256>& hashes;
+        std::vector<CBlockIndex*>& idxs;
+        std::vector<COutPoint>& coins;
+        ~SharedProTxCleanup()
+        {
+            LOCK(cs_main);
+            mempool.clear();
+            deterministicMNManager = std::move(origMgr);
+            chainActive.SetTip(origTip);
+            if (origTip && origTip->phashBlock && pcoinsTip) {
+                pcoinsTip->SetBestBlock(origTip->GetBlockHash());
+            }
+            {
+                LOCK(cs_recent_vrf_proofs);
+                for (const uint256& h : hashes) {
+                    mapBlockIndex.erase(h);
+                    mapRecentVRFProofs.erase(h);
+                }
+            }
+            if (pcoinsTip) {
+                for (const COutPoint& out : coins) {
+                    pcoinsTip->SpendCoin(out);
+                }
+            }
+            for (CBlockIndex* p : idxs) {
+                delete p;
+            }
+            payTxFee = origFee;
+            fSendFreeTransactions = origSendFree;
+        }
+    } cleanup{pOrigTip, std::move(origMgr), origPayTxFee, origSendFree, vHashes, vIdxs, vCoinsAdded};
+
+    deterministicMNManager.reset(new dip3::CDeterministicMNManager(1 << 20, /*fMemory=*/true, /*fWipe=*/true));
+    payTxFee = CFeeRate(0);
+    fSendFreeTransactions = false;
+
+    auto makeDisklessIdx = [&](const CBlock& blk, CBlockIndex* pParent, int h) -> CBlockIndex* {
+        LOCK(cs_main);
+        vHashes.push_back(blk.GetHash());
+        {
+            LOCK(cs_recent_vrf_proofs);
+            mapRecentVRFProofs[vHashes.back()] = blk.vAdamVRFProof;
+        }
+        CBlockIndex* idx = new CBlockIndex(blk);
+        idx->nHeight = h;
+        idx->pprev = pParent;
+        auto ins = mapBlockIndex.insert(std::make_pair(vHashes.back(), idx));
+        idx->phashBlock = &(ins.first->first);
+        idx->BuildSkip();
+        vIdxs.push_back(idx);
+        chainActive.SetTip(idx);
+        pcoinsTip->SetBestBlock(vHashes.back());
+        return idx;
+    };
+
+    // Prepare 3 co-owners + operator BLS key + initial voting address
+    const auto p1 = NewBech32AddrAndPubKey();
+    const auto p2 = NewBech32AddrAndPubKey();
+    const auto p3 = NewBech32AddrAndPubKey();
+    const std::string& addr1 = p1.first;
+    const std::string& addr2 = p2.first;
+    const std::string& addr3 = p3.first;
+    const std::string& pk1 = p1.second;
+    const std::string& pk2 = p2.second;
+    const std::string& pk3 = p3.second;
+    const std::string voteAddr1 = CallRPC("getnewaddress").get_str();
+    const std::string voteAddr2 = CallRPC("getnewaddress").get_str();
+
+    const UniValue blsGen = CallRPC("protx bls_generate");
+    const std::string opBlsPub = find_value(blsGen, "public").get_str();
+    const std::string opBlsPoP = find_value(blsGen, "pop").get_str();
+
+    UniValue participants(UniValue::VARR);
+    auto makePart = [](const std::string& pk, const std::string& addr, int bps) {
+        UniValue p(UniValue::VOBJ);
+        p.push_back(Pair("pubkey", pk));
+        p.push_back(Pair("payout", addr));
+        p.push_back(Pair("share_bps", bps));
+        return p;
+    };
+    participants.push_back(makePart(pk1, addr1, 5000));
+    participants.push_back(makePart(pk2, addr2, 3000));
+    participants.push_back(makePart(pk3, addr3, 2000));
+
+    UniValue createParams(UniValue::VARR);
+    createParams.push_back("create_vault");
+    createParams.push_back("trustless");
+    createParams.push_back(43200);
+    createParams.push_back(2);
+    createParams.push_back(participants);
+    const UniValue vault = CallRPCParams("sharedmn", createParams);
+
+    const std::string tapAddr = find_value(vault, "taprootAddress").get_str();
+    const std::string ownerPubKeyHex = find_value(vault, "ownerPubKey").get_str();
+    const std::string merkleRootHex = find_value(vault, "merkleRoot").get_str();
+    const std::vector<unsigned char> tapSpkBytes = ParseHex(find_value(vault, "taprootScriptPubKey").get_str());
+    const CScript tapSpk(tapSpkBytes.begin(), tapSpkBytes.end());
+    const UniValue payeesArr = find_value(vault, "payees");
+    const UniValue leaf1Obj = find_value(vault, "leaf1Admin");
+    const std::string leaf1ScriptHex = find_value(leaf1Obj, "scriptHex").get_str();
+    const std::string leaf1CbHex = find_value(leaf1Obj, "controlBlockHex").get_str();
+
+    // Seed confirmed Taproot collateral UTXO and advance >= PROTX_MIN_COLLATERAL_CONFS blocks
+    const int startH = pOrigTip->nHeight + 1;
+    const COutPoint colOut(GetRandHash(), 0);
+    {
+        LOCK(cs_main);
+        const CAmount colAmt = CMasternode::GetMasternodeNodeCollateral(startH + 20);
+        pcoinsTip->AddCoin(colOut, Coin(CTxOut(colAmt, tapSpk), startH, false, false), true);
+        vCoinsAdded.push_back(colOut);
+    }
+
+    CBlockIndex* pCursor = pOrigTip;
+    for (int h = startH; h < startH + 17; ++h) {
+        CBlock blk;
+        blk.nVersion = 12;
+        blk.hashPrevBlock = pCursor->GetBlockHash();
+        blk.nTime = pCursor->nTime + 30;
+        blk.nNonce = static_cast<uint32_t>(h);
+        CBlockIndex* idx = makeDisklessIdx(blk, pCursor, h);
+        CValidationState st;
+        BOOST_REQUIRE(deterministicMNManager->ProcessBlock(blk, idx, st, *pcoinsTip, false));
+        pCursor = idx;
+    }
+
+    // Seed 2 confirmed wallet fee UTXOs
+    auto addWalletFeeUtxo = [&](const std::string& feeAddr) {
+        const CTxDestination dest = DecodeDestination(feeAddr);
+        const CScript spk = GetScriptForDestination(dest);
+        CMutableTransaction mtxFee;
+        mtxFee.vin.push_back(CTxIn(COutPoint(GetRandHash(), 0)));
+        mtxFee.vout.push_back(CTxOut(1 * COIN, spk));
+        CWalletTx wtxFee(pwalletMain, CTransaction(mtxFee));
+        wtxFee.hashBlock = pCursor->pprev->GetBlockHash();
+        wtxFee.nIndex = 0;
+        LOCK2(cs_main, pwalletMain->cs_wallet);
+        BOOST_REQUIRE(pwalletMain->LoadToWallet(wtxFee));
+        const COutPoint feeOut(wtxFee.GetHash(), 0);
+        pcoinsTip->AddCoin(feeOut, Coin(mtxFee.vout[0], pCursor->pprev->nHeight, false, false), true);
+        vCoinsAdded.push_back(feeOut);
+    };
+    addWalletFeeUtxo(addr1);
+    addWalletFeeUtxo(addr2);
+
+    // Step A: protx register_shared (prepare -> 3-of-3 MuSig2 keypath -> broadcast)
+    auto makeRegParams = [&](const UniValue& auth) {
+        UniValue p(UniValue::VARR);
+        p.push_back("register_shared");
+        p.push_back(colOut.hash.ToString());
+        p.push_back(static_cast<int>(colOut.n));
+        p.push_back("127.0.0.1:27999");
+        p.push_back(ownerPubKeyHex);
+        p.push_back(opBlsPub);
+        p.push_back(voteAddr1);
+        p.push_back(500);
+        p.push_back(payeesArr);
+        p.push_back(auth);
+        p.push_back(opBlsPoP);
+        return p;
+    };
+    UniValue authPrepareReg(UniValue::VOBJ);
+    authPrepareReg.push_back(Pair("mode", "prepare"));
+
+    const UniValue regPrepRes = CallRPCParams("protx", makeRegParams(authPrepareReg));
+    BOOST_CHECK(find_value(regPrepRes, "prepared").get_bool());
+    const std::string regTxHex = find_value(regPrepRes, "txHex").get_str();
+    const std::string keyPathMsgHash = find_value(regPrepRes, "keyPathMsgHash").get_str();
+
+    UniValue pksArr(UniValue::VARR);
+    pksArr.push_back(pk1);
+    pksArr.push_back(pk2);
+    pksArr.push_back(pk3);
+    std::vector<std::string> signerPks = {pk1, pk2, pk3};
+    std::vector<std::string> noncesHandles(3);
+    UniValue pubNonces(UniValue::VARR);
+    for (size_t i = 0; i < 3; ++i) {
+        UniValue ngParams(UniValue::VARR);
+        ngParams.push_back("nonce_gen");
+        ngParams.push_back(signerPks[i]);
+        ngParams.push_back(keyPathMsgHash);
+        ngParams.push_back(pksArr);
+        ngParams.push_back(merkleRootHex);
+        const UniValue ngRes = CallRPCParams("musig2", ngParams);
+        noncesHandles[i] = find_value(ngRes, "nonceHandle").get_str();
+        pubNonces.push_back(find_value(ngRes, "pubNonce").get_str());
+    }
+    UniValue pSigs(UniValue::VARR);
+    for (size_t i = 0; i < 3; ++i) {
+        UniValue psParams(UniValue::VARR);
+        psParams.push_back("partial_sign");
+        psParams.push_back(noncesHandles[i]);
+        psParams.push_back(signerPks[i]);
+        psParams.push_back(keyPathMsgHash);
+        psParams.push_back(pksArr);
+        psParams.push_back(pubNonces);
+        psParams.push_back(merkleRootHex);
+        pSigs.push_back(find_value(CallRPCParams("musig2", psParams), "partialSig").get_str());
+    }
+    UniValue aggParams(UniValue::VARR);
+    aggParams.push_back("aggregate");
+    aggParams.push_back(pksArr);
+    aggParams.push_back(pubNonces);
+    aggParams.push_back(keyPathMsgHash);
+    aggParams.push_back(pSigs);
+    aggParams.push_back(merkleRootHex);
+    const std::string regAggSig = find_value(CallRPCParams("musig2", aggParams), "signature").get_str();
+
+    UniValue authKeyPath(UniValue::VOBJ);
+    authKeyPath.push_back(Pair("mode", "keypath"));
+    authKeyPath.push_back(Pair("txHex", regTxHex));
+    authKeyPath.push_back(Pair("signature", regAggSig));
+
+    const std::string proTxHashStr = CallRPCParams("protx", makeRegParams(authKeyPath)).get_str();
+    const uint256 proTxHash = uint256S(proTxHashStr);
+    BOOST_REQUIRE(!proTxHash.IsNull());
+
+    auto mineMempoolTx = [&](const uint256& txId) {
+        CTransaction txFromMempool;
+        {
+            LOCK(mempool.cs);
+            auto it = mempool.mapTx.find(txId);
+            BOOST_REQUIRE(it != mempool.mapTx.end());
+            txFromMempool = it->GetTx();
+        }
+        CBlock blk;
+        blk.nVersion = 12;
+        blk.hashPrevBlock = pCursor->GetBlockHash();
+        blk.nTime = pCursor->nTime + 30;
+        blk.nNonce = static_cast<uint32_t>(pCursor->nHeight + 1);
+        blk.vtx.push_back(txFromMempool);
+        blk.hashMerkleRoot = BlockMerkleRoot(blk);
+        CBlockIndex* idx = makeDisklessIdx(blk, pCursor, pCursor->nHeight + 1);
+        CValidationState st;
+        BOOST_REQUIRE_MESSAGE(deterministicMNManager->ProcessBlock(blk, idx, st, *pcoinsTip, false), st.GetRejectReason());
+        std::list<CTransaction> txConflicted;
+        mempool.removeForBlock(blk.vtx, static_cast<unsigned int>(idx->nHeight), txConflicted, false);
+        pCursor = idx;
+    };
+    mineMempoolTx(proTxHash);
+
+    // Step B: Verify protx info & protx list detailed reflect Taproot shared metadata and vPayees
+    const UniValue info1 = CallRPC("protx info " + proTxHashStr);
+    BOOST_CHECK_EQUAL(find_value(info1, "collateralType").get_str(), "taproot");
+    BOOST_CHECK(find_value(info1, "shared").get_bool());
+    BOOST_CHECK_EQUAL(find_value(info1, "taprootCollateralAddress").get_str(), tapAddr);
+    BOOST_CHECK_EQUAL(find_value(info1, "votingAddress").get_str(), voteAddr1);
+    const UniValue infoPayees = find_value(info1, "payees");
+    BOOST_REQUIRE(infoPayees.isArray() && infoPayees.size() == 3U);
+
+    const UniValue detailedList = CallRPC("protx list detailed");
+    BOOST_REQUIRE(detailedList.isArray());
+    bool foundDetailed = false;
+    for (size_t i = 0; i < detailedList.size(); ++i) {
+        if (find_value(detailedList[i], "proTxHash").get_str() == proTxHashStr) {
+            BOOST_CHECK(find_value(detailedList[i], "shared").get_bool());
+            foundDetailed = true;
+        }
+    }
+    BOOST_CHECK(foundDetailed);
+
+    // Step C: protx update_registrar_shared via 2-of-3 KTPROTX Tapscript leaf
+    auto makeUpParams = [&](const UniValue& auth) {
+        UniValue p(UniValue::VARR);
+        p.push_back("update_registrar_shared");
+        p.push_back(proTxHashStr);
+        p.push_back(opBlsPub); // unchanged operator key avoids 100-block cooldown
+        p.push_back(voteAddr2);
+        p.push_back(auth);
+        p.push_back(opBlsPoP);
+        return p;
+    };
+    UniValue authPrepareUp(UniValue::VOBJ);
+    authPrepareUp.push_back(Pair("mode", "prepare"));
+    authPrepareUp.push_back(Pair("leafScript", leaf1ScriptHex));
+
+    const UniValue upPrepRes = CallRPCParams("protx", makeUpParams(authPrepareUp));
+    BOOST_CHECK(find_value(upPrepRes, "prepared").get_bool());
+    const std::string upTxHex = find_value(upPrepRes, "txHex").get_str();
+    const std::string upSignHash = find_value(upPrepRes, "signHash").get_str();
+
+    UniValue signLeaf1Params(UniValue::VARR);
+    signLeaf1Params.push_back("sign_protx_leaf");
+    signLeaf1Params.push_back(upSignHash);
+    signLeaf1Params.push_back(leaf1ScriptHex);
+    signLeaf1Params.push_back(leaf1CbHex);
+    signLeaf1Params.push_back(pk1);
+    const UniValue leafSign1 = CallRPCParams("sharedmn", signLeaf1Params);
+    BOOST_CHECK_EQUAL(find_value(leafSign1, "signedCount").get_int(), 1);
+    BOOST_CHECK(!find_value(leafSign1, "complete").get_bool());
+
+    // Negative check: 1-of-3 signature must be rejected on a 2-of-3 KTPROTX admin leaf
+    {
+        UniValue badTapAuth(UniValue::VOBJ);
+        badTapAuth.push_back(Pair("mode", "tapscript"));
+        badTapAuth.push_back(Pair("txHex", upTxHex));
+        badTapAuth.push_back(Pair("tapscriptAuth", find_value(leafSign1, "tapscriptAuth")));
+        BOOST_CHECK_THROW(CallRPCParams("protx", makeUpParams(badTapAuth)), std::runtime_error);
+    }
+
+    UniValue signLeaf2Params(UniValue::VARR);
+    signLeaf2Params.push_back("sign_protx_leaf");
+    signLeaf2Params.push_back(upSignHash);
+    signLeaf2Params.push_back(leaf1ScriptHex);
+    signLeaf2Params.push_back(leaf1CbHex);
+    signLeaf2Params.push_back(pk2);
+    signLeaf2Params.push_back(find_value(leafSign1, "signatures"));
+    const UniValue leafSign2 = CallRPCParams("sharedmn", signLeaf2Params);
+    BOOST_CHECK_EQUAL(find_value(leafSign2, "signedCount").get_int(), 2);
+    BOOST_CHECK(find_value(leafSign2, "complete").get_bool());
+
+    UniValue goodTapAuth(UniValue::VOBJ);
+    goodTapAuth.push_back(Pair("mode", "tapscript"));
+    goodTapAuth.push_back(Pair("txHex", upTxHex));
+    goodTapAuth.push_back(Pair("tapscriptAuth", find_value(leafSign2, "tapscriptAuth")));
+
+    const std::string upRegTxIdStr = CallRPCParams("protx", makeUpParams(goodTapAuth)).get_str();
+    mineMempoolTx(uint256S(upRegTxIdStr));
+
+    const UniValue info2 = CallRPC("protx info " + proTxHashStr);
+    BOOST_CHECK_EQUAL(find_value(info2, "votingAddress").get_str(), voteAddr2);
+    BOOST_CHECK_EQUAL(find_value(info2, "payees").write(), infoPayees.write());
 }
 
 BOOST_AUTO_TEST_SUITE_END()

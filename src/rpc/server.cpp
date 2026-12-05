@@ -386,6 +386,8 @@ static const CRPCCommand vRPCCommands[] =
         {"kristatech", "listmasternodes", &listmasternodes, true },
         {"kristatech", "getmasternodecount", &getmasternodecount, true },
         {"kristatech", "protx", &protx, true },
+        {"kristatech", "sharedmn", &rpc_sharedmn, true },
+        {"kristatech", "musig2", &rpc_musig2, true },
         {"kristatech", "createmasternodekey", &createmasternodekey, true },
         {"kristatech", "createblsprivkey", &createblsprivkey, true },
         {"kristatech", "getmasternodeoutputs", &getmasternodeoutputs, true },

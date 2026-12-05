@@ -280,6 +280,10 @@ extern UniValue getmasternodeoutputs(const JSONRPCRequest& request);
 extern UniValue getmasternodestatus(const JSONRPCRequest& request);
 extern UniValue getactivequorum(const JSONRPCRequest& request);
 
+// in rpc/sharedmn.cpp
+extern UniValue rpc_sharedmn(const JSONRPCRequest& request);
+extern UniValue rpc_musig2(const JSONRPCRequest& request);
+
 extern UniValue getinfo(const JSONRPCRequest& request); // in rpc/misc.cpp
 extern UniValue logging(const JSONRPCRequest& request);
 extern UniValue mnsync(const JSONRPCRequest& request);
