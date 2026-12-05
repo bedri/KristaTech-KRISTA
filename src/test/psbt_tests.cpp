@@ -2,14 +2,17 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include "crypto/musig2.h"
 #include "key.h"
 #include "keystore.h"
 #include "policy/policy.h"
 #include "psbt.h"
+#include "rpc/server.h"
 #include "script/interpreter.h"
 #include "script/sign.h"
 #include "script/standard.h"
 #include "test/test_kristatech.h"
+#include "utilstrencodings.h"
 
 #include <boost/test/unit_test.hpp>
 
@@ -251,6 +254,571 @@ BOOST_AUTO_TEST_CASE(psbt_taproot_p2sh_multisig_merge_and_cap_hardening)
     ssBadSig << badSigPsbt;
     PartiallySignedTransaction parsedBadSig;
     BOOST_CHECK_THROW(ssBadSig >> parsedBadSig, std::ios_base::failure);
+}
+
+namespace {
+
+template <typename Fn>
+CDataStream BuildRawSingleInputPSBTStream(const CTransaction& unsignedTx, Fn writeInputKV)
+{
+    CDataStream ss(SER_NETWORK, PROTOCOL_VERSION);
+    ss.write(reinterpret_cast<const char*>(PSBT_MAGIC_BYTES), sizeof(PSBT_MAGIC_BYTES));
+    std::vector<unsigned char> gkey{PSBT_GLOBAL_UNSIGNED_TX};
+    CDataStream txds(SER_NETWORK, PROTOCOL_VERSION | SERIALIZE_TRANSACTION_NO_WITNESS);
+    txds << unsignedTx;
+    ss << gkey << std::vector<unsigned char>(txds.begin(), txds.end());
+    ss << PSBT_SEPARATOR;
+    writeInputKV(ss);
+    ss << PSBT_SEPARATOR; // end input 0
+    for (size_t i = 0; i < unsignedTx.vout.size(); ++i) {
+        ss << PSBT_SEPARATOR;
+    }
+    return ss;
+}
+
+template <typename Fn>
+CDataStream BuildRawSingleOutputPSBTStream(const CTransaction& unsignedTx, Fn writeOutputKV)
+{
+    CDataStream ss(SER_NETWORK, PROTOCOL_VERSION);
+    ss.write(reinterpret_cast<const char*>(PSBT_MAGIC_BYTES), sizeof(PSBT_MAGIC_BYTES));
+    std::vector<unsigned char> gkey{PSBT_GLOBAL_UNSIGNED_TX};
+    CDataStream txds(SER_NETWORK, PROTOCOL_VERSION | SERIALIZE_TRANSACTION_NO_WITNESS);
+    txds << unsignedTx;
+    ss << gkey << std::vector<unsigned char>(txds.begin(), txds.end());
+    ss << PSBT_SEPARATOR;
+    for (size_t i = 0; i < unsignedTx.vin.size(); ++i) {
+        ss << PSBT_SEPARATOR;
+    }
+    writeOutputKV(ss);
+    ss << PSBT_SEPARATOR; // end output 0
+    return ss;
+}
+
+struct PsbtSortedCoOwner {
+    CKey key;
+    CPubKey pk;
+    CXOnlyPubKey xonly;
+};
+
+std::vector<PsbtSortedCoOwner> MakeSortedCoOwners(size_t n)
+{
+    std::vector<PsbtSortedCoOwner> res(n);
+    for (size_t i = 0; i < n; ++i) {
+        res[i].key.MakeNewKey(true);
+        res[i].pk = res[i].key.GetPubKey();
+        res[i].xonly = CXOnlyPubKey(res[i].pk);
+    }
+    std::sort(res.begin(), res.end(), [](const PsbtSortedCoOwner& a, const PsbtSortedCoOwner& b) {
+        return a.pk < b.pk;
+    });
+    return res;
+}
+
+std::vector<unsigned char> MakePsbtTwoLeafCB(const CXOnlyPubKey& internalKey, bool parity, const uint256& siblingHash)
+{
+    std::vector<unsigned char> cb;
+    cb.reserve(65);
+    cb.push_back(static_cast<unsigned char>(0xc0 | (parity ? 1 : 0)));
+    cb.insert(cb.end(), internalKey.begin(), internalKey.end());
+    cb.insert(cb.end(), siblingHash.begin(), siblingHash.end());
+    return cb;
+}
+
+} // namespace
+
+BOOST_AUTO_TEST_CASE(psbt_bip371_bip373_serialization_merge_and_validation)
+{
+    ECCVerifyHandle verifyHandle;
+    const std::vector<PsbtSortedCoOwner> coOwners = MakeSortedCoOwners(3);
+    std::vector<CPubKey> partPks = {coOwners[0].pk, coOwners[1].pk, coOwners[2].pk};
+
+    CXOnlyPubKey internalXOnly;
+    musig2::KeyAggCache cache;
+    BOOST_REQUIRE(musig2::KeyAgg(partPks, internalXOnly, cache, /*fSort=*/false));
+    CPubKey aggPk;
+    BOOST_REQUIRE(musig2::KeyAggGetPubKey(cache, aggPk));
+
+    const CScript leaf0 = CScript() << std::vector<unsigned char>(coOwners[0].xonly.begin(), coOwners[0].xonly.end()) << OP_CHECKSIG;
+    const CScript leaf1 = CScript() << std::vector<unsigned char>(coOwners[1].xonly.begin(), coOwners[1].xonly.end()) << OP_CHECKSIG;
+    const uint256 hLeaf0 = ComputeTapLeafHash(0xc0, leaf0);
+    const uint256 hLeaf1 = ComputeTapLeafHash(0xc0, leaf1);
+    const uint256 merkleRoot = ComputeTapBranchHash(hLeaf0, hLeaf1);
+
+    CXOnlyPubKey tweakedQ;
+    bool parity = false;
+    BOOST_REQUIRE(musig2::ApplyTapTweak(cache, &merkleRoot, tweakedQ, &parity));
+    const std::vector<unsigned char> cb0 = MakePsbtTwoLeafCB(internalXOnly, parity, hLeaf1);
+
+    CMutableTransaction txPrev;
+    txPrev.nVersion = 2;
+    txPrev.vin.emplace_back(COutPoint(uint256S("11"), 0));
+    txPrev.vout.emplace_back(10 * COIN, GetScriptForDestination(WitnessV1Taproot(tweakedQ)));
+
+    CMutableTransaction txSpend;
+    txSpend.nVersion = 2;
+    txSpend.vin.emplace_back(COutPoint(txPrev.GetHash(), 0));
+    txSpend.vout.emplace_back(9 * COIN, GetScriptForDestination(WitnessV1Taproot(tweakedQ)));
+
+    PartiallySignedTransaction psbt(txSpend);
+    PSBTInput& in = psbt.inputs[0];
+    in.witness_utxo = txPrev.vout[0];
+    in.tap_internal_key = uint256(std::vector<unsigned char>(internalXOnly.begin(), internalXOnly.end()));
+    in.m_tap_merkle_root = merkleRoot;
+    in.m_tap_leaf_scripts[cb0] = std::make_pair(leaf0, static_cast<uint8_t>(0xc0));
+    in.m_tap_script_sigs[std::make_pair(coOwners[0].xonly, hLeaf0)] = std::vector<unsigned char>(64, 0x31);
+    KeyOriginInfo origin0{{0xde, 0xad, 0xbe, 0xef}, {0x80000056U, 0x80000000U, 0U}};
+    in.m_tap_bip32_paths[coOwners[0].xonly] = std::make_pair(std::set<uint256>{hLeaf0, hLeaf1}, origin0);
+
+    in.m_musig2_participants[aggPk] = partPks;
+    MuSig2SessionKey skKeyPath{coOwners[0].pk, aggPk, uint256(), false};
+    MuSig2SessionKey skScriptPath{coOwners[1].pk, aggPk, hLeaf0, true};
+    in.m_musig2_pubnonces[skKeyPath] = std::vector<unsigned char>(66, 0x42);
+    in.m_musig2_pubnonces[skScriptPath] = std::vector<unsigned char>(66, 0x43);
+    in.m_musig2_partial_sigs[skKeyPath] = std::vector<unsigned char>(32, 0x54);
+    in.m_musig2_partial_sigs[skScriptPath] = std::vector<unsigned char>(32, 0x55);
+    std::vector<unsigned char> propKey{PSBT_IN_PROPRIETARY, 'K', 'T', 0x01};
+    in.unknown[propKey] = {0x99, 0x88};
+
+    PSBTOutput& out = psbt.outputs[0];
+    out.tap_internal_key = in.tap_internal_key;
+    out.m_tap_tree = {{1, 0xc0, leaf0}, {1, 0xc0, leaf1}};
+    out.m_tap_bip32_paths[coOwners[0].xonly] = std::make_pair(std::set<uint256>{hLeaf0}, origin0);
+    out.m_musig2_participants[aggPk] = partPks;
+
+    // 1. Full base64 wire round-trip of all 10 new BIP-371/373 key types + unknown proprietary key
+    const std::string encoded = EncodeBase64PSBT(psbt);
+    PartiallySignedTransaction decoded;
+    std::string err;
+    BOOST_REQUIRE_MESSAGE(DecodeBase64PSBT(decoded, encoded, err), err);
+    BOOST_CHECK(!decoded.inputs[0].IsNull());
+    BOOST_CHECK(!decoded.outputs[0].IsNull());
+    BOOST_CHECK(decoded.inputs[0].m_tap_merkle_root == merkleRoot);
+    BOOST_CHECK(decoded.inputs[0].m_tap_leaf_scripts == in.m_tap_leaf_scripts);
+    BOOST_CHECK(decoded.inputs[0].m_tap_script_sigs == in.m_tap_script_sigs);
+    BOOST_CHECK(decoded.inputs[0].m_tap_bip32_paths == in.m_tap_bip32_paths);
+    BOOST_CHECK(decoded.inputs[0].m_musig2_participants == in.m_musig2_participants);
+    BOOST_CHECK(decoded.inputs[0].m_musig2_pubnonces == in.m_musig2_pubnonces);
+    BOOST_CHECK(decoded.inputs[0].m_musig2_partial_sigs == in.m_musig2_partial_sigs);
+    BOOST_CHECK(decoded.inputs[0].unknown == in.unknown);
+    BOOST_CHECK(decoded.outputs[0].m_tap_tree == out.m_tap_tree);
+    BOOST_CHECK(decoded.outputs[0].m_tap_bip32_paths == out.m_tap_bip32_paths);
+    BOOST_CHECK(decoded.outputs[0].m_musig2_participants == out.m_musig2_participants);
+
+    // 2. Verify decodepsbt & analyzepsbt JSON output for BIP-371 & BIP-373
+    {
+        JSONRPCRequest rpcReq;
+        rpcReq.params.setArray();
+        rpcReq.params.push_back(encoded);
+        const UniValue decJson = decodepsbt(rpcReq);
+        const UniValue decIn0 = find_value(decJson, "inputs")[0];
+        BOOST_CHECK_EQUAL(find_value(decIn0, "taproot_merkle_root").get_str(), HexStr(merkleRoot.begin(), merkleRoot.end()));
+        BOOST_REQUIRE_EQUAL(find_value(decIn0, "taproot_script_path_sigs").size(), 1U);
+        BOOST_REQUIRE_EQUAL(find_value(decIn0, "taproot_scripts").size(), 1U);
+        BOOST_REQUIRE_EQUAL(find_value(decIn0, "taproot_bip32_derivs").size(), 1U);
+        BOOST_REQUIRE_EQUAL(find_value(decIn0, "musig2_participant_pubkeys").size(), 1U);
+        BOOST_REQUIRE_EQUAL(find_value(decIn0, "musig2_pubnonces").size(), 2U);
+        BOOST_REQUIRE_EQUAL(find_value(decIn0, "musig2_partial_sigs").size(), 2U);
+
+        const UniValue decOut0 = find_value(decJson, "outputs")[0];
+        BOOST_REQUIRE_EQUAL(find_value(decOut0, "taproot_tree").size(), 2U);
+        BOOST_REQUIRE_EQUAL(find_value(decOut0, "taproot_bip32_derivs").size(), 1U);
+        BOOST_REQUIRE_EQUAL(find_value(decOut0, "musig2_participant_pubkeys").size(), 1U);
+
+        const UniValue anaJson = analyzepsbt(rpcReq);
+        BOOST_CHECK_EQUAL(find_value(anaJson, "inputs")[0]["next"].get_str(), "finalizer");
+    }
+
+    // 3. Reject malformed BIP-371 & BIP-373 encodings during Unserialize
+    const CTransaction unsignedTx(psbt.tx);
+    auto expectBadInput = [&](const std::vector<unsigned char>& rawKey, const std::vector<unsigned char>& rawVal) {
+        CDataStream ss = BuildRawSingleInputPSBTStream(unsignedTx, [&](CDataStream& s) {
+            s << rawKey << rawVal;
+        });
+        PartiallySignedTransaction bad;
+        BOOST_CHECK_THROW(ss >> bad, std::ios_base::failure);
+    };
+    auto expectBadOutput = [&](const std::vector<unsigned char>& rawKey, const std::vector<unsigned char>& rawVal) {
+        CDataStream ss = BuildRawSingleOutputPSBTStream(unsignedTx, [&](CDataStream& s) {
+            s << rawKey << rawVal;
+        });
+        PartiallySignedTransaction bad;
+        BOOST_CHECK_THROW(ss >> bad, std::ios_base::failure);
+    };
+
+    expectBadInput(std::vector<unsigned char>(64, PSBT_IN_TAP_SCRIPT_SIG), std::vector<unsigned char>(64, 0x11)); // key len 64 != 65
+    expectBadInput(std::vector<unsigned char>(65, PSBT_IN_TAP_SCRIPT_SIG), std::vector<unsigned char>(63, 0x11)); // sig len 63
+    {
+        std::vector<unsigned char> kLeaf{PSBT_IN_TAP_LEAF_SCRIPT};
+        kLeaf.insert(kLeaf.end(), cb0.begin(), cb0.end());
+        std::vector<unsigned char> vBadVer(leaf0.begin(), leaf0.end());
+        vBadVer.push_back(0xc2); // mismatched leaf version vs cb0[0]=0xc0
+        expectBadInput(kLeaf, vBadVer);
+        kLeaf.pop_back(); // bad cb size
+        expectBadInput(kLeaf, std::vector<unsigned char>{0x51, 0xc0});
+    }
+    expectBadInput(std::vector<unsigned char>{PSBT_IN_TAP_MERKLE_ROOT}, std::vector<unsigned char>(31, 0xaa));
+    expectBadInput(std::vector<unsigned char>(32, PSBT_IN_TAP_BIP32_DERIVATION), std::vector<unsigned char>(5, 0x00));
+    {
+        std::vector<unsigned char> kAgg{PSBT_IN_MUSIG2_PARTICIPANT_PUBKEYS};
+        kAgg.insert(kAgg.end(), aggPk.begin(), aggPk.end());
+        expectBadInput(kAgg, std::vector<unsigned char>(34, 0x02)); // non-33 multiple
+        std::vector<unsigned char> badHeader(33, 0x04);
+        expectBadInput(kAgg, badHeader); // uncompressed 0x04 header
+    }
+    {
+        std::vector<unsigned char> kNonce{PSBT_IN_MUSIG2_PUB_NONCE};
+        kNonce.insert(kNonce.end(), 67, 0x02); // len 68 != 67/99
+        expectBadInput(kNonce, std::vector<unsigned char>(66, 0x11));
+        std::vector<unsigned char> kGood = {PSBT_IN_MUSIG2_PUB_NONCE};
+        kGood.insert(kGood.end(), coOwners[0].pk.begin(), coOwners[0].pk.end());
+        kGood.insert(kGood.end(), aggPk.begin(), aggPk.end());
+        expectBadInput(kGood, std::vector<unsigned char>(65, 0x11)); // val len != 66
+        kGood[0] = PSBT_IN_MUSIG2_PARTIAL_SIG;
+        expectBadInput(kGood, std::vector<unsigned char>(33, 0x11)); // val len != 32
+    }
+    {
+        // Incomplete and invalid BIP-371 TapTrees
+        expectBadOutput({PSBT_OUT_TAP_TREE}, {});
+        expectBadOutput({PSBT_OUT_TAP_TREE}, psbt_detail::SerializeTapTreeValue({{1, 0xc0, leaf0}}));
+        expectBadOutput({PSBT_OUT_TAP_TREE}, psbt_detail::SerializeTapTreeValue({{0, 0xc0, leaf0}, {0, 0xc0, leaf1}}));
+        expectBadOutput({PSBT_OUT_TAP_TREE}, psbt_detail::SerializeTapTreeValue({{0, 0xc1, leaf0}}));
+    }
+
+    // 4. Merge conflict rejections leave destination untouched, while compatible unions merge cleanly
+    {
+        PartiallySignedTransaction base = psbt;
+        PartiallySignedTransaction other = psbt;
+        other.inputs[0].m_tap_merkle_root = GetRandHash();
+        BOOST_CHECK(!base.Merge(other));
+
+        other = psbt;
+        other.inputs[0].m_tap_script_sigs[std::make_pair(coOwners[0].xonly, hLeaf0)][0] ^= 0xff;
+        BOOST_CHECK(!base.Merge(other));
+
+        other = psbt;
+        other.inputs[0].m_tap_leaf_scripts[cb0].second = 0xc2;
+        BOOST_CHECK(!base.Merge(other));
+
+        other = psbt;
+        other.inputs[0].m_tap_bip32_paths[coOwners[0].xonly].second.fingerprint[0] ^= 1;
+        BOOST_CHECK(!base.Merge(other));
+
+        other = psbt;
+        std::reverse(other.inputs[0].m_musig2_participants[aggPk].begin(), other.inputs[0].m_musig2_participants[aggPk].end());
+        BOOST_CHECK(!base.Merge(other));
+
+        other = psbt;
+        other.inputs[0].m_musig2_pubnonces[skKeyPath][0] ^= 0xff;
+        BOOST_CHECK(!base.Merge(other));
+
+        other = psbt;
+        other.inputs[0].m_musig2_partial_sigs[skKeyPath][0] ^= 0xff;
+        BOOST_CHECK(!base.Merge(other));
+
+        // Conflicting output m_tap_tree rejects and preserves original base.inputs & outputs
+        other = psbt;
+        other.outputs[0].m_tap_tree = {{0, 0xc0, leaf0}};
+        PartiallySignedTransaction partialNewNonce = psbt;
+        MuSig2SessionKey sk2{coOwners[2].pk, aggPk, uint256(), false};
+        other.inputs[0].m_musig2_pubnonces[sk2] = std::vector<unsigned char>(66, 0x77);
+        BOOST_CHECK(!base.Merge(other));
+        BOOST_CHECK_EQUAL(base.inputs[0].m_musig2_pubnonces.count(sk2), 0U);
+
+        // Compatible BIP-32 leaf_hash union succeeds
+        PartiallySignedTransaction pLeft(txSpend);
+        pLeft.inputs[0].m_tap_bip32_paths[coOwners[0].xonly] = std::make_pair(std::set<uint256>{hLeaf0}, origin0);
+        PartiallySignedTransaction pRight(txSpend);
+        pRight.inputs[0].m_tap_bip32_paths[coOwners[0].xonly] = std::make_pair(std::set<uint256>{hLeaf1}, origin0);
+        BOOST_REQUIRE(pLeft.Merge(pRight));
+        BOOST_CHECK_EQUAL(pLeft.inputs[0].m_tap_bip32_paths[coOwners[0].xonly].first.size(), 2U);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(psbt_bip373_musig2_keypath_and_bip371_tapscript_ctv_exit)
+{
+    ECCVerifyHandle verifyHandle;
+    const std::vector<PsbtSortedCoOwner> coOwners = MakeSortedCoOwners(3);
+    const std::vector<CPubKey> partPks = {coOwners[0].pk, coOwners[1].pk, coOwners[2].pk};
+    const std::vector<CXOnlyPubKey> xOnly3 = {coOwners[0].xonly, coOwners[1].xonly, coOwners[2].xonly};
+
+    const CAmount COLLATERAL = 4200 * COIN;
+    const CAmount REFUND_FEE = 100000;
+    const CAmount NET_REFUND = COLLATERAL - REFUND_FEE;
+    const uint32_t CSV_LOCK = 43200;
+
+    const std::vector<CScript> refundScripts = {
+        GetScriptForDestination(coOwners[0].pk.GetID()),
+        GetScriptForDestination(WitnessV0KeyHash(coOwners[1].pk.GetID())),
+        GetScriptForDestination(WitnessV1Taproot(coOwners[2].xonly)),
+    };
+    const CAmount amt0 = (NET_REFUND * 5000) / 10000;
+    const CAmount amt1 = (NET_REFUND * 3000) / 10000;
+    const CAmount amt2 = NET_REFUND - amt0 - amt1;
+
+    CMutableTransaction txRefundTemplate;
+    txRefundTemplate.nVersion = 2;
+    txRefundTemplate.nLockTime = 0;
+    txRefundTemplate.vin.emplace_back(COutPoint(), CScript(), CSV_LOCK);
+    txRefundTemplate.vout.emplace_back(amt0, refundScripts[0]);
+    txRefundTemplate.vout.emplace_back(amt1, refundScripts[1]);
+    txRefundTemplate.vout.emplace_back(amt2, refundScripts[2]);
+    const uint256 hCtvRefund = DefaultCheckTemplateVerifyHash(CTransaction(txRefundTemplate), 0);
+
+    // KTIP-0013 Leaf 0: Unilateral CSV + OP_CTV refund covenant requiring 1-of-3 co-owner Schnorr sig
+    const CScript leaf0 = CScript()
+        << static_cast<int64_t>(CSV_LOCK) << OP_CHECKSEQUENCEVERIFY << OP_DROP
+        << ToByteVector(hCtvRefund) << OP_CHECKTEMPLATEVERIFY << OP_DROP
+        << std::vector<unsigned char>(xOnly3[0].begin(), xOnly3[0].end()) << OP_CHECKSIG
+        << std::vector<unsigned char>(xOnly3[1].begin(), xOnly3[1].end()) << OP_CHECKSIGADD
+        << std::vector<unsigned char>(xOnly3[2].begin(), xOnly3[2].end()) << OP_CHECKSIGADD
+        << static_cast<int64_t>(1) << OP_GREATERTHANOREQUAL;
+
+    // KTIP-0013 Leaf 1: Unspendable KTPROTX admin leaf (2-of-3)
+    const CScript leaf1 = CScript() << OP_FALSE << OP_IF
+        << std::vector<unsigned char>{'K', 'T', 'P', 'R', 'O', 'T', 'X'}
+        << static_cast<int64_t>(2)
+        << std::vector<unsigned char>(xOnly3[0].begin(), xOnly3[0].end())
+        << std::vector<unsigned char>(xOnly3[1].begin(), xOnly3[1].end())
+        << std::vector<unsigned char>(xOnly3[2].begin(), xOnly3[2].end())
+        << OP_ENDIF << OP_FALSE;
+
+    const uint256 hLeaf0 = ComputeTapLeafHash(0xc0, leaf0);
+    const uint256 hLeaf1 = ComputeTapLeafHash(0xc0, leaf1);
+    const uint256 merkleRoot = ComputeTapBranchHash(hLeaf0, hLeaf1);
+
+    CXOnlyPubKey internalXOnly;
+    musig2::KeyAggCache cache;
+    BOOST_REQUIRE(musig2::KeyAgg(partPks, internalXOnly, cache, /*fSort=*/false));
+    CPubKey aggPk;
+    BOOST_REQUIRE(musig2::KeyAggGetPubKey(cache, aggPk));
+    CXOnlyPubKey tweakedQ;
+    bool parity = false;
+    BOOST_REQUIRE(musig2::ApplyTapTweak(cache, &merkleRoot, tweakedQ, &parity));
+    const CScript vaultSpk = GetScriptForDestination(WitnessV1Taproot(tweakedQ));
+
+    CMutableTransaction txFund;
+    txFund.nVersion = 2;
+    txFund.vin.emplace_back(COutPoint(uint256S("aa"), 0));
+    txFund.vout.emplace_back(COLLATERAL, vaultSpk);
+
+    const unsigned int verifyFlags = STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_SIGPUSHONLY;
+
+    // --- Subtest A: Cooperative Instant Exit via BIP-373 MuSig2 PSBT ---
+    {
+        CMutableTransaction txCoop;
+        txCoop.nVersion = 2;
+        txCoop.vin.emplace_back(COutPoint(txFund.GetHash(), 0));
+        txCoop.vout.emplace_back(2099 * COIN, refundScripts[0]);
+        txCoop.vout.emplace_back(1260 * COIN, refundScripts[1]);
+        txCoop.vout.emplace_back(84099990000LL, refundScripts[2]); // fee 10,000 sat
+
+        PartiallySignedTransaction basePsbt(txCoop);
+        basePsbt.inputs[0].witness_utxo = txFund.vout[0];
+        basePsbt.inputs[0].tap_internal_key = uint256(std::vector<unsigned char>(internalXOnly.begin(), internalXOnly.end()));
+        basePsbt.inputs[0].m_tap_merkle_root = merkleRoot;
+        basePsbt.inputs[0].m_musig2_participants[aggPk] = partPks;
+
+        const CTransaction txCoopConst(basePsbt.tx);
+        PrecomputedTransactionData precom(txCoopConst);
+        precom.Init(txCoopConst, {txFund.vout[0]});
+        uint256 msgHash;
+        BOOST_REQUIRE(ComputeTaprootSighash(txCoopConst, 0, 0, SIGVERSION_TAPROOT, precom, msgHash));
+
+        // Round 1: Nonce exchange & merge
+        std::vector<musig2::SecNonce> secNonces(3);
+        std::vector<musig2::PubNonce> pubNonces(3);
+        PartiallySignedTransaction psbtWithNonces = basePsbt;
+        for (size_t i = 0; i < 3; ++i) {
+            BOOST_REQUIRE(musig2::NonceGen(&coOwners[i].key, coOwners[i].pk, secNonces[i], pubNonces[i], &msgHash, &cache));
+            PartiallySignedTransaction pi = basePsbt;
+            MuSig2SessionKey sk{coOwners[i].pk, aggPk, uint256(), false};
+            pi.inputs[0].m_musig2_pubnonces[sk] = std::vector<unsigned char>(pubNonces[i].begin(), pubNonces[i].end());
+            BOOST_REQUIRE(psbtWithNonces.Merge(pi));
+        }
+        musig2::AggNonce aggNonce;
+        BOOST_REQUIRE(musig2::NonceAgg(pubNonces, aggNonce));
+        musig2::Session session;
+        BOOST_REQUIRE(musig2::SessionInit(aggNonce, msgHash, cache, session));
+
+        // Round 2: Partial signatures & merge
+        PartiallySignedTransaction psbtSigned = psbtWithNonces;
+        for (size_t i = 0; i < 3; ++i) {
+            musig2::PartialSig psig;
+            BOOST_REQUIRE(musig2::PartialSign(secNonces[i], coOwners[i].key, cache, session, psig));
+            PartiallySignedTransaction pi = psbtWithNonces;
+            MuSig2SessionKey sk{coOwners[i].pk, aggPk, uint256(), false};
+            pi.inputs[0].m_musig2_partial_sigs[sk] = std::vector<unsigned char>(psig.begin(), psig.end());
+            BOOST_REQUIRE(psbtSigned.Merge(pi));
+        }
+
+        // analyzepsbt reports ready for finalizer
+        {
+            JSONRPCRequest req;
+            req.params.setArray();
+            req.params.push_back(EncodeBase64PSBT(psbtSigned));
+            const UniValue ana = analyzepsbt(req);
+            BOOST_CHECK_EQUAL(find_value(ana, "inputs")[0]["next"].get_str(), "finalizer");
+        }
+
+        // FinalizeAndExtractPSBT aggregates 64B Schnorr signature automatically and clears working fields
+        CMutableTransaction extracted;
+        BOOST_REQUIRE(FinalizeAndExtractPSBT(psbtSigned, extracted));
+        BOOST_CHECK(psbtSigned.inputs[0].m_musig2_participants.empty());
+        BOOST_CHECK(psbtSigned.inputs[0].m_musig2_pubnonces.empty());
+        BOOST_CHECK(psbtSigned.inputs[0].m_musig2_partial_sigs.empty());
+        BOOST_CHECK(psbtSigned.inputs[0].tap_internal_key.IsNull());
+        BOOST_CHECK_EQUAL(extracted.vin[0].scriptWitness.stack.size(), 1U);
+        BOOST_CHECK_EQUAL(extracted.vin[0].scriptWitness.stack[0].size(), 64U);
+
+        const CTransaction txExtConst(extracted);
+        PrecomputedTransactionData precomExt(txExtConst);
+        precomExt.Init(txExtConst, {txFund.vout[0]});
+        ScriptError serror = SCRIPT_ERR_UNKNOWN_ERROR;
+        BOOST_CHECK_MESSAGE(
+            VerifyScript(txExtConst.vin[0].scriptSig, vaultSpk, &txExtConst.vin[0].scriptWitness,
+                         verifyFlags, TransactionSignatureChecker(&txExtConst, 0, COLLATERAL, precomExt), &serror),
+            ScriptErrorString(serror));
+    }
+
+    // --- Subtest B: Unilateral Trustless OP_CTV + CSV Refund Exit via BIP-371 Tapscript PSBT ---
+    {
+        txRefundTemplate.vin[0].prevout = COutPoint(txFund.GetHash(), 0);
+        const std::vector<unsigned char> cb0 = MakePsbtTwoLeafCB(internalXOnly, parity, hLeaf1);
+
+        // Tampered output (-1 sat) violates OP_CTV template hash and fails finalization
+        CMutableTransaction txTampered = txRefundTemplate;
+        txTampered.vout[0].nValue -= 1;
+        PartiallySignedTransaction psbtTampered(txTampered);
+        psbtTampered.inputs[0].witness_utxo = txFund.vout[0];
+        psbtTampered.inputs[0].m_tap_merkle_root = merkleRoot;
+        psbtTampered.inputs[0].m_tap_leaf_scripts[cb0] = std::make_pair(leaf0, static_cast<uint8_t>(0xc0));
+
+        CBasicKeyStore ksSingle;
+        BOOST_REQUIRE(ksSingle.AddKey(coOwners[1].key)); // Only co-owner 1 signs
+        BOOST_CHECK(!SignPSBTInput(ksSingle, psbtTampered, 0, 0 /* SIGHASH_DEFAULT */));
+
+        // Exact CTV refund template succeeds with ONLY co-owner 1 signing
+        PartiallySignedTransaction psbtRefund(txRefundTemplate);
+        psbtRefund.inputs[0].witness_utxo = txFund.vout[0];
+        psbtRefund.inputs[0].m_tap_merkle_root = merkleRoot;
+        psbtRefund.inputs[0].m_tap_leaf_scripts[cb0] = std::make_pair(leaf0, static_cast<uint8_t>(0xc0));
+        BOOST_REQUIRE(SignPSBTInput(ksSingle, psbtRefund, 0, 0));
+        BOOST_CHECK(!psbtRefund.inputs[0].final_script_witness.IsNull());
+
+        CMutableTransaction extractedRefund;
+        BOOST_REQUIRE(FinalizeAndExtractPSBT(psbtRefund, extractedRefund));
+        BOOST_CHECK(psbtRefund.inputs[0].m_tap_leaf_scripts.empty());
+        BOOST_CHECK(psbtRefund.inputs[0].m_tap_script_sigs.empty());
+        BOOST_CHECK(psbtRefund.inputs[0].m_tap_merkle_root.IsNull());
+
+        const CTransaction txRefConst(extractedRefund);
+        PrecomputedTransactionData precomRef(txRefConst);
+        precomRef.Init(txRefConst, {txFund.vout[0]});
+        ScriptError serror = SCRIPT_ERR_UNKNOWN_ERROR;
+        BOOST_CHECK_MESSAGE(
+            VerifyScript(txRefConst.vin[0].scriptSig, vaultSpk, &txRefConst.vin[0].scriptWitness,
+                         verifyFlags, TransactionSignatureChecker(&txRefConst, 0, COLLATERAL, precomRef), &serror),
+            ScriptErrorString(serror));
+
+        // Also test explicit SIGHASH_ALL (65-byte sig in Tapscript)
+        PartiallySignedTransaction psbtRefundAll(txRefundTemplate);
+        psbtRefundAll.inputs[0].witness_utxo = txFund.vout[0];
+        psbtRefundAll.inputs[0].sighash_type = SIGHASH_ALL;
+        psbtRefundAll.inputs[0].m_tap_leaf_scripts[cb0] = std::make_pair(leaf0, static_cast<uint8_t>(0xc0));
+        BOOST_REQUIRE(SignPSBTInput(ksSingle, psbtRefundAll, 0, SIGHASH_ALL));
+        CMutableTransaction extractedAll;
+        BOOST_REQUIRE(FinalizeAndExtractPSBT(psbtRefundAll, extractedAll));
+        const CTransaction txAllConst(extractedAll);
+        PrecomputedTransactionData precomAll(txAllConst);
+        precomAll.Init(txAllConst, {txFund.vout[0]});
+        BOOST_CHECK_MESSAGE(
+            VerifyScript(txAllConst.vin[0].scriptSig, vaultSpk, &txAllConst.vin[0].scriptWitness,
+                         verifyFlags, TransactionSignatureChecker(&txAllConst, 0, COLLATERAL, precomAll), &serror),
+            ScriptErrorString(serror));
+    }
+
+    // --- Subtest C: Consortium 2-of-3 OP_CHECKSIGADD OP_NUMEQUAL Partial Signing + Merge + Over-Signed Cap ---
+    {
+        // BIP-341 NUMS point H as unspendable internal key for single-leaf Consortium vault
+        const std::vector<unsigned char> numsRaw = ParseHex("50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0");
+        const CXOnlyPubKey numsH(numsRaw);
+        const CScript consLeaf = CScript()
+            << std::vector<unsigned char>(xOnly3[0].begin(), xOnly3[0].end()) << OP_CHECKSIG
+            << std::vector<unsigned char>(xOnly3[1].begin(), xOnly3[1].end()) << OP_CHECKSIGADD
+            << std::vector<unsigned char>(xOnly3[2].begin(), xOnly3[2].end()) << OP_CHECKSIGADD
+            << static_cast<int64_t>(2) << OP_NUMEQUAL;
+        const uint256 hCons = ComputeTapLeafHash(0xc0, consLeaf);
+        bool consParity = false;
+        const CPubKey consQFull = numsH.CreateTapTweak(&hCons, &consParity);
+        const CXOnlyPubKey consQ(consQFull);
+        const CScript consSpk = GetScriptForDestination(WitnessV1Taproot(consQ));
+
+        std::vector<unsigned char> cbCons;
+        cbCons.push_back(static_cast<unsigned char>(0xc0 | (consParity ? 1 : 0)));
+        cbCons.insert(cbCons.end(), numsH.begin(), numsH.end());
+
+        CMutableTransaction txPrevCons;
+        txPrevCons.nVersion = 2;
+        txPrevCons.vin.emplace_back(COutPoint(uint256S("bb"), 0));
+        txPrevCons.vout.emplace_back(COLLATERAL, consSpk);
+
+        CMutableTransaction txSpendCons;
+        txSpendCons.nVersion = 2;
+        txSpendCons.vin.emplace_back(COutPoint(txPrevCons.GetHash(), 0));
+        txSpendCons.vout.emplace_back(COLLATERAL - 10000, refundScripts[0]);
+
+        PartiallySignedTransaction psbtBase(txSpendCons);
+        psbtBase.inputs[0].witness_utxo = txPrevCons.vout[0];
+        psbtBase.inputs[0].m_tap_merkle_root = hCons;
+        psbtBase.inputs[0].m_tap_leaf_scripts[cbCons] = std::make_pair(consLeaf, static_cast<uint8_t>(0xc0));
+
+        CBasicKeyStore ks0, ks1, ks2;
+        BOOST_REQUIRE(ks0.AddKey(coOwners[0].key));
+        BOOST_REQUIRE(ks1.AddKey(coOwners[1].key));
+        BOOST_REQUIRE(ks2.AddKey(coOwners[2].key));
+
+        PartiallySignedTransaction psbt0 = psbtBase;
+        PartiallySignedTransaction psbt1 = psbtBase;
+        PartiallySignedTransaction psbt2 = psbtBase;
+        BOOST_CHECK(!SignPSBTInput(ks0, psbt0, 0, 0));
+        BOOST_CHECK_EQUAL(psbt0.inputs[0].m_tap_script_sigs.size(), 1U);
+        BOOST_CHECK(!SignPSBTInput(ks1, psbt1, 0, 0));
+        BOOST_CHECK_EQUAL(psbt1.inputs[0].m_tap_script_sigs.size(), 1U);
+        BOOST_CHECK(!SignPSBTInput(ks2, psbt2, 0, 0));
+        BOOST_CHECK_EQUAL(psbt2.inputs[0].m_tap_script_sigs.size(), 1U);
+
+        // Merge 0 and 1 -> 2-of-3 satisfies OP_2 OP_NUMEQUAL
+        PartiallySignedTransaction psbt2of3 = psbt0;
+        BOOST_REQUIRE(psbt2of3.Merge(psbt1));
+        BOOST_CHECK_EQUAL(psbt2of3.inputs[0].m_tap_script_sigs.size(), 2U);
+
+        CMutableTransaction ext2of3;
+        BOOST_REQUIRE(FinalizeAndExtractPSBT(psbt2of3, ext2of3));
+        const CTransaction tx2of3Const(ext2of3);
+        PrecomputedTransactionData pre2of3(tx2of3Const);
+        pre2of3.Init(tx2of3Const, {txPrevCons.vout[0]});
+        ScriptError serror = SCRIPT_ERR_UNKNOWN_ERROR;
+        BOOST_CHECK_MESSAGE(
+            VerifyScript(tx2of3Const.vin[0].scriptSig, consSpk, &tx2of3Const.vin[0].scriptWitness,
+                         verifyFlags, TransactionSignatureChecker(&tx2of3Const, 0, COLLATERAL, pre2of3), &serror),
+            ScriptErrorString(serror));
+
+        // Merge all 3 sigs -> Finalizer caps used sigs at exact OP_NUMEQUAL limit = 2 and still passes VerifyScript!
+        PartiallySignedTransaction psbtAll3 = psbt0;
+        BOOST_REQUIRE(psbtAll3.Merge(psbt1));
+        BOOST_REQUIRE(psbtAll3.Merge(psbt2));
+        BOOST_CHECK_EQUAL(psbtAll3.inputs[0].m_tap_script_sigs.size(), 3U);
+
+        CMutableTransaction extAll3;
+        BOOST_REQUIRE(FinalizeAndExtractPSBT(psbtAll3, extAll3));
+        const CTransaction txAll3Const(extAll3);
+        PrecomputedTransactionData preAll3(txAll3Const);
+        preAll3.Init(txAll3Const, {txPrevCons.vout[0]});
+        BOOST_CHECK_MESSAGE(
+            VerifyScript(txAll3Const.vin[0].scriptSig, consSpk, &txAll3Const.vin[0].scriptWitness,
+                         verifyFlags, TransactionSignatureChecker(&txAll3Const, 0, COLLATERAL, preAll3), &serror),
+            ScriptErrorString(serror));
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

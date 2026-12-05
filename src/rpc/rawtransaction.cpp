@@ -1211,6 +1211,56 @@ UniValue sendrawtransaction(const JSONRPCRequest& request)
     return hashTx.GetHex();
 }
 
+static UniValue TapBip32PathsToJSON(const std::map<CXOnlyPubKey, std::pair<std::set<uint256>, KeyOriginInfo>>& pathsMap)
+{
+    UniValue paths(UniValue::VARR);
+    for (const auto& kv : pathsMap) {
+        UniValue p(UniValue::VOBJ);
+        p.pushKV("pubkey", HexStr(kv.first.begin(), kv.first.end()));
+        p.pushKV("master_fingerprint", HexStr(kv.second.second.fingerprint, kv.second.second.fingerprint + 4));
+        p.pushKV("path", kv.second.second.pathToString());
+        UniValue hashes(UniValue::VARR);
+        for (const uint256& lh : kv.second.first) {
+            hashes.push_back(HexStr(lh.begin(), lh.end()));
+        }
+        p.pushKV("leaf_hashes", hashes);
+        paths.push_back(p);
+    }
+    return paths;
+}
+
+static UniValue MuSig2ParticipantsToJSON(const std::map<CPubKey, std::vector<CPubKey>>& partMap)
+{
+    UniValue arr(UniValue::VARR);
+    for (const auto& kv : partMap) {
+        UniValue obj(UniValue::VOBJ);
+        obj.pushKV("aggregate_pubkey", HexStr(kv.first));
+        UniValue parts(UniValue::VARR);
+        for (const CPubKey& pk : kv.second) {
+            parts.push_back(HexStr(pk));
+        }
+        obj.pushKV("participant_pubkeys", parts);
+        arr.push_back(obj);
+    }
+    return arr;
+}
+
+static UniValue MuSig2SessionItemsToJSON(const std::map<MuSig2SessionKey, std::vector<unsigned char>>& itemsMap, const char* valField)
+{
+    UniValue arr(UniValue::VARR);
+    for (const auto& kv : itemsMap) {
+        UniValue obj(UniValue::VOBJ);
+        obj.pushKV("participant_pubkey", HexStr(kv.first.participant_pubkey));
+        obj.pushKV("aggregate_pubkey", HexStr(kv.first.agg_pubkey));
+        if (kv.first.has_leaf_hash) {
+            obj.pushKV("leaf_hash", HexStr(kv.first.leaf_hash.begin(), kv.first.leaf_hash.end()));
+        }
+        obj.pushKV(valField, HexStr(kv.second));
+        arr.push_back(obj);
+    }
+    return arr;
+}
+
 UniValue decodepsbt(const JSONRPCRequest& request)
 {
     if (request.fHelp || request.params.size() != 1)
@@ -1322,8 +1372,48 @@ UniValue decodepsbt(const JSONRPCRequest& request)
         if (!in.tap_key_sig.empty()) {
             in_obj.pushKV("taproot_key_path_sig", HexStr(in.tap_key_sig));
         }
+        if (!in.m_tap_script_sigs.empty()) {
+            UniValue ssigs(UniValue::VARR);
+            for (const auto& kv : in.m_tap_script_sigs) {
+                UniValue sobj(UniValue::VOBJ);
+                sobj.pushKV("pubkey", HexStr(kv.first.first.begin(), kv.first.first.end()));
+                sobj.pushKV("leaf_hash", HexStr(kv.first.second.begin(), kv.first.second.end()));
+                sobj.pushKV("sig", HexStr(kv.second));
+                ssigs.push_back(sobj);
+            }
+            in_obj.pushKV("taproot_script_path_sigs", ssigs);
+        }
+        if (!in.m_tap_leaf_scripts.empty()) {
+            UniValue tscripts(UniValue::VARR);
+            for (const auto& kv : in.m_tap_leaf_scripts) {
+                UniValue lobj(UniValue::VOBJ);
+                UniValue cbs(UniValue::VARR);
+                cbs.push_back(HexStr(kv.first));
+                lobj.pushKV("control_blocks", cbs);
+                lobj.pushKV("script", HexStr(kv.second.first.begin(), kv.second.first.end()));
+                lobj.pushKV("asm", ScriptToAsmStr(kv.second.first));
+                lobj.pushKV("leaf_ver", static_cast<int>(kv.second.second));
+                tscripts.push_back(lobj);
+            }
+            in_obj.pushKV("taproot_scripts", tscripts);
+        }
+        if (!in.m_tap_bip32_paths.empty()) {
+            in_obj.pushKV("taproot_bip32_derivs", TapBip32PathsToJSON(in.m_tap_bip32_paths));
+        }
         if (!in.tap_internal_key.IsNull()) {
             in_obj.pushKV("taproot_internal_key", HexStr(in.tap_internal_key.begin(), in.tap_internal_key.end()));
+        }
+        if (!in.m_tap_merkle_root.IsNull()) {
+            in_obj.pushKV("taproot_merkle_root", HexStr(in.m_tap_merkle_root.begin(), in.m_tap_merkle_root.end()));
+        }
+        if (!in.m_musig2_participants.empty()) {
+            in_obj.pushKV("musig2_participant_pubkeys", MuSig2ParticipantsToJSON(in.m_musig2_participants));
+        }
+        if (!in.m_musig2_pubnonces.empty()) {
+            in_obj.pushKV("musig2_pubnonces", MuSig2SessionItemsToJSON(in.m_musig2_pubnonces, "pubnonce"));
+        }
+        if (!in.m_musig2_partial_sigs.empty()) {
+            in_obj.pushKV("musig2_partial_sigs", MuSig2SessionItemsToJSON(in.m_musig2_partial_sigs, "partial_sig"));
         }
         inputs.push_back(in_obj);
     }
@@ -1363,6 +1453,24 @@ UniValue decodepsbt(const JSONRPCRequest& request)
         }
         if (!out.tap_internal_key.IsNull()) {
             out_obj.pushKV("taproot_internal_key", HexStr(out.tap_internal_key.begin(), out.tap_internal_key.end()));
+        }
+        if (!out.m_tap_tree.empty()) {
+            UniValue tree(UniValue::VARR);
+            for (const TapTreeLeaf& leaf : out.m_tap_tree) {
+                UniValue lobj(UniValue::VOBJ);
+                lobj.pushKV("depth", static_cast<int>(leaf.depth));
+                lobj.pushKV("leaf_ver", static_cast<int>(leaf.leaf_version));
+                lobj.pushKV("script", HexStr(leaf.script.begin(), leaf.script.end()));
+                lobj.pushKV("asm", ScriptToAsmStr(leaf.script));
+                tree.push_back(lobj);
+            }
+            out_obj.pushKV("taproot_tree", tree);
+        }
+        if (!out.m_tap_bip32_paths.empty()) {
+            out_obj.pushKV("taproot_bip32_derivs", TapBip32PathsToJSON(out.m_tap_bip32_paths));
+        }
+        if (!out.m_musig2_participants.empty()) {
+            out_obj.pushKV("musig2_participant_pubkeys", MuSig2ParticipantsToJSON(out.m_musig2_participants));
         }
         outputs.push_back(out_obj);
     }
@@ -1568,7 +1676,10 @@ UniValue analyzepsbt(const JSONRPCRequest& request)
             in_obj.pushKV("next", "updater");
         } else if (!is_final) {
             all_final = false;
-            const bool hasSig = !psbt.inputs[i].partial_sigs.empty() || !psbt.inputs[i].tap_key_sig.empty();
+            const bool hasSig = !psbt.inputs[i].partial_sigs.empty() ||
+                                !psbt.inputs[i].tap_key_sig.empty() ||
+                                !psbt.inputs[i].m_tap_script_sigs.empty() ||
+                                !psbt.inputs[i].m_musig2_partial_sigs.empty();
             in_obj.pushKV("next", hasSig ? "finalizer" : "signer");
         }
         inputs_arr.push_back(in_obj);
