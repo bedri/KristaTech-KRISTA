@@ -231,7 +231,7 @@ MasterNodesWidget::MasterNodesWidget(KRISTATECHGUI *parent) :
         mnPageRoot);
     GUIUtil::setRichToolTip(lblPageSubtitle, tr("<qt><b>Deterministic Masternodes (KTDIP3 v2):</b> 4,200 KRISTA collateral stays in your wallet.<br/><b>Model D Rewards:</b> Up to 35% Signer-Only LLMQ Quorum (ramps up M/25 for M &lt; 25) • 10% Passive MN Queue • PoBLS Coordinator (3% PoS).</qt>"));
     lblPageSubtitle->setProperty("mnSubtitle", true);
-    lblPageSubtitle->setWordWrap(true);
+    lblPageSubtitle->setWordWrap(false);
     lblPageSubtitle->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
     titleCol->addWidget(lblPageTitle);
     titleCol->addWidget(lblPageSubtitle);
@@ -241,9 +241,11 @@ MasterNodesWidget::MasterNodesWidget(KRISTATECHGUI *parent) :
     headerActions->setSpacing(8);
 
     btnOpenActiveMNConf = new QPushButton(tr("activemasternode.conf (Hot)"), mnPageRoot);
+    btnOpenActiveMNConf->setObjectName(QStringLiteral("btnOpenActiveMNConf"));
     btnOpenActiveMNConf->setCursor(Qt::PointingHandCursor);
     btnOpenActiveMNConf->setFocusPolicy(Qt::TabFocus);
     btnOpenActiveMNConf->setFixedHeight(34);
+    btnOpenActiveMNConf->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
     btnOpenActiveMNConf->setProperty("mnSecondary", true);
     btnOpenActiveMNConf->setToolTip(tr("Open or initialize activemasternode.conf for single-IP multi-Masternode operation"));
     connect(btnOpenActiveMNConf, &QPushButton::clicked, [this]() {
@@ -253,9 +255,11 @@ MasterNodesWidget::MasterNodesWidget(KRISTATECHGUI *parent) :
     });
 
     btnRefreshMNs = new QPushButton(QString::fromUtf8("\xE2\x86\xBB ") + tr("Refresh"), mnPageRoot);
+    btnRefreshMNs->setObjectName(QStringLiteral("btnRefreshMNs"));
     btnRefreshMNs->setCursor(Qt::PointingHandCursor);
     btnRefreshMNs->setFocusPolicy(Qt::TabFocus);
     btnRefreshMNs->setFixedHeight(34);
+    btnRefreshMNs->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
     btnRefreshMNs->setProperty("mnSecondary", true);
     btnRefreshMNs->setToolTip(tr("Refresh Masternode list and on-chain status now"));
     connect(btnRefreshMNs, &QPushButton::clicked, [this]() {
@@ -268,7 +272,8 @@ MasterNodesWidget::MasterNodesWidget(KRISTATECHGUI *parent) :
     headerActions->addWidget(btnOpenActiveMNConf);
     headerActions->addWidget(btnRefreshMNs);
 
-    headerRow->addLayout(titleCol, 1);
+    headerRow->addLayout(titleCol);
+    headerRow->addStretch(1);
     headerRow->addLayout(headerActions);
     pageLayout->addLayout(headerRow);
 

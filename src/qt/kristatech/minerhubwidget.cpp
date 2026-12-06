@@ -292,12 +292,14 @@ void MinerHubWidget::initMinerHub()
 
     btnToggleMining = new QPushButton(minerHubCard);
     btnToggleMining->setMinimumSize(190, 36);
+    btnToggleMining->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
     btnToggleMining->setCursor(Qt::PointingHandCursor);
     btnToggleMining->setFocusPolicy(Qt::TabFocus);
 
     btnFullScreenMinerHub = new QPushButton(tr("Full Screen"), minerHubCard);
     btnFullScreenMinerHub->setObjectName("btnFullScreenMinerHub");
     btnFullScreenMinerHub->setFixedHeight(36);
+    btnFullScreenMinerHub->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
     btnFullScreenMinerHub->setCursor(Qt::PointingHandCursor);
     btnFullScreenMinerHub->setFocusPolicy(Qt::TabFocus);
     btnFullScreenMinerHub->setToolTip(tr("Expand Miner & Validator Hub to Full Screen (F11)"));
@@ -306,7 +308,8 @@ void MinerHubWidget::initMinerHub()
     lblAdamSolutionsLive->setObjectName("lblAdamSolutionsLive");
     lblAdamSolutionsLive->setAlignment(Qt::AlignCenter);
 
-    headerRow->addLayout(titleCol, 1);
+    headerRow->addLayout(titleCol);
+    headerRow->addStretch(1);
     headerRow->addWidget(lblAdamSolutionsLive);
     headerRow->addSpacing(6);
     headerRow->addWidget(lblMinerStatusBadge);

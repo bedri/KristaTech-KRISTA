@@ -541,8 +541,21 @@ void SharedMNSessionTests::sharedOffersUiAndMasterNodesScopeTests()
     widget.populateActiveSharedMNsFromJson(activeList);
     QCOMPARE(widget.activeSharedRowCount(), 1);
 
-    // MasterNodesWidget scope switcher toggle (0 -> 2 -> 0) works cleanly
+    // MasterNodesWidget scope switcher toggle (0 -> 2 -> 0) and compact header buttons
     MasterNodesWidget mnWidget(nullptr);
+    mnWidget.resize(1280, 760);
+    mnWidget.show();
+    QTest::qWait(10);
+
+    QPushButton* btnActiveConf = mnWidget.findChild<QPushButton*>(QStringLiteral("btnOpenActiveMNConf"));
+    QPushButton* btnRefresh = mnWidget.findChild<QPushButton*>(QStringLiteral("btnRefreshMNs"));
+    QVERIFY(btnActiveConf != nullptr);
+    QVERIFY(btnRefresh != nullptr);
+    QCOMPARE(btnActiveConf->sizePolicy().horizontalPolicy(), QSizePolicy::Maximum);
+    QCOMPARE(btnRefresh->sizePolicy().horizontalPolicy(), QSizePolicy::Maximum);
+    QVERIFY(btnActiveConf->width() <= btnActiveConf->sizeHint().width() + 24);
+    QVERIFY(btnRefresh->width() <= btnRefresh->sizeHint().width() + 24);
+
     QPushButton* btnShared = mnWidget.findChild<QPushButton*>(QStringLiteral("btnScopeShared"));
     QPushButton* btnMine = mnWidget.findChild<QPushButton*>(QStringLiteral("btnScopeMine"));
     QWidget* embeddedOffers = mnWidget.findChild<QWidget*>(QStringLiteral("sharedOffersWidget"));
@@ -559,6 +572,7 @@ void SharedMNSessionTests::sharedOffersUiAndMasterNodesScopeTests()
     QVERIFY(btnMine->isChecked());
     QVERIFY(embeddedOffers->isHidden());
 
+    mnWidget.close();
     SharedMNSessionStore::setOverrideStorageDir(QString());
 }
 
