@@ -1207,6 +1207,23 @@ Emin misiniz?</translation>
         <source>Status:</source>
         <translation>Durum:</translation>
     </message>
+
+    <message>
+        <source>Shared</source>
+        <translation>Paylaşımlı</translation>
+    </message>
+    <message>
+        <source>Shared (%1)</source>
+        <translation>Paylaşımlı (%1)</translation>
+    </message>
+    <message>
+        <source>Create / Join Shared MN</source>
+        <translation>Paylaşımlı MN Oluştur / Katıl</translation>
+    </message>
+    <message>
+        <source>Shared Masternodes &amp; Open Offers</source>
+        <translation>Paylaşımlı Masternode'lar &amp; Açık Teklifler</translation>
+    </message>
     </context>
 <context>
     <name>MyAddressRow</name>
@@ -5261,4 +5278,31 @@ Hoşgeldiniz</translation>
         <translation>Varsayılana konumlandır</translation>
     </message>
     </context>
-<context><name>SmartContractWidget</name><message><source>Copy My PubKey</source><translation>Açık Anahtarımı Kopyala</translation></message><message><source>Developer Mode (Edit YAML)</source><translation>Geliştirici Modu (YAML Düzenle)</translation></message><message><source>Confirm Smart Contract Deployment</source><translation>Akıllı Sözleşme Yayınlama Onayı</translation></message><message><source>DEPLOY CONTRACT</source><translation>SÖZLEŞMEYİ YAYINLA</translation></message><message><source>Unedited Template Public Key Detected</source><translation>Düzenlenmemiş Şablon Açık Anahtarı Algılandı</translation></message></context></TS>
+<context><name>SmartContractWidget</name><message><source>Copy My PubKey</source><translation>Açık Anahtarımı Kopyala</translation></message><message><source>Developer Mode (Edit YAML)</source><translation>Geliştirici Modu (YAML Düzenle)</translation></message><message><source>Confirm Smart Contract Deployment</source><translation>Akıllı Sözleşme Yayınlama Onayı</translation></message><message><source>DEPLOY CONTRACT</source><translation>SÖZLEŞMEYİ YAYINLA</translation></message><message><source>Unedited Template Public Key Detected</source><translation>Düzenlenmemiş Şablon Açık Anahtarı Algılandı</translation></message></context><context>
+    <name>SharedMNController</name>
+    <message>
+        <source>Unexpected getnewaddress response</source>
+        <translation>Beklenmeyen getnewaddress yanıtı</translation>
+    </message>
+    <message>
+        <source>Unexpected validateaddress response</source>
+        <translation>Beklenmeyen validateaddress yanıtı</translation>
+    </message>
+    <message>
+        <source>Address did not expose a compressed 33-byte public key</source>
+        <translation>Adres 33-byte sıkıştırılmış genel anahtar içermiyor</translation>
+    </message>
+    <message>
+        <source>MuSig2 nonce handle is no longer in memory (wallet closed, locked, or already used). Restart Round 1.</source>
+        <translation>MuSig2 nonce oturumu artık bellekte değil (cüzdan kapatıldı, kilitlendi veya kullanıldı). Tur 1'i yeniden başlatın.</translation>
+    </message>
+    <message>
+        <source>Wallet is locked. Please unlock your wallet with your passphrase and retry.</source>
+        <translation>Cüzdan kilitli. Lütfen parolanızla cüzdan kilidini açıp tekrar deneyin.</translation>
+    </message>
+    <message>
+        <source>CSV timelock has not matured yet. Wait until the required block confirmations are reached.</source>
+        <translation>CSV zaman kilidi henüz dolmadı. Gerekli blok onay sayısına ulaşılmasını bekleyin.</translation>
+    </message>
+</context>
+</TS>

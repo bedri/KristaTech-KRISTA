@@ -181,7 +181,8 @@ kristatech-cli protx update_registrar_shared "$PRO_TX_HASH" "$NEW_OP_BLS_PUB" "$
 
 ### Adım 6 — Çıkış Senaryoları (Anında İşbirlikçi vs Tek Taraflı `OP_CTV` Kurtarma)
 
-- **Anında İşbirlikçi Çıkış (Bekleme Yok):** Tüm 5 ortak `MuSig2` Key-Path (`64B` tanık) ile teminatı anında böler.
+- **Anında İşbirlikçi Çıkış (`build_coop_exit` / `finalize_coop_exit`, Bekleme Yok):** Tüm 5 ortak anlaşarak `sharedmn build_coop_exit` $\rightarrow$ BIP-327 `MuSig2` $\rightarrow$ `sharedmn finalize_coop_exit` adımlarıyla `csv_lock` beklemeden teminatı anında böler.
+- **Qt Masaüstü Cüzdan Sihirbazı ve Açık Teklif Keşfi:** `kristatech-qt` içinde **Masternode'lar -> Paylaşımlı** sekmesinden canlı P2P `shmnoffer` (`KTSMOFFER1:`) açık tekliflerini inceleyebilir (veya yapıştır / `.ktsm` dosyası ile içe aktarabilir), **+ Paylaşımlı MN Oluştur / Katıl** sihirbazı üzerinden 5 adımlı emanetsiz kurulumu (`KTSM1:`, zorunlu yerel `verify_vault` ve `decodepsbt` denetimi, iki turlu `MuSig2`, 3-of-5 operatör değişikliği, anında ortak çıkış ve CTV acil çıkış) yönetebilirsiniz.
 - **Tek Taraflı Kurtarma (`csv_lock` = `43,200` Blok Sonrası):** 4 ortak tamamen kaybolsa bile **hayatta kalan tek bir ortak** şu komutla tüm ortakların payını iade eder:
 
 ```bash

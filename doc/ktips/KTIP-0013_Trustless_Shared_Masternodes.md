@@ -518,26 +518,31 @@ Unknown proprietary/future fields continue preserving round-trip compatibility t
 5. **Operator Rotation (`CProUpRegTx` v3):**
    - Signed via `MuSig2` key-path (`PROTX_AUTH_TAPROOT_KEYPATH`) OR via `M-of-N` signatures on the **unspendable** `KTPROTX` leaf (`PROTX_AUTH_TAPROOT_SCRIPT`) if `N - M` partners are unavailable. `vPayees` remains immutable.
 6. **Exit / Dissolution:**
-   - **Cooperative Instant Exit (Zero Wait):** Co-owners sign a BIP-373 `MuSig2` Key-Path spend of the `4,200 KRISTA` collateral (`64B` witness total) immediately dividing funds or rebalancing shares.
+   - **Cooperative Instant Exit (Zero Wait):** Co-owners run `sharedmn build_coop_exit` $\rightarrow$ BIP-327 `MuSig2` Key-Path (`nonce_gen`, `partial_sign`, `aggregate`) $\rightarrow$ `sharedmn finalize_coop_exit` (`64B` witness total) to immediately return proportional shares without waiting for `csvLock`.
    - **Unilateral Trustless Exit (Hostile / Unresponsive Majority):** After `csvLock` elapses, **any single co-owner** invokes `sharedmn build_ctv_exit` (`nVersion = 2`, `vin[0].nSequence = csvLock`), signs with their own single Schnorr key on Leaf 0, broadcasts `refundTx` (optionally CPFP-boosting via their `840+ KRISTA` output), and recovers `100%` of their proportional principal minus `refundFeeSat * share`.
 
-### 7.3 RPC & Qt Wallet Interface
+### 7.3 RPC, P2P Open Offers (`71011`) & Qt Wallet Interface
 
 | RPC Command | Arguments / Purpose |
 |---|---|
-| `sharedmn create_vault` | `<csv_lock> <admin_m> <participants_json> (<refund_fee_sat>) (<mode=trustless\|consortium>)` $\rightarrow$ returns `taproot_address`, `internal_pubkey`, `output_pubkey`, `merkle_root`, `ctv_refund_hash`, `refund_tx_template_hex`, and Tapleaves + control blocks. |
-| `sharedmn verify_vault` | `<taproot_address> <csv_lock> <admin_m> <participants_json> (<refund_fee_sat>)` $\rightarrow$ independently verifies `Q` and checks caller's exact `refundScriptPubKey` & share inside `H_ctv_refund`. |
-| `sharedmn sign_protx_leaf` | `<unsigned_protx_hex> <leaf_script_hex> <control_block_hex> (<key_addr>)` $\rightarrow$ signs `TaggedHash("KTProTxTapscript", leaf_hash \|\| signHash)` with wallet key for positional insertion into `tapscriptAuth.vchSigs`. |
-| `sharedmn build_ctv_exit` | `<col_txid> <col_vout> <csv_lock> <participants_json> (<refund_fee_sat>) (<sign_with_wallet=true>)` $\rightarrow$ reconstructs deterministic `refundTx` and produces ready-to-broadcast Leaf 0 witness (`sig`, empty slots, `leaf0`, `control_block`). |
-| `musig2 keyagg` / `nonce_gen` / `partial_sign` / `aggregate` | Low-level BIP-327 RPC suite supporting PSBT/ProTx key-path coordination (with non-persisted `secnonce` handles scrubbed upon single use). |
-| `protx register_shared` | `<colHash> <colIdx> <ip:port> <opBlsPub> <voteAddr> <opRewardBps> <payees_json> <auth_json> (<opBlsPoP>)` $\rightarrow$ validates, serializes `CProRegTx` v3, and broadcasts. |
+| `sharedmn create_vault` | `<mode> <csv_lock> <admin_m> <participants_json> (<collateral_amount>) (<refund_fee_sat>)` $\rightarrow$ returns `taprootAddress`, `internalPubKey`, `outputPubKey`, `merkleRoot`, `ctvRefundHash`, `refundTxTemplateHex`, and Tapleaves + control blocks. |
+| `sharedmn verify_vault` | `<mode> <csv_lock> <admin_m> <participants_json> <expected_taproot_address> (<collateral_amount>) (<refund_fee_sat>)` $\rightarrow$ independently verifies `Q` and checks caller's exact `payout` & share inside `H_ctv_refund`. |
+| `sharedmn sign_protx_leaf` | `<sign_hash_hex> <leaf_script_hex> <control_block_hex> (<signer_pubkey_or_addr>) (<existing_sigs_json>)` $\rightarrow$ signs `TaggedHash("KTProTxTapscript", leaf_hash \|\| signHash)` with wallet key for positional insertion into `tapscriptAuth.vchSigs`. |
+| `sharedmn build_ctv_exit` | `<col_txid> <col_vout> <csv_lock> <admin_m> <participants_json> (<refund_fee_sat>) (<sign_with_wallet=true>) (<collateral_amount>) (<mode>)` $\rightarrow$ reconstructs deterministic `refundTx` and produces ready-to-broadcast Leaf 0 witness. |
+| `sharedmn build_coop_exit` | `<col_txid> <col_vout> <csv_lock> <admin_m> <participants_json> (<refund_fee_sat>) (<collateral_amount>)` $\rightarrow$ builds the unsigned instant N-of-N `MuSig2` key-path cooperative exit transaction and `keyPathMsgHash`. |
+| `sharedmn finalize_coop_exit` | `<tx_hex> <signature64_hex>` $\rightarrow$ attaches and Schnorr-verifies the `64B` aggregated `MuSig2` signature on the cooperative exit transaction. |
+| `sharedmn publishoffer` / `importoffer` / `listoffers` / `getoffer` | Signed `KTSMOFFER1:` open-offer discovery (`P2P` relay via `shmnoffer` / `MSG_SHMN_OFFER` in `PROTOCOL_VERSION = 71011`, plus paste / `.ktsm` import), anchored to a spendable `P2PKH`/`P2WPKH` proof-of-funds UTXO (`>= 15` confs, auto-evicted once spent or expired). |
+| `musig2 keyagg` / `nonce_gen` / `partial_sign` / `aggregate` | Low-level BIP-327 RPC suite supporting PSBT/ProTx/CoopExit key-path coordination (with non-persisted `secnonce` handles scrubbed upon single use). |
+| `protx register_shared` | `<colHash> <colIdx> <ip:port> <ownerPubKeyOrTaproot> <opBlsPub> <voteAddr> <opRewardBps> <payees_json> <auth_json> (<opBlsPoP>)` $\rightarrow$ validates, serializes `CProRegTx` v3, and broadcasts. |
 | `protx update_registrar_shared` | `<proTxHash> <opBlsPub> <voteAddr> <auth_json> (<opBlsPoP>)` $\rightarrow$ validates and broadcasts `CProUpRegTx` v3 (preserving immutable `vPayees`). |
 | `protx info` / `protx list detailed` | Adds `"collateralType": "p2pkh" \| "taproot"`, `"shared": bool`, `"payees": [ { "address", "scriptPubKey", "shareBps", "sharePct" } ]`. |
 
-**Qt Desktop Wallet Updates (Implementation Phase):**
+**Qt Desktop Wallet Updates:**
 - `IsKnownMasternodePayoutScript()` ([src/qt/transactionrecord.cpp](../../src/qt/transactionrecord.cpp)) iterates `dmn.state.vPayees` in addition to `scriptPayout`, tagging shared MN reward flushes as `TransactionRecord::MNReward` in every co-owner's Qt history and `StatsWidget`.
-- `getwalletaccruedrewards`, `getwalletinfo`, `DashboardWidget`, and `MNModel` automatically surface each co-owner's live accrued `rewarddb` balance and `CRewardBreakdown` (`nPassiveMn`, `nLlmq`, `nCoordPos`) for their own `vPayees[i].scriptPubKey`, and lock shared `kt1p...` collateral coins if tracked watch-only/co-owned.
-- `MasternodeWizardDialog` adds a **Shared Masternode (Consortium / Trustless `OP_CTV + MuSig2`)** flow clearly displaying vault verification status and immutable payout splits.
+- `getwalletaccruedrewards`, `getwalletinfo`, `DashboardWidget`, and `MNModel` ([src/qt/kristatech/mnmodel.cpp](../../src/qt/kristatech/mnmodel.cpp)) surface each co-owner's live accrued `rewarddb` share, Taproot collateral address, and local session CTV countdown.
+- **Masternodes -> Shared (`Paylaşımlı`) Tab (`SharedMNOffersWidget`) & "+ Create / Join Shared MN" Wizard (`SharedMNWizardDialog`):**
+  - Displays on-chain Shared Masternodes (with quick actions for 3-of-5 operator rotation, instant cooperative exit, and emergency CTV exit), saved local sessions, and open `KTSMOFFER1:` offers received via P2P (`shmnoffer`), paste, or `.ktsm` files (showing stall-risk warnings when `csvLockDays > 7.0` and rendering contact notes strictly as `Qt::PlainText`).
+  - Guides co-owners through **Step 0** (identity + parameters + optional `publishoffer`), **Step 1** (`create_vault` + mandatory local `verify_vault` gate), **Step 2** (UTXO selection + `createpsbt`/`utxoupdatepsbt` + mandatory `decodepsbt` client-side safety audit gate before `walletprocesspsbt` + 15-conf tracker), **Step 3** (two-round `MuSig2` `protx register_shared` keeping wallet unlocked across Round 1 $\rightarrow$ Round 2 + 3-of-5 Tapscript rotation), and **Step 4** (`build_coop_exit`/`finalize_coop_exit` instant cooperative exit + CSV-locked `build_ctv_exit` emergency exit), exchanging serverless checksummed `KTSM1:` session packages via clipboard (`GUIUtil::setSensitiveClipboard`) or `.ktsm` files only.
 
 ---
 
@@ -577,5 +582,5 @@ Unknown proprietary/future fields continue preserving round-trip compatibility t
 
 ## Activation & Backward Compatibility
 
-- **Activation:** Permanently active from **Block `1` (`BASE_NETWORK`, `ALWAYS_ACTIVE = 0`)** in `v2.4.0.0` (`PROTOCOL_VERSION = 71010`) under a clean-chain / new-genesis network launch, keeping `Consensus::UpgradeIndex` consolidated at `3` entries (`BASE_NETWORK`, `UPGRADE_MODELD`, `UPGRADE_TESTDUMMY`) and strictly preserving the existing genesis `pszTimestamp`.
+- **Activation:** Permanently active from **Block `1` (`BASE_NETWORK`, `ALWAYS_ACTIVE = 0`)** in `v2.4.0.0` (`PROTOCOL_VERSION = 71011`, preserving `MIN_PEER_PROTO_VERSION = 71010` for full peer compatibility), keeping `Consensus::UpgradeIndex` consolidated at `3` entries (`BASE_NETWORK`, `UPGRADE_MODELD`, `UPGRADE_TESTDUMMY`) and strictly preserving the existing genesis `pszTimestamp`.
 - **Backward Compatibility:** All single-owner **KTDIP3 v2** registrations (`P2PKH` collateral, `vPayees.empty()`, `CProUpRegTx` v2, `CProUpServTx`, `CProUpRevTx`) remain `100%` valid and supported alongside `v3` Shared Masternodes. Legacy `evodb` snapshots/diffs without `mapSharedMeta` deserialize cleanly with `fTaprootCollateral = false`.

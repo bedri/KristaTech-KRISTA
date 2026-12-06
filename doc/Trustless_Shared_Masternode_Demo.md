@@ -182,6 +182,8 @@ kristatech-cli protx update_registrar_shared "$PRO_TX_HASH" "$NEW_OP_BLS_PUB" "$
 ### Step 6 — Exit Paths (Instant Cooperative vs Unilateral `OP_CTV` Rescue)
 
 - **Instant Cooperative Exit (Zero Wait):** All 5 sign a standard key-path spend via `MuSig2` (`64B` witness).
+- **Cooperative Instant Exit (`build_coop_exit` / `finalize_coop_exit`, Zero Wait):** When all 5 co-owners agree, run `sharedmn build_coop_exit` $\rightarrow$ BIP-327 `MuSig2` (`nonce_gen`, `partial_sign`, `aggregate`) $\rightarrow$ `sharedmn finalize_coop_exit` and broadcast immediately without waiting `csv_lock`.
+- **Qt Desktop Wallet Wizard & Open Offers Discovery:** Open **Masternodes -> Shared** in `kristatech-qt` to browse live P2P `shmnoffer` (`KTSMOFFER1:`) offers (or import via paste / `.ktsm`), click **+ Create / Join Shared MN** to run the 5-step wizard (`SharedMNWizardDialog` with `KTSM1:` / `.ktsm` packages, independent `verify_vault` gate, mandatory `decodepsbt` client-side audit gate, two-round `MuSig2`, 3-of-5 operator rotation, cooperative exit, and CSV-gated CTV rescue).
 - **Unilateral Rescue (After `csv_lock` = `43,200` Blocks):** Even if 4 partners permanently vanish, **any single surviving wallet** executes:
 
 ```bash

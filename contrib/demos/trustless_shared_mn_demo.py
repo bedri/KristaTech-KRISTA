@@ -265,7 +265,7 @@ def run_demo(daemon_bin: Path, test_bin: Path, skip_cpp_e2e: bool) -> Dict[str, 
     nodes: Dict[str, RegtestNode] = {}
     transcript: Dict[str, Any] = {
         "network": "regtest",
-        "protocol_version_expected": 71010,
+        "protocol_version_expected": 71011,
         "csv_lock_blocks": 10,
         "admin_m": 3,
         "collateral_krista": 1000.0,
@@ -459,10 +459,31 @@ def run_demo(daemon_bin: Path, test_bin: Path, skip_cpp_e2e: bool) -> Dict[str, 
         assert last_leaf is not None and last_leaf["complete"] is True and last_leaf["signedCount"] == 3
         print(f"  5-of-5 MuSig2 64B Schnorr sig valid: {agg_res['signature'][:24]}...", flush=True)
         print(f"  3-of-5 KTPROTX admin quorum complete ({last_leaf['signedCount']}/3 signed; Dave & Eve silent)", flush=True)
+
+        # Also verify Instant 5-of-5 MuSig2 Cooperative Exit (build_coop_exit + finalize_coop_exit)
+        # cryptographically on the live collateral UTXO (not broadcast so Stage 7/8 CTV rescue remains active)
+        coop_draft = alice.rpc("sharedmn", "build_coop_exit", col_txid, col_vout, 10, 3, participants_payload, 100000, 1000.0)
+        coop_msg = coop_draft["keyPathMsgHash"]
+        coop_handles: List[str] = []
+        coop_nonces: List[str] = []
+        for o in owners:
+            ng = nodes[o["name"]].rpc("musig2", "nonce_gen", o["pubkey"], coop_msg, pks_unsorted, merkle_root)
+            coop_handles.append(ng["nonceHandle"])
+            coop_nonces.append(ng["pubNonce"])
+        coop_psigs: List[str] = []
+        for idx, o in enumerate(owners):
+            ps = nodes[o["name"]].rpc("musig2", "partial_sign", coop_handles[idx], o["pubkey"], coop_msg, pks_unsorted, coop_nonces, merkle_root)
+            coop_psigs.append(ps["partialSig"])
+        coop_agg = alice.rpc("musig2", "aggregate", pks_unsorted, coop_nonces, coop_msg, coop_psigs, merkle_root)
+        coop_final = alice.rpc("sharedmn", "finalize_coop_exit", coop_draft["hex"], coop_agg["signature"])
+        assert coop_final["verified"] is True
+        print(f"  5-of-5 Instant Cooperative Exit verified (finalize_coop_exit -> verified=True, txid={coop_final['txid'][:16]}...)", flush=True)
+
         transcript["stages"]["cryptographic_auth"] = {
             "musig2_msg_hash": musig_msg,
             "musig2_schnorr_sig": agg_res["signature"],
             "musig2_tweaked_q": agg_res["pubKey"],
+            "coop_exit_verified_txid": coop_final["txid"],
             "ktprotx_admin_msg_hash": admin_hash,
             "ktprotx_signed_count": last_leaf["signedCount"],
             "ktprotx_threshold": last_leaf["threshold"],
