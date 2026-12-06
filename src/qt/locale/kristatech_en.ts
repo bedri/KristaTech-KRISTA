@@ -8181,8 +8181,8 @@ Closing this dialog will wipe the nonce and force all co-owners to restart Round
         <translation>Save .ktsm</translation>
     </message>
     <message>
-        <source>1. Kurulum &amp; Katılımcılar</source>
-        <translation>1. Setup &amp; Partners</translation>
+        <source>1. Kurulum &amp;&amp; Katılımcılar</source>
+        <translation>1. Setup &amp;&amp; Partners</translation>
     </message>
     <message>
         <source>2. Taproot Kasa</source>
@@ -8193,8 +8193,8 @@ Closing this dialog will wipe the nonce and force all co-owners to restart Round
         <translation>3. PSBT Funding</translation>
     </message>
     <message>
-        <source>4. Kayıt &amp; Operatör</source>
-        <translation>4. Register &amp; Operator</translation>
+        <source>4. Kayıt &amp;&amp; Operatör</source>
+        <translation>4. Register &amp;&amp; Operator</translation>
     </message>
     <message>
         <source>5. Ortak / CTV Çıkış</source>
@@ -8221,12 +8221,12 @@ Closing this dialog will wipe the nonce and force all co-owners to restart Round
         <translation>My Role:</translation>
     </message>
     <message>
-        <source>Koordinatör (Başlat &amp; Birleştir)</source>
-        <translation>Coordinator (Initiate &amp; Combine)</translation>
+        <source>Koordinatör (Başlat &amp;&amp; Birleştir)</source>
+        <translation>Coordinator (Initiate &amp;&amp; Combine)</translation>
     </message>
     <message>
-        <source>Eş-Sahip (Katıl &amp; Bağımsız Doğrula)</source>
-        <translation>Co-Owner (Join &amp; Verify Independently)</translation>
+        <source>Eş-Sahip (Katıl &amp;&amp; Bağımsız Doğrula)</source>
+        <translation>Co-Owner (Join &amp;&amp; Verify Independently)</translation>
     </message>
     <message>
         <source>1. Yerel Kimliğim (Tek Tıkla Bech32 + PubKey)</source>
@@ -8341,8 +8341,8 @@ Closing this dialog will wipe the nonce and force all co-owners to restart Round
         <translation> hours</translation>
     </message>
     <message>
-        <source>Teklifi İmzala &amp; Ağa Yayınla</source>
-        <translation>Sign &amp; Publish Offer</translation>
+        <source>Teklifi İmzala &amp;&amp; Ağa Yayınla</source>
+        <translation>Sign &amp;&amp; Publish Offer</translation>
     </message>
     <message>
         <source>Yayınlandığında KTSMOFFER1:... paketi burada görünür</source>
@@ -8507,8 +8507,8 @@ Advancing to PSBT funding is blocked until local verify_vault succeeds.</transla
         <translation>Sign My Input (walletprocesspsbt)</translation>
     </message>
     <message>
-        <source>Birleştir, Sonlandır &amp; Yayınla (Koordinatör)</source>
-        <translation>Combine, Finalize &amp; Broadcast (Coordinator)</translation>
+        <source>Birleştir, Sonlandır &amp;&amp; Yayınla (Koordinatör)</source>
+        <translation>Combine, Finalize &amp;&amp; Broadcast (Coordinator)</translation>
     </message>
     <message>
         <source>4. Teminat UTXO Onay Durumu (Kayıt İçin 15 Onay Gerekli)</source>
@@ -8619,8 +8619,8 @@ Advancing to PSBT funding is blocked until local verify_vault succeeds.</transla
         <translation>Restart Round 1</translation>
     </message>
     <message>
-        <source>Birleştir &amp; ProRegTx Yayınla</source>
-        <translation>Aggregate &amp; Broadcast ProRegTx</translation>
+        <source>Birleştir &amp;&amp; ProRegTx Yayınla</source>
+        <translation>Aggregate &amp;&amp; Broadcast ProRegTx</translation>
     </message>
     <message>
         <source>Yayınlanan proTxHash</source>
@@ -8723,8 +8723,8 @@ Advancing to PSBT funding is blocked until local verify_vault succeeds.</transla
         <translation>Round 2: Partial Sign</translation>
     </message>
     <message>
-        <source>Birleştir &amp; Ortak Çıkışı Yayınla</source>
-        <translation>Aggregate &amp; Broadcast Coop Exit</translation>
+        <source>Birleştir &amp;&amp; Ortak Çıkışı Yayınla</source>
+        <translation>Aggregate &amp;&amp; Broadcast Coop Exit</translation>
     </message>
     <message>
         <source>Yayınlanan Ortak Çıkış TXID</source>
@@ -8751,8 +8751,8 @@ Advancing to PSBT funding is blocked until local verify_vault succeeds.</transla
         <translation>Refresh Confirmations</translation>
     </message>
     <message>
-        <source>Acil CTV Çıkışını Oluştur &amp; Yayınla</source>
-        <translation>Build &amp; Broadcast Emergency CTV Exit</translation>
+        <source>Acil CTV Çıkışını Oluştur &amp;&amp; Yayınla</source>
+        <translation>Build &amp;&amp; Broadcast Emergency CTV Exit</translation>
     </message>
     <message>
         <source>Yayınlanan Acil CTV Çıkış TXID</source>
@@ -9423,8 +9423,8 @@ Devam edilsin mi?</source>
 Continue?</translation>
     </message>
     <message>
-        <source>Birleştir &amp; Çıkışı Yayınla</source>
-        <translation>Aggregate &amp; Broadcast Exit</translation>
+        <source>Birleştir &amp;&amp; Çıkışı Yayınla</source>
+        <translation>Aggregate &amp;&amp; Broadcast Exit</translation>
     </message>
     <message>
         <source>Ortak çıkış imzaları birleştiriliyor ve doğrulanıyor (musig2 aggregate + finalize_coop_exit)...</source>
@@ -9475,8 +9475,8 @@ Emin misiniz?</source>
 Are you sure?</translation>
     </message>
     <message>
-        <source>İmzala &amp; Ağa Yayınla</source>
-        <translation>Sign &amp; Broadcast</translation>
+        <source>İmzala &amp;&amp; Ağa Yayınla</source>
+        <translation>Sign &amp;&amp; Broadcast</translation>
     </message>
     <message>
         <source>Vazgeç</source>

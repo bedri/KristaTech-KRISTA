@@ -49,10 +49,23 @@ QFrame* MakeOfferCard(QWidget* parent, QVBoxLayout*& bodyOut)
     QFrame* card = new QFrame(parent);
     card->setProperty("shmnCard", true);
     QVBoxLayout* lay = new QVBoxLayout(card);
-    lay->setContentsMargins(14, 12, 14, 12);
-    lay->setSpacing(8);
+    lay->setContentsMargins(18, 16, 18, 16);
+    lay->setSpacing(12);
     bodyOut = lay;
     return card;
+}
+
+void StyleOffersTable(QTableWidget* tbl, int rowHeight = 44)
+{
+    tbl->verticalHeader()->setVisible(false);
+    tbl->verticalHeader()->setDefaultSectionSize(rowHeight);
+    tbl->horizontalHeader()->setFixedHeight(34);
+    tbl->horizontalHeader()->setHighlightSections(false);
+    tbl->horizontalHeader()->setStretchLastSection(false);
+    tbl->setSelectionMode(QAbstractItemView::NoSelection);
+    tbl->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    tbl->setFocusPolicy(Qt::NoFocus);
+    tbl->setAlternatingRowColors(false);
 }
 
 QString SourceBadgeLabel(const QString& sourceRaw)
@@ -98,8 +111,8 @@ void SharedMNOffersWidget::buildUi()
     scroll->setWidget(m_rootContainer);
 
     QVBoxLayout* mainLay = new QVBoxLayout(m_rootContainer);
-    mainLay->setContentsMargins(16, 12, 16, 14);
-    mainLay->setSpacing(12);
+    mainLay->setContentsMargins(18, 14, 18, 16);
+    mainLay->setSpacing(14);
 
     m_lblStatusBanner = new QLabel(m_rootContainer);
     m_lblStatusBanner->setWordWrap(true);
@@ -111,6 +124,7 @@ void SharedMNOffersWidget::buildUi()
     QFrame* activeCard = MakeOfferCard(m_rootContainer, activeLay);
 
     QHBoxLayout* activeHdr = new QHBoxLayout();
+    activeHdr->setSpacing(8);
     QLabel* lblActiveTitle = new QLabel(tr("Ağdaki Paylaşımlı Masternode'lar"), activeCard);
     lblActiveTitle->setProperty("shmnTitle", true);
     m_lblActiveCountPill = new QLabel(QStringLiteral("0"), activeCard);
@@ -125,11 +139,18 @@ void SharedMNOffersWidget::buildUi()
         tr("ProTxHash / Servis"), tr("Durum"), tr("Pay Dağılımı"),
         tr("Benim Payım"), tr("CTV Kilit"), tr("Hızlı İşlemler")
     });
+    StyleOffersTable(m_tblActiveShared, 44);
     m_tblActiveShared->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    m_tblActiveShared->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Fixed);
+    m_tblActiveShared->setColumnWidth(1, 105);
     m_tblActiveShared->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
-    m_tblActiveShared->setSelectionMode(QAbstractItemView::NoSelection);
-    m_tblActiveShared->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    m_tblActiveShared->setMinimumHeight(150);
+    m_tblActiveShared->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Fixed);
+    m_tblActiveShared->setColumnWidth(3, 130);
+    m_tblActiveShared->horizontalHeader()->setSectionResizeMode(4, QHeaderView::Fixed);
+    m_tblActiveShared->setColumnWidth(4, 125);
+    m_tblActiveShared->horizontalHeader()->setSectionResizeMode(5, QHeaderView::Fixed);
+    m_tblActiveShared->setColumnWidth(5, 265);
+    m_tblActiveShared->setMinimumHeight(170);
     activeLay->addWidget(m_tblActiveShared);
     mainLay->addWidget(activeCard);
 
@@ -142,10 +163,16 @@ void SharedMNOffersWidget::buildUi()
 
     m_tblLocalDrafts = new QTableWidget(0, 4, m_draftsCard);
     m_tblLocalDrafts->setHorizontalHeaderLabels({tr("Oturum"), tr("Rol"), tr("Aşama"), tr("İşlem")});
+    StyleOffersTable(m_tblLocalDrafts, 42);
     m_tblLocalDrafts->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
-    m_tblLocalDrafts->setSelectionMode(QAbstractItemView::NoSelection);
-    m_tblLocalDrafts->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    m_tblLocalDrafts->setMaximumHeight(140);
+    m_tblLocalDrafts->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Fixed);
+    m_tblLocalDrafts->setColumnWidth(1, 130);
+    m_tblLocalDrafts->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Fixed);
+    m_tblLocalDrafts->setColumnWidth(2, 145);
+    m_tblLocalDrafts->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Fixed);
+    m_tblLocalDrafts->setColumnWidth(3, 165);
+    m_tblLocalDrafts->setMinimumHeight(120);
+    m_tblLocalDrafts->setMaximumHeight(180);
     draftsLay->addWidget(m_tblLocalDrafts);
     m_draftsCard->setVisible(false);
     mainLay->addWidget(m_draftsCard);
@@ -155,6 +182,7 @@ void SharedMNOffersWidget::buildUi()
     QFrame* offersCard = MakeOfferCard(m_rootContainer, offersLay);
 
     QHBoxLayout* offersHdr = new QHBoxLayout();
+    offersHdr->setSpacing(8);
     QLabel* lblOffersTitle = new QLabel(tr("Açık Paylaşımlı MN Teklifleri (Katılınabilir)"), offersCard);
     lblOffersTitle->setProperty("shmnTitle", true);
     m_lblOffersCountPill = new QLabel(QStringLiteral("0"), offersCard);
@@ -177,11 +205,16 @@ void SharedMNOffersWidget::buildUi()
     offersHdr->addWidget(lblOffersTitle);
     offersHdr->addWidget(m_lblOffersCountPill);
     offersHdr->addStretch(1);
-    offersHdr->addWidget(m_btnPasteOffer);
-    offersHdr->addWidget(m_btnImportOfferFile);
-    offersHdr->addWidget(m_btnRefresh);
     offersHdr->addWidget(m_btnNewSharedMN);
     offersLay->addLayout(offersHdr);
+
+    QHBoxLayout* offersActRow = new QHBoxLayout();
+    offersActRow->setSpacing(8);
+    offersActRow->addWidget(m_btnPasteOffer);
+    offersActRow->addWidget(m_btnImportOfferFile);
+    offersActRow->addWidget(m_btnRefresh);
+    offersActRow->addStretch(1);
+    offersLay->addLayout(offersActRow);
 
     // Filter row
     QHBoxLayout* filterRow = new QHBoxLayout();
@@ -225,11 +258,22 @@ void SharedMNOffersWidget::buildUi()
         tr("Kaynak"), tr("Koordinatör"), tr("Açık Slot"), tr("Slot Payları"),
         tr("CSV Kilidi"), tr("Kalan Süre"), tr("İletişim Notu"), tr("İşlemler")
     });
+    StyleOffersTable(m_tblOpenOffers, 44);
+    m_tblOpenOffers->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Fixed);
+    m_tblOpenOffers->setColumnWidth(0, 105);
+    m_tblOpenOffers->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Fixed);
+    m_tblOpenOffers->setColumnWidth(1, 150);
+    m_tblOpenOffers->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Fixed);
+    m_tblOpenOffers->setColumnWidth(2, 85);
     m_tblOpenOffers->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Stretch);
+    m_tblOpenOffers->horizontalHeader()->setSectionResizeMode(4, QHeaderView::Fixed);
+    m_tblOpenOffers->setColumnWidth(4, 215);
+    m_tblOpenOffers->horizontalHeader()->setSectionResizeMode(5, QHeaderView::Fixed);
+    m_tblOpenOffers->setColumnWidth(5, 95);
     m_tblOpenOffers->horizontalHeader()->setSectionResizeMode(6, QHeaderView::Stretch);
-    m_tblOpenOffers->setSelectionMode(QAbstractItemView::NoSelection);
-    m_tblOpenOffers->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    m_tblOpenOffers->setMinimumHeight(210);
+    m_tblOpenOffers->horizontalHeader()->setSectionResizeMode(7, QHeaderView::Fixed);
+    m_tblOpenOffers->setColumnWidth(7, 220);
+    m_tblOpenOffers->setMinimumHeight(230);
     offersLay->addWidget(m_tblOpenOffers);
     mainLay->addWidget(offersCard, 1);
 }
@@ -272,13 +316,18 @@ void SharedMNOffersWidget::reloadLocalDrafts()
         m_tblLocalDrafts->setItem(r, 0, new QTableWidgetItem(QStringLiteral("%1 (%2/%3 ortak)").arg(s.sessionId.left(10)).arg(s.participants.size()).arg(s.totalSlots)));
         m_tblLocalDrafts->setItem(r, 1, new QTableWidgetItem(SharedMNSession::roleToString(s.role)));
         m_tblLocalDrafts->setItem(r, 2, new QTableWidgetItem(SharedMNSession::stageToString(s.stage)));
-        QPushButton* btnResume = new QPushButton(tr("Oturuma Devam Et"), m_tblLocalDrafts);
+        QWidget* resumeWrap = new QWidget(m_tblLocalDrafts);
+        QHBoxLayout* resumeLay = new QHBoxLayout(resumeWrap);
+        resumeLay->setContentsMargins(4, 4, 4, 4);
+        resumeLay->setSpacing(0);
+        QPushButton* btnResume = new QPushButton(tr("Oturuma Devam Et"), resumeWrap);
         btnResume->setProperty("shmnSecondary", true);
         const QString sid = s.sessionId;
         connect(btnResume, &QPushButton::clicked, this, [this, sid]() {
             Q_EMIT requestResumeSession(sid);
         });
-        m_tblLocalDrafts->setCellWidget(r, 3, btnResume);
+        resumeLay->addWidget(btnResume);
+        m_tblLocalDrafts->setCellWidget(r, 3, resumeWrap);
     }
     m_draftsCard->setVisible(m_tblLocalDrafts->rowCount() > 0);
 }
@@ -358,8 +407,8 @@ void SharedMNOffersWidget::populateActiveSharedMNsFromJson(const UniValue& protx
         if (myBps > 0 || !matchedSessionId.isEmpty()) {
             QWidget* actWrap = new QWidget(m_tblActiveShared);
             QHBoxLayout* actLay = new QHBoxLayout(actWrap);
-            actLay->setContentsMargins(2, 2, 2, 2);
-            actLay->setSpacing(4);
+            actLay->setContentsMargins(4, 4, 4, 4);
+            actLay->setSpacing(6);
             QPushButton* btnRot = new QPushButton(tr("Op Değiştir"), actWrap);
             QPushButton* btnCoop = new QPushButton(tr("Ortak Çıkış"), actWrap);
             QPushButton* btnCtv = new QPushButton(tr("CTV Çıkış"), actWrap);
@@ -493,12 +542,13 @@ void SharedMNOffersWidget::renderFilteredOffers()
         lblContact->setTextFormat(Qt::PlainText);
         lblContact->setText(contact.isEmpty() ? QStringLiteral("--") : contact);
         lblContact->setWordWrap(false);
+        lblContact->setContentsMargins(6, 0, 6, 0);
         m_tblOpenOffers->setCellWidget(r, 6, lblContact);
 
         QWidget* actWrap = new QWidget(m_tblOpenOffers);
         QHBoxLayout* actLay = new QHBoxLayout(actWrap);
-        actLay->setContentsMargins(2, 2, 2, 2);
-        actLay->setSpacing(4);
+        actLay->setContentsMargins(4, 4, 4, 4);
+        actLay->setSpacing(6);
         QPushButton* btnJoin = new QPushButton(tr("Katıl"), actWrap);
         btnJoin->setProperty("shmnPrimary", true);
         QPushButton* btnCopy = new QPushButton(tr("KTSMOFFER1 Kopyala"), actWrap);
@@ -679,21 +729,34 @@ void SharedMNOffersWidget::applyModernTheme(bool isLight)
     const QString warnFg   = isLight ? QStringLiteral("#C2410C") : QStringLiteral("#FED7AA");
     const QString warnBrd  = isLight ? QStringLiteral("#F97316") : QStringLiteral("#EA580C");
 
-    const QString css = QString(
-        "QFrame#shmnRootContainer { background-color: %1; color: %4; }"
-        "QFrame[shmnCard=\"true\"] { background-color: %2; border: 1px solid %3; border-radius: 10px; }"
-        "QLabel { color: %4; background: transparent; }"
-        "QLabel[shmnTitle=\"true\"] { font-size: 14px; font-weight: 700; color: %4; }"
-        "QLabel[shmnPill=\"true\"] { background-color: %12; color: %13; border: 1px solid %3; border-radius: 9px; padding: 2px 8px; font-size: 11px; font-weight: 600; }"
-        "QLabel[shmnWarnBadge=\"true\"] { background-color: %14; color: %15; border: 1px solid %16; border-radius: 6px; padding: 2px 6px; font-size: 10px; font-weight: 700; }"
-        "QLineEdit, QSpinBox { background-color: %6; color: %4; border: 1.5px solid %7; border-radius: 6px; padding: 4px 8px; }"
-        "QTableWidget { background-color: %6; color: %4; border: 1px solid %7; gridline-color: %3; }"
-        "QHeaderView::section { background-color: %2; color: %5; border: none; border-bottom: 1px solid %3; padding: 5px 6px; font-weight: 600; }"
-        "QPushButton[shmnPrimary=\"true\"] { background-color: %8; color: #FFFFFF; border: 1px solid %8; border-radius: 6px; padding: 4px 10px; font-weight: 600; }"
-        "QPushButton[shmnPrimary=\"true\"]:hover:enabled { background-color: %9; }"
-        "QPushButton[shmnSecondary=\"true\"] { background-color: %10; color: %4; border: 1px solid %11; border-radius: 6px; padding: 4px 10px; font-weight: 600; }"
-    ).arg(canvasBg, cardBg, cardBrd, titleCol, subCol, inputBg, inputBrd,
-          priBg, priHov, secBg, secBrd, pillBg, pillFg, warnBg, warnFg, warnBrd);
+    const QString css =
+        QStringLiteral(
+            "QFrame#shmnRootContainer { background-color: %1; color: %4; }"
+            "QFrame[shmnCard=\"true\"] { background-color: %2; border: 1px solid %3; border-radius: 10px; }"
+            "QLabel { color: %4; background: transparent; font-size: 13px; }"
+            "QLabel[shmnTitle=\"true\"] { font-size: 15px; font-weight: 700; color: %4; }"
+            "QLabel[shmnPill=\"true\"] { background-color: %5; color: %6; border: 1px solid %3; border-radius: 9px; padding: 3px 9px; font-size: 12px; font-weight: 600; }"
+            "QLabel[shmnWarnBadge=\"true\"] { background-color: %7; color: %8; border: 1px solid %9; border-radius: 6px; padding: 2px 7px; font-size: 11px; font-weight: 700; }"
+        ).arg(canvasBg, cardBg, cardBrd, titleCol, pillBg, pillFg, warnBg, warnFg, warnBrd) +
+        QStringLiteral(
+            "QLineEdit { background-color: %1; color: %2; border: 1.5px solid %3; border-radius: 6px; padding: 5px 10px; min-height: 28px; font-size: 13px; }"
+            "QSpinBox { background-color: %1; color: %2; border: 1.5px solid %3; border-radius: 6px; padding: 4px 24px 4px 10px; min-height: 28px; font-size: 13px; }"
+            "QSpinBox::up-button { subcontrol-origin: border; subcontrol-position: top right; width: 20px; border: none; background: transparent; image: url(\"://ic-arrow-drop-up-purple\"); }"
+            "QSpinBox::down-button { subcontrol-origin: border; subcontrol-position: bottom right; width: 20px; border: none; background: transparent; image: url(\"://ic-arrow-drop-down-purple\"); }"
+            "QTableWidget { background-color: %1; color: %2; border: 1px solid %3; border-radius: 6px; gridline-color: %4; font-size: 12px; }"
+            "QTableWidget::item { padding: 4px 8px; }"
+            "QTableWidget QPushButton { min-height: 24px; padding: 3px 10px; font-size: 12px; }"
+            "QHeaderView::section { background-color: %5; color: %6; border: none; border-bottom: 1px solid %4; padding: 6px 8px; font-size: 12px; font-weight: 600; }"
+            "QScrollBar:vertical { width: 8px; background: transparent; margin: 2px 0; }"
+            "QScrollBar::handle:vertical { background: %4; border-radius: 4px; min-height: 30px; }"
+            "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }"
+            "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }"
+        ).arg(inputBg, titleCol, inputBrd, cardBrd, cardBg, subCol) +
+        QStringLiteral(
+            "QPushButton[shmnPrimary=\"true\"] { background-color: %1; color: #FFFFFF; border: 1px solid %1; border-radius: 6px; padding: 6px 14px; min-height: 28px; font-size: 13px; font-weight: 600; }"
+            "QPushButton[shmnPrimary=\"true\"]:hover:enabled { background-color: %2; }"
+            "QPushButton[shmnSecondary=\"true\"] { background-color: %3; color: %5; border: 1px solid %4; border-radius: 6px; padding: 6px 12px; min-height: 28px; font-size: 13px; font-weight: 600; }"
+        ).arg(priBg, priHov, secBg, secBrd, titleCol);
 
     m_rootContainer->setStyleSheet(css);
 }

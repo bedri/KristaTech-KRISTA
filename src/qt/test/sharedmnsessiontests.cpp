@@ -19,9 +19,11 @@
 #include <QDialog>
 #include <QDir>
 #include <QFile>
+#include <QHeaderView>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPushButton>
+#include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTimer>
 
@@ -320,6 +322,20 @@ void SharedMNSessionTests::wizardSteps0to2GateAndThemeTests()
     dlg.applyModernTheme(true);
     dlg.applyModernTheme(false);
 
+    // UI regression checks: hidden vertical table headers & escaped button ampersands
+    const auto wizTables = dlg.findChildren<QTableWidget*>();
+    QCOMPARE(wizTables.size(), 5);
+    for (QTableWidget* tbl : wizTables) {
+        QVERIFY(!tbl->verticalHeader()->isVisible());
+    }
+    const auto wizButtons = dlg.findChildren<QPushButton*>();
+    QVERIFY(!wizButtons.isEmpty());
+    for (QPushButton* btn : wizButtons) {
+        QString stripped = btn->text();
+        stripped.replace(QStringLiteral("&&"), QString());
+        QVERIFY2(!stripped.contains(QLatin1Char('&')), qPrintable(btn->text()));
+    }
+
     // Step 0 gate: empty identity cannot advance
     dlg.navigateToStep(0);
     QCOMPARE(dlg.currentStep(), 0);
@@ -427,6 +443,12 @@ void SharedMNSessionTests::sharedOffersUiAndMasterNodesScopeTests()
     SharedMNOffersWidget widget;
     widget.applyModernTheme(true);
     widget.applyModernTheme(false);
+
+    const auto offerTables = widget.findChildren<QTableWidget*>();
+    QCOMPARE(offerTables.size(), 3);
+    for (QTableWidget* tbl : offerTables) {
+        QVERIFY(!tbl->verticalHeader()->isVisible());
+    }
 
     auto makeOfferObj = [](const QString& id, const QString& source, int csvLock, double csvDays, const QString& contact) {
         UniValue o(UniValue::VOBJ);

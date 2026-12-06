@@ -79,15 +79,29 @@ QFrame* MakeCardFrame(QWidget* parent, QVBoxLayout*& bodyOut, const QString& tit
     QFrame* card = new QFrame(parent);
     card->setProperty("smwCard", true);
     QVBoxLayout* lay = new QVBoxLayout(card);
-    lay->setContentsMargins(14, 12, 14, 12);
-    lay->setSpacing(8);
+    lay->setContentsMargins(18, 16, 18, 16);
+    lay->setSpacing(12);
     if (!titleText.isEmpty()) {
         QLabel* lbl = new QLabel(titleText, card);
         lbl->setProperty("smwCardTitle", true);
+        lbl->setWordWrap(true);
         lay->addWidget(lbl);
     }
     bodyOut = lay;
     return card;
+}
+
+void StyleWizardTable(QTableWidget* tbl, int rowHeight = 44)
+{
+    tbl->verticalHeader()->setVisible(false);
+    tbl->verticalHeader()->setDefaultSectionSize(rowHeight);
+    tbl->horizontalHeader()->setFixedHeight(34);
+    tbl->horizontalHeader()->setHighlightSections(false);
+    tbl->horizontalHeader()->setStretchLastSection(false);
+    tbl->setSelectionMode(QAbstractItemView::NoSelection);
+    tbl->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    tbl->setFocusPolicy(Qt::NoFocus);
+    tbl->setAlternatingRowColors(false);
 }
 
 bool IsCompressedPubKeyHex(const QString& hexStr)
@@ -292,8 +306,8 @@ void SharedMNWizardDialog::reject()
 void SharedMNWizardDialog::buildUi()
 {
     setWindowTitle(tr("Paylaşımlı Masternode Sihirbazı (KTIP-0013)"));
-    setMinimumSize(940, 740);
-    resize(1020, 800);
+    setMinimumSize(920, 680);
+    resize(1140, 840);
 
     QVBoxLayout* outer = new QVBoxLayout(this);
     outer->setContentsMargins(0, 0, 0, 0);
@@ -303,8 +317,8 @@ void SharedMNWizardDialog::buildUi()
     outer->addWidget(m_rootFrame);
 
     QVBoxLayout* rootLay = new QVBoxLayout(m_rootFrame);
-    rootLay->setContentsMargins(18, 14, 18, 14);
-    rootLay->setSpacing(10);
+    rootLay->setContentsMargins(20, 16, 20, 16);
+    rootLay->setSpacing(12);
 
     rootLay->addWidget(buildHeaderBar(m_rootFrame));
 
@@ -338,19 +352,22 @@ void SharedMNWizardDialog::buildUi()
     m_btnClose = new QPushButton(tr("Kapat"), m_rootFrame);
     m_btnClose->setObjectName(QStringLiteral("btnSmwClose"));
     m_btnClose->setProperty("smwSecondary", true);
-    m_btnClose->setMinimumHeight(36);
+    m_btnClose->setMinimumHeight(38);
+    m_btnClose->setMinimumWidth(100);
     connect(m_btnClose, &QPushButton::clicked, this, &SharedMNWizardDialog::reject);
 
     m_btnBack = new QPushButton(tr("← Geri"), m_rootFrame);
     m_btnBack->setObjectName(QStringLiteral("btnSmwBack"));
     m_btnBack->setProperty("smwSecondary", true);
-    m_btnBack->setMinimumHeight(36);
+    m_btnBack->setMinimumHeight(38);
+    m_btnBack->setMinimumWidth(100);
     connect(m_btnBack, &QPushButton::clicked, this, &SharedMNWizardDialog::onBackClicked);
 
     m_btnNext = new QPushButton(tr("İleri →"), m_rootFrame);
     m_btnNext->setObjectName(QStringLiteral("btnSmwNext"));
     m_btnNext->setProperty("smwPrimary", true);
-    m_btnNext->setMinimumHeight(36);
+    m_btnNext->setMinimumHeight(38);
+    m_btnNext->setMinimumWidth(100);
     connect(m_btnNext, &QPushButton::clicked, this, &SharedMNWizardDialog::onNextClicked);
 
     footerLay->addWidget(m_btnClose);
@@ -365,16 +382,17 @@ QWidget* SharedMNWizardDialog::buildHeaderBar(QWidget* parent)
     QFrame* hdr = new QFrame(parent);
     hdr->setProperty("smwCard", true);
     QVBoxLayout* lay = new QVBoxLayout(hdr);
-    lay->setContentsMargins(14, 10, 14, 10);
-    lay->setSpacing(8);
+    lay->setContentsMargins(18, 14, 18, 14);
+    lay->setSpacing(10);
 
-    // Row 1: Title + Meta pills + KTSM1 paste/file actions
-    QHBoxLayout* topRow = new QHBoxLayout();
-    topRow->setSpacing(8);
+    // Row 1: Title + Meta pills
+    QHBoxLayout* titleRow = new QHBoxLayout();
+    titleRow->setSpacing(8);
 
     m_lblTitle = new QLabel(tr("Paylaşımlı Masternode Sihirbazı"), hdr);
     m_lblTitle->setProperty("smwTitle", true);
-    topRow->addWidget(m_lblTitle);
+    titleRow->addWidget(m_lblTitle);
+    titleRow->addStretch(1);
 
     m_lblSessionPill = new QLabel(hdr);
     m_lblSessionPill->setProperty("smwPill", true);
@@ -382,50 +400,55 @@ QWidget* SharedMNWizardDialog::buildHeaderBar(QWidget* parent)
     m_lblRolePill->setProperty("smwPill", true);
     m_lblNetPill = new QLabel(hdr);
     m_lblNetPill->setProperty("smwPill", true);
-    topRow->addWidget(m_lblSessionPill);
-    topRow->addWidget(m_lblRolePill);
-    topRow->addWidget(m_lblNetPill);
-    topRow->addStretch(1);
+    titleRow->addWidget(m_lblSessionPill);
+    titleRow->addWidget(m_lblRolePill);
+    titleRow->addWidget(m_lblNetPill);
+    lay->addLayout(titleRow);
+
+    // Row 2: KTSM1 paste/file action bar
+    QHBoxLayout* pkgRow = new QHBoxLayout();
+    pkgRow->setSpacing(8);
 
     m_btnPastePkg = new QPushButton(tr("KTSM1 Yapıştır"), hdr);
     m_btnPastePkg->setProperty("smwSecondary", true);
-    m_btnPastePkg->setMinimumHeight(30);
+    m_btnPastePkg->setMinimumHeight(32);
     m_btnLoadFile = new QPushButton(tr(".ktsm Yükle"), hdr);
     m_btnLoadFile->setProperty("smwSecondary", true);
-    m_btnLoadFile->setMinimumHeight(30);
+    m_btnLoadFile->setMinimumHeight(32);
     m_btnCopyPkg = new QPushButton(tr("KTSM1 Kopyala"), hdr);
     m_btnCopyPkg->setProperty("smwSecondary", true);
-    m_btnCopyPkg->setMinimumHeight(30);
+    m_btnCopyPkg->setMinimumHeight(32);
     m_btnSaveFile = new QPushButton(tr(".ktsm Kaydet"), hdr);
     m_btnSaveFile->setProperty("smwSecondary", true);
-    m_btnSaveFile->setMinimumHeight(30);
+    m_btnSaveFile->setMinimumHeight(32);
 
     connect(m_btnPastePkg, &QPushButton::clicked, this, &SharedMNWizardDialog::onPastePackageClicked);
     connect(m_btnLoadFile, &QPushButton::clicked, this, &SharedMNWizardDialog::onLoadFileClicked);
     connect(m_btnCopyPkg, &QPushButton::clicked, this, &SharedMNWizardDialog::onCopyPackageClicked);
     connect(m_btnSaveFile, &QPushButton::clicked, this, &SharedMNWizardDialog::onSaveFileClicked);
 
-    topRow->addWidget(m_btnPastePkg);
-    topRow->addWidget(m_btnLoadFile);
-    topRow->addWidget(m_btnCopyPkg);
-    topRow->addWidget(m_btnSaveFile);
-    lay->addLayout(topRow);
+    pkgRow->addWidget(m_btnPastePkg);
+    pkgRow->addWidget(m_btnLoadFile);
+    pkgRow->addWidget(m_btnCopyPkg);
+    pkgRow->addWidget(m_btnSaveFile);
+    pkgRow->addStretch(1);
+    lay->addLayout(pkgRow);
 
-    // Row 2: 5-step stepper pills
+    // Row 3: 5-step stepper pills
     QHBoxLayout* stepRow = new QHBoxLayout();
-    stepRow->setSpacing(6);
+    stepRow->setSpacing(8);
     const QStringList stepTitles = {
-        tr("1. Kurulum & Katılımcılar"),
+        tr("1. Kurulum && Katılımcılar"),
         tr("2. Taproot Kasa"),
         tr("3. PSBT Fonlama"),
-        tr("4. Kayıt & Operatör"),
+        tr("4. Kayıt && Operatör"),
         tr("5. Ortak / CTV Çıkış"),
     };
     for (int i = 0; i < stepTitles.size(); ++i) {
         QPushButton* btn = new QPushButton(stepTitles[i], hdr);
         btn->setProperty("smwStepBtn", true);
         btn->setCheckable(true);
-        btn->setMinimumHeight(32);
+        btn->setMinimumHeight(36);
         btn->setCursor(Qt::PointingHandCursor);
         connect(btn, &QPushButton::clicked, this, [this, i]() { onStepPillClicked(i); });
         m_stepButtons.append(btn);
@@ -439,14 +462,15 @@ QWidget* SharedMNWizardDialog::buildStep0Page(QWidget* parent)
 {
     QWidget* page = new QWidget(parent);
     QVBoxLayout* lay = new QVBoxLayout(page);
-    lay->setContentsMargins(2, 2, 6, 8);
-    lay->setSpacing(10);
+    lay->setContentsMargins(4, 4, 12, 14);
+    lay->setSpacing(14);
 
     // Card 1: Session & Role
     QVBoxLayout* sessLay = nullptr;
     QFrame* sessCard = MakeCardFrame(page, sessLay, tr("Oturum & Rol Seçimi"));
 
     QHBoxLayout* savedRow = new QHBoxLayout();
+    savedRow->setSpacing(10);
     savedRow->addWidget(new QLabel(tr("Kayıtlı Oturumlar:"), sessCard));
     m_comboSavedSessions = new QComboBox(sessCard);
     m_comboSavedSessions->setMinimumWidth(260);
@@ -464,12 +488,15 @@ QWidget* SharedMNWizardDialog::buildStep0Page(QWidget* parent)
     sessLay->addLayout(savedRow);
 
     QHBoxLayout* roleRow = new QHBoxLayout();
+    roleRow->setSpacing(10);
     roleRow->addWidget(new QLabel(tr("Rolüm:"), sessCard));
-    m_btnRoleCoord = new QPushButton(tr("Koordinatör (Başlat & Birleştir)"), sessCard);
+    m_btnRoleCoord = new QPushButton(tr("Koordinatör (Başlat && Birleştir)"), sessCard);
     m_btnRoleCoord->setCheckable(true);
+    m_btnRoleCoord->setMinimumHeight(36);
     m_btnRoleCoord->setProperty("smwStepBtn", true);
-    m_btnRoleCoOwner = new QPushButton(tr("Eş-Sahip (Katıl & Bağımsız Doğrula)"), sessCard);
+    m_btnRoleCoOwner = new QPushButton(tr("Eş-Sahip (Katıl && Bağımsız Doğrula)"), sessCard);
     m_btnRoleCoOwner->setCheckable(true);
+    m_btnRoleCoOwner->setMinimumHeight(36);
     m_btnRoleCoOwner->setProperty("smwStepBtn", true);
     connect(m_btnRoleCoord, &QPushButton::clicked, this, [this]() { onRoleChanged(true); });
     connect(m_btnRoleCoOwner, &QPushButton::clicked, this, [this]() { onRoleChanged(false); });
@@ -482,6 +509,9 @@ QWidget* SharedMNWizardDialog::buildStep0Page(QWidget* parent)
     QVBoxLayout* idLay = nullptr;
     QFrame* idCard = MakeCardFrame(page, idLay, tr("1. Yerel Kimliğim (Tek Tıkla Bech32 + PubKey)"));
     QGridLayout* idGrid = new QGridLayout();
+    idGrid->setHorizontalSpacing(14);
+    idGrid->setVerticalSpacing(10);
+    idGrid->setColumnStretch(1, 1);
     idGrid->addWidget(new QLabel(tr("Genel Anahtarım (33B):"), idCard), 0, 0);
     m_editMyPubKey = MakeMonoEdit(idCard, tr("02... / 03... (Kimliğim Oluştur ile otomatik üretilir)"), true);
     idGrid->addWidget(m_editMyPubKey, 0, 1);
@@ -490,6 +520,7 @@ QWidget* SharedMNWizardDialog::buildStep0Page(QWidget* parent)
     idGrid->addWidget(m_editMyPayoutAddr, 1, 1);
     m_btnGenIdentity = new QPushButton(tr("Kimliğim Oluştur (bech32)"), idCard);
     m_btnGenIdentity->setProperty("smwPrimary", true);
+    m_btnGenIdentity->setMinimumHeight(40);
     connect(m_btnGenIdentity, &QPushButton::clicked, this, &SharedMNWizardDialog::onGenerateIdentityClicked);
     idGrid->addWidget(m_btnGenIdentity, 0, 2, 2, 1);
     idLay->addLayout(idGrid);
@@ -499,6 +530,7 @@ QWidget* SharedMNWizardDialog::buildStep0Page(QWidget* parent)
     QVBoxLayout* paramLay = nullptr;
     QFrame* paramCard = MakeCardFrame(page, paramLay, tr("2. Kasa Parametreleri (Trustless N-of-N MuSig2 + CTV)"));
     QHBoxLayout* presetRow = new QHBoxLayout();
+    presetRow->setSpacing(8);
     presetRow->addWidget(new QLabel(tr("Hızlı Şablonlar:"), paramCard));
     struct PresetDef { const char* label; int slots; };
     const PresetDef presets[] = {
@@ -519,16 +551,24 @@ QWidget* SharedMNWizardDialog::buildStep0Page(QWidget* parent)
     paramLay->addLayout(presetRow);
 
     QGridLayout* pGrid = new QGridLayout();
+    pGrid->setHorizontalSpacing(14);
+    pGrid->setVerticalSpacing(10);
+    pGrid->setColumnStretch(1, 1);
+    pGrid->setColumnStretch(3, 1);
     m_spinSlots = new QSpinBox(paramCard);
     m_spinSlots->setRange(2, 5);
+    m_spinSlots->setMinimumWidth(140);
     m_spinAdminM = new QSpinBox(paramCard);
     m_spinAdminM->setRange(1, 5);
+    m_spinAdminM->setMinimumWidth(140);
     m_spinCsvLock = new QSpinBox(paramCard);
     m_spinCsvLock->setRange(1, 65535);
+    m_spinCsvLock->setMinimumWidth(140);
     m_lblCsvDaysHint = new QLabel(paramCard);
     m_spinRefundFeeSat = new QSpinBox(paramCard);
     m_spinRefundFeeSat->setRange(1000, 10000000);
     m_spinRefundFeeSat->setSingleStep(10000);
+    m_spinRefundFeeSat->setMinimumWidth(140);
     m_lblCollateralAmount = new QLabel(paramCard);
     m_lblCollateralAmount->setProperty("smwBold", true);
 
@@ -556,24 +596,34 @@ QWidget* SharedMNWizardDialog::buildStep0Page(QWidget* parent)
     QFrame* partCard = MakeCardFrame(page, partLay, tr("3. Katılımcılar ve Pay Dağılımı (Toplam 10.000 bps = %100, Min 2.000 bps = %20)"));
     m_tblParticipants = new QTableWidget(0, 6, partCard);
     m_tblParticipants->setHorizontalHeaderLabels({tr("#"), tr("PubKey (33B)"), tr("Ödeme Adresi"), tr("Pay (bps)"), tr("Etiket"), tr("İşlem")});
+    StyleWizardTable(m_tblParticipants, 44);
+    m_tblParticipants->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Fixed);
+    m_tblParticipants->setColumnWidth(0, 38);
     m_tblParticipants->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
     m_tblParticipants->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
-    m_tblParticipants->setSelectionMode(QAbstractItemView::NoSelection);
-    m_tblParticipants->setMinimumHeight(150);
+    m_tblParticipants->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Fixed);
+    m_tblParticipants->setColumnWidth(3, 162);
+    m_tblParticipants->horizontalHeader()->setSectionResizeMode(4, QHeaderView::Interactive);
+    m_tblParticipants->setColumnWidth(4, 115);
+    m_tblParticipants->horizontalHeader()->setSectionResizeMode(5, QHeaderView::Fixed);
+    m_tblParticipants->setColumnWidth(5, 98);
+    m_tblParticipants->setMinimumHeight(185);
     partLay->addWidget(m_tblParticipants);
 
     m_addParticipantWrap = new QWidget(partCard);
     QHBoxLayout* addRow = new QHBoxLayout(m_addParticipantWrap);
     addRow->setContentsMargins(0, 0, 0, 0);
+    addRow->setSpacing(8);
     m_editNewPartPubKey = MakeMonoEdit(m_addParticipantWrap, tr("Katılımcı 33B hex pubkey (02/03...)"));
     m_editNewPartPayout = MakeMonoEdit(m_addParticipantWrap, tr("Ödeme adresi"));
     m_spinNewPartBps = new QSpinBox(m_addParticipantWrap);
     m_spinNewPartBps->setRange(2000, 10000);
     m_spinNewPartBps->setSingleStep(500);
     m_spinNewPartBps->setValue(2000);
+    m_spinNewPartBps->setMinimumWidth(115);
     m_editNewPartLabel = new QLineEdit(m_addParticipantWrap);
     m_editNewPartLabel->setPlaceholderText(tr("Etiket (opsiyonel)"));
-    m_editNewPartLabel->setMaximumWidth(120);
+    m_editNewPartLabel->setMaximumWidth(140);
     m_btnAddParticipant = new QPushButton(tr("Ekle"), m_addParticipantWrap);
     m_btnAddParticipant->setProperty("smwSecondary", true);
     connect(m_btnAddParticipant, &QPushButton::clicked, this, &SharedMNWizardDialog::onAddParticipantClicked);
@@ -593,6 +643,10 @@ QWidget* SharedMNWizardDialog::buildStep0Page(QWidget* parent)
     m_grpPublishOffer->setCheckable(true);
     m_grpPublishOffer->setChecked(false);
     QGridLayout* offerGrid = new QGridLayout(m_grpPublishOffer);
+    offerGrid->setContentsMargins(16, 18, 16, 16);
+    offerGrid->setHorizontalSpacing(14);
+    offerGrid->setVerticalSpacing(10);
+    offerGrid->setColumnStretch(1, 1);
 
     m_comboOfferUtxos = new QComboBox(m_grpPublishOffer);
     m_btnRefreshOfferUtxos = new QPushButton(tr("Uygun UTXO'ları Yenile (≥15 onay)"), m_grpPublishOffer);
@@ -607,12 +661,14 @@ QWidget* SharedMNWizardDialog::buildStep0Page(QWidget* parent)
     m_spinOfferLifetimeHours->setRange(1, 24);
     m_spinOfferLifetimeHours->setValue(24);
     m_spinOfferLifetimeHours->setSuffix(tr(" saat"));
+    m_spinOfferLifetimeHours->setMinimumWidth(135);
 
     m_spinOfferOpenSlots = new QSpinBox(m_grpPublishOffer);
     m_spinOfferOpenSlots->setRange(1, 4);
     m_spinOfferOpenSlots->setValue(4);
+    m_spinOfferOpenSlots->setMinimumWidth(90);
 
-    m_btnPublishOffer = new QPushButton(tr("Teklifi İmzala & Ağa Yayınla"), m_grpPublishOffer);
+    m_btnPublishOffer = new QPushButton(tr("Teklifi İmzala && Ağa Yayınla"), m_grpPublishOffer);
     m_btnPublishOffer->setProperty("smwPrimary", true);
     connect(m_btnPublishOffer, &QPushButton::clicked, this, &SharedMNWizardDialog::onPublishOfferClicked);
 
@@ -653,6 +709,7 @@ QWidget* SharedMNWizardDialog::buildStep0Page(QWidget* parent)
     offerGrid->addWidget(m_editOfferContact, 1, 1, 1, 2);
     offerGrid->addWidget(new QLabel(tr("Açık Slot Sayısı / Süre:"), m_grpPublishOffer), 2, 0);
     QHBoxLayout* offerOptsRow = new QHBoxLayout();
+    offerOptsRow->setSpacing(10);
     offerOptsRow->addWidget(m_spinOfferOpenSlots);
     offerOptsRow->addWidget(m_spinOfferLifetimeHours);
     offerOptsRow->addWidget(m_btnPublishOffer, 1);
@@ -660,6 +717,7 @@ QWidget* SharedMNWizardDialog::buildStep0Page(QWidget* parent)
     offerGrid->addWidget(new QLabel(tr("Teklif Paketi (KTSMOFFER1):"), m_grpPublishOffer), 3, 0);
     offerGrid->addWidget(m_editOfferPackageOut, 3, 1);
     QHBoxLayout* offerCopyRow = new QHBoxLayout();
+    offerCopyRow->setSpacing(8);
     offerCopyRow->addWidget(m_btnCopyOfferPkg);
     offerCopyRow->addWidget(m_btnSaveOfferFile);
     offerGrid->addLayout(offerCopyRow, 3, 2);
@@ -674,8 +732,8 @@ QWidget* SharedMNWizardDialog::buildStep1Page(QWidget* parent)
 {
     QWidget* page = new QWidget(parent);
     QVBoxLayout* lay = new QVBoxLayout(page);
-    lay->setContentsMargins(2, 2, 6, 8);
-    lay->setSpacing(10);
+    lay->setContentsMargins(4, 4, 12, 14);
+    lay->setSpacing(14);
 
     QVBoxLayout* sumLay = nullptr;
     QFrame* sumCard = MakeCardFrame(page, sumLay, tr("1. Deterministik Taproot Kasa (BIP-327 MuSig2 + CTV + 3-of-5 Yönetici Yaprağı)"));
@@ -684,6 +742,8 @@ QWidget* SharedMNWizardDialog::buildStep1Page(QWidget* parent)
     sumLay->addWidget(m_lblVaultParamsSummary);
 
     QFormLayout* form = new QFormLayout();
+    form->setHorizontalSpacing(14);
+    form->setVerticalSpacing(10);
     m_editVaultTaprootAddr = MakeMonoEdit(sumCard, tr("Henüz oluşturulmadı"), true);
     m_editVaultOwnerPubKey = MakeMonoEdit(sumCard, QString(), true);
     m_editVaultMerkleRoot = MakeMonoEdit(sumCard, QString(), true);
@@ -695,6 +755,7 @@ QWidget* SharedMNWizardDialog::buildStep1Page(QWidget* parent)
     sumLay->addLayout(form);
 
     QHBoxLayout* btnRow = new QHBoxLayout();
+    btnRow->setSpacing(10);
     m_btnCreateVault = new QPushButton(tr("Kasa Oluştur (create_vault)"), sumCard);
     m_btnCreateVault->setObjectName(QStringLiteral("btnSmwCreateVault"));
     m_btnCreateVault->setProperty("smwSecondary", true);
@@ -732,13 +793,16 @@ QWidget* SharedMNWizardDialog::buildStep2Page(QWidget* parent)
 {
     QWidget* page = new QWidget(parent);
     QVBoxLayout* lay = new QVBoxLayout(page);
-    lay->setContentsMargins(2, 2, 6, 8);
-    lay->setSpacing(10);
+    lay->setContentsMargins(4, 4, 12, 14);
+    lay->setSpacing(14);
 
     // Card 1: My UTXO & change
     QVBoxLayout* myLay = nullptr;
     QFrame* myCard = MakeCardFrame(page, myLay, tr("1. Benim Fonlama Girdim & Para Üstü Adresim"));
     QGridLayout* myGrid = new QGridLayout();
+    myGrid->setHorizontalSpacing(14);
+    myGrid->setVerticalSpacing(10);
+    myGrid->setColumnStretch(1, 1);
     m_comboFundingUtxo = new QComboBox(myCard);
     m_btnRefreshFundingUtxos = new QPushButton(tr("UTXO Yenile"), myCard);
     m_btnRefreshFundingUtxos->setProperty("smwSecondary", true);
@@ -753,6 +817,7 @@ QWidget* SharedMNWizardDialog::buildStep2Page(QWidget* parent)
     m_spinMyFeeSat->setRange(1000, 1000000);
     m_spinMyFeeSat->setSingleStep(1000);
     m_spinMyFeeSat->setValue(DEFAULT_PARTICIPANT_FEE_SAT);
+    m_spinMyFeeSat->setMinimumWidth(130);
     m_lblComputedChange = new QLabel(myCard);
 
     m_btnSaveMyInput = new QPushButton(tr("Girdimi Oturuma Kaydet"), myCard);
@@ -769,6 +834,7 @@ QWidget* SharedMNWizardDialog::buildStep2Page(QWidget* parent)
     myGrid->addWidget(m_btnGenChangeAddr, 1, 2);
     myGrid->addWidget(new QLabel(tr("Ağ Ücreti Katkısı (sat):"), myCard), 2, 0);
     QHBoxLayout* feeRow = new QHBoxLayout();
+    feeRow->setSpacing(10);
     feeRow->addWidget(m_spinMyFeeSat);
     feeRow->addWidget(m_lblComputedChange, 1);
     myGrid->addLayout(feeRow, 2, 1);
@@ -781,10 +847,16 @@ QWidget* SharedMNWizardDialog::buildStep2Page(QWidget* parent)
     QFrame* grpCard = MakeCardFrame(page, grpLay, tr("2. Ortak PSBT Durumu (İmzalar & Girdiler)"));
     m_tblFundingStatus = new QTableWidget(0, 5, grpCard);
     m_tblFundingStatus->setHorizontalHeaderLabels({tr("Ortak"), tr("Pay"), tr("Girdi UTXO"), tr("Para Üstü"), tr("Kısmi İmza")});
+    StyleWizardTable(m_tblFundingStatus, 40);
     m_tblFundingStatus->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    m_tblFundingStatus->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Fixed);
+    m_tblFundingStatus->setColumnWidth(1, 125);
     m_tblFundingStatus->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
-    m_tblFundingStatus->setSelectionMode(QAbstractItemView::NoSelection);
-    m_tblFundingStatus->setMinimumHeight(135);
+    m_tblFundingStatus->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Fixed);
+    m_tblFundingStatus->setColumnWidth(3, 125);
+    m_tblFundingStatus->horizontalHeader()->setSectionResizeMode(4, QHeaderView::Fixed);
+    m_tblFundingStatus->setColumnWidth(4, 115);
+    m_tblFundingStatus->setMinimumHeight(165);
     grpLay->addWidget(m_tblFundingStatus);
 
     m_btnBuildPsbt = new QPushButton(tr("Ham PSBT Oluştur (createpsbt + utxoupdatepsbt)"), grpCard);
@@ -798,12 +870,15 @@ QWidget* SharedMNWizardDialog::buildStep2Page(QWidget* parent)
     QFrame* audCard = MakeCardFrame(page, audLay, tr("3. Zorunlu Bağımsız PSBT Güvenlik Denetimi & İmza"));
     m_editPsbtAuditResult = new QPlainTextEdit(audCard);
     m_editPsbtAuditResult->setReadOnly(true);
-    m_editPsbtAuditResult->setMaximumHeight(110);
+    m_editPsbtAuditResult->setMinimumHeight(100);
+    m_editPsbtAuditResult->setMaximumHeight(130);
     m_editPsbtAuditResult->setPlaceholderText(
         tr("Güvenlik: Önce 'PSBT'yi Bağımsız Denetle' düğmesine basın. Kasaya giden exact teminat, sizin girdi/para üstünüz ve bilinmeyen çıktı olmadığı doğrulanana dek imzalama kilidi açılmaz."));
     audLay->addWidget(m_editPsbtAuditResult);
 
-    QHBoxLayout* signRow = new QHBoxLayout();
+    QGridLayout* signGrid = new QGridLayout();
+    signGrid->setHorizontalSpacing(10);
+    signGrid->setVerticalSpacing(8);
     m_btnAuditPsbt = new QPushButton(tr("PSBT'yi Bağımsız Denetle (decodepsbt)"), audCard);
     m_btnAuditPsbt->setObjectName(QStringLiteral("btnSmwAuditPsbt"));
     m_btnAuditPsbt->setProperty("smwSecondary", true);
@@ -811,22 +886,23 @@ QWidget* SharedMNWizardDialog::buildStep2Page(QWidget* parent)
     m_btnSignPsbt->setObjectName(QStringLiteral("btnSmwSignPsbt"));
     m_btnSignPsbt->setProperty("smwPrimary", true);
     m_btnSignPsbt->setEnabled(false);
-    m_btnFinalizeBroadcastPsbt = new QPushButton(tr("Birleştir, Sonlandır & Yayınla (Koordinatör)"), audCard);
+    m_btnFinalizeBroadcastPsbt = new QPushButton(tr("Birleştir, Sonlandır && Yayınla (Koordinatör)"), audCard);
     m_btnFinalizeBroadcastPsbt->setObjectName(QStringLiteral("btnSmwBroadcastPsbt"));
     m_btnFinalizeBroadcastPsbt->setProperty("smwPrimary", true);
     connect(m_btnAuditPsbt, &QPushButton::clicked, this, &SharedMNWizardDialog::onAuditPsbtClicked);
     connect(m_btnSignPsbt, &QPushButton::clicked, this, &SharedMNWizardDialog::onSignPsbtClicked);
     connect(m_btnFinalizeBroadcastPsbt, &QPushButton::clicked, this, &SharedMNWizardDialog::onFinalizeBroadcastPsbtClicked);
-    signRow->addWidget(m_btnAuditPsbt);
-    signRow->addWidget(m_btnSignPsbt);
-    signRow->addWidget(m_btnFinalizeBroadcastPsbt);
-    audLay->addLayout(signRow);
+    signGrid->addWidget(m_btnAuditPsbt, 0, 0);
+    signGrid->addWidget(m_btnSignPsbt, 0, 1);
+    signGrid->addWidget(m_btnFinalizeBroadcastPsbt, 1, 0, 1, 2);
+    audLay->addLayout(signGrid);
     lay->addWidget(audCard);
 
     // Card 4: Collateral Confirmations (15 conf gate)
     QVBoxLayout* confLay = nullptr;
     QFrame* confCard = MakeCardFrame(page, confLay, tr("4. Teminat UTXO Onay Durumu (Kayıt İçin 15 Onay Gerekli)"));
     QHBoxLayout* colRow = new QHBoxLayout();
+    colRow->setSpacing(10);
     m_editColOutpoint = MakeMonoEdit(confCard, tr("Teminat TX yayınlandığında otomatik dolar (txid:vout)"), true);
     m_btnCheckColConfs = new QPushButton(tr("Onayları Kontrol Et"), confCard);
     m_btnCheckColConfs->setProperty("smwSecondary", true);
@@ -851,8 +927,8 @@ QWidget* SharedMNWizardDialog::buildStep3Page(QWidget* parent)
 {
     QWidget* page = new QWidget(parent);
     QVBoxLayout* outer = new QVBoxLayout(page);
-    outer->setContentsMargins(2, 2, 6, 8);
-    outer->setSpacing(10);
+    outer->setContentsMargins(4, 4, 12, 14);
+    outer->setSpacing(14);
 
     m_step3Tabs = new QTabWidget(page);
     outer->addWidget(m_step3Tabs);
@@ -860,11 +936,15 @@ QWidget* SharedMNWizardDialog::buildStep3Page(QWidget* parent)
     // --- Tab A: MuSig2 Key-Path ProRegTx Registration ---
     QWidget* regTab = new QWidget(m_step3Tabs);
     QVBoxLayout* regLay = new QVBoxLayout(regTab);
-    regLay->setSpacing(10);
+    regLay->setContentsMargins(4, 10, 4, 8);
+    regLay->setSpacing(14);
 
     QVBoxLayout* cfgLay = nullptr;
     QFrame* cfgCard = MakeCardFrame(regTab, cfgLay, tr("1. Operatör & Kayıt Parametreleri (protx register_shared)"));
     QGridLayout* pGrid = new QGridLayout();
+    pGrid->setHorizontalSpacing(14);
+    pGrid->setVerticalSpacing(10);
+    pGrid->setColumnStretch(1, 1);
 
     m_editProtxService = MakeMonoEdit(cfgCard, tr("VPS IP:Port (ör. 185.x.x.x:29999)"));
     m_editProtxOpBlsPub = MakeMonoEdit(cfgCard, tr("48-byte (96 hex) operatör BLS genel anahtarı"));
@@ -878,6 +958,7 @@ QWidget* SharedMNWizardDialog::buildStep3Page(QWidget* parent)
     m_spinProtxOpRewardBps->setRange(0, 10000);
     m_spinProtxOpRewardBps->setSingleStep(100);
     m_spinProtxOpRewardBps->setSuffix(tr(" bps"));
+    m_spinProtxOpRewardBps->setMinimumWidth(140);
 
     m_btnProtxPrepare = new QPushButton(tr("ProRegTx Hazırla (register_shared prepare)"), cfgCard);
     m_btnProtxPrepare->setProperty("smwPrimary", true);
@@ -894,6 +975,7 @@ QWidget* SharedMNWizardDialog::buildStep3Page(QWidget* parent)
     pGrid->addWidget(m_btnGenProtxVoteAddr, 3, 2);
     pGrid->addWidget(new QLabel(tr("Operatör Ödülü (bps):"), cfgCard), 4, 0);
     QHBoxLayout* opRow = new QHBoxLayout();
+    opRow->setSpacing(10);
     opRow->addWidget(m_spinProtxOpRewardBps);
     opRow->addWidget(m_btnProtxPrepare, 1);
     pGrid->addLayout(opRow, 4, 1, 1, 2);
@@ -901,6 +983,7 @@ QWidget* SharedMNWizardDialog::buildStep3Page(QWidget* parent)
 
     m_editProtxMsgHash = MakeMonoEdit(cfgCard, tr("keyPathMsgHash (prepare sonrası dolar)"), true);
     QHBoxLayout* hashRow = new QHBoxLayout();
+    hashRow->setSpacing(10);
     hashRow->addWidget(new QLabel(tr("MuSig2 İmza Özeti:"), cfgCard));
     hashRow->addWidget(m_editProtxMsgHash, 1);
     cfgLay->addLayout(hashRow);
@@ -918,12 +1001,18 @@ QWidget* SharedMNWizardDialog::buildStep3Page(QWidget* parent)
 
     m_tblProtxMuSig2 = new QTableWidget(0, 3, msCard);
     m_tblProtxMuSig2->setHorizontalHeaderLabels({tr("Ortak PubKey"), tr("Tur 1 (pubNonce)"), tr("Tur 2 (partialSig)")});
+    StyleWizardTable(m_tblProtxMuSig2, 40);
     m_tblProtxMuSig2->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
-    m_tblProtxMuSig2->setSelectionMode(QAbstractItemView::NoSelection);
-    m_tblProtxMuSig2->setMinimumHeight(130);
+    m_tblProtxMuSig2->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Fixed);
+    m_tblProtxMuSig2->setColumnWidth(1, 165);
+    m_tblProtxMuSig2->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Fixed);
+    m_tblProtxMuSig2->setColumnWidth(2, 165);
+    m_tblProtxMuSig2->setMinimumHeight(160);
     msLay->addWidget(m_tblProtxMuSig2);
 
-    QHBoxLayout* msBtns = new QHBoxLayout();
+    QGridLayout* msBtnGrid = new QGridLayout();
+    msBtnGrid->setHorizontalSpacing(10);
+    msBtnGrid->setVerticalSpacing(8);
     m_btnProtxRound1 = new QPushButton(tr("Tur 1: Nonce Üret (nonce_gen)"), msCard);
     m_btnProtxRound1->setProperty("smwSecondary", true);
     m_btnStep3Round2 = new QPushButton(tr("Tur 2: Kısmi İmzala (partial_sign)"), msCard);
@@ -932,7 +1021,7 @@ QWidget* SharedMNWizardDialog::buildStep3Page(QWidget* parent)
     m_btnStep3Round2->setEnabled(false);
     m_btnProtxResetRounds = new QPushButton(tr("Tur 1'i Yeniden Başlat"), msCard);
     m_btnProtxResetRounds->setProperty("smwSecondary", true);
-    m_btnProtxBroadcast = new QPushButton(tr("Birleştir & ProRegTx Yayınla"), msCard);
+    m_btnProtxBroadcast = new QPushButton(tr("Birleştir && ProRegTx Yayınla"), msCard);
     m_btnProtxBroadcast->setProperty("smwPrimary", true);
 
     connect(m_btnProtxRound1, &QPushButton::clicked, this, &SharedMNWizardDialog::onProtxRound1Clicked);
@@ -940,13 +1029,14 @@ QWidget* SharedMNWizardDialog::buildStep3Page(QWidget* parent)
     connect(m_btnProtxResetRounds, &QPushButton::clicked, this, &SharedMNWizardDialog::onProtxResetRoundsClicked);
     connect(m_btnProtxBroadcast, &QPushButton::clicked, this, &SharedMNWizardDialog::onProtxBroadcastClicked);
 
-    msBtns->addWidget(m_btnProtxRound1);
-    msBtns->addWidget(m_btnStep3Round2);
-    msBtns->addWidget(m_btnProtxResetRounds);
-    msBtns->addWidget(m_btnProtxBroadcast);
-    msLay->addLayout(msBtns);
+    msBtnGrid->addWidget(m_btnProtxRound1, 0, 0);
+    msBtnGrid->addWidget(m_btnStep3Round2, 0, 1);
+    msBtnGrid->addWidget(m_btnProtxResetRounds, 1, 0);
+    msBtnGrid->addWidget(m_btnProtxBroadcast, 1, 1);
+    msLay->addLayout(msBtnGrid);
 
     QHBoxLayout* resRow = new QHBoxLayout();
+    resRow->setSpacing(10);
     m_editProtxHashOut = MakeMonoEdit(msCard, tr("Yayınlanan proTxHash"), true);
     m_btnProtxRefreshInfo = new QPushButton(tr("Zincir Durumu (protx info)"), msCard);
     m_btnProtxRefreshInfo->setProperty("smwSecondary", true);
@@ -958,7 +1048,8 @@ QWidget* SharedMNWizardDialog::buildStep3Page(QWidget* parent)
 
     m_editProtxInfoSummary = new QPlainTextEdit(msCard);
     m_editProtxInfoSummary->setReadOnly(true);
-    m_editProtxInfoSummary->setMaximumHeight(85);
+    m_editProtxInfoSummary->setMinimumHeight(90);
+    m_editProtxInfoSummary->setMaximumHeight(120);
     msLay->addWidget(m_editProtxInfoSummary);
     regLay->addWidget(msCard);
     regLay->addStretch(1);
@@ -968,11 +1059,15 @@ QWidget* SharedMNWizardDialog::buildStep3Page(QWidget* parent)
     // --- Tab B: 3-of-5 Tapscript Operator Rotation ---
     QWidget* rotTab = new QWidget(m_step3Tabs);
     QVBoxLayout* rotLay = new QVBoxLayout(rotTab);
-    rotLay->setSpacing(10);
+    rotLay->setContentsMargins(4, 10, 4, 8);
+    rotLay->setSpacing(14);
 
     QVBoxLayout* rotCardLay = nullptr;
     QFrame* rotCard = MakeCardFrame(rotTab, rotCardLay, tr("3-of-5 Yönetici Tapscript Yaprağı ile Operatör Değişikliği"));
     QGridLayout* rGrid = new QGridLayout();
+    rGrid->setHorizontalSpacing(14);
+    rGrid->setVerticalSpacing(10);
+    rGrid->setColumnStretch(1, 1);
 
     m_editRotProTxHash = MakeMonoEdit(rotCard, tr("Aktif Shared MN proTxHash (64 hex)"));
     m_editRotOpBlsPub = MakeMonoEdit(rotCard, tr("Yeni 48-byte (96 hex) operatör BLS genel anahtarı"));
@@ -996,7 +1091,9 @@ QWidget* SharedMNWizardDialog::buildStep3Page(QWidget* parent)
     m_lblRotProgress = new QLabel(rotCard);
     rotCardLay->addWidget(m_lblRotProgress);
 
-    QHBoxLayout* rBtns = new QHBoxLayout();
+    QGridLayout* rBtnGrid = new QGridLayout();
+    rBtnGrid->setHorizontalSpacing(10);
+    rBtnGrid->setVerticalSpacing(8);
     m_btnRotPrepare = new QPushButton(tr("Rotasyonu Hazırla (update_registrar_shared prepare)"), rotCard);
     m_btnRotPrepare->setProperty("smwSecondary", true);
     m_btnRotSignLeaf = new QPushButton(tr("Yönetici İmzası Ekle (sign_protx_leaf)"), rotCard);
@@ -1006,10 +1103,10 @@ QWidget* SharedMNWizardDialog::buildStep3Page(QWidget* parent)
     connect(m_btnRotPrepare, &QPushButton::clicked, this, &SharedMNWizardDialog::onRotPrepareClicked);
     connect(m_btnRotSignLeaf, &QPushButton::clicked, this, &SharedMNWizardDialog::onRotSignLeafClicked);
     connect(m_btnRotBroadcast, &QPushButton::clicked, this, &SharedMNWizardDialog::onRotBroadcastClicked);
-    rBtns->addWidget(m_btnRotPrepare);
-    rBtns->addWidget(m_btnRotSignLeaf);
-    rBtns->addWidget(m_btnRotBroadcast);
-    rotCardLay->addLayout(rBtns);
+    rBtnGrid->addWidget(m_btnRotPrepare, 0, 0);
+    rBtnGrid->addWidget(m_btnRotSignLeaf, 0, 1);
+    rBtnGrid->addWidget(m_btnRotBroadcast, 1, 0, 1, 2);
+    rotCardLay->addLayout(rBtnGrid);
 
     rotLay->addWidget(rotCard);
     rotLay->addStretch(1);
@@ -1022,8 +1119,8 @@ QWidget* SharedMNWizardDialog::buildStep4Page(QWidget* parent)
 {
     QWidget* page = new QWidget(parent);
     QVBoxLayout* outer = new QVBoxLayout(page);
-    outer->setContentsMargins(2, 2, 6, 8);
-    outer->setSpacing(10);
+    outer->setContentsMargins(4, 4, 12, 14);
+    outer->setSpacing(14);
 
     // --- Section A: Instant N-of-N Cooperative Exit ---
     QVBoxLayout* coopLay = nullptr;
@@ -1042,6 +1139,7 @@ QWidget* SharedMNWizardDialog::buildStep4Page(QWidget* parent)
     coopLay->addWidget(m_lblCoopNonceWarn);
 
     QHBoxLayout* coopPrepRow = new QHBoxLayout();
+    coopPrepRow->setSpacing(10);
     m_btnCoopBuild = new QPushButton(tr("Ortak Çıkış İşlemini Hazırla (build_coop_exit)"), coopCard);
     m_btnCoopBuild->setProperty("smwPrimary", true);
     m_editCoopMsgHash = MakeMonoEdit(coopCard, tr("keyPathMsgHash (build_coop_exit sonrası)"), true);
@@ -1052,19 +1150,28 @@ QWidget* SharedMNWizardDialog::buildStep4Page(QWidget* parent)
 
     m_tblCoopOutputs = new QTableWidget(0, 2, coopCard);
     m_tblCoopOutputs->setHorizontalHeaderLabels({tr("Çıkış Adresi"), tr("İade Tutarı")});
+    StyleWizardTable(m_tblCoopOutputs, 38);
     m_tblCoopOutputs->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
-    m_tblCoopOutputs->setSelectionMode(QAbstractItemView::NoSelection);
-    m_tblCoopOutputs->setMaximumHeight(120);
+    m_tblCoopOutputs->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Fixed);
+    m_tblCoopOutputs->setColumnWidth(1, 175);
+    m_tblCoopOutputs->setMinimumHeight(140);
+    m_tblCoopOutputs->setMaximumHeight(200);
     coopLay->addWidget(m_tblCoopOutputs);
 
     m_tblCoopMuSig2 = new QTableWidget(0, 3, coopCard);
     m_tblCoopMuSig2->setHorizontalHeaderLabels({tr("Ortak PubKey"), tr("Tur 1 (pubNonce)"), tr("Tur 2 (partialSig)")});
+    StyleWizardTable(m_tblCoopMuSig2, 40);
     m_tblCoopMuSig2->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
-    m_tblCoopMuSig2->setSelectionMode(QAbstractItemView::NoSelection);
-    m_tblCoopMuSig2->setMinimumHeight(115);
+    m_tblCoopMuSig2->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Fixed);
+    m_tblCoopMuSig2->setColumnWidth(1, 165);
+    m_tblCoopMuSig2->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Fixed);
+    m_tblCoopMuSig2->setColumnWidth(2, 165);
+    m_tblCoopMuSig2->setMinimumHeight(155);
     coopLay->addWidget(m_tblCoopMuSig2);
 
-    QHBoxLayout* coopBtns = new QHBoxLayout();
+    QGridLayout* coopBtnGrid = new QGridLayout();
+    coopBtnGrid->setHorizontalSpacing(10);
+    coopBtnGrid->setVerticalSpacing(8);
     m_btnCoopRound1 = new QPushButton(tr("Tur 1: Nonce Üret"), coopCard);
     m_btnCoopRound1->setProperty("smwSecondary", true);
     m_btnCoopRound2 = new QPushButton(tr("Tur 2: Kısmi İmzala"), coopCard);
@@ -1073,19 +1180,20 @@ QWidget* SharedMNWizardDialog::buildStep4Page(QWidget* parent)
     m_btnCoopRound2->setEnabled(false);
     m_btnCoopResetRounds = new QPushButton(tr("Tur 1'i Yeniden Başlat"), coopCard);
     m_btnCoopResetRounds->setProperty("smwSecondary", true);
-    m_btnCoopBroadcast = new QPushButton(tr("Birleştir & Ortak Çıkışı Yayınla"), coopCard);
+    m_btnCoopBroadcast = new QPushButton(tr("Birleştir && Ortak Çıkışı Yayınla"), coopCard);
     m_btnCoopBroadcast->setProperty("smwPrimary", true);
     connect(m_btnCoopRound1, &QPushButton::clicked, this, &SharedMNWizardDialog::onCoopRound1Clicked);
     connect(m_btnCoopRound2, &QPushButton::clicked, this, &SharedMNWizardDialog::onCoopRound2Clicked);
     connect(m_btnCoopResetRounds, &QPushButton::clicked, this, &SharedMNWizardDialog::onCoopResetRoundsClicked);
     connect(m_btnCoopBroadcast, &QPushButton::clicked, this, &SharedMNWizardDialog::onCoopBroadcastClicked);
-    coopBtns->addWidget(m_btnCoopRound1);
-    coopBtns->addWidget(m_btnCoopRound2);
-    coopBtns->addWidget(m_btnCoopResetRounds);
-    coopBtns->addWidget(m_btnCoopBroadcast);
-    coopLay->addLayout(coopBtns);
+    coopBtnGrid->addWidget(m_btnCoopRound1, 0, 0);
+    coopBtnGrid->addWidget(m_btnCoopRound2, 0, 1);
+    coopBtnGrid->addWidget(m_btnCoopResetRounds, 1, 0);
+    coopBtnGrid->addWidget(m_btnCoopBroadcast, 1, 1);
+    coopLay->addLayout(coopBtnGrid);
 
     QHBoxLayout* coopOutRow = new QHBoxLayout();
+    coopOutRow->setSpacing(10);
     m_editCoopTxidOut = MakeMonoEdit(coopCard, tr("Yayınlanan Ortak Çıkış TXID"), true);
     QPushButton* btnJumpCtv = new QPushButton(tr("Bir ortak çevrimdışı mı? Acil CTV Çıkışına geç ↓"), coopCard);
     btnJumpCtv->setProperty("smwSecondary", true);
@@ -1101,6 +1209,8 @@ QWidget* SharedMNWizardDialog::buildStep4Page(QWidget* parent)
     // --- Section B: Unilateral Emergency CTV Exit (CSV-Locked) ---
     m_grpCtvEmergency = new QGroupBox(tr("2. Acil Tek Taraflı CTV Çıkışı (Sadece CSV Süresi Dolduğunda Açılır)"), page);
     QVBoxLayout* ctvLay = new QVBoxLayout(m_grpCtvEmergency);
+    ctvLay->setContentsMargins(16, 18, 16, 16);
+    ctvLay->setSpacing(12);
     QLabel* lblCtvDesc = new QLabel(
         tr("Ortaklardan biri kaybolur veya imza vermeyi reddederse tek bir katılımcı dahi CSV blok kilidi dolduğunda her ortağın payını adresine tek taraflı iade edebilir."),
         m_grpCtvEmergency);
@@ -1113,10 +1223,11 @@ QWidget* SharedMNWizardDialog::buildStep4Page(QWidget* parent)
     ctvLay->addWidget(m_progCtvCsvConfs);
 
     QHBoxLayout* ctvCtrlRow = new QHBoxLayout();
+    ctvCtrlRow->setSpacing(10);
     m_lblCtvCsvStatus = new QLabel(m_grpCtvEmergency);
     m_btnCtvRefreshConfs = new QPushButton(tr("Onay Sayısını Yenile"), m_grpCtvEmergency);
     m_btnCtvRefreshConfs->setProperty("smwSecondary", true);
-    m_btnStep4CtvExit = new QPushButton(tr("Acil CTV Çıkışını Oluştur & Yayınla"), m_grpCtvEmergency);
+    m_btnStep4CtvExit = new QPushButton(tr("Acil CTV Çıkışını Oluştur && Yayınla"), m_grpCtvEmergency);
     m_btnStep4CtvExit->setObjectName(QStringLiteral("btnSmwStep4CtvExit"));
     m_btnStep4CtvExit->setProperty("smwDanger", true);
     m_btnStep4CtvExit->setEnabled(false);
@@ -1128,6 +1239,7 @@ QWidget* SharedMNWizardDialog::buildStep4Page(QWidget* parent)
     ctvLay->addLayout(ctvCtrlRow);
 
     QHBoxLayout* ctvOutRow = new QHBoxLayout();
+    ctvOutRow->setSpacing(10);
     m_editCtvTxidOut = MakeMonoEdit(m_grpCtvEmergency, tr("Yayınlanan Acil CTV Çıkış TXID"), true);
     ctvOutRow->addWidget(new QLabel(tr("Acil CTV TXID:"), m_grpCtvEmergency));
     ctvOutRow->addWidget(m_editCtvTxidOut, 1);
@@ -1580,7 +1692,9 @@ void SharedMNWizardDialog::syncStep0FromSession()
             sumBps += p.shareBps;
             const int row = m_tblParticipants->rowCount();
             m_tblParticipants->insertRow(row);
-            m_tblParticipants->setItem(row, 0, new QTableWidgetItem(QString::number(i + 1)));
+            QTableWidgetItem* idxItem = new QTableWidgetItem(QString::number(i + 1));
+            idxItem->setTextAlignment(Qt::AlignCenter);
+            m_tblParticipants->setItem(row, 0, idxItem);
 
             QTableWidgetItem* pkItem = new QTableWidgetItem(p.pubkey);
             pkItem->setFont(MonoFont());
@@ -1590,7 +1704,11 @@ void SharedMNWizardDialog::syncStep0FromSession()
             payItem->setFont(MonoFont());
             m_tblParticipants->setItem(row, 2, payItem);
 
-            QSpinBox* bpsSpin = new QSpinBox(m_tblParticipants);
+            QWidget* bpsWrap = new QWidget(m_tblParticipants);
+            QHBoxLayout* bpsLay = new QHBoxLayout(bpsWrap);
+            bpsLay->setContentsMargins(4, 4, 4, 4);
+            bpsLay->setSpacing(0);
+            QSpinBox* bpsSpin = new QSpinBox(bpsWrap);
             bpsSpin->setRange(2000, 10000);
             bpsSpin->setSingleStep(100);
             bpsSpin->setValue(p.shareBps);
@@ -1606,11 +1724,16 @@ void SharedMNWizardDialog::syncStep0FromSession()
                 persistSession();
                 syncAllViewsFromSession();
             });
-            m_tblParticipants->setCellWidget(row, 3, bpsSpin);
+            bpsLay->addWidget(bpsSpin);
+            m_tblParticipants->setCellWidget(row, 3, bpsWrap);
             m_tblParticipants->setItem(row, 4, new QTableWidgetItem(p.label));
 
             if (isCoord) {
-                QPushButton* btnDel = new QPushButton(tr("Kaldır"), m_tblParticipants);
+                QWidget* delWrap = new QWidget(m_tblParticipants);
+                QHBoxLayout* delLay = new QHBoxLayout(delWrap);
+                delLay->setContentsMargins(4, 4, 4, 4);
+                delLay->setSpacing(0);
+                QPushButton* btnDel = new QPushButton(tr("Kaldır"), delWrap);
                 btnDel->setProperty("smwSecondary", true);
                 connect(btnDel, &QPushButton::clicked, this, [this, i]() {
                     if (i < 0 || i >= m_session.participants.size()) return;
@@ -1619,7 +1742,8 @@ void SharedMNWizardDialog::syncStep0FromSession()
                     persistSession();
                     syncAllViewsFromSession();
                 });
-                m_tblParticipants->setCellWidget(row, 5, btnDel);
+                delLay->addWidget(btnDel);
+                m_tblParticipants->setCellWidget(row, 5, delWrap);
             } else {
                 m_tblParticipants->setItem(row, 5, new QTableWidgetItem(p.pubkey == m_session.myPubKey ? tr("Ben") : tr("Ortak")));
             }
@@ -3452,7 +3576,7 @@ void SharedMNWizardDialog::onCoopBroadcastClicked()
             tr("Anında Ortak Çıkışı Onayla ve Yayınla?"),
             tr("Bu işlem teminat UTXO'sunu harcayarak Masternode'u kalıcı olarak sonlandıracak ve payları aşağıdaki adreslere dağıtacaktır:\n\n%1\n\nDevam edilsin mi?")
                 .arg(summaryLines.join(QStringLiteral("\n"))),
-            tr("Birleştir & Çıkışı Yayınla"), tr("İptal"), /*isDanger=*/true)) {
+            tr("Birleştir && Çıkışı Yayınla"), tr("İptal"), /*isDanger=*/true)) {
         return;
     }
 
@@ -3533,7 +3657,7 @@ void SharedMNWizardDialog::onCtvExitClicked()
                 self,
                 tr("Acil CTV Çıkışı (2/2): Kalıcı Yayın Onayı"),
                 tr("Bu işlem tek taraflı acil çıkışı ağa kalıcı olarak yayınlayacak ve Masternode teminatını çözecektir.\n\nEmin misiniz?"),
-                tr("İmzala & Ağa Yayınla"), tr("Vazgeç"), /*isDanger=*/true)) {
+                tr("İmzala && Ağa Yayınla"), tr("Vazgeç"), /*isDanger=*/true)) {
             return;
         }
 
@@ -3604,32 +3728,60 @@ void SharedMNWizardDialog::applyModernTheme(bool isLight)
     const QString warnFg    = isLight ? QStringLiteral("#92400E") : QStringLiteral("#FDE68A");
     const QString warnBrd   = isLight ? QStringLiteral("#F59E0B") : QStringLiteral("#D97706");
     const QString dngBg     = isLight ? QStringLiteral("#DC2626") : QStringLiteral("#B91C1C");
+    const QString chkIcon   = isLight ? QStringLiteral("://ic-check-active") : QStringLiteral("://ic-check-liliac-on");
 
-    const QString css = QString(
-        "QFrame#smwRootFrame { background-color: %1; color: %4; }"
-        "QFrame[smwCard=\"true\"], QGroupBox { background-color: %2; border: 1px solid %3; border-radius: 10px; color: %4; }"
-        "QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 4px; font-weight: 600; color: %4; }"
-        "QLabel { color: %4; background: transparent; }"
-        "QLabel[smwTitle=\"true\"] { font-size: 17px; font-weight: 700; color: %4; }"
-        "QLabel[smwCardTitle=\"true\"] { font-size: 13px; font-weight: 700; color: %4; }"
-        "QLabel[smwBold=\"true\"] { font-weight: 700; }"
-        "QLabel[smwPill=\"true\"] { background-color: %12; color: %13; border: 1px solid %3; border-radius: 9px; padding: 2px 8px; font-size: 11px; font-weight: 600; }"
-        "QLabel[smwWarnBox=\"true\"] { background-color: %16; color: %17; border: 1px solid %18; border-radius: 7px; padding: 7px 10px; font-size: 12px; font-weight: 600; }"
-        "QLineEdit, QPlainTextEdit, QSpinBox, QComboBox { background-color: %6; color: %4; border: 1.5px solid %7; border-radius: 6px; padding: 4px 8px; }"
-        "QTableWidget { background-color: %6; color: %4; border: 1px solid %7; gridline-color: %3; }"
-        "QHeaderView::section { background-color: %2; color: %5; border: none; border-bottom: 1px solid %3; padding: 4px 6px; font-weight: 600; }"
-        "QTabWidget::pane { border: none; background: transparent; }"
-        "QTabBar::tab { background-color: %10; color: %4; border: 1px solid %11; border-radius: 6px; padding: 6px 14px; margin-right: 6px; font-weight: 600; }"
-        "QTabBar::tab:selected { background-color: %12; color: %13; border-color: %8; }"
-        "QPushButton[smwPrimary=\"true\"] { background-color: %8; color: #FFFFFF; border: 1px solid %8; border-radius: 7px; padding: 4px 14px; font-weight: 600; }"
-        "QPushButton[smwPrimary=\"true\"]:hover:enabled { background-color: %9; }"
-        "QPushButton[smwDanger=\"true\"] { background-color: %19; color: #FFFFFF; border: 1px solid %19; border-radius: 7px; padding: 4px 14px; font-weight: 600; }"
-        "QPushButton[smwSecondary=\"true\"], QPushButton[smwStepBtn=\"true\"] { background-color: %10; color: %4; border: 1px solid %11; border-radius: 7px; padding: 4px 12px; font-weight: 600; }"
-        "QPushButton[smwStepBtn=\"true\"]:checked { background-color: %12; color: %13; border-color: %8; }"
-        "QPushButton:disabled { background-color: %14; color: %15; border-color: %11; }"
-    ).arg(canvasBg, cardBg, cardBrd, titleCol, subCol, inputBg, inputBrd,
-          priBg, priHov, secBg, secBrd, pillBg, pillFg, disBg, disFg,
-          warnBg, warnFg, warnBrd, dngBg);
+    const QString css =
+        QStringLiteral(
+            "QFrame#smwRootFrame { background-color: %1; color: %4; }"
+            "QFrame[smwCard=\"true\"] { background-color: %2; border: 1px solid %3; border-radius: 10px; color: %4; }"
+            "QGroupBox { background-color: %2; border: 1px solid %3; border-radius: 10px; margin-top: 16px; padding-top: 14px; color: %4; font-size: 13px; font-weight: 700; }"
+            "QGroupBox::title { subcontrol-origin: margin; subcontrol-position: top left; left: 14px; top: 4px; padding: 2px 8px; background-color: %2; border-radius: 4px; color: %4; font-size: 13px; font-weight: 700; }"
+            "QLabel { color: %4; background: transparent; font-size: 13px; }"
+            "QLabel[smwTitle=\"true\"] { font-size: 18px; font-weight: 700; color: %4; }"
+            "QLabel[smwCardTitle=\"true\"] { font-size: 13px; font-weight: 700; color: %4; margin-bottom: 2px; }"
+            "QLabel[smwBold=\"true\"] { font-weight: 700; }"
+            "QLabel[smwPill=\"true\"] { background-color: %5; color: %6; border: 1px solid %3; border-radius: 9px; padding: 4px 10px; font-size: 12px; font-weight: 600; }"
+            "QLabel[smwWarnBox=\"true\"] { background-color: %7; color: %8; border: 1px solid %9; border-radius: 7px; padding: 8px 12px; font-size: 12px; font-weight: 600; }"
+            "QCheckBox, QCheckBox:checked { color: %4; background: transparent; spacing: 8px; font-size: 13px; font-weight: 500; }"
+        ).arg(canvasBg, cardBg, cardBrd, titleCol, pillBg, pillFg, warnBg, warnFg, warnBrd) +
+        QStringLiteral(
+            "QGroupBox::indicator, QCheckBox::indicator { width: 18px; height: 18px; }"
+            "QGroupBox::indicator:unchecked, QCheckBox::indicator:unchecked { image: url(\"://ic-check-box\"); }"
+            "QGroupBox::indicator:checked, QCheckBox::indicator:checked { image: url(\"%2\"); }"
+            "QLineEdit, QPlainTextEdit { background-color: %3; color: %1; border: 1.5px solid %4; border-radius: 6px; padding: 5px 10px; font-size: 13px; }"
+            "QLineEdit { min-height: 28px; }"
+            "QSpinBox { background-color: %3; color: %1; border: 1.5px solid %4; border-radius: 6px; padding: 4px 24px 4px 10px; min-height: 28px; font-size: 13px; }"
+            "QSpinBox::up-button { subcontrol-origin: border; subcontrol-position: top right; width: 20px; border: none; background: transparent; image: url(\"://ic-arrow-drop-up-purple\"); }"
+            "QSpinBox::down-button { subcontrol-origin: border; subcontrol-position: bottom right; width: 20px; border: none; background: transparent; image: url(\"://ic-arrow-drop-down-purple\"); }"
+            "QComboBox { background-color: %3; color: %1; border: 1.5px solid %4; border-radius: 6px; padding: 4px 26px 4px 10px; min-height: 28px; font-size: 13px; }"
+            "QTableWidget { background-color: %3; color: %1; border: 1px solid %4; border-radius: 6px; gridline-color: %5; font-size: 12px; }"
+            "QTableWidget::item { padding: 4px 8px; }"
+            "QTableWidget QSpinBox { min-height: 24px; padding: 2px 22px 2px 8px; font-size: 12px; }"
+            "QTableWidget QPushButton { min-height: 24px; padding: 3px 10px; font-size: 12px; }"
+            "QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; border: none; }"
+            "QScrollBar:vertical { width: 8px; background: transparent; margin: 2px 0; }"
+            "QScrollBar::handle:vertical { background: %5; border-radius: 4px; min-height: 30px; }"
+            "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }"
+            "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }"
+        ).arg(titleCol, chkIcon, inputBg, inputBrd, cardBrd) +
+        QStringLiteral(
+            "QHeaderView::section { background-color: %1; color: %2; border: none; border-bottom: 1px solid %3; padding: 6px 8px; font-size: 12px; font-weight: 600; }"
+            "QTabWidget::pane { border: none; background: transparent; }"
+            "QTabBar::tab { background-color: %4; color: %9; border: 1px solid %5; border-radius: 6px; padding: 7px 16px; margin-right: 6px; font-size: 13px; font-weight: 600; }"
+            "QTabBar::tab:selected { background-color: %6; color: %7; border-color: %8; }"
+        ).arg(cardBg, subCol, cardBrd, secBg, secBrd, pillBg, pillFg, priBg, titleCol) +
+        QStringLiteral(
+            "QPushButton[smwPrimary=\"true\"] { background-color: %1; color: #FFFFFF; border: 1px solid %1; border-radius: 7px; padding: 6px 14px; min-height: 28px; font-size: 13px; font-weight: 600; }"
+            "QPushButton[smwPrimary=\"true\"]:hover:enabled { background-color: %2; }"
+            "QPushButton[smwDanger=\"true\"] { background-color: %3; color: #FFFFFF; border: 1px solid %3; border-radius: 7px; padding: 6px 14px; min-height: 28px; font-size: 13px; font-weight: 600; }"
+            "QPushButton[smwSecondary=\"true\"], QPushButton[smwStepBtn=\"true\"] { background-color: %4; color: %6; border: 1px solid %5; border-radius: 7px; padding: 6px 12px; min-height: 28px; font-size: 13px; font-weight: 600; }"
+            "QPushButton[smwStepBtn=\"true\"]:checked { background-color: %7; color: %8; border-color: %1; }"
+        ).arg(priBg, priHov, dngBg, secBg, secBrd, titleCol, pillBg, pillFg) +
+        QStringLiteral(
+            "QPushButton:disabled { background-color: %1; color: %2; border-color: %3; }"
+            "QProgressBar { min-height: 20px; border: 1px solid %5; border-radius: 6px; background-color: %4; color: %6; text-align: center; font-size: 12px; font-weight: 600; }"
+            "QProgressBar::chunk { background-color: %7; border-radius: 5px; }"
+        ).arg(disBg, disFg, secBrd, inputBg, inputBrd, titleCol, priBg);
 
     m_rootFrame->setStyleSheet(css);
 }
