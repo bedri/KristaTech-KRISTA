@@ -53,6 +53,12 @@ public:
         int lastPaidHeight{0};
         int registeredHeight{0};
         uint16_t operatorRewardBps{0};
+        bool isShared{false};
+        int shareCount{0};
+        QString taprootCollateralAddress;
+        int myShareBps{0};
+        QString matchedSessionId;
+        int ctvBlocksRemaining{-1};
     };
 
     enum MNState {

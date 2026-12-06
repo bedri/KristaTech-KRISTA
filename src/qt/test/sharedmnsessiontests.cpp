@@ -6,8 +6,10 @@
 
 #include "chainparams.h"
 #include "qt/kristatech/sharedmncontroller.h"
+#include "qt/kristatech/sharedmnofferswidget.h"
 #include "qt/kristatech/sharedmnsession.h"
 #include "qt/kristatech/sharedmnwizarddialog.h"
+#include "qt/kristatech/masternodeswidget.h"
 
 #include <univalue.h>
 
@@ -19,6 +21,7 @@
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QPushButton>
 #include <QTemporaryDir>
 #include <QTimer>
 
@@ -410,6 +413,100 @@ void SharedMNSessionTests::wizardSteps3to4AndCloseGuardTests()
     });
     QVERIFY(dlg.close());
     QVERIFY(dlg.session().activeNonceHandle.isEmpty());
+
+    SharedMNSessionStore::setOverrideStorageDir(QString());
+}
+
+void SharedMNSessionTests::sharedOffersUiAndMasterNodesScopeTests()
+{
+    SelectParams(CBaseChainParams::MAIN);
+    QTemporaryDir tmpDir;
+    QVERIFY(tmpDir.isValid());
+    SharedMNSessionStore::setOverrideStorageDir(tmpDir.path());
+
+    SharedMNOffersWidget widget;
+    widget.applyModernTheme(true);
+    widget.applyModernTheme(false);
+
+    auto makeOfferObj = [](const QString& id, const QString& source, int csvLock, double csvDays, const QString& contact) {
+        UniValue o(UniValue::VOBJ);
+        o.push_back(Pair("offerId", id.toStdString()));
+        o.push_back(Pair("source", source.toStdString()));
+        o.push_back(Pair("isMine", false));
+        o.push_back(Pair("coordinatorPubKey", QStringLiteral("02").append(QString(64, QLatin1Char('1'))).toStdString()));
+        o.push_back(Pair("csvLock", csvLock));
+        o.push_back(Pair("csvLockDays", csvDays));
+        o.push_back(Pair("adminM", 3));
+        o.push_back(Pair("totalSlots", 5));
+        o.push_back(Pair("openSlots", 4));
+        o.push_back(Pair("expiresInSecs", 7200));
+        o.push_back(Pair("contact", contact.toStdString()));
+        UniValue slots(UniValue::VARR);
+        for (int i = 0; i < 5; ++i) {
+            UniValue s(UniValue::VOBJ);
+            s.push_back(Pair("slot", i));
+            s.push_back(Pair("shareBps", 2000));
+            slots.push_back(s);
+        }
+        o.push_back(Pair("slots", slots));
+        return o;
+    };
+
+    // Row 0: csvLock = 8640 blocks = 12.0 days (> 7.0d threshold) -> stall warning MUST appear
+    // Also inject malicious <a href="..."> HTML in contact to verify Qt::PlainText sanitization
+    // Row 1: csvLock = 5040 blocks = 7.0 days (<= 7.0d threshold) -> NO stall warning
+    const QString evilHtml = QStringLiteral("<a href=\"https://evil.invalid\">@alice</a>");
+    UniValue offers(UniValue::VARR);
+    offers.push_back(makeOfferObj(QString(64, QLatin1Char('a')), QStringLiteral("p2p"), 8640, 12.0, evilHtml));
+    offers.push_back(makeOfferObj(QString(64, QLatin1Char('b')), QStringLiteral("imported"), 5040, 7.0, QStringLiteral("@bob:matrix")));
+    widget.populateOffersFromJson(offers);
+
+    QCOMPARE(widget.openOffersRowCount(), 2);
+    QVERIFY(widget.offerRowHasStallWarning(0));
+    QVERIFY(!widget.offerRowHasStallWarning(1));
+    QVERIFY(widget.offerRowContactIsPlainText(0));
+    QCOMPARE(widget.offerRowContactDisplayText(0), evilHtml);
+
+    // Active shared MN population check
+    UniValue activeList(UniValue::VARR);
+    UniValue mnObj(UniValue::VOBJ);
+    mnObj.push_back(Pair("proTxHash", QString(64, QLatin1Char('c')).toStdString()));
+    mnObj.push_back(Pair("collateralHash", QString(64, QLatin1Char('d')).toStdString()));
+    mnObj.push_back(Pair("collateralIndex", 0));
+    mnObj.push_back(Pair("shared", true));
+    mnObj.push_back(Pair("service", "127.0.0.1:29999"));
+    mnObj.push_back(Pair("registeredHeight", 100));
+    mnObj.push_back(Pair("PoSeBanHeight", -1));
+    mnObj.push_back(Pair("valid", true));
+    UniValue payees(UniValue::VARR);
+    for (int i = 0; i < 2; ++i) {
+        UniValue p(UniValue::VOBJ);
+        p.push_back(Pair("address", "KRqDemoAddr0000000000000000000000000"));
+        p.push_back(Pair("shareBps", 5000));
+        payees.push_back(p);
+    }
+    mnObj.push_back(Pair("payees", payees));
+    activeList.push_back(mnObj);
+    widget.populateActiveSharedMNsFromJson(activeList);
+    QCOMPARE(widget.activeSharedRowCount(), 1);
+
+    // MasterNodesWidget scope switcher toggle (0 -> 2 -> 0) works cleanly
+    MasterNodesWidget mnWidget(nullptr);
+    QPushButton* btnShared = mnWidget.findChild<QPushButton*>(QStringLiteral("btnScopeShared"));
+    QPushButton* btnMine = mnWidget.findChild<QPushButton*>(QStringLiteral("btnScopeMine"));
+    QWidget* embeddedOffers = mnWidget.findChild<QWidget*>(QStringLiteral("sharedOffersWidget"));
+    QVERIFY(btnShared != nullptr);
+    QVERIFY(btnMine != nullptr);
+    QVERIFY(embeddedOffers != nullptr);
+    QVERIFY(embeddedOffers->isHidden());
+
+    btnShared->click();
+    QVERIFY(btnShared->isChecked());
+    QVERIFY(!embeddedOffers->isHidden());
+
+    btnMine->click();
+    QVERIFY(btnMine->isChecked());
+    QVERIFY(embeddedOffers->isHidden());
 
     SharedMNSessionStore::setOverrideStorageDir(QString());
 }

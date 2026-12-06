@@ -20,6 +20,7 @@ private Q_SLOTS:
     void psbtAuditSafetyTests();
     void wizardSteps0to2GateAndThemeTests();
     void wizardSteps3to4AndCloseGuardTests();
+    void sharedOffersUiAndMasterNodesScopeTests();
 };
 
 #endif // KRISTATECH_QT_TEST_SHAREDMNSESSIONTESTS_H

@@ -11,6 +11,8 @@
 #include "qt/kristatech/mnrow.h"
 #include "qt/kristatech/mninfodialog.h"
 #include "qt/kristatech/masternodewizarddialog.h"
+#include "qt/kristatech/sharedmnofferswidget.h"
+#include "qt/kristatech/sharedmnwizarddialog.h"
 #include "qt/kristatech/defaultdialog.h"
 
 #include "activemasternode.h"
@@ -339,6 +341,7 @@ MasterNodesWidget::MasterNodesWidget(KRISTATECHGUI *parent) :
     lblShownCount->setProperty("mnCountPill", true);
 
     btnScopeMine = new QPushButton(tr("My Masternodes"), toolbarWrap);
+    btnScopeMine->setObjectName(QStringLiteral("btnScopeMine"));
     btnScopeMine->setCheckable(true);
     btnScopeMine->setChecked(true);
     btnScopeMine->setCursor(Qt::PointingHandCursor);
@@ -347,12 +350,22 @@ MasterNodesWidget::MasterNodesWidget(KRISTATECHGUI *parent) :
     btnScopeMine->setProperty("mnScopePill", true);
 
     btnScopeAll = new QPushButton(tr("All Network"), toolbarWrap);
+    btnScopeAll->setObjectName(QStringLiteral("btnScopeAll"));
     btnScopeAll->setCheckable(true);
     btnScopeAll->setChecked(false);
     btnScopeAll->setCursor(Qt::PointingHandCursor);
     btnScopeAll->setFocusPolicy(Qt::TabFocus);
     btnScopeAll->setFixedHeight(32);
     btnScopeAll->setProperty("mnScopePill", true);
+
+    btnScopeShared = new QPushButton(tr("Shared"), toolbarWrap);
+    btnScopeShared->setObjectName(QStringLiteral("btnScopeShared"));
+    btnScopeShared->setCheckable(true);
+    btnScopeShared->setChecked(false);
+    btnScopeShared->setCursor(Qt::PointingHandCursor);
+    btnScopeShared->setFocusPolicy(Qt::TabFocus);
+    btnScopeShared->setFixedHeight(32);
+    btnScopeShared->setProperty("mnScopePill", true);
 
     lineEditSearchMN = new QLineEdit(toolbarWrap);
     lineEditSearchMN->setPlaceholderText(tr("Search alias, IP, or TxID..."));
@@ -375,6 +388,7 @@ MasterNodesWidget::MasterNodesWidget(KRISTATECHGUI *parent) :
 
     connect(btnScopeMine, &QPushButton::clicked, this, [this]() { setScopeMode(0); });
     connect(btnScopeAll, &QPushButton::clicked, this, [this]() { setScopeMode(1); });
+    connect(btnScopeShared, &QPushButton::clicked, this, [this]() { setScopeMode(2); });
     connect(lineEditSearchMN, &QLineEdit::textChanged, this, [this](const QString& text) {
         if (proxyModel) proxyModel->setSearchText(text);
         updateListState();
@@ -389,6 +403,7 @@ MasterNodesWidget::MasterNodesWidget(KRISTATECHGUI *parent) :
     toolbarLayout->addSpacing(4);
     toolbarLayout->addWidget(btnScopeMine);
     toolbarLayout->addWidget(btnScopeAll);
+    toolbarLayout->addWidget(btnScopeShared);
     toolbarLayout->addStretch(1);
     toolbarLayout->addWidget(lineEditSearchMN);
     toolbarLayout->addWidget(comboStatusFilter);
@@ -465,6 +480,33 @@ MasterNodesWidget::MasterNodesWidget(KRISTATECHGUI *parent) :
     setCssProperty(ui->labelEmpty, "text-empty");
     cardLayout->addWidget(ui->emptyContainer, 1);
 
+    sharedOffersWidget = new SharedMNOffersWidget(walletModel, tableCard);
+    sharedOffersWidget->setObjectName(QStringLiteral("sharedOffersWidget"));
+    sharedOffersWidget->setVisible(false);
+    cardLayout->addWidget(sharedOffersWidget, 1);
+    connect(sharedOffersWidget, &SharedMNOffersWidget::requestCreateSharedMN, this, &MasterNodesWidget::onCreateSharedMNClicked);
+    connect(sharedOffersWidget, &SharedMNOffersWidget::requestResumeSession, this, [this](const QString& sessionId) {
+        openSharedMNWizard([sessionId](SharedMNWizardDialog* dlg) {
+            dlg->loadSavedSession(sessionId);
+        });
+    });
+    connect(sharedOffersWidget, &SharedMNOffersWidget::requestJoinOffer, this, [this](const UniValue& offerJson, const QString& offerPackage) {
+        openSharedMNWizard([offerJson, offerPackage](SharedMNWizardDialog* dlg) {
+            dlg->prefillFromOffer(offerJson, offerPackage);
+        });
+    });
+    connect(sharedOffersWidget, &SharedMNOffersWidget::requestManageActiveSharedMN,
+            this, [this](const QString& proTxHash, const QString& colTxid, int colVout, int targetStageInt) {
+        openSharedMNWizard([proTxHash, colTxid, colVout, targetStageInt](SharedMNWizardDialog* dlg) {
+            dlg->openForActiveSharedMn(proTxHash, colTxid, colVout, static_cast<SharedMNStage>(targetStageInt));
+        });
+    });
+    connect(sharedOffersWidget, &SharedMNOffersWidget::countsUpdated, this, [this](int activeCount, int offersCount) {
+        if (btnScopeShared) {
+            btnScopeShared->setText(tr("Shared (%1)").arg(activeCount + offersCount));
+        }
+    });
+
     cardLayout->addWidget(makeDivider());
 
     /* Card Footer Action Bar: KTDIP3 Hot Node Note (left) + Primary/Secondary Actions (right) */
@@ -512,19 +554,30 @@ MasterNodesWidget::MasterNodesWidget(KRISTATECHGUI *parent) :
     ui->pushButtonSave->setCursor(Qt::PointingHandCursor);
     ui->pushButtonSave->setFocusPolicy(Qt::TabFocus);
 
+    btnCreateSharedMN = new QPushButton(QStringLiteral("+ ") + tr("Create / Join Shared MN"), footerWrap);
+    btnCreateSharedMN->setObjectName(QStringLiteral("btnCreateSharedMN"));
+    btnCreateSharedMN->setProperty("mnSecondary", true);
+    btnCreateSharedMN->setMinimumSize(0, 36);
+    btnCreateSharedMN->setMaximumSize(16777215, 36);
+    btnCreateSharedMN->setCursor(Qt::PointingHandCursor);
+    btnCreateSharedMN->setFocusPolicy(Qt::TabFocus);
+
     updateStyle(ui->pushButtonStartMissing);
     updateStyle(ui->pushButtonStartAll);
+    updateStyle(btnCreateSharedMN);
     updateStyle(ui->pushButtonSave);
 
     footerLayout->addWidget(lblRule8Note, 1);
     footerLayout->addWidget(ui->pushButtonStartMissing);
     footerLayout->addWidget(ui->pushButtonStartAll);
+    footerLayout->addWidget(btnCreateSharedMN);
     footerLayout->addWidget(ui->pushButtonSave);
     cardLayout->addWidget(footerWrap);
 
     pageLayout->addWidget(tableCard, 1);
 
     connect(ui->pushButtonSave, &QPushButton::clicked, this, &MasterNodesWidget::onCreateMNClicked);
+    connect(btnCreateSharedMN, &QPushButton::clicked, this, &MasterNodesWidget::onCreateSharedMNClicked);
     connect(ui->pushButtonStartAll, &QPushButton::clicked, [this]() {
         onStartAllClicked(REQUEST_START_ALL);
     });
@@ -542,12 +595,18 @@ void MasterNodesWidget::showEvent(QShowEvent *event)
         mnModel->updateMNList();
         updateListState();
     }
+    if (currentScopeMode == 2 && sharedOffersWidget) {
+        sharedOffersWidget->refreshAll();
+    }
     if (!timer) {
         timer = new QTimer(this);
         connect(timer, &QTimer::timeout, [this]() {
             if (!isLoading.load() && mnModel) {
                 mnModel->updateMNList();
                 updateListState();
+            }
+            if (!isLoading.load() && currentScopeMode == 2 && sharedOffersWidget) {
+                sharedOffersWidget->refreshAll();
             }
         });
     }
@@ -565,16 +624,21 @@ void MasterNodesWidget::loadWalletModel()
         if (mnModel) mnModel->updateMNList();
         ui->listMn->setModel(proxyModel ? static_cast<QAbstractItemModel*>(proxyModel) : static_cast<QAbstractItemModel*>(mnModel));
         ui->listMn->setModelColumn(AddressTableModel::Label);
+        if (sharedOffersWidget) sharedOffersWidget->setWalletModel(walletModel);
         updateListState();
     }
 }
 
 void MasterNodesWidget::setScopeMode(int mode)
 {
-    currentScopeMode = (mode == 1) ? 1 : 0;
+    currentScopeMode = (mode == 2) ? 2 : ((mode == 1) ? 1 : 0);
     if (btnScopeMine) btnScopeMine->setChecked(currentScopeMode == 0);
     if (btnScopeAll) btnScopeAll->setChecked(currentScopeMode == 1);
-    if (proxyModel) proxyModel->setScopeFilter(currentScopeMode);
+    if (btnScopeShared) btnScopeShared->setChecked(currentScopeMode == 2);
+    if (proxyModel && currentScopeMode != 2) proxyModel->setScopeFilter(currentScopeMode);
+    if (currentScopeMode == 2 && sharedOffersWidget) {
+        sharedOffersWidget->refreshAll();
+    }
     updateListState();
 }
 
@@ -681,13 +745,22 @@ void MasterNodesWidget::updateListState()
     const int scopeTotalRows = onlyMine ? mineTotal : netTotal;
     const bool hasScopeRows = scopeTotalRows > 0;
     const bool hasVisible = visibleRows > 0;
+    const bool isSharedTab = (currentScopeMode == 2);
 
-    ui->headerFrame->setVisible(hasScopeRows);
-    ui->listMn->setVisible(hasScopeRows && hasVisible);
-    if (lblFilteredEmpty) {
-        lblFilteredEmpty->setVisible(hasScopeRows && !hasVisible);
+    if (sharedOffersWidget) sharedOffersWidget->setVisible(isSharedTab);
+    if (lineEditSearchMN) lineEditSearchMN->setVisible(!isSharedTab);
+    if (comboStatusFilter) comboStatusFilter->setVisible(!isSharedTab);
+    if (lblShownCount) lblShownCount->setVisible(!isSharedTab);
+    if (lblListSectionTitle) {
+        lblListSectionTitle->setText(isSharedTab ? tr("Shared Masternodes & Open Offers") : tr("Masternode List"));
     }
-    ui->emptyContainer->setVisible(!hasScopeRows);
+
+    ui->headerFrame->setVisible(!isSharedTab && hasScopeRows);
+    ui->listMn->setVisible(!isSharedTab && hasScopeRows && hasVisible);
+    if (lblFilteredEmpty) {
+        lblFilteredEmpty->setVisible(!isSharedTab && hasScopeRows && !hasVisible);
+    }
+    ui->emptyContainer->setVisible(!isSharedTab && !hasScopeRows);
     ui->pushButtonStartAll->setVisible(mineTotal > 0);
     ui->pushButtonStartMissing->setVisible(mineTotal > 0);
 
@@ -2183,6 +2256,9 @@ void MasterNodesWidget::applyModernTheme(bool isLight)
     ).arg(cardBg);
 
     mnPageRoot->setStyleSheet(css);
+    if (sharedOffersWidget) {
+        sharedOffersWidget->applyModernTheme(isLight);
+    }
 }
 
 void MasterNodesWidget::changeTheme(bool isLightTheme, QString& theme)
@@ -2194,6 +2270,38 @@ void MasterNodesWidget::changeTheme(bool isLightTheme, QString& theme)
     }
     if (ui->listMn && ui->listMn->viewport()) {
         ui->listMn->viewport()->update();
+    }
+}
+
+void MasterNodesWidget::onCreateSharedMNClicked()
+{
+    openSharedMNWizard({});
+}
+
+void MasterNodesWidget::openSharedMNWizard(const std::function<void(SharedMNWizardDialog*)>& configureFn)
+{
+    QPointer<MasterNodesWidget> self(this);
+    QPointer<KRISTATECHGUI> safeWindow(window);
+    QPointer<SharedMNWizardDialog> dialog = new SharedMNWizardDialog(walletModel, safeWindow ? static_cast<QWidget*>(safeWindow) : static_cast<QWidget*>(this));
+    if (configureFn) {
+        configureFn(dialog);
+    }
+    if (safeWindow) {
+        showHideOp(true);
+        openDialogWithOpaqueBackgroundY(dialog, safeWindow, 5, 7);
+    } else {
+        dialog->exec();
+    }
+    if (dialog) {
+        dialog->deleteLater();
+    }
+    if (!self) return;
+    if (mnModel) {
+        mnModel->updateMNList();
+        updateListState();
+    }
+    if (sharedOffersWidget) {
+        sharedOffersWidget->refreshAll();
     }
 }
 

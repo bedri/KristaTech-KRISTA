@@ -15,6 +15,7 @@
 #include "wallet/walletdb.h"
 
 #include <atomic>
+#include <functional>
 #include <vector>
 
 #include <QPersistentModelIndex>
@@ -29,6 +30,8 @@ class QFrame;
 class QLabel;
 class QLineEdit;
 class QPushButton;
+class SharedMNOffersWidget;
+class SharedMNWizardDialog;
 
 namespace Ui {
 class MasterNodesWidget;
@@ -59,6 +62,7 @@ public:
 
 private Q_SLOTS:
     void onCreateMNClicked();
+    void onCreateSharedMNClicked();
     void onStartAllClicked(int type);
     void changeTheme(bool isLightTheme, QString &theme) override;
     void onMNClicked(const QModelIndex &index);
@@ -97,6 +101,9 @@ private:
     QLabel* lblShownCount = nullptr;
     QPushButton* btnScopeMine = nullptr;
     QPushButton* btnScopeAll = nullptr;
+    QPushButton* btnScopeShared = nullptr;
+    QPushButton* btnCreateSharedMN = nullptr;
+    SharedMNOffersWidget* sharedOffersWidget = nullptr;
     int currentScopeMode = 0;
 
     QLineEdit* lineEditSearchMN = nullptr;
@@ -115,6 +122,7 @@ private:
     void startAlias(QString strAlias);
     bool startAll(QString& failedMN, bool onlyMissing);
     bool startMN(const CMasternodeWalletRecord& rec, std::string& strError);
+    void openSharedMNWizard(const std::function<void(SharedMNWizardDialog*)>& configureFn);
 };
 
 #endif // MASTERNODESWIDGET_H

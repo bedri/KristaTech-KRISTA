@@ -13,6 +13,7 @@
 #include "masternode-sync.h"
 #include "net.h"        // for validateMasternodeIP
 #include "netbase.h"
+#include "qt/kristatech/sharedmnsession.h"
 #include "sync.h"
 #include "uint256.h"
 #include "utilstrencodings.h"
@@ -124,13 +125,21 @@ void MNModel::updateMNList()
     const dip3::CDeterministicMNList dip3List = deterministicMNManager
         ? deterministicMNManager->GetListAtChainTip()
         : dip3::CDeterministicMNList();
+    const QVector<SharedMNSession> savedSharedSessions =
+        SharedMNSessionStore::listSessions(SharedMNSession::activeChainNetworkId());
     std::set<COutPoint> seenDip3Collaterals;
 
-    auto extractDip3Meta = [this](const dip3::CDeterministicMN& dmn) -> Dip3Meta {
+    auto extractDip3Meta = [this, &savedSharedSessions](const dip3::CDeterministicMN& dmn) -> Dip3Meta {
         Dip3Meta meta;
         meta.isDip3 = true;
         meta.proTxHash = QString::fromStdString(dmn.proTxHash.ToString());
         meta.operatorBlsPubKey = QString::fromStdString(HexStr(dmn.state.blsPubKeyOperator.begin(), dmn.state.blsPubKeyOperator.end()));
+        meta.isShared = (dmn.state.vPayees.size() > 1);
+        meta.shareCount = static_cast<int>(dmn.state.vPayees.size());
+        if (dmn.state.fTaprootCollateral && dmn.state.pubKeyOwner.IsCompressed() && dmn.state.pubKeyOwner.size() == 33) {
+            const CXOnlyPubKey q(dmn.state.pubKeyOwner.begin() + 1, 32);
+            meta.taprootCollateralAddress = QString::fromStdString(EncodeDestination(WitnessV1Taproot(q)));
+        }
         if (dmn.state.vPayees.size() > 1) {
             QStringList payeeParts;
             for (const auto& payee : dmn.state.vPayees) {
@@ -162,6 +171,48 @@ void MNModel::updateMNList()
         meta.lastPaidHeight = dmn.state.nLastPaidHeight;
         meta.registeredHeight = dmn.state.nRegisteredHeight;
         meta.operatorRewardBps = dmn.state.nOperatorReward;
+
+        // Acquire cs_main first (if needed) to read collateral height, BEFORE cs_wallet
+        int coinHeight = -1;
+        {
+            LOCK(cs_main);
+            Coin colCoin;
+            if (pcoinsTip && pcoinsTip->GetCoin(dmn.collateralOutpoint, colCoin) && !colCoin.IsSpent()) {
+                coinHeight = static_cast<int>(colCoin.nHeight);
+                CTxDestination colDest;
+                if (meta.taprootCollateralAddress.isEmpty() && ExtractDestination(colCoin.out.scriptPubKey, colDest)) {
+                    meta.taprootCollateralAddress = QString::fromStdString(EncodeDestination(colDest));
+                }
+            }
+        }
+
+        if (pwalletMain && !dmn.state.vPayees.empty()) {
+            LOCK(pwalletMain->cs_wallet);
+            int ownedBps = 0;
+            for (const auto& payee : dmn.state.vPayees) {
+                if (::IsMine(*pwalletMain, payee.scriptPubKey) == ISMINE_SPENDABLE) {
+                    ownedBps += static_cast<int>(payee.nShareBps);
+                }
+            }
+            meta.myShareBps = ownedBps;
+        }
+
+        const QString colHashStr = QString::fromStdString(dmn.collateralOutpoint.hash.ToString());
+        const int colIdx = static_cast<int>(dmn.collateralOutpoint.n);
+        for (const SharedMNSession& sess : savedSharedSessions) {
+            const bool proTxMatch = !sess.protx.proTxHash.isEmpty() &&
+                                    sess.protx.proTxHash.compare(meta.proTxHash, Qt::CaseInsensitive) == 0;
+            const bool colMatch = !sess.colTxid.isEmpty() && sess.colVout == colIdx &&
+                                  sess.colTxid.compare(colHashStr, Qt::CaseInsensitive) == 0;
+            if (proTxMatch || colMatch) {
+                meta.matchedSessionId = sess.sessionId;
+                if (coinHeight > 0 && chainTipHeight >= coinHeight) {
+                    const int confs = chainTipHeight - coinHeight + 1;
+                    meta.ctvBlocksRemaining = std::max(0, static_cast<int>(sess.csvLock) - confs);
+                }
+                break;
+            }
+        }
         return meta;
     };
 
