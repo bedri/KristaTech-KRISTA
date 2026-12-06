@@ -8165,20 +8165,84 @@ Closing this dialog will wipe the nonce and force all co-owners to restart Round
         <translation>Shared Masternode Wizard</translation>
     </message>
     <message>
-        <source>KTSM1 Yapıştır</source>
-        <translation>Paste KTSM1</translation>
+        <source>Şu An Yapmanız Gereken</source>
+        <translation>What To Do Right Now</translation>
     </message>
     <message>
-        <source>.ktsm Yükle</source>
-        <translation>Load .ktsm</translation>
+        <source>Kod Yapıştır</source>
+        <translation>Paste Code</translation>
     </message>
     <message>
-        <source>KTSM1 Kopyala</source>
-        <translation>Copy KTSM1</translation>
+        <source>Ortaklardan gelen KTSM1 veya KTSMOFFER1 davet kodunu yapıştırın</source>
+        <translation>Paste an incoming KTSM1 session or KTSMOFFER1 invite code from partners</translation>
+    </message>
+    <message>
+        <source>Kodu Kopyala</source>
+        <translation>Copy Code</translation>
+    </message>
+    <message>
+        <source>Güncel oturum durum kodunu (KTSM1) kopyalayıp ortaklarınıza gönderin</source>
+        <translation>Copy your current KTSM1 session code and send it to your partners</translation>
+    </message>
+    <message>
+        <source>Davet / Güncelleme Yapıştır</source>
+        <translation>Paste Invite / Update</translation>
+    </message>
+    <message>
+        <source>Ortaklardan gelen KTSM1 oturum paketini veya KTSMOFFER1 açık teklif kodunu yapıştırın</source>
+        <translation>Paste an incoming KTSM1 session package or KTSMOFFER1 open offer code</translation>
+    </message>
+    <message>
+        <source>Dosyadan Aç</source>
+        <translation>Open File</translation>
+    </message>
+    <message>
+        <source>.ktsm uzantılı paylaşımlı oturum veya teklif dosyası açın</source>
+        <translation>Open a .ktsm shared session or offer file</translation>
+    </message>
+    <message>
+        <source>Durum Kodu Kopyala</source>
+        <translation>Copy Status Code</translation>
+    </message>
+    <message>
+        <source>Güncel KTSM1 paketini panoya kopyalayın (güvenlik gereği 60 sn içinde otomatik temizlenir)</source>
+        <translation>Copy the current KTSM1 package to clipboard (auto-clears after 60s for safety)</translation>
+    </message>
+    <message>
+        <source>Dosyaya Kaydet</source>
+        <translation>Save to File</translation>
     </message>
     <message>
         <source>.ktsm Kaydet</source>
         <translation>Save .ktsm</translation>
+    </message>
+    <message>
+        <source>Güncel oturum paketini .ktsm dosyası olarak diske kaydedin</source>
+        <translation>Save the current session package to disk as a .ktsm file</translation>
+    </message>
+    <message>
+        <source>? Hızlı Rehber</source>
+        <translation>? Quick Guide</translation>
+    </message>
+    <message>
+        <source>Paylaşımlı Masternode nasıl kurulur? Adım adım özet rehberi aç</source>
+        <translation>How does Shared Masternode work? Open step-by-step quick guide</translation>
+    </message>
+    <message>
+        <source>Paylaşımlı Masternode — Hızlı Rehber</source>
+        <translation>Shared Masternode — Quick Guide</translation>
+    </message>
+    <message>
+        <source>Paylaşımlı Masternode Nasıl Çalışır? (5 Adım)</source>
+        <translation>How Shared Masternode Works (5 Steps)</translation>
+    </message>
+    <message>
+        <source>&lt;b&gt;1. Rolünüzü Seçin ve Kimlik Oluşturun:&lt;/b&gt;&lt;br&gt;• &lt;b&gt;Koordinatör:&lt;/b&gt; Ortak sayısını ve payları (%) seçer, KTSM1 davet kodunu ortaklara gönderir ve herkesin kodlarını birleştirir.&lt;br&gt;• &lt;b&gt;Eş-Sahip:&lt;/b&gt; Koordinatörden gelen KTSM1 (veya Açık Teklif) kodunu yapıştırır, kimliğini oluşturur ve kendi kodunu koordinatöre yollar.&lt;br&gt;&lt;br&gt;&lt;b&gt;2. Ortak Kasa Adresi (Taproot + CTV):&lt;/b&gt;&lt;br&gt;Herkesin anahtarlarından tek bir ortak Taproot adresi türetilir. Her ortak kendi cüzdanında &lt;i&gt;Kasayı Bağımsız Doğrula&lt;/i&gt; diyerek aynı adresi teyit eder.&lt;br&gt;&lt;br&gt;&lt;b&gt;3. Ortak Ödeme (PSBT Fonlama):&lt;/b&gt;&lt;br&gt;Her ortak kendi payı kadar UTXO seçer. Koordinatör ortak ödemeyi hazırlar; her katılımcı tutarı bağımsız denetleyip yalnızca kendi payını imzalar.&lt;br&gt;&lt;br&gt;&lt;b&gt;4. Masternode Kaydı (2 Turlu Güvenli İmza):&lt;/b&gt;&lt;br&gt;15 blok onayı dolunca 1. tur güvenlik kodları ve 2. tur imzalar toplanır. &lt;i&gt;Uyarı: 1. Tur → 2. Tur tamamlanana kadar pencereyi kapatmayın!&lt;/i&gt;&lt;br&gt;&lt;br&gt;&lt;b&gt;5. Çıkış ve Güvenlik Güvencesi:&lt;/b&gt;&lt;br&gt;Ortaklar isterse beklemeksizin ortaklaşa çıkabilir; bir ortak kaybolursa bekleme süresi dolduğunda her katılımcı tek başına Acil CTV Çıkışı ile parasını geri alabilir.&lt;br&gt;&lt;br&gt;&lt;i&gt;Güvenlik Notu: KTSM1 ve KTSMOFFER1 kodları gizli anahtar (private key) veya seed içermez — sohbet uygulamaları üzerinden güvenle paylaşılabilir.&lt;/i&gt;</source>
+        <translation>&lt;b&gt;1. Choose Role &amp;amp; Create Identity:&lt;/b&gt;&lt;br&gt;• &lt;b&gt;Coordinator:&lt;/b&gt; Sets partner count and percentage shares, sends KTSM1 invite codes, and merges partner updates.&lt;br&gt;• &lt;b&gt;Co-Owner:&lt;/b&gt; Pastes the Coordinator's KTSM1 (or Open Offer) code, generates a local identity, and returns their KTSM1 update.&lt;br&gt;&lt;br&gt;&lt;b&gt;2. Shared Vault Address (Taproot + CTV):&lt;/b&gt;&lt;br&gt;A single deterministic Taproot vault is derived from everyone's keys. Each partner clicks &lt;i&gt;Verify Vault Independently&lt;/i&gt; locally to confirm the exact same address.&lt;br&gt;&lt;br&gt;&lt;b&gt;3. Joint Payment (PSBT Funding):&lt;/b&gt;&lt;br&gt;Each partner selects a UTXO covering their share. The Coordinator builds the draft PSBT; each co-owner independently inspects and signs only their own input.&lt;br&gt;&lt;br&gt;&lt;b&gt;4. Masternode Registration (2-Round MuSig2):&lt;/b&gt;&lt;br&gt;After 15 collateral confirmations, partners exchange Round 1 nonces and Round 2 partial signatures. &lt;i&gt;Warning: Do not close this window between Round 1 and Round 2!&lt;/i&gt;&lt;br&gt;&lt;br&gt;&lt;b&gt;5. Exit &amp;amp; Safety Guarantee:&lt;/b&gt;&lt;br&gt;Partners can exit cooperatively anytime without waiting; if a partner disappears, anyone can unilaterally reclaim funds via Emergency CTV Exit after the timeout expires.&lt;br&gt;&lt;br&gt;&lt;i&gt;Security Note: KTSM1 and KTSMOFFER1 codes never contain private keys or seeds — they are safe to share over chat.&lt;/i&gt;</translation>
+    </message>
+    <message>
+        <source>Anladım, Kapat</source>
+        <translation>Got It, Close</translation>
     </message>
     <message>
         <source>1. Kurulum &amp;&amp; Katılımcılar</source>
@@ -8201,7 +8265,7 @@ Closing this dialog will wipe the nonce and force all co-owners to restart Round
         <translation>5. Coop / CTV Exit</translation>
     </message>
     <message>
-        <source>Oturum &amp; Rol Seçimi</source>
+        <source>Oturum ve Rol Seçimi</source>
         <translation>Session &amp; Role Selection</translation>
     </message>
     <message>
@@ -8217,44 +8281,88 @@ Closing this dialog will wipe the nonce and force all co-owners to restart Round
         <translation>Delete</translation>
     </message>
     <message>
-        <source>Rolüm:</source>
-        <translation>My Role:</translation>
+        <source>Ne Yapmak İstiyorsunuz?</source>
+        <translation>What Do You Want To Do?</translation>
     </message>
     <message>
-        <source>Koordinatör (Başlat &amp;&amp; Birleştir)</source>
-        <translation>Coordinator (Initiate &amp;&amp; Combine)</translation>
+        <source>Yeni Ortak MN Başlat (Koordinatör)</source>
+        <translation>Start New Shared MN (Coordinator)</translation>
     </message>
     <message>
-        <source>Eş-Sahip (Katıl &amp;&amp; Bağımsız Doğrula)</source>
-        <translation>Co-Owner (Join &amp;&amp; Verify Independently)</translation>
+        <source>Ortaklık kurallarını siz belirlersiniz, katılımcı kodlarını toplar ve adımları birleştirirsiniz</source>
+        <translation>You set partnership terms, collect co-owner codes, and coordinate each step</translation>
     </message>
     <message>
-        <source>1. Yerel Kimliğim (Tek Tıkla Bech32 + PubKey)</source>
-        <translation>1. My Local Identity (One-Click Bech32 + PubKey)</translation>
+        <source>Davete Katıl (Eş-Sahip)</source>
+        <translation>Join Invite (Co-Owner)</translation>
     </message>
     <message>
-        <source>Genel Anahtarım (33B):</source>
-        <translation>My Public Key (33B):</translation>
+        <source>Koordinatörden gelen KTSM1 davet kodunu veya açık teklifi bağımsız doğrulayarak katılırsınız</source>
+        <translation>Join using a Coordinator KTSM1 invite or Open Offer and verify everything locally</translation>
+    </message>
+    <message>
+        <source>1. Kimliğim (Tek Tıkla Üret)</source>
+        <translation>1. My Identity (One-Click Generate)</translation>
+    </message>
+    <message>
+        <source>Genel Anahtarım:</source>
+        <translation>My Public Key:</translation>
     </message>
     <message>
         <source>02... / 03... (Kimliğim Oluştur ile otomatik üretilir)</source>
-        <translation>02... / 03... (auto-generated via Generate Identity)</translation>
+        <translation>02... / 03... (auto-generated via Create My Identity)</translation>
     </message>
     <message>
-        <source>Ödeme Adresim (bech32):</source>
-        <translation>My Payout Address (bech32):</translation>
+        <source>Ödül Adresim:</source>
+        <translation>My Payout Address:</translation>
     </message>
     <message>
-        <source>Ödül ve CTV çıkış adresiniz</source>
-        <translation>Your reward and CTV exit address</translation>
+        <source>Ödül ve acil iade adresiniz (bech32)</source>
+        <translation>Your reward and emergency refund address (bech32)</translation>
     </message>
     <message>
-        <source>Kimliğim Oluştur (bech32)</source>
-        <translation>Generate My Identity (bech32)</translation>
+        <source>Kimliğim Oluştur</source>
+        <translation>Create My Identity</translation>
     </message>
     <message>
-        <source>2. Kasa Parametreleri (Trustless N-of-N MuSig2 + CTV)</source>
-        <translation>2. Vault Parameters (Trustless N-of-N MuSig2 + CTV)</translation>
+        <source>Bu cüzdan içinde yeni bech32 ödül adresi ve 33-byte sıkıştırılmış genel anahtar (pubkey) üretir</source>
+        <translation>Generates a fresh bech32 payout address and 33-byte compressed pubkey inside this wallet</translation>
+    </message>
+    <message>
+        <source>2. Ortaklık Planı ve Güvenlik Kuralları</source>
+        <translation>2. Partnership Plan &amp; Safety Rules</translation>
+    </message>
+    <message>
+        <source>▸ Gelişmiş Ayarlar (Süre / Yönetici Eşiği / Ücret)</source>
+        <translation>▸ Advanced Settings (Lock Time / Admin Threshold / Fee)</translation>
+    </message>
+    <message>
+        <source>▾ Gelişmiş Ayarlar (Süre / Yönetici Eşiği / Ücret)</source>
+        <translation>▾ Advanced Settings (Lock Time / Admin Threshold / Fee)</translation>
+    </message>
+    <message>
+        <source>2. Koordinatörün Belirlediği Ortaklık Kuralları (Salt Okunur)</source>
+        <translation>2. Coordinator Partnership Terms (Read-Only)</translation>
+    </message>
+    <message>
+        <source>%1 ortak  •  Toplam teminat: %2  •  Acil kendi çekim süresi: %3 gün (%4 blok)  •  Yönetici eşiği: %5/%6  •  Çıkış ücreti: %7</source>
+        <translation>%1 partners  •  Total collateral: %2  •  Emergency lock: %3 days (%4 blocks)  •  Admin threshold: %5/%6  •  Exit fee: %7</translation>
+    </message>
+    <message>
+        <source>Henüz bir davet paketi yüklenmedi. Koordinatörün gönderdiği KTSM1 veya Açık Teklif kodunu yapıştırdığınızda ortaklık planı ve kurallar burada salt okunur özetlenir.</source>
+        <translation>No invite package loaded yet. Once you paste the Coordinator's KTSM1 or Open Offer code, the partnership plan and rules will appear here read-only.</translation>
+    </message>
+    <message>
+        <source>• Ortak sayısı: %1  •  Toplam teminat: %2
+• Acil kendi çekim kilidi: %3 gün (%4 blok)  •  Yönetici eşiği: %5/%6
+• Çıkış işlem ücreti: %7</source>
+        <translation>• Partners: %1  •  Total collateral: %2
+• Emergency unlock delay: %3 days (%4 blocks)  •  Admin threshold: %5/%6
+• Exit transaction fee: %7</translation>
+    </message>
+    <message>
+        <source>• Koordinatör iletişim notu: %1</source>
+        <translation>• Coordinator contact note: %1</translation>
     </message>
     <message>
         <source>Hızlı Şablonlar:</source>
@@ -8281,6 +8389,18 @@ Closing this dialog will wipe the nonce and force all co-owners to restart Round
         <translation>2 Partners × 50%</translation>
     </message>
     <message>
+        <source>Operatör/VPS değişimi için gereken yönetici imza sayısı (M-of-N)</source>
+        <translation>Number of admin signatures required for operator/VPS rotation (M-of-N)</translation>
+    </message>
+    <message>
+        <source>Ortaklardan biri kaybolduğunda tek taraflı CTV iadesi için beklenen blok süresi</source>
+        <translation>Block delay before unilateral CTV refund is unlocked if a partner vanishes</translation>
+    </message>
+    <message>
+        <source>Acil CTV çıkış işleminde ayrılacak sabit madenci ücreti (satoshi)</source>
+        <translation>Fixed miner fee reserved for emergency CTV exit (satoshis)</translation>
+    </message>
+    <message>
         <source>Ortak Sayısı (2..5):</source>
         <translation>Partners (2..5):</translation>
     </message>
@@ -8289,36 +8409,36 @@ Closing this dialog will wipe the nonce and force all co-owners to restart Round
         <translation>Admin Threshold (M-of-N):</translation>
     </message>
     <message>
-        <source>CTV Çıkış Kilidi (CSV blok):</source>
-        <translation>CTV Exit Lock (CSV blocks):</translation>
+        <source>Acil Çıkış Süresi (CSV blok):</source>
+        <translation>Emergency Lock (CSV blocks):</translation>
     </message>
     <message>
         <source>Teminat:</source>
         <translation>Collateral:</translation>
     </message>
     <message>
-        <source>CTV/Ortak Çıkış Ücreti (sat):</source>
-        <translation>CTV/Coop Exit Fee (sat):</translation>
+        <source>Çıkış İşlem Ücreti (sat):</source>
+        <translation>Exit TX Fee (sat):</translation>
     </message>
     <message>
-        <source>3. Katılımcılar ve Pay Dağılımı (Toplam 10.000 bps = %100, Min 2.000 bps = %20)</source>
-        <translation>3. Participants &amp; Share Split (Sum 10,000 bps = 100%, Min 2,000 bps = 20%)</translation>
+        <source>3. Katılımcılar ve Pay Dağılımı (Toplam %100, En Az %20)</source>
+        <translation>3. Participants &amp; Share Split (Total 100%, Min 20%)</translation>
     </message>
     <message>
         <source>#</source>
         <translation>#</translation>
     </message>
     <message>
-        <source>PubKey (33B)</source>
-        <translation>PubKey (33B)</translation>
+        <source>PubKey</source>
+        <translation>PubKey</translation>
     </message>
     <message>
-        <source>Ödeme Adresi</source>
+        <source>Ödül Adresi</source>
         <translation>Payout Address</translation>
     </message>
     <message>
-        <source>Pay (bps)</source>
-        <translation>Share (bps)</translation>
+        <source>Pay (%)</source>
+        <translation>Share (%)</translation>
     </message>
     <message>
         <source>Etiket</source>
@@ -8329,12 +8449,24 @@ Closing this dialog will wipe the nonce and force all co-owners to restart Round
         <translation>Action</translation>
     </message>
     <message>
+        <source>▸ Manuel Ortak Ekle (İsteğe Bağlı)</source>
+        <translation>▸ Add Partner Manually (Optional)</translation>
+    </message>
+    <message>
+        <source>▾ Manuel Ortak Ekle (İsteğe Bağlı)</source>
+        <translation>▾ Add Partner Manually (Optional)</translation>
+    </message>
+    <message>
+        <source>Normalde ortakların KTSM1 kodunu yapıştırmanız yeterlidir; el ile pubkey girmek için açın</source>
+        <translation>Usually pasting partners' KTSM1 codes is enough; expand to add a pubkey manually</translation>
+    </message>
+    <message>
         <source>Katılımcı 33B hex pubkey (02/03...)</source>
         <translation>Participant 33B hex pubkey (02/03...)</translation>
     </message>
     <message>
-        <source>Ödeme adresi</source>
-        <translation>Payout address</translation>
+        <source>Ödül adresi (bech32)</source>
+        <translation>Payout address (bech32)</translation>
     </message>
     <message>
         <source>Etiket (opsiyonel)</source>
@@ -8345,8 +8477,16 @@ Closing this dialog will wipe the nonce and force all co-owners to restart Round
         <translation>Add</translation>
     </message>
     <message>
-        <source>4. İsteğe Bağlı: Açık Teklif Olarak Ağa Yayınla (KTSMOFFER1 / P2P)</source>
-        <translation>4. Optional: Publish Open Offer to Network (KTSMOFFER1 / P2P)</translation>
+        <source>4. İsteğe Bağlı: Açık Teklif Olarak Ağa Yayınla (Ortak Bul)</source>
+        <translation>4. Optional: Publish Open Offer to Network (Find Partners)</translation>
+    </message>
+    <message>
+        <source>Katılımcıları tanıdığınız arkadaşlardan toplamak yerine P2P ağa açık teklif (KTSMOFFER1) yayınlayın</source>
+        <translation>Publish an open P2P offer (KTSMOFFER1) instead of coordinating privately with known peers</translation>
+    </message>
+    <message>
+        <source>Açık teklifi fon kanıtıyla imzalayıp P2P ağına (shmnoffer) yayınlar</source>
+        <translation>Signs the open offer with proof-of-funds and broadcasts over P2P (shmnoffer)</translation>
     </message>
     <message>
         <source>Uygun UTXO'ları Yenile (≥15 onay)</source>
@@ -8409,16 +8549,24 @@ Closing this dialog will wipe the nonce and force all co-owners to restart Round
         <translation>Offer Package (KTSMOFFER1):</translation>
     </message>
     <message>
-        <source>1. Deterministik Taproot Kasa (BIP-327 MuSig2 + CTV + 3-of-5 Yönetici Yaprağı)</source>
-        <translation>1. Deterministic Taproot Vault (BIP-327 MuSig2 + CTV + M-of-N Admin Leaf)</translation>
+        <source>1. Ortak Kasa Adresi (Herkes Aynı Adresi Doğrular)</source>
+        <translation>1. Shared Vault Address (Everyone Verifies the Same Address)</translation>
     </message>
     <message>
         <source>Henüz oluşturulmadı</source>
         <translation>Not yet generated</translation>
     </message>
     <message>
-        <source>Taproot Kasa Adresi (P2TR):</source>
-        <translation>Taproot Vault Address (P2TR):</translation>
+        <source>Ortak Taproot Kasa Adresi:</source>
+        <translation>Shared Taproot Vault Address:</translation>
+    </message>
+    <message>
+        <source>▸ Teknik Kriptografik Detaylar (Taproot / CTV)</source>
+        <translation>▸ Technical Cryptographic Details (Taproot / CTV)</translation>
+    </message>
+    <message>
+        <source>▾ Teknik Kriptografik Detaylar (Taproot / CTV)</source>
+        <translation>▾ Technical Cryptographic Details (Taproot / CTV)</translation>
     </message>
     <message>
         <source>Tweaked Owner PubKey:</source>
@@ -8433,42 +8581,58 @@ Closing this dialog will wipe the nonce and force all co-owners to restart Round
         <translation>CTV Refund Template Hash:</translation>
     </message>
     <message>
-        <source>Kasa Oluştur (create_vault)</source>
-        <translation>Create Vault (create_vault)</translation>
+        <source>Kasayı Oluştur &amp;&amp; Doğrula</source>
+        <translation>Create &amp;&amp; Verify Vault</translation>
     </message>
     <message>
-        <source>Kasayı Yerel Doğrula (verify_vault)</source>
-        <translation>Verify Vault Locally (verify_vault)</translation>
+        <source>Katılımcılar ve kurallardan deterministik Taproot kasa adresini üretir ve yerel düğümde doğrular (create_vault + verify_vault)</source>
+        <translation>Derives the deterministic Taproot vault from participants &amp; rules and verifies locally (create_vault + verify_vault)</translation>
+    </message>
+    <message>
+        <source>Kasayı Bağımsız Doğrula</source>
+        <translation>Verify Vault Independently</translation>
+    </message>
+    <message>
+        <source>KTSM1 paketindeki kasa adresinin kendi düğümünüzdeki kriptografik hesapla birebir eşleştiğini doğrular (verify_vault)</source>
+        <translation>Independently confirms the vault address in the KTSM1 package matches your local node calculation (verify_vault)</translation>
     </message>
     <message>
         <source>Güvenlik Kuralı</source>
         <translation>Security Rule</translation>
     </message>
     <message>
-        <source>Eş-sahipler gelen KTSM1 paketindeki Taproot adresine asla körü körüne güvenmez.
-Yerel düğümde verify_vault başarıyla doğrulanmadan PSBT fonlama adımına geçilemez.</source>
-        <translation>Co-owners must never blindly trust the Taproot address from an incoming KTSM1 package.
-Advancing to PSBT funding is blocked until local verify_vault succeeds.</translation>
+        <source>Eş-sahipler koordinatörün gönderdiği kasa adresine körü körüne güvenmez.
+Her katılımcı kendi cüzdanında 'Kasayı Bağımsız Doğrula' ile adresi teyit etmeden ödeme adımına geçemez.</source>
+        <translation>Co-owners never blindly trust the vault address from an incoming package.
+Each participant must click 'Verify Vault Independently' locally before advancing to funding.</translation>
     </message>
     <message>
-        <source>1. Benim Fonlama Girdim &amp; Para Üstü Adresim</source>
+        <source>1. Benim Ödeme Girdim ve Para Üstü Adresim</source>
         <translation>1. My Funding Input &amp; Change Address</translation>
     </message>
     <message>
-        <source>UTXO Yenile</source>
-        <translation>Refresh UTXOs</translation>
+        <source>Bakiyemi Yenile</source>
+        <translation>Refresh Balance</translation>
+    </message>
+    <message>
+        <source>Cüzdanınızdaki harcanabilir UTXO'ları yeniden listeler</source>
+        <translation>Refreshes spendable UTXOs from your wallet</translation>
     </message>
     <message>
         <source>Para üstü bech32 adresiniz (para üstü &gt; 0 ise gerekli)</source>
         <translation>Your change bech32 address (required if change &gt; 0)</translation>
     </message>
     <message>
-        <source>Yeni Adres Üret</source>
-        <translation>Generate Address</translation>
+        <source>Yeni Para Üstü Adresi</source>
+        <translation>New Change Address</translation>
     </message>
     <message>
-        <source>Girdimi Oturuma Kaydet</source>
-        <translation>Save My Input to Session</translation>
+        <source>Ödememi Oturuma Ekle</source>
+        <translation>Add My Payment to Session</translation>
+    </message>
+    <message>
+        <source>Seçtiğiniz UTXO'yu ve para üstü adresinizi ortak ödeme planına ekler</source>
+        <translation>Adds your selected UTXO and change address to the joint funding session</translation>
     </message>
     <message>
         <source>Girdi UTXO:</source>
@@ -8483,8 +8647,8 @@ Advancing to PSBT funding is blocked until local verify_vault succeeds.</transla
         <translation>Fee Contribution (sat):</translation>
     </message>
     <message>
-        <source>2. Ortak PSBT Durumu (İmzalar &amp; Girdiler)</source>
-        <translation>2. Shared PSBT Status (Inputs &amp; Signatures)</translation>
+        <source>2. Ortak Ödeme Durumu (Girdiler ve İmzalar)</source>
+        <translation>2. Joint Payment Status (Inputs &amp; Signatures)</translation>
     </message>
     <message>
         <source>Ortak</source>
@@ -8507,28 +8671,44 @@ Advancing to PSBT funding is blocked until local verify_vault succeeds.</transla
         <translation>Partial Sig</translation>
     </message>
     <message>
-        <source>Ham PSBT Oluştur (createpsbt + utxoupdatepsbt)</source>
-        <translation>Build Raw PSBT (createpsbt + utxoupdatepsbt)</translation>
+        <source>Ortak Ödemeyi Hazırla</source>
+        <translation>Prepare Joint Payment</translation>
     </message>
     <message>
-        <source>3. Zorunlu Bağımsız PSBT Güvenlik Denetimi &amp; İmza</source>
-        <translation>3. Mandatory Client-Side PSBT Security Audit &amp; Sign</translation>
+        <source>Tüm ortakların girdilerini birleştirip imzalanacak ham PSBT işlemini oluşturur (createpsbt + utxoupdatepsbt)</source>
+        <translation>Combines all partner inputs into a draft PSBT for signing (createpsbt + utxoupdatepsbt)</translation>
     </message>
     <message>
-        <source>Güvenlik: Önce 'PSBT'yi Bağımsız Denetle' düğmesine basın. Kasaya giden exact teminat, sizin girdi/para üstünüz ve bilinmeyen çıktı olmadığı doğrulanana dek imzalama kilidi açılmaz.</source>
-        <translation>Security: Run 'Audit PSBT Independently' first. Signing remains locked until exact vault output, your input/change, and absence of unknown outputs are verified.</translation>
+        <source>3. Zorunlu Güvenlik Denetimi ve Kendi Payını İmzalama</source>
+        <translation>3. Mandatory Security Audit &amp; Sign My Share</translation>
     </message>
     <message>
-        <source>PSBT'yi Bağımsız Denetle (decodepsbt)</source>
-        <translation>Audit PSBT Independently (decodepsbt)</translation>
+        <source>Güvenlik: Önce 'Ödemeyi Denetle' düğmesine basın. Kasaya giden teminat tutarı, sizin girdi/para üstünüz ve bilinmeyen çıktı olmadığı doğrulanana dek imza kilidi açılmaz.</source>
+        <translation>Security: Click 'Audit Payment' first. Signing stays locked until the exact vault amount, your input/change, and zero unknown outputs are verified.</translation>
     </message>
     <message>
-        <source>Kendi Girdimi İmzala (walletprocesspsbt)</source>
-        <translation>Sign My Input (walletprocesspsbt)</translation>
+        <source>Ödemeyi Denetle</source>
+        <translation>Audit Payment</translation>
     </message>
     <message>
-        <source>Birleştir, Sonlandır &amp;&amp; Yayınla (Koordinatör)</source>
-        <translation>Combine, Finalize &amp;&amp; Broadcast (Coordinator)</translation>
+        <source>PSBT taslağındaki çıktıları, kasa adresini ve para üstünüzü bağımsız doğrular (decodepsbt)</source>
+        <translation>Independently inspects PSBT outputs, vault address, and your change (decodepsbt)</translation>
+    </message>
+    <message>
+        <source>Kendi Payımı İmzala</source>
+        <translation>Sign My Share</translation>
+    </message>
+    <message>
+        <source>Yalnızca sizin kendi girdi UTXO'nuzu cüzdanınızla kısmi imzalar (walletprocesspsbt)</source>
+        <translation>Partially signs only your own input UTXO with your wallet (walletprocesspsbt)</translation>
+    </message>
+    <message>
+        <source>Tüm İmzaları Birleştir &amp;&amp; Yayınla</source>
+        <translation>Combine All Signatures &amp;&amp; Broadcast</translation>
+    </message>
+    <message>
+        <source>Koordinatör: Tüm ortakların imzalarını birleştirip teminat işlemini ağa gönderir (combinepsbt + finalizepsbt + sendrawtransaction)</source>
+        <translation>Coordinator: Combines all partial signatures, finalizes, and broadcasts collateral TX (combinepsbt + finalizepsbt + sendrawtransaction)</translation>
     </message>
     <message>
         <source>4. Teminat UTXO Onay Durumu (Kayıt İçin 15 Onay Gerekli)</source>
@@ -8547,8 +8727,12 @@ Advancing to PSBT funding is blocked until local verify_vault succeeds.</transla
         <translation>Not yet broadcast.</translation>
     </message>
     <message>
-        <source>1. Operatör &amp; Kayıt Parametreleri (protx register_shared)</source>
-        <translation>1. Operator &amp; Registration Parameters (protx register_shared)</translation>
+        <source>1. Operatör Sunucu ve Kayıt Bilgileri</source>
+        <translation>1. Operator Server &amp; Registration Details</translation>
+    </message>
+    <message>
+        <source>Masternode'u ağa kaydetmek için gereken operatör VPS ve BLS bilgileri (protx register_shared)</source>
+        <translation>Operator VPS and BLS details needed to register the Masternode on-chain (protx register_shared)</translation>
     </message>
     <message>
         <source>VPS IP:Port (ör. 185.x.x.x:29999)</source>
@@ -8567,16 +8751,16 @@ Advancing to PSBT funding is blocked until local verify_vault succeeds.</transla
         <translation>P2PKH (legacy) voting address</translation>
     </message>
     <message>
-        <source>Yeni P2PKH Adres</source>
-        <translation>New P2PKH Addr</translation>
+        <source>Yeni Oylama Adresi</source>
+        <translation>New Voting Address</translation>
     </message>
     <message>
-        <source> bps</source>
-        <translation> bps</translation>
+        <source>Masternode Kaydını Hazırla</source>
+        <translation>Prepare Masternode Registration</translation>
     </message>
     <message>
-        <source>ProRegTx Hazırla (register_shared prepare)</source>
-        <translation>Prepare ProRegTx (register_shared prepare)</translation>
+        <source>Masternode kayıt taslağını hazırlar ve ortakların MuSig2 imzası için özeti üretir (protx register_shared prepare)</source>
+        <translation>Prepares the Masternode registration transaction and digest for MuSig2 signing (protx register_shared prepare)</translation>
     </message>
     <message>
         <source>VPS IP:Port:</source>
@@ -8595,60 +8779,76 @@ Advancing to PSBT funding is blocked until local verify_vault succeeds.</transla
         <translation>Voting Address (P2PKH):</translation>
     </message>
     <message>
-        <source>Operatör Ödülü (bps):</source>
-        <translation>Operator Reward (bps):</translation>
+        <source>Operatör Ödül Payı (%):</source>
+        <translation>Operator Reward Share (%):</translation>
     </message>
     <message>
-        <source>keyPathMsgHash (prepare sonrası dolar)</source>
-        <translation>keyPathMsgHash (populated after prepare)</translation>
+        <source>İmza özeti (Kayıt hazırlanınca otomatik dolar)</source>
+        <translation>Signing digest (auto-filled after preparing)</translation>
     </message>
     <message>
-        <source>MuSig2 İmza Özeti:</source>
-        <translation>MuSig2 Sign Digest:</translation>
+        <source>Ortak İmza Özeti:</source>
+        <translation>Joint Signing Digest:</translation>
     </message>
     <message>
-        <source>2. MuSig2 Key-Path İki Turlu İmza (N-of-N)</source>
-        <translation>2. MuSig2 Key-Path Two-Round Signing (N-of-N)</translation>
+        <source>2. Ortak İmza Süreci (2 Turlu Güvenli Onay)</source>
+        <translation>2. Joint Signing Process (2-Round Safe Approval)</translation>
     </message>
     <message>
-        <source>⚠ GÜVENLİK: MuSig2 tek kullanımlık gizli nonce'u yalnızca RAM'de tutulur. Tur 1 → Tur 2 tamamlanmadan cüzdanı kilitlemeyin veya pencereyi kapatmayın.</source>
-        <translation>⚠ SECURITY: Single-use MuSig2 secret nonces stay strictly in RAM. Do not lock wallet or close dialog until Round 1 → Round 2 completes.</translation>
+        <source>⚠ ÖNEMLİ: 1. Tur → 2. Tur tamamlanmadan cüzdanı kilitlemeyin veya pencereyi kapatmayın (güvenlik kodu yalnızca RAM'de tutulur).</source>
+        <translation>⚠ IMPORTANT: Do not lock wallet or close window between Round 1 → Round 2 (one-time security code stays in RAM only).</translation>
     </message>
     <message>
         <source>Ortak PubKey</source>
         <translation>Partner PubKey</translation>
     </message>
     <message>
-        <source>Tur 1 (pubNonce)</source>
-        <translation>Round 1 (pubNonce)</translation>
+        <source>1. Tur (Güvenlik Kodu)</source>
+        <translation>Round 1 (Security Nonce)</translation>
     </message>
     <message>
-        <source>Tur 2 (partialSig)</source>
-        <translation>Round 2 (partialSig)</translation>
+        <source>2. Tur (Kısmi İmza)</source>
+        <translation>Round 2 (Partial Sig)</translation>
     </message>
     <message>
-        <source>Tur 1: Nonce Üret (nonce_gen)</source>
-        <translation>Round 1: Generate Nonce (nonce_gen)</translation>
+        <source>1. Tur: Güvenlik Kodu Üret</source>
+        <translation>Round 1: Generate Security Code</translation>
     </message>
     <message>
-        <source>Tur 2: Kısmi İmzala (partial_sign)</source>
-        <translation>Round 2: Partial Sign (partial_sign)</translation>
+        <source>Kayıt oturumu için tek kullanımlık MuSig2 pubNonce güvenlik kodu üretir (nonce_gen)</source>
+        <translation>Generates a single-use MuSig2 pubNonce security code for registration (nonce_gen)</translation>
     </message>
     <message>
-        <source>Tur 1'i Yeniden Başlat</source>
-        <translation>Restart Round 1</translation>
+        <source>2. Tur: Kaydı Onayla (İmzala)</source>
+        <translation>Round 2: Approve Registration (Sign)</translation>
     </message>
     <message>
-        <source>Birleştir &amp;&amp; ProRegTx Yayınla</source>
-        <translation>Aggregate &amp;&amp; Broadcast ProRegTx</translation>
+        <source>Tüm ortakların 1. tur kodları geldikten sonra kısmi imzanızı üretir (partial_sign)</source>
+        <translation>Generates your partial signature once all Round 1 codes are collected (partial_sign)</translation>
+    </message>
+    <message>
+        <source>İmza Turlarını Sıfırla</source>
+        <translation>Reset Signing Rounds</translation>
+    </message>
+    <message>
+        <source>İmzaları Birleştir &amp;&amp; MN'yi Kaydet</source>
+        <translation>Aggregate Signatures &amp;&amp; Register MN</translation>
+    </message>
+    <message>
+        <source>Koordinatör: Tüm ortak imzaları birleştirip ProRegTx kaydını blokzincire gönderir</source>
+        <translation>Coordinator: Combines all partner signatures and broadcasts ProRegTx on-chain</translation>
     </message>
     <message>
         <source>Yayınlanan proTxHash</source>
         <translation>Broadcasted proTxHash</translation>
     </message>
     <message>
-        <source>Zincir Durumu (protx info)</source>
-        <translation>On-Chain Status (protx info)</translation>
+        <source>Zincir Durumunu Sorgula</source>
+        <translation>Query Chain Status</translation>
+    </message>
+    <message>
+        <source>Kayıtlı Masternode'un ağ üzerindeki canlı durumunu sorgular (protx info)</source>
+        <translation>Queries live on-chain status of the registered Masternode (protx info)</translation>
     </message>
     <message>
         <source>ProTxHash:</source>
@@ -8691,16 +8891,28 @@ Advancing to PSBT funding is blocked until local verify_vault succeeds.</transla
         <translation>New Voting Address:</translation>
     </message>
     <message>
-        <source>Rotasyonu Hazırla (update_registrar_shared prepare)</source>
-        <translation>Prepare Rotation (update_registrar_shared prepare)</translation>
+        <source>Operatör Değişikliğini Hazırla</source>
+        <translation>Prepare Operator Change</translation>
     </message>
     <message>
-        <source>Yönetici İmzası Ekle (sign_protx_leaf)</source>
-        <translation>Add Admin Signature (sign_protx_leaf)</translation>
+        <source>Operatör değişikliği taslağını hazırlar (update_registrar_shared prepare)</source>
+        <translation>Prepares the operator change transaction (update_registrar_shared prepare)</translation>
     </message>
     <message>
-        <source>Eşik Tamam — Yayınla (tapscript)</source>
-        <translation>Threshold Met — Broadcast (tapscript)</translation>
+        <source>Yönetici Onayı Ekle</source>
+        <translation>Add Admin Approval</translation>
+    </message>
+    <message>
+        <source>M-of-N Tapscript yönetici imzanızı ekler (sign_protx_leaf)</source>
+        <translation>Adds your M-of-N Tapscript admin signature (sign_protx_leaf)</translation>
+    </message>
+    <message>
+        <source>Yeterli Onay Tamam — Yayınla</source>
+        <translation>Threshold Met — Broadcast</translation>
+    </message>
+    <message>
+        <source>Eşik sayıda yönetici imzası tamamlandığında işlemi ağa yayınlar (update_registrar_shared tapscript)</source>
+        <translation>Broadcasts once enough admin approvals are collected (update_registrar_shared tapscript)</translation>
     </message>
     <message>
         <source>Operatör Değiştir (3-of-5 Tapscript)</source>
@@ -8719,12 +8931,16 @@ Advancing to PSBT funding is blocked until local verify_vault succeeds.</transla
         <translation>⚠ SECURITY: Cooperative exit MuSig2 nonces stay in RAM only and are strictly isolated from Registration.</translation>
     </message>
     <message>
-        <source>Ortak Çıkış İşlemini Hazırla (build_coop_exit)</source>
-        <translation>Prepare Cooperative Exit (build_coop_exit)</translation>
+        <source>Anında Çıkışı Hazırla</source>
+        <translation>Prepare Instant Exit</translation>
     </message>
     <message>
-        <source>keyPathMsgHash (build_coop_exit sonrası)</source>
-        <translation>keyPathMsgHash (after build_coop_exit)</translation>
+        <source>Tüm ortakların paylarını anında iade edecek ortak çıkış taslağını hazırlar (build_coop_exit)</source>
+        <translation>Prepares cooperative exit transaction to refund all partners immediately (build_coop_exit)</translation>
+    </message>
+    <message>
+        <source>İmza özeti (çıkış hazırlanınca otomatik dolar)</source>
+        <translation>Signing digest (auto-filled after exit prep)</translation>
     </message>
     <message>
         <source>Çıkış Adresi</source>
@@ -8735,12 +8951,20 @@ Advancing to PSBT funding is blocked until local verify_vault succeeds.</transla
         <translation>Refund Amount</translation>
     </message>
     <message>
-        <source>Tur 1: Nonce Üret</source>
-        <translation>Round 1: Generate Nonce</translation>
+        <source>Ortak çıkış oturumu için tek kullanımlık MuSig2 pubNonce kodu üretir (nonce_gen)</source>
+        <translation>Generates a single-use MuSig2 pubNonce code for cooperative exit (nonce_gen)</translation>
     </message>
     <message>
-        <source>Tur 2: Kısmi İmzala</source>
-        <translation>Round 2: Partial Sign</translation>
+        <source>2. Tur: Çıkışı Onayla (İmzala)</source>
+        <translation>Round 2: Approve Exit (Sign)</translation>
+    </message>
+    <message>
+        <source>Tüm ortakların 1. tur kodları geldikten sonra kısmi çıkış imzanızı üretir (partial_sign)</source>
+        <translation>Generates your partial exit signature once all Round 1 codes are collected (partial_sign)</translation>
+    </message>
+    <message>
+        <source>Çıkış Turlarını Sıfırla</source>
+        <translation>Reset Exit Rounds</translation>
     </message>
     <message>
         <source>Birleştir &amp;&amp; Ortak Çıkışı Yayınla</source>
@@ -8815,20 +9039,20 @@ Advancing to PSBT funding is blocked until local verify_vault succeeds.</transla
         <translation>Between 2 and 5 participants are required for a Shared Masternode (currently: %1).</translation>
     </message>
     <message>
-        <source>Her katılımcının geçerli 33B pubkey, ödeme adresi ve en az 2000 bps (%20) payı olmalıdır.</source>
-        <translation>Each participant must have a valid 33B pubkey, payout address, and at least 2000 bps (20%) share.</translation>
+        <source>Her katılımcının geçerli pubkey, ödül adresi ve en az %20 payı olmalıdır.</source>
+        <translation>Each participant must have a valid pubkey, payout address, and at least 20% share.</translation>
     </message>
     <message>
-        <source>Katılımcı paylarının toplamı 10.000 bps (%100) olmalıdır (şu an: %1 bps).</source>
-        <translation>Participant shares must sum to 10,000 bps (100%) (currently: %1 bps).</translation>
+        <source>Katılımcı paylarının toplamı %1 olmalıdır (şu an: %%2).</source>
+        <translation>Participant shares must total %1 (currently: %2%).</translation>
     </message>
     <message>
         <source>Kendi yerel pubkey değeriniz katılımcı listesinde yer almalıdır.</source>
         <translation>Your own local pubkey must be included in the participant list.</translation>
     </message>
     <message>
-        <source>Devam etmeden önce yerel düğümde 'Kasayı Yerel Doğrula (verify_vault)' işlemini tamamlamalısınız.</source>
-        <translation>Complete local 'Verify Vault Locally (verify_vault)' before advancing.</translation>
+        <source>Devam etmeden önce yerel düğümde 'Kasayı Bağımsız Doğrula' işlemini tamamlamalısınız.</source>
+        <translation>Complete 'Verify Vault Independently' locally before advancing.</translation>
     </message>
     <message>
         <source>Önce ortak teminat PSBT'si imzalanıp ağa yayınlanmalıdır.</source>
@@ -8867,28 +9091,164 @@ Advancing to PSBT funding is blocked until local verify_vault succeeds.</transla
         <translation>Me</translation>
     </message>
     <message>
-        <source>✓ Toplam pay: 10.000 bps (%100) — %1/%2 katılımcı hazır.</source>
-        <translation>✓ Total shares: 10,000 bps (100%) — %1/%2 participants ready.</translation>
+        <source>✓ Toplam pay: %1 — %2/%3 katılımcı hazır.</source>
+        <translation>✓ Total shares: %1 — %2/%3 participants ready.</translation>
     </message>
     <message>
-        <source>Katılımcı sayısı: %1/%2 | Toplam pay: %3 / 10.000 bps</source>
-        <translation>Participants: %1/%2 | Total shares: %3 / 10,000 bps</translation>
+        <source>%100</source>
+        <translation>100%</translation>
     </message>
     <message>
-        <source>Mod: trustless (N-of-N MuSig2 + 1-of-N CTV CSV %1 blok ≈ %2 gün + %3-of-%4 Yönetici Tapscript) | Teminat: %5 | İade Ücreti: %6 sat</source>
-        <translation>Mode: trustless (N-of-N MuSig2 + 1-of-N CTV CSV %1 blocks ≈ %2 days + %3-of-%4 Admin Tapscript) | Collateral: %5 | Exit Fee: %6 sat</translation>
+        <source>Katılımcı: %1/%2 | Toplam pay: %%3 / %4</source>
+        <translation>Participants: %1/%2 | Total shares: %3% / %4</translation>
     </message>
     <message>
-        <source>✓ Yerel verify_vault doğrulandı: Taproot adresi, CTV şablonu ve %1-of-%2 yönetici yaprağı eşleşti.</source>
-        <translation>✓ Local verify_vault passed: Taproot address, CTV template, and %1-of-%2 admin leaf verified.</translation>
+        <source>%1 ortak  •  Acil çıkış kilidi: %2 gün (%3 blok)  •  Yönetici eşiği: %4/%5  •  Teminat: %6  •  Çıkış ücreti: %7 sat</source>
+        <translation>%1 partners  •  Emergency lock: %2 days (%3 blocks)  •  Admin threshold: %4/%5  •  Collateral: %6  •  Exit fee: %7 sat</translation>
     </message>
     <message>
-        <source>⏳ Kasa verisi yüklendi ancak henüz yerel düğümde doğrulanmadı. 'Kasayı Yerel Doğrula' düğmesine basın.</source>
-        <translation>⏳ Vault data loaded but not yet verified locally. Click 'Verify Vault Locally'.</translation>
+        <source>✓ Yerel düğümde doğrulandı: Ortak kasa adresi, CTV iade planı ve %1/%2 yönetici yaprağı eşleşti.</source>
+        <translation>✓ Verified locally: Shared vault address, CTV refund template, and %1/%2 admin leaf match.</translation>
     </message>
     <message>
-        <source>Henüz kasa türetilmedi.</source>
-        <translation>Vault not yet derived.</translation>
+        <source>⏳ Kasa adresi yüklendi ancak henüz kendi cüzdanınızda doğrulanmadı. 'Kasayı Bağımsız Doğrula' düğmesine basın.</source>
+        <translation>⏳ Vault address loaded but not yet verified locally. Click 'Verify Vault Independently'.</translation>
+    </message>
+    <message>
+        <source>Henüz kasa adresi oluşturulmadı.</source>
+        <translation>Vault address not yet generated.</translation>
+    </message>
+    <message>
+        <source>Başlamak için aşağıdaki 'Kimliğim Oluştur' düğmesine basın; ardından ortaklık şablonunu seçip 'Kodu Kopyala' ile daveti paylaşın.</source>
+        <translation>Click 'Create My Identity' below to start, pick a partner preset, and share your invite via 'Copy Code'.</translation>
+    </message>
+    <message>
+        <source>Koordinatörden KTSM1 veya Açık Teklif kodu aldıysanız sağdan 'Kod Yapıştır' yapın, ardından 'Kimliğim Oluştur' düğmesine basın.</source>
+        <translation>If you received a KTSM1 or Open Offer code from the Coordinator, click 'Paste Code' on the right, then click 'Create My Identity'.</translation>
+    </message>
+    <message>
+        <source>%1/%2 ortak eklendi. 'Kodu Kopyala' ile KTSM1 kodunu ortaklarınıza gönderin; ortakların kodları geldikçe 'Kod Yapıştır' ile ekleyin.</source>
+        <translation>%1/%2 partners added. Click 'Copy Code' to share KTSM1 with partners, and 'Paste Code' as partner codes arrive.</translation>
+    </message>
+    <message>
+        <source>Kimliğiniz hazır (%1/%2 ortak). 'Kodu Kopyala' ile kodunuzu koordinatöre gönderin; tüm ortaklar tamamlanınca koordinatörün güncel KTSM1'ini 'Kod Yapıştır' yapın.</source>
+        <translation>Identity ready (%1/%2 partners). Click 'Copy Code' to send your code to the Coordinator; then paste their updated KTSM1 once all partners join.</translation>
+    </message>
+    <message>
+        <source>✓ %1/%1 ortak ve %2 pay dağılımı hazır! Sağ alttan 'İleri →' diyerek ortak kasa adımına geçin.</source>
+        <translation>✓ %1/%1 partners and %2 share split ready! Click 'Next →' at bottom-right to proceed to the shared vault step.</translation>
+    </message>
+    <message>
+        <source>'Kasayı Oluştur &amp; Doğrula' düğmesine basın. Ortak kasa adresi oluşunca 'Kodu Kopyala' ile eş-sahiplere gönderin.</source>
+        <translation>Click 'Create &amp; Verify Vault'. Once the shared vault address appears, share it via 'Copy Code'.</translation>
+    </message>
+    <message>
+        <source>Koordinatörün kasayı oluşturup gönderdiği güncel KTSM1 paketini 'Kod Yapıştır' ile yükleyin.</source>
+        <translation>Click 'Paste Code' to load the updated KTSM1 package once the Coordinator creates the vault.</translation>
+    </message>
+    <message>
+        <source>Güvenlik adımı: 'Kasayı Bağımsız Doğrula' düğmesine basarak ortak kasa adresinin doğru kurulduğunu kendi cüzdanınızda doğrulayın.</source>
+        <translation>Security step: Click 'Verify Vault Independently' to confirm the vault address independently in your own wallet.</translation>
+    </message>
+    <message>
+        <source>✓ Ortak kasa doğrulandı! Eş-sahipler henüz almadıysa 'Kodu Kopyala' ile gönderin, ardından 'İleri →' ile ödeme adımına geçin.</source>
+        <translation>✓ Shared vault verified! Share via 'Copy Code' if co-owners still need it, then click 'Next →' to continue to funding.</translation>
+    </message>
+    <message>
+        <source>✓ Ortak kasa yerel düğümde doğrulandı! Sağ alttan 'İleri →' diyerek kendi payınızı ekleme adımına geçin.</source>
+        <translation>✓ Shared vault verified locally! Click 'Next →' at bottom-right to add your funding share.</translation>
+    </message>
+    <message>
+        <source>✓ Teminat işlemi %1 onay aldı (gerekli: %2)! Sağ alttan 'İleri →' diyerek Masternode kaydına geçin.</source>
+        <translation>✓ Collateral TX has %1 confirmations (required: %2)! Click 'Next →' to proceed to Masternode registration.</translation>
+    </message>
+    <message>
+        <source>⏳ Teminat ağa yayınlandı (%1/%2 onay bekleniyor). 'Kodu Kopyala' ile TX bilgisini paylaşabilir, 15 onay dolunca 'İleri →' ile devam edebilirsiniz.</source>
+        <translation>⏳ Collateral TX broadcast (%1/%2 confirmations). Share TX info via 'Copy Code', and continue with 'Next →' at 15 confirmations.</translation>
+    </message>
+    <message>
+        <source>Cüzdanınızdan bir UTXO seçip para üstü adresi üretin ve 'Ödememi Oturuma Ekle'ye basın; ardından 'Kodu Kopyala' ile koordinatöre gönderin.</source>
+        <translation>Select a wallet UTXO, generate a change address, and click 'Add My Payment to Session'; then share via 'Copy Code'.</translation>
+    </message>
+    <message>
+        <source>Ödemeniz eklendi (%1/%2 ortak). Diğer ortakların KTSM1 kodlarını 'Kod Yapıştır' ile toplayın, herkes ekleyince 'Ortak Ödemeyi Hazırla'ya basın.</source>
+        <translation>Your input is added (%1/%2 partners). Paste partners' KTSM1 codes via 'Paste Code', then click 'Prepare Joint Payment'.</translation>
+    </message>
+    <message>
+        <source>Ödemeniz eklendi. 'Kodu Kopyala' ile koordinatöre gönderin; koordinatör ortak ödemeyi hazırlayınca güncel KTSM1'i 'Kod Yapıştır' ile alın.</source>
+        <translation>Your input is added. Send to Coordinator via 'Copy Code'; then paste their updated KTSM1 once the joint payment is prepared.</translation>
+    </message>
+    <message>
+        <source>Tüm ortakların girdileri toplandı! 'Ortak Ödemeyi Hazırla'ya basın, ardından güncel KTSM1 kodunu 'Kodu Kopyala' ile ortaklara gönderin.</source>
+        <translation>All partner inputs collected! Click 'Prepare Joint Payment', then share the updated KTSM1 via 'Copy Code'.</translation>
+    </message>
+    <message>
+        <source>Tüm ortak girdileri hazır. Koordinatörün ortak ödemeyi hazırlayıp gönderdiği KTSM1'i 'Kod Yapıştır' ile yükleyin.</source>
+        <translation>All partner inputs are ready. Click 'Paste Code' once the Coordinator prepares the joint payment.</translation>
+    </message>
+    <message>
+        <source>Güvenlik kontrolü: İmza atmadan önce 'Ödemeyi Denetle' düğmesine basıp kendi tutarınızı ve kasa adresini doğrulayın.</source>
+        <translation>Security check: Click 'Audit Payment' first to verify the vault address and your amounts before signing.</translation>
+    </message>
+    <message>
+        <source>Denetim onaylandı! Şimdi 'Kendi Payımı İmzala' düğmesine basın, ardından 'Kodu Kopyala' ile imzalı KTSM1'i koordinatöre gönderin.</source>
+        <translation>Audit passed! Now click 'Sign My Share', then send your signed KTSM1 back to the Coordinator via 'Copy Code'.</translation>
+    </message>
+    <message>
+        <source>İmzanız eklendi (%1/%2 imza). Diğer ortakların imzalı KTSM1 kodlarını 'Kod Yapıştır' ile toplayın.</source>
+        <translation>Your signature is added (%1/%2 signatures). Collect remaining partners' signed KTSM1 codes via 'Paste Code'.</translation>
+    </message>
+    <message>
+        <source>✓ Payınız imzalandı (%1/%2)! 'Kodu Kopyala' ile koordinatöre gönderin; yayın sonrası güncel KTSM1'i yapıştırın.</source>
+        <translation>✓ Your share is signed (%1/%2)! Send to Coordinator via 'Copy Code', then paste their update after broadcast.</translation>
+    </message>
+    <message>
+        <source>Tüm imzalar tamam! 'Tüm İmzaları Birleştir &amp; Yayınla' düğmesiyle ortak teminat işlemini ağa gönderin.</source>
+        <translation>All signatures complete! Click 'Combine All Signatures &amp; Broadcast' to send the collateral transaction.</translation>
+    </message>
+    <message>
+        <source>Tüm ortak imzaları tamamlandı. Koordinatörün teminatı ağa yayınlamasını bekleyin.</source>
+        <translation>All co-owner signatures complete. Waiting for the Coordinator to broadcast the collateral transaction.</translation>
+    </message>
+    <message>
+        <source>✓ Paylaşımlı Masternode kaydedildi (%1). Zincir durumunu sorgulayabilir veya ikinci sekmeden operatör değişikliği başlatabilirsiniz.</source>
+        <translation>✓ Shared Masternode registered (%1). Query on-chain status or switch tabs to rotate the operator.</translation>
+    </message>
+    <message>
+        <source>VPS IP:Port ve operatör BLS bilgilerini girip 'Masternode Kaydını Hazırla'ya basın, ardından 'Kodu Kopyala' ile ortaklara gönderin.</source>
+        <translation>Enter VPS IP:Port and operator BLS details, click 'Prepare Masternode Registration', then share via 'Copy Code'.</translation>
+    </message>
+    <message>
+        <source>Koordinatör kaydı hazırlayıp KTSM1 gönderdiğinde 'Kod Yapıştır' ile yükleyin.</source>
+        <translation>Click 'Paste Code' once the Coordinator prepares the registration KTSM1.</translation>
+    </message>
+    <message>
+        <source>Ortak imza 1. tur: '1. Tur: Güvenlik Kodu Üret'e basın, sonra 'Kodu Kopyala' ile koordinatöre gönderin (pencereyi kapatmayın).</source>
+        <translation>Round 1 signing: Click 'Round 1: Generate Security Code', then send via 'Copy Code' (do not close window).</translation>
+    </message>
+    <message>
+        <source>1. tur kodları toplanıyor (%1/%2). Tüm kodlar geldiğinde güncel KTSM1'i yapıştırın ve 2. tura geçin.</source>
+        <translation>Collecting Round 1 codes (%1/%2). Paste updated KTSM1 once everyone completes Round 1, then sign Round 2.</translation>
+    </message>
+    <message>
+        <source>Tüm 1. tur kodları hazır! '2. Tur: Kaydı Onayla (İmzala)' düğmesine basın ve KTSM1 kodunu paylaşın.</source>
+        <translation>All Round 1 codes ready! Click 'Round 2: Approve Registration (Sign)' and share your updated KTSM1.</translation>
+    </message>
+    <message>
+        <source>Kısmi imzalar toplanıyor (%1/%2). Herkes imzaladığında koordinatör Masternode'u ağa kaydedecektir.</source>
+        <translation>Collecting partial signatures (%1/%2). Coordinator will register the Masternode once all sign.</translation>
+    </message>
+    <message>
+        <source>Tüm ortak imzaları tamam! 'İmzaları Birleştir &amp; MN'yi Kaydet' ile Masternode kaydını tamamlayın.</source>
+        <translation>All signatures collected! Click 'Aggregate Signatures &amp; Register MN' to complete registration.</translation>
+    </message>
+    <message>
+        <source>Tüm imzalar tamamlandı. Koordinatörün Masternode kaydını ağa göndermesini bekleyin.</source>
+        <translation>All signatures collected. Waiting for the Coordinator to broadcast Masternode registration.</translation>
+    </message>
+    <message>
+        <source>Tüm ortaklar çevrimiçiyse 'Anında Çıkışı Hazırla' ve 2 turlu onayla beklemeden çıkabilirsiniz. Bir ortak kaybolursa aşağıdaki süre dolduğunda tek başınıza Acil CTV Çıkışı yapabilirsiniz.</source>
+        <translation>If all partners are online, exit immediately with 'Prepare Instant Exit' + 2-round approval. If anyone disappears, use unilateral Emergency CTV Exit below after timeout.</translation>
     </message>
     <message>
         <source>Bekleniyor</source>
@@ -9079,8 +9439,8 @@ Advancing to PSBT funding is blocked until local verify_vault succeeds.</transla
         <translation>Refresh and select a proof-of-funds UTXO first.</translation>
     </message>
     <message>
-        <source>Açık teklif yayınlamak için 2..5 slotun pay toplamı 10.000 bps olmalıdır (şu an: %1).</source>
-        <translation>Shares for 2..5 slots must sum to 10,000 bps (currently: %1).</translation>
+        <source>Açık teklif yayınlamak için 2..5 slotun pay toplamı %1 olmalıdır (şu an: %%2).</source>
+        <translation>Shares for 2..5 slots must total %1 (currently: %2%).</translation>
     </message>
     <message>
         <source>Teklifi imzalamak için cüzdan kilidi açılmadı.</source>

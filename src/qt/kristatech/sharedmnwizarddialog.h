@@ -26,6 +26,7 @@ class QLabel;
 class QLineEdit;
 class QPlainTextEdit;
 class QProgressBar;
+class QDoubleSpinBox;
 class QPushButton;
 class QShowEvent;
 class QSpinBox;
@@ -86,6 +87,7 @@ private Q_SLOTS:
     void onLoadFileClicked();
     void onCopyPackageClicked();
     void onSaveFileClicked();
+    void onQuickGuideClicked();
 
     // Step 0 slots
     void onSavedSessionSelected(int index);
@@ -150,6 +152,7 @@ private:
     void reloadSavedSessionsCombo();
     void syncAllViewsFromSession();
     void syncHeaderAndFooter();
+    void updateCoachGuidance();
     void syncStep0FromSession();
     void syncStep1FromSession();
     void syncStep2FromSession();
@@ -192,6 +195,12 @@ private:
     QPushButton* m_btnLoadFile{nullptr};
     QPushButton* m_btnCopyPkg{nullptr};
     QPushButton* m_btnSaveFile{nullptr};
+    QPushButton* m_btnQuickGuide{nullptr};
+    QFrame* m_coachCard{nullptr};
+    QLabel* m_lblCoachTitle{nullptr};
+    QLabel* m_lblCoachText{nullptr};
+    QPushButton* m_btnCoachCopy{nullptr};
+    QPushButton* m_btnCoachPaste{nullptr};
     QLabel* m_lblBanner{nullptr};
     QStackedWidget* m_stack{nullptr};
     QPushButton* m_btnBack{nullptr};
@@ -207,6 +216,12 @@ private:
     QLineEdit* m_editMyPubKey{nullptr};
     QLineEdit* m_editMyPayoutAddr{nullptr};
     QPushButton* m_btnGenIdentity{nullptr};
+    QFrame* m_paramCard{nullptr};
+    QLabel* m_lblParamPlanSummary{nullptr};
+    QPushButton* m_btnAdvParamsToggle{nullptr};
+    QWidget* m_advParamsWrap{nullptr};
+    QFrame* m_coOwnerRulesCard{nullptr};
+    QLabel* m_lblCoOwnerRulesSummary{nullptr};
     QSpinBox* m_spinSlots{nullptr};
     QSpinBox* m_spinAdminM{nullptr};
     QSpinBox* m_spinCsvLock{nullptr};
@@ -215,16 +230,18 @@ private:
     QLabel* m_lblCollateralAmount{nullptr};
     QVector<QPushButton*> m_presetButtons;
     QTableWidget* m_tblParticipants{nullptr};
+    QPushButton* m_btnManualAddToggle{nullptr};
     QWidget* m_addParticipantWrap{nullptr};
     QLineEdit* m_editNewPartPubKey{nullptr};
     QLineEdit* m_editNewPartPayout{nullptr};
-    QSpinBox* m_spinNewPartBps{nullptr};
+    QDoubleSpinBox* m_spinNewPartPct{nullptr};
     QLineEdit* m_editNewPartLabel{nullptr};
     QPushButton* m_btnAddParticipant{nullptr};
     QLabel* m_lblShareSumStatus{nullptr};
 
     // Step 0 Open Offer publishing
     QGroupBox* m_grpPublishOffer{nullptr};
+    QWidget* m_offerBodyWrap{nullptr};
     QComboBox* m_comboOfferUtxos{nullptr};
     QPushButton* m_btnRefreshOfferUtxos{nullptr};
     QLineEdit* m_editOfferContact{nullptr};
@@ -247,6 +264,8 @@ private:
     // Step 1 widgets (Vault)
     QLabel* m_lblVaultParamsSummary{nullptr};
     QLineEdit* m_editVaultTaprootAddr{nullptr};
+    QPushButton* m_btnVaultTechToggle{nullptr};
+    QWidget* m_vaultTechWrap{nullptr};
     QLineEdit* m_editVaultOwnerPubKey{nullptr};
     QLineEdit* m_editVaultMerkleRoot{nullptr};
     QLineEdit* m_editVaultCtvHash{nullptr};
@@ -282,7 +301,7 @@ private:
     QLineEdit* m_editProtxOpBlsPoP{nullptr};
     QLineEdit* m_editProtxVoteAddr{nullptr};
     QPushButton* m_btnGenProtxVoteAddr{nullptr};
-    QSpinBox* m_spinProtxOpRewardBps{nullptr};
+    QDoubleSpinBox* m_spinProtxOpRewardPct{nullptr};
     QPushButton* m_btnProtxPrepare{nullptr};
     QLineEdit* m_editProtxMsgHash{nullptr};
     QLabel* m_lblProtxNonceWarn{nullptr};

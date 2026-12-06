@@ -22,6 +22,8 @@
 #include <QDialog>
 #include <QDir>
 #include <QFile>
+#include <QFrame>
+#include <QGroupBox>
 #include <QHeaderView>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -365,6 +367,48 @@ void SharedMNSessionTests::wizardSteps0to2GateAndThemeTests()
     QVERIFY(preset2->isChecked());
     QVERIFY(!preset5->isChecked());
 
+    // Step 0 Coach Bar & collapsible panel checks
+    QLabel* coachLbl = dlg.findChild<QLabel*>(QStringLiteral("lblSmwCoachText"));
+    QVERIFY(coachLbl != nullptr);
+    const QString coachStep0Coord = coachLbl->text();
+    QVERIFY(!coachStep0Coord.isEmpty());
+
+    QWidget* advWrap = dlg.findChild<QWidget*>(QStringLiteral("smwAdvParamsWrap"));
+    QWidget* manualWrap = dlg.findChild<QWidget*>(QStringLiteral("smwManualAddWrap"));
+    QWidget* offerWrap = dlg.findChild<QWidget*>(QStringLiteral("smwOfferBodyWrap"));
+    QWidget* techWrap = dlg.findChild<QWidget*>(QStringLiteral("smwVaultTechWrap"));
+    QFrame* paramCard = dlg.findChild<QFrame*>(QStringLiteral("smwParamCard"));
+    QFrame* coOwnerRulesCard = dlg.findChild<QFrame*>(QStringLiteral("smwCoOwnerRulesCard"));
+    QVERIFY(advWrap != nullptr);
+    QVERIFY(manualWrap != nullptr);
+    QVERIFY(offerWrap != nullptr);
+    QVERIFY(techWrap != nullptr);
+    QVERIFY(paramCard != nullptr);
+    QVERIFY(coOwnerRulesCard != nullptr);
+    QVERIFY(advWrap->isHidden());
+    QVERIFY(manualWrap->isHidden());
+    QVERIFY(offerWrap->isHidden());
+    QVERIFY(techWrap->isHidden());
+    QVERIFY(!paramCard->isHidden());
+    QVERIFY(coOwnerRulesCard->isHidden());
+
+    QPushButton* advBtn = dlg.findChild<QPushButton*>(QStringLiteral("btnSmwAdvParamsToggle"));
+    QPushButton* manualBtn = dlg.findChild<QPushButton*>(QStringLiteral("btnSmwManualAddToggle"));
+    QPushButton* techBtn = dlg.findChild<QPushButton*>(QStringLiteral("btnSmwVaultTechToggle"));
+    QGroupBox* offerGrp = qobject_cast<QGroupBox*>(offerWrap->parentWidget());
+    QVERIFY(advBtn != nullptr);
+    QVERIFY(manualBtn != nullptr);
+    QVERIFY(techBtn != nullptr);
+    QVERIFY(offerGrp != nullptr);
+    advBtn->click();
+    manualBtn->click();
+    offerGrp->setChecked(true);
+    techBtn->click();
+    QVERIFY(!advWrap->isHidden());
+    QVERIFY(!manualWrap->isHidden());
+    QVERIFY(!offerWrap->isHidden());
+    QVERIFY(!techWrap->isHidden());
+
     // Step 0 gate: empty identity cannot advance
     dlg.navigateToStep(0);
     QCOMPARE(dlg.currentStep(), 0);
@@ -379,12 +423,18 @@ void SharedMNSessionTests::wizardSteps0to2GateAndThemeTests()
     QCOMPARE(dlg.currentStep(), 1);
     QVERIFY(!dlg.isVaultVerifiedLocally());
     QVERIFY(!dlg.isNextButtonEnabled());
+    const QString coachStep1Unverified = coachLbl->text();
+    QVERIFY(!coachStep1Unverified.isEmpty());
+    QVERIFY(coachStep1Unverified != coachStep0Coord);
 
     // Step 1 unlocked once locally verified
     s.vault.verifiedLocally = true;
     dlg.setSessionForTesting(s, -1);
     QVERIFY(dlg.isVaultVerifiedLocally());
     QVERIFY(dlg.isNextButtonEnabled());
+    const QString coachStep1Verified = coachLbl->text();
+    QVERIFY(!coachStep1Verified.isEmpty());
+    QVERIFY(coachStep1Verified != coachStep1Unverified);
 
     // Step 2 gate: Sign PSBT MUST remain disabled prior to independent auditFundingPsbt pass,
     // and Next stays disabled until 15 confirmations on collateral.
@@ -393,6 +443,9 @@ void SharedMNSessionTests::wizardSteps0to2GateAndThemeTests()
     QVERIFY(!dlg.isPsbtAuditPassed());
     QVERIFY(!dlg.isSignPsbtEnabled());
     QVERIFY(!dlg.isNextButtonEnabled());
+    const QString coachStep2 = coachLbl->text();
+    QVERIFY(!coachStep2.isEmpty());
+    QVERIFY(coachStep2 != coachStep1Verified);
 
     s.colTxid = QString(64, QLatin1Char('9'));
     s.colVout = 0;
@@ -400,6 +453,16 @@ void SharedMNSessionTests::wizardSteps0to2GateAndThemeTests()
     QVERIFY(!dlg.isNextButtonEnabled());
     dlg.setSessionForTesting(s, 15);
     QVERIFY(dlg.isNextButtonEnabled());
+
+    // Role switch: Co-Owner hides Coordinator parameters card and reveals read-only rules card
+    s.role = SharedMNRole::CoOwner;
+    dlg.setSessionForTesting(s, 15);
+    dlg.navigateToStep(0);
+    QVERIFY(paramCard->isHidden());
+    QVERIFY(!coOwnerRulesCard->isHidden());
+    const QString coachStep0CoOwner = coachLbl->text();
+    QVERIFY(!coachStep0CoOwner.isEmpty());
+    QVERIFY(coachStep0CoOwner != coachStep0Coord);
 
     SharedMNSessionStore::setOverrideStorageDir(QString());
 }
