@@ -440,16 +440,18 @@ void SharedMNSessionTests::wizardSteps0to2GateAndThemeTests()
         QVERIFY(btn != nullptr);
         sp->ensurePolished();
         btn->ensurePolished();
-        shareCell->resize(112, 40);
+        shareCell->resize(97, 31);
         shareCell->layout()->activate();
-        delCell->resize(108, 40);
+        delCell->resize(97, 31);
         delCell->layout()->activate();
-        QCOMPARE(sp->width(), 94);
+        QCOMPARE(sp->width(), 92);
         QCOMPARE(sp->height(), 26);
-        QCOMPARE(btn->width(), 92);
+        QCOMPARE(btn->width(), 90);
         QCOMPARE(btn->height(), 26);
-        QVERIFY(btn->fontMetrics().horizontalAdvance(QStringLiteral("Remove")) <= btn->width() - 18);
-        QVERIFY(btn->fontMetrics().horizontalAdvance(QStringLiteral("Kaldır")) <= btn->width() - 18);
+        QVERIFY(shareCell->rect().contains(sp->geometry()));
+        QVERIFY(delCell->rect().contains(btn->geometry()));
+        QVERIFY(btn->fontMetrics().horizontalAdvance(QStringLiteral("Remove")) <= btn->width() - 14);
+        QVERIFY(btn->fontMetrics().horizontalAdvance(QStringLiteral("Kaldır")) <= btn->width() - 14);
         QVERIFY(btn->fontMetrics().height() <= btn->height() - 2);
     }
     dlg.navigateToStep(1);

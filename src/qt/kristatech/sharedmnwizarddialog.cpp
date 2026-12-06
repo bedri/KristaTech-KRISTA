@@ -697,11 +697,11 @@ QWidget* SharedMNWizardDialog::buildStep0Page(QWidget* parent)
     m_tblParticipants->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
     m_tblParticipants->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
     m_tblParticipants->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Fixed);
-    m_tblParticipants->setColumnWidth(3, 112);
+    m_tblParticipants->setColumnWidth(3, 114);
     m_tblParticipants->horizontalHeader()->setSectionResizeMode(4, QHeaderView::Interactive);
     m_tblParticipants->setColumnWidth(4, 115);
     m_tblParticipants->horizontalHeader()->setSectionResizeMode(5, QHeaderView::Fixed);
-    m_tblParticipants->setColumnWidth(5, 108);
+    m_tblParticipants->setColumnWidth(5, 114);
     m_tblParticipants->setMinimumHeight(185);
     partLay->addWidget(m_tblParticipants);
 
@@ -2051,7 +2051,7 @@ void SharedMNWizardDialog::syncStep0FromSession()
 
             QWidget* pctWrap = new QWidget(m_tblParticipants);
             QHBoxLayout* pctLay = new QHBoxLayout(pctWrap);
-            pctLay->setContentsMargins(6, 0, 6, 0);
+            pctLay->setContentsMargins(0, 0, 0, 0);
             pctLay->setSpacing(0);
             pctLay->setAlignment(Qt::AlignCenter);
             QDoubleSpinBox* pctSpin = new QDoubleSpinBox(pctWrap);
@@ -2062,7 +2062,7 @@ void SharedMNWizardDialog::syncStep0FromSession()
             pctSpin->setEnabled(isCoord);
             pctSpin->setSuffix(QStringLiteral(" %"));
             pctSpin->setProperty("smwTableSpin", true);
-            pctSpin->setFixedSize(94, 26);
+            pctSpin->setFixedSize(92, 26);
             connect(pctSpin, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this, i](double val) {
                 if (m_syncingUi || i < 0 || i >= m_session.participants.size()) return;
                 const int newBps = static_cast<int>(std::llround(val * 100.0));
@@ -2081,12 +2081,12 @@ void SharedMNWizardDialog::syncStep0FromSession()
             if (isCoord) {
                 QWidget* delWrap = new QWidget(m_tblParticipants);
                 QHBoxLayout* delLay = new QHBoxLayout(delWrap);
-                delLay->setContentsMargins(6, 0, 6, 0);
+                delLay->setContentsMargins(0, 0, 0, 0);
                 delLay->setSpacing(0);
                 delLay->setAlignment(Qt::AlignCenter);
                 QPushButton* btnDel = new QPushButton(tr("Kaldır"), delWrap);
                 btnDel->setProperty("smwTableBtn", true);
-                btnDel->setFixedSize(92, 26);
+                btnDel->setFixedSize(90, 26);
                 btnDel->setCursor(Qt::PointingHandCursor);
                 connect(btnDel, &QPushButton::clicked, this, [this, i]() {
                     if (i < 0 || i >= m_session.participants.size()) return;
@@ -4202,7 +4202,7 @@ void SharedMNWizardDialog::applyModernTheme(bool isLight)
             "QPushButton[smwSecondary=\"true\"], QPushButton[smwStepBtn=\"true\"] { background-color: %5; color: %9; border: 1px solid %8; border-radius: 7px; padding: 6px 12px; min-height: 28px; font-size: 13px; font-weight: 600; }"
             "QPushButton[smwSecondary=\"true\"]:hover:enabled, QPushButton[smwStepBtn=\"true\"]:hover:enabled { background-color: %6; border-color: %1; }"
             "QPushButton[smwSecondary=\"true\"]:pressed:enabled, QPushButton[smwStepBtn=\"true\"]:pressed:enabled { background-color: %7; }"
-            "QPushButton[smwTableBtn=\"true\"] { background-color: %5; color: %9; border: 1px solid %8; border-radius: 5px; padding: 0px 8px; font-size: 12px; font-weight: 500; }"
+            "QPushButton[smwTableBtn=\"true\"] { background-color: %5; color: %9; border: 1px solid %8; border-radius: 5px; padding: 0px 6px; font-size: 12px; font-weight: 500; }"
             "QPushButton[smwTableBtn=\"true\"]:hover:enabled { background-color: %6; border-color: %1; }"
             "QPushButton[smwTableBtn=\"true\"]:pressed:enabled { background-color: %7; }"
         ).arg(priBg, priHov, dngBg, dngHov, secBg, secHov, secPress, secBrd, titleCol) +
