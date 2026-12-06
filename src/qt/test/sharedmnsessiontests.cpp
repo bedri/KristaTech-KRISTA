@@ -21,6 +21,7 @@
 #include <QCryptographicHash>
 #include <QDialog>
 #include <QDir>
+#include <QDoubleSpinBox>
 #include <QFile>
 #include <QFrame>
 #include <QGroupBox>
@@ -419,6 +420,39 @@ void SharedMNSessionTests::wizardSteps0to2GateAndThemeTests()
     s.vault.verifiedLocally = false;
     s.psbtBase64 = QStringLiteral("cHNidP8BAHECAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAD/////AQAAAAAAAAAA");
     dlg.setSessionForTesting(s, -1);
+    QTableWidget* partTbl = nullptr;
+    for (QTableWidget* t : wizTables) {
+        if (t->columnCount() == 6) {
+            partTbl = t;
+            break;
+        }
+    }
+    QVERIFY(partTbl != nullptr);
+    QCOMPARE(partTbl->rowCount(), 2);
+    for (int r = 0; r < partTbl->rowCount(); ++r) {
+        QWidget* shareCell = partTbl->cellWidget(r, 3);
+        QWidget* delCell = partTbl->cellWidget(r, 5);
+        QVERIFY(shareCell != nullptr);
+        QVERIFY(delCell != nullptr);
+        QDoubleSpinBox* sp = shareCell->findChild<QDoubleSpinBox*>();
+        QPushButton* btn = delCell->findChild<QPushButton*>();
+        QVERIFY(sp != nullptr);
+        QVERIFY(btn != nullptr);
+        sp->ensurePolished();
+        btn->ensurePolished();
+        shareCell->resize(110, 40);
+        shareCell->layout()->activate();
+        delCell->resize(88, 40);
+        delCell->layout()->activate();
+        QVERIFY(sp->minimumHeight() >= 20 && sp->minimumHeight() <= 26);
+        QCOMPARE(sp->maximumHeight(), 26);
+        QCOMPARE(sp->maximumWidth(), 90);
+        QVERIFY(sp->height() <= 26);
+        QVERIFY(btn->minimumHeight() >= 20 && btn->minimumHeight() <= 26);
+        QCOMPARE(btn->maximumHeight(), 26);
+        QVERIFY(btn->height() <= 26);
+        QVERIFY(btn->sizeHint().height() <= 28);
+    }
     dlg.navigateToStep(1);
     QCOMPARE(dlg.currentStep(), 1);
     QVERIFY(!dlg.isVaultVerifiedLocally());
