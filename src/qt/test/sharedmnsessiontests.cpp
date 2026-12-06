@@ -337,11 +337,33 @@ void SharedMNSessionTests::wizardSteps0to2GateAndThemeTests()
     }
     const auto wizButtons = dlg.findChildren<QPushButton*>();
     QVERIFY(!wizButtons.isEmpty());
+    QVector<QPushButton*> presetButtons;
     for (QPushButton* btn : wizButtons) {
+        QCOMPARE(btn->cursor().shape(), Qt::PointingHandCursor);
         QString stripped = btn->text();
         stripped.replace(QStringLiteral("&&"), QString());
         QVERIFY2(!stripped.contains(QLatin1Char('&')), qPrintable(btn->text()));
+        if (btn->property("smwPreset").toBool()) {
+            QVERIFY(btn->isCheckable());
+            presetButtons.append(btn);
+        }
     }
+    QCOMPARE(presetButtons.size(), 4);
+    QPushButton* preset5 = nullptr;
+    QPushButton* preset2 = nullptr;
+    for (QPushButton* pb : presetButtons) {
+        const int slots = pb->property("smwPresetSlots").toInt();
+        if (slots == 5) preset5 = pb;
+        if (slots == 2) preset2 = pb;
+    }
+    QVERIFY(preset5 != nullptr);
+    QVERIFY(preset2 != nullptr);
+    QVERIFY(preset5->isChecked());
+    QVERIFY(!preset2->isChecked());
+    preset2->click();
+    QCOMPARE(dlg.session().totalSlots, 2);
+    QVERIFY(preset2->isChecked());
+    QVERIFY(!preset5->isChecked());
 
     // Step 0 gate: empty identity cannot advance
     dlg.navigateToStep(0);

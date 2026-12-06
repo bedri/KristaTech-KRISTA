@@ -375,6 +375,10 @@ void SharedMNWizardDialog::buildUi()
     footerLay->addWidget(m_btnBack);
     footerLay->addWidget(m_btnNext);
     rootLay->addLayout(footerLay);
+
+    for (QPushButton* btn : findChildren<QPushButton*>()) {
+        btn->setCursor(Qt::PointingHandCursor);
+    }
 }
 
 QWidget* SharedMNWizardDialog::buildHeaderBar(QWidget* parent)
@@ -532,21 +536,21 @@ QWidget* SharedMNWizardDialog::buildStep0Page(QWidget* parent)
     QHBoxLayout* presetRow = new QHBoxLayout();
     presetRow->setSpacing(8);
     presetRow->addWidget(new QLabel(tr("Hızlı Şablonlar:"), paramCard));
-    struct PresetDef { const char* label; int slots; };
-    const PresetDef presets[] = {
-        {"5 Ortak × %20", 5},
-        {"4 Ortak × %25", 4},
-        {"3 Ortak (%34/%33/%33)", 3},
-        {"2 Ortak × %50", 2},
-    };
-    for (const PresetDef& p : presets) {
-        QPushButton* pb = new QPushButton(tr(p.label), paramCard);
-        pb->setProperty("smwSecondary", true);
-        const int n = p.slots;
+    auto addPresetBtn = [this, paramCard, presetRow](const QString& label, int n) {
+        QPushButton* pb = new QPushButton(label, paramCard);
+        pb->setProperty("smwPreset", true);
+        pb->setProperty("smwPresetSlots", n);
+        pb->setCheckable(true);
+        pb->setCursor(Qt::PointingHandCursor);
+        pb->setToolTip(tr("Bu pay şablonunu uygula"));
         connect(pb, &QPushButton::clicked, this, [this, n]() { onPresetSharesClicked(n); });
         m_presetButtons.append(pb);
         presetRow->addWidget(pb);
-    }
+    };
+    addPresetBtn(tr("5 Ortak × %20"), 5);
+    addPresetBtn(tr("4 Ortak × %25"), 4);
+    addPresetBtn(tr("3 Ortak (%34/%33/%33)"), 3);
+    addPresetBtn(tr("2 Ortak × %50"), 2);
     presetRow->addStretch(1);
     paramLay->addLayout(presetRow);
 
@@ -1677,8 +1681,17 @@ void SharedMNWizardDialog::syncStep0FromSession()
     if (m_lblCollateralAmount) {
         m_lblCollateralAmount->setText(BitcoinUnits::formatWithUnit(BitcoinUnits::PIV, m_session.collateralSat));
     }
+    auto expectedPresetShares = [](int n) -> QVector<int> {
+        if (n == 5) return {2000, 2000, 2000, 2000, 2000};
+        if (n == 4) return {2500, 2500, 2500, 2500};
+        if (n == 3) return {3400, 3300, 3300};
+        return {5000, 5000};
+    };
     for (QPushButton* pb : m_presetButtons) {
+        const QSignalBlocker b(pb);
+        const int n = pb->property("smwPresetSlots").toInt();
         pb->setEnabled(isCoord);
+        pb->setChecked(m_session.totalSlots == n && m_session.slotSharesBps == expectedPresetShares(n));
     }
     if (m_addParticipantWrap) {
         m_addParticipantWrap->setVisible(isCoord);
@@ -1735,6 +1748,7 @@ void SharedMNWizardDialog::syncStep0FromSession()
                 delLay->setSpacing(0);
                 QPushButton* btnDel = new QPushButton(tr("Kaldır"), delWrap);
                 btnDel->setProperty("smwSecondary", true);
+                btnDel->setCursor(Qt::PointingHandCursor);
                 connect(btnDel, &QPushButton::clicked, this, [this, i]() {
                     if (i < 0 || i >= m_session.participants.size()) return;
                     m_session.participants.removeAt(i);
@@ -3718,8 +3732,10 @@ void SharedMNWizardDialog::applyModernTheme(bool isLight)
     const QString inputBrd  = isLight ? QStringLiteral("#CBD5E1") : QStringLiteral("#2D3F63");
     const QString priBg     = isLight ? QStringLiteral("#3E5B94") : QStringLiteral("#4A6AB0");
     const QString priHov    = isLight ? QStringLiteral("#2F4A7D") : QStringLiteral("#5576B2");
-    const QString secBg     = isLight ? QStringLiteral("#FFFFFF") : QStringLiteral("#1A2540");
-    const QString secBrd    = isLight ? QStringLiteral("#CBD5E1") : QStringLiteral("#2D3F63");
+    const QString secBg     = isLight ? QStringLiteral("#F1F5F9") : QStringLiteral("#1D2A47");
+    const QString secHov    = isLight ? QStringLiteral("#E2E8F0") : QStringLiteral("#27385E");
+    const QString secPress  = isLight ? QStringLiteral("#CBD5E1") : QStringLiteral("#152038");
+    const QString secBrd    = isLight ? QStringLiteral("#94A3B8") : QStringLiteral("#364C7A");
     const QString pillBg    = isLight ? QStringLiteral("#EEF3FA") : QStringLiteral("#1B2B4A");
     const QString pillFg    = isLight ? QStringLiteral("#3E5B94") : QStringLiteral("#A8C1EE");
     const QString disBg     = isLight ? QStringLiteral("#E2E8F0") : QStringLiteral("#1E293B");
@@ -3728,6 +3744,7 @@ void SharedMNWizardDialog::applyModernTheme(bool isLight)
     const QString warnFg    = isLight ? QStringLiteral("#92400E") : QStringLiteral("#FDE68A");
     const QString warnBrd   = isLight ? QStringLiteral("#F59E0B") : QStringLiteral("#D97706");
     const QString dngBg     = isLight ? QStringLiteral("#DC2626") : QStringLiteral("#B91C1C");
+    const QString dngHov    = isLight ? QStringLiteral("#B91C1C") : QStringLiteral("#991B1B");
     const QString chkIcon   = isLight ? QStringLiteral("://ic-check-active") : QStringLiteral("://ic-check-liliac-on");
 
     const QString css =
@@ -3772,11 +3789,21 @@ void SharedMNWizardDialog::applyModernTheme(bool isLight)
         ).arg(cardBg, subCol, cardBrd, secBg, secBrd, pillBg, pillFg, priBg, titleCol) +
         QStringLiteral(
             "QPushButton[smwPrimary=\"true\"] { background-color: %1; color: #FFFFFF; border: 1px solid %1; border-radius: 7px; padding: 6px 14px; min-height: 28px; font-size: 13px; font-weight: 600; }"
-            "QPushButton[smwPrimary=\"true\"]:hover:enabled { background-color: %2; }"
+            "QPushButton[smwPrimary=\"true\"]:hover:enabled { background-color: %2; border-color: %2; }"
+            "QPushButton[smwPrimary=\"true\"]:pressed:enabled { background-color: %2; }"
             "QPushButton[smwDanger=\"true\"] { background-color: %3; color: #FFFFFF; border: 1px solid %3; border-radius: 7px; padding: 6px 14px; min-height: 28px; font-size: 13px; font-weight: 600; }"
-            "QPushButton[smwSecondary=\"true\"], QPushButton[smwStepBtn=\"true\"] { background-color: %4; color: %6; border: 1px solid %5; border-radius: 7px; padding: 6px 12px; min-height: 28px; font-size: 13px; font-weight: 600; }"
-            "QPushButton[smwStepBtn=\"true\"]:checked { background-color: %7; color: %8; border-color: %1; }"
-        ).arg(priBg, priHov, dngBg, secBg, secBrd, titleCol, pillBg, pillFg) +
+            "QPushButton[smwDanger=\"true\"]:hover:enabled { background-color: %4; border-color: %4; }"
+            "QPushButton[smwSecondary=\"true\"], QPushButton[smwStepBtn=\"true\"] { background-color: %5; color: %9; border: 1px solid %8; border-radius: 7px; padding: 6px 12px; min-height: 28px; font-size: 13px; font-weight: 600; }"
+            "QPushButton[smwSecondary=\"true\"]:hover:enabled, QPushButton[smwStepBtn=\"true\"]:hover:enabled { background-color: %6; border-color: %1; }"
+            "QPushButton[smwSecondary=\"true\"]:pressed:enabled, QPushButton[smwStepBtn=\"true\"]:pressed:enabled { background-color: %7; }"
+        ).arg(priBg, priHov, dngBg, dngHov, secBg, secHov, secPress, secBrd, titleCol) +
+        QStringLiteral(
+            "QPushButton[smwStepBtn=\"true\"]:checked { background-color: %2; color: %3; border: 1.5px solid %1; }"
+            "QPushButton[smwPreset=\"true\"] { background-color: %4; color: %7; border: 1.5px solid %5; border-radius: 7px; padding: 6px 14px; min-height: 28px; font-size: 13px; font-weight: 600; }"
+            "QPushButton[smwPreset=\"true\"]:hover:enabled { background-color: %2; color: %3; border-color: %1; }"
+            "QPushButton[smwPreset=\"true\"]:pressed:enabled { background-color: %6; }"
+            "QPushButton[smwPreset=\"true\"]:checked { background-color: %2; color: %3; border: 1.5px solid %1; font-weight: 700; }"
+        ).arg(priBg, pillBg, pillFg, secBg, secBrd, secPress, titleCol) +
         QStringLiteral(
             "QPushButton:disabled { background-color: %1; color: %2; border-color: %3; }"
             "QProgressBar { min-height: 20px; border: 1px solid %5; border-radius: 6px; background-color: %4; color: %6; text-align: center; font-size: 12px; font-weight: 600; }"

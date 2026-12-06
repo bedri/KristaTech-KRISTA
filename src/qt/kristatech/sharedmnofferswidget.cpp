@@ -276,6 +276,10 @@ void SharedMNOffersWidget::buildUi()
     m_tblOpenOffers->setMinimumHeight(230);
     offersLay->addWidget(m_tblOpenOffers);
     mainLay->addWidget(offersCard, 1);
+
+    for (QPushButton* btn : m_rootContainer->findChildren<QPushButton*>()) {
+        btn->setCursor(Qt::PointingHandCursor);
+    }
 }
 
 void SharedMNOffersWidget::refreshAll()
@@ -322,6 +326,7 @@ void SharedMNOffersWidget::reloadLocalDrafts()
         resumeLay->setSpacing(0);
         QPushButton* btnResume = new QPushButton(tr("Oturuma Devam Et"), resumeWrap);
         btnResume->setProperty("shmnSecondary", true);
+        btnResume->setCursor(Qt::PointingHandCursor);
         const QString sid = s.sessionId;
         connect(btnResume, &QPushButton::clicked, this, [this, sid]() {
             Q_EMIT requestResumeSession(sid);
@@ -415,6 +420,9 @@ void SharedMNOffersWidget::populateActiveSharedMNsFromJson(const UniValue& protx
             btnRot->setProperty("shmnSecondary", true);
             btnCoop->setProperty("shmnSecondary", true);
             btnCtv->setProperty("shmnSecondary", true);
+            btnRot->setCursor(Qt::PointingHandCursor);
+            btnCoop->setCursor(Qt::PointingHandCursor);
+            btnCtv->setCursor(Qt::PointingHandCursor);
             connect(btnRot, &QPushButton::clicked, this, [this, proTx, colHash, colIdx]() {
                 Q_EMIT requestManageActiveSharedMN(proTx, colHash, colIdx, static_cast<int>(SharedMNStage::RotateOperator));
             });
@@ -551,8 +559,10 @@ void SharedMNOffersWidget::renderFilteredOffers()
         actLay->setSpacing(6);
         QPushButton* btnJoin = new QPushButton(tr("Katıl"), actWrap);
         btnJoin->setProperty("shmnPrimary", true);
+        btnJoin->setCursor(Qt::PointingHandCursor);
         QPushButton* btnCopy = new QPushButton(tr("KTSMOFFER1 Kopyala"), actWrap);
         btnCopy->setProperty("shmnSecondary", true);
+        btnCopy->setCursor(Qt::PointingHandCursor);
 
         const UniValue offerCopy = offer;
         connect(btnJoin, &QPushButton::clicked, this, [this, offerCopy, offerId]() {
@@ -721,8 +731,9 @@ void SharedMNOffersWidget::applyModernTheme(bool isLight)
     const QString inputBrd = isLight ? QStringLiteral("#CBD5E1") : QStringLiteral("#2D3F63");
     const QString priBg    = isLight ? QStringLiteral("#3E5B94") : QStringLiteral("#4A6AB0");
     const QString priHov   = isLight ? QStringLiteral("#2F4A7D") : QStringLiteral("#5576B2");
-    const QString secBg    = isLight ? QStringLiteral("#FFFFFF") : QStringLiteral("#1A2540");
-    const QString secBrd   = isLight ? QStringLiteral("#CBD5E1") : QStringLiteral("#2D3F63");
+    const QString secBg    = isLight ? QStringLiteral("#F1F5F9") : QStringLiteral("#1D2A47");
+    const QString secHov   = isLight ? QStringLiteral("#E2E8F0") : QStringLiteral("#27385E");
+    const QString secBrd   = isLight ? QStringLiteral("#94A3B8") : QStringLiteral("#364C7A");
     const QString pillBg   = isLight ? QStringLiteral("#EEF3FA") : QStringLiteral("#1B2B4A");
     const QString pillFg   = isLight ? QStringLiteral("#3E5B94") : QStringLiteral("#A8C1EE");
     const QString warnBg   = isLight ? QStringLiteral("#FFF7ED") : QStringLiteral("#7C2D12");
@@ -754,9 +765,10 @@ void SharedMNOffersWidget::applyModernTheme(bool isLight)
         ).arg(inputBg, titleCol, inputBrd, cardBrd, cardBg, subCol) +
         QStringLiteral(
             "QPushButton[shmnPrimary=\"true\"] { background-color: %1; color: #FFFFFF; border: 1px solid %1; border-radius: 6px; padding: 6px 14px; min-height: 28px; font-size: 13px; font-weight: 600; }"
-            "QPushButton[shmnPrimary=\"true\"]:hover:enabled { background-color: %2; }"
-            "QPushButton[shmnSecondary=\"true\"] { background-color: %3; color: %5; border: 1px solid %4; border-radius: 6px; padding: 6px 12px; min-height: 28px; font-size: 13px; font-weight: 600; }"
-        ).arg(priBg, priHov, secBg, secBrd, titleCol);
+            "QPushButton[shmnPrimary=\"true\"]:hover:enabled { background-color: %2; border-color: %2; }"
+            "QPushButton[shmnSecondary=\"true\"] { background-color: %3; color: %6; border: 1px solid %5; border-radius: 6px; padding: 6px 12px; min-height: 28px; font-size: 13px; font-weight: 600; }"
+            "QPushButton[shmnSecondary=\"true\"]:hover:enabled { background-color: %4; border-color: %1; }"
+        ).arg(priBg, priHov, secBg, secHov, secBrd, titleCol);
 
     m_rootContainer->setStyleSheet(css);
 }

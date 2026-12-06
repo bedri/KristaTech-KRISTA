@@ -8261,6 +8261,26 @@ Closing this dialog will wipe the nonce and force all co-owners to restart Round
         <translation>Quick Presets:</translation>
     </message>
     <message>
+        <source>Bu pay şablonunu uygula</source>
+        <translation>Apply this share preset</translation>
+    </message>
+    <message>
+        <source>5 Ortak × %20</source>
+        <translation>5 Partners × 20%</translation>
+    </message>
+    <message>
+        <source>4 Ortak × %25</source>
+        <translation>4 Partners × 25%</translation>
+    </message>
+    <message>
+        <source>3 Ortak (%34/%33/%33)</source>
+        <translation>3 Partners (34%/33%/33%)</translation>
+    </message>
+    <message>
+        <source>2 Ortak × %50</source>
+        <translation>2 Partners × 50%</translation>
+    </message>
+    <message>
         <source>Ortak Sayısı (2..5):</source>
         <translation>Partners (2..5):</translation>
     </message>
