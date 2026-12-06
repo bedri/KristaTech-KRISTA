@@ -5,11 +5,14 @@
 #include "qt/test/sharedmnsessiontests.h"
 
 #include "chainparams.h"
+#include "qt/kristatech/kristatechgui.h"
+#include "qt/kristatech/masternodeswidget.h"
+#include "qt/kristatech/qtutils.h"
 #include "qt/kristatech/sharedmncontroller.h"
 #include "qt/kristatech/sharedmnofferswidget.h"
 #include "qt/kristatech/sharedmnsession.h"
 #include "qt/kristatech/sharedmnwizarddialog.h"
-#include "qt/kristatech/masternodeswidget.h"
+#include "qt/networkstyle.h"
 
 #include <univalue.h>
 
@@ -22,10 +25,14 @@
 #include <QHeaderView>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLabel>
+#include <QPointer>
 #include <QPushButton>
 #include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTimer>
+
+#include <memory>
 
 namespace {
 
@@ -531,4 +538,83 @@ void SharedMNSessionTests::sharedOffersUiAndMasterNodesScopeTests()
     QVERIFY(embeddedOffers->isHidden());
 
     SharedMNSessionStore::setOverrideStorageDir(QString());
+}
+
+void SharedMNSessionTests::nestedOpaqueDialogOverlayTests()
+{
+    SelectParams(CBaseChainParams::MAIN);
+    std::unique_ptr<const NetworkStyle> netStyle(NetworkStyle::instantiate(QStringLiteral("main")));
+    QVERIFY(netStyle != nullptr);
+
+    KRISTATECHGUI gui(netStyle.get());
+    gui.show();
+    QTest::qWait(10);
+    QVERIFY(!gui.isOpaqueOverlayVisible());
+
+    QPointer<QDialog> outer = new QDialog(&gui);
+    outer->resize(520, 360);
+
+    bool outerOverlayOk = false;
+    bool nestedOverlayOk = false;
+    bool nestedZOrderOk = false;
+    bool restoredOverlayOk = false;
+    bool restoredZOrderOk = false;
+
+    QTimer::singleShot(25, [&]() {
+        QLabel* op = gui.findChild<QLabel*>(QStringLiteral("opaqueOverlayBackdrop"), Qt::FindDirectChildrenOnly);
+        const auto children1 = gui.children();
+        outerOverlayOk = gui.isOpaqueOverlayVisible() && op != nullptr && outer != nullptr &&
+                         children1.indexOf(op) >= 0 && children1.indexOf(outer) > children1.indexOf(op);
+
+        QTimer::singleShot(25, [&]() {
+            QLabel* innerOp = gui.findChild<QLabel*>(QStringLiteral("opaqueOverlayBackdrop"), Qt::FindDirectChildrenOnly);
+            QDialog* inner = nullptr;
+            for (QDialog* cand : gui.findChildren<QDialog*>(QString(), Qt::FindDirectChildrenOnly)) {
+                if (cand && cand != outer && cand->isVisible()) {
+                    inner = cand;
+                }
+            }
+            const auto children2 = gui.children();
+            nestedOverlayOk = gui.isOpaqueOverlayVisible();
+            nestedZOrderOk = (innerOp != nullptr && outer != nullptr && inner != nullptr &&
+                              children2.indexOf(outer) >= 0 &&
+                              children2.indexOf(innerOp) > children2.indexOf(outer) &&
+                              children2.indexOf(inner) > children2.indexOf(innerOp));
+            if (inner) {
+                inner->reject();
+            }
+        });
+
+        showThemedConfirm(
+            outer,
+            QStringLiteral("Confirm"),
+            QStringLiteral("Nested test"),
+            QStringLiteral("OK"),
+            QStringLiteral("Cancel"),
+            true);
+
+        const auto children3 = gui.children();
+        restoredOverlayOk = gui.isOpaqueOverlayVisible();
+        restoredZOrderOk = (op != nullptr && outer != nullptr && outer->isVisible() &&
+                            children3.indexOf(op) >= 0 && children3.indexOf(outer) > children3.indexOf(op));
+
+        if (outer) {
+            outer->reject();
+        }
+    });
+
+    openDialogWithOpaqueBackgroundY(outer, &gui, 5, 7);
+
+    QVERIFY(outerOverlayOk);
+    QVERIFY(nestedOverlayOk);
+    QVERIFY(nestedZOrderOk);
+    QVERIFY(restoredOverlayOk);
+    QVERIFY(restoredZOrderOk);
+    QVERIFY(!gui.isOpaqueOverlayVisible());
+
+    if (outer) {
+        outer->deleteLater();
+    }
+    gui.prepareForShutdown();
+    gui.close();
 }

@@ -23,6 +23,7 @@
 #include <QListView>
 #include <QLocale>
 #include <QPainter>
+#include <QPointer>
 #include <QStyle>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -99,6 +100,21 @@ void openDialogFullScreen(QWidget* parent, QWidget* dialog)
     dialog->resize(parent->width(), parent->height());
 }
 
+namespace {
+struct OpaqueDialogGuard {
+    QPointer<KRISTATECHGUI> gui;
+    QPointer<QDialog> dlg;
+    OpaqueDialogGuard(KRISTATECHGUI* g, QDialog* d) : gui(g), dlg(d)
+    {
+        if (gui) gui->pushOpaqueDialog(dlg);
+    }
+    ~OpaqueDialogGuard()
+    {
+        if (gui) gui->popOpaqueDialog(dlg);
+    }
+};
+} // namespace
+
 bool openDialogWithOpaqueBackgroundY(QDialog* widget, KRISTATECHGUI* gui, double posX, int posY)
 {
     Q_UNUSED(posX);
@@ -108,11 +124,8 @@ bool openDialogWithOpaqueBackgroundY(QDialog* widget, KRISTATECHGUI* gui, double
     }
     QPointer<KRISTATECHGUI> safeGui(gui);
     QPointer<QDialog> safeWidget(widget);
-    if (safeGui) {
-        safeGui->showHide(true);
-        if (safeWidget->parentWidget() != safeGui) {
-            safeWidget->setParent(safeGui);
-        }
+    if (safeGui && safeWidget->parentWidget() != safeGui) {
+        safeWidget->setParent(safeGui);
     }
     safeWidget->setWindowFlags(Qt::CustomizeWindowHint);
     safeWidget->setAttribute(Qt::WA_TranslucentBackground, true);
@@ -125,6 +138,8 @@ bool openDialogWithOpaqueBackgroundY(QDialog* widget, KRISTATECHGUI* gui, double
         }
     }
 
+    OpaqueDialogGuard overlayGuard(safeGui, safeWidget);
+
     const int xPos = safeGui ? std::max(16, (safeGui->width() - safeWidget->width()) / 2) : 0;
     const int yPos = safeGui ? std::max(16, (safeGui->height() - safeWidget->height()) / 2) : 0;
     QPropertyAnimation* animation = new QPropertyAnimation(safeWidget, "pos");
@@ -136,7 +151,6 @@ bool openDialogWithOpaqueBackgroundY(QDialog* widget, KRISTATECHGUI* gui, double
     safeWidget->raise();
     safeWidget->activateWindow();
     const bool res = (safeWidget->exec() == QDialog::Accepted);
-    if (safeGui) safeGui->showHide(false);
     return safeWidget ? res : false;
 }
 
@@ -187,11 +201,8 @@ bool openDialogWithOpaqueBackgroundFullScreen(QDialog* widget, KRISTATECHGUI* gu
     }
     QPointer<KRISTATECHGUI> safeGui(gui);
     QPointer<QDialog> safeWidget(widget);
-    if (safeGui) {
-        safeGui->showHide(true);
-        if (safeWidget->parentWidget() != safeGui) {
-            safeWidget->setParent(safeGui);
-        }
+    if (safeGui && safeWidget->parentWidget() != safeGui) {
+        safeWidget->setParent(safeGui);
     }
     safeWidget->setWindowFlags(Qt::CustomizeWindowHint);
     safeWidget->setAttribute(Qt::WA_TranslucentBackground, true);
@@ -199,6 +210,8 @@ bool openDialogWithOpaqueBackgroundFullScreen(QDialog* widget, KRISTATECHGUI* gu
     if (safeGui) {
         safeWidget->resize(safeGui->width(), safeGui->height());
     }
+
+    OpaqueDialogGuard overlayGuard(safeGui, safeWidget);
 
     QPropertyAnimation* animation = new QPropertyAnimation(safeWidget, "pos");
     animation->setDuration(240);
@@ -210,7 +223,6 @@ bool openDialogWithOpaqueBackgroundFullScreen(QDialog* widget, KRISTATECHGUI* gu
     safeWidget->raise();
     safeWidget->activateWindow();
     const bool res = (safeWidget->exec() == QDialog::Accepted);
-    if (safeGui) safeGui->showHide(false);
     return safeWidget ? res : false;
 }
 

@@ -895,20 +895,92 @@ bool KRISTATECHGUI::execDialog(QDialog *dialog, int xDiv, int yDiv)
     return openDialogWithOpaqueBackgroundY(dialog, this);
 }
 
+void KRISTATECHGUI::pushOpaqueDialog(QDialog* dialog)
+{
+    for (int i = opaqueDialogs.size() - 1; i >= 0; --i) {
+        if (!opaqueDialogs[i] || opaqueDialogs[i] == dialog) {
+            opaqueDialogs.removeAt(i);
+        }
+    }
+    if (dialog) {
+        opaqueDialogs.append(QPointer<QDialog>(dialog));
+    }
+    showHide(true);
+}
+
+void KRISTATECHGUI::popOpaqueDialog(QDialog* dialog)
+{
+    for (int i = opaqueDialogs.size() - 1; i >= 0; --i) {
+        if (!opaqueDialogs[i] || opaqueDialogs[i] == dialog) {
+            opaqueDialogs.removeAt(i);
+        }
+    }
+    while (!opaqueDialogs.isEmpty() && (!opaqueDialogs.last() || !opaqueDialogs.last()->isVisible())) {
+        opaqueDialogs.removeLast();
+    }
+    if (!opaqueDialogs.isEmpty()) {
+        showHide(true);
+        if (QDialog* topDlg = opaqueDialogs.last()) {
+            topDlg->activateWindow();
+            topDlg->setFocus();
+        }
+    } else {
+        showHide(false);
+    }
+}
+
+bool KRISTATECHGUI::isOpaqueOverlayVisible() const
+{
+    return opEnabled && op && op->isVisible();
+}
+
 void KRISTATECHGUI::showHide(bool show)
 {
-    if (!op) op = new QLabel(this);
+    if (!op) {
+        op = new QLabel(this);
+        op->setObjectName(QStringLiteral("opaqueOverlayBackdrop"));
+        op->setAttribute(Qt::WA_NoMousePropagation, true);
+    }
+    for (int i = opaqueDialogs.size() - 1; i >= 0; --i) {
+        if (!opaqueDialogs[i]) {
+            opaqueDialogs.removeAt(i);
+        }
+    }
     if (!show) {
-        op->setVisible(false);
-        opEnabled = false;
+        bool hasActiveStackedDialog = false;
+        for (const QPointer<QDialog>& dlg : opaqueDialogs) {
+            if (dlg && dlg->isVisible()) {
+                hasActiveStackedDialog = true;
+                break;
+            }
+        }
+        if (!hasActiveStackedDialog) {
+            opaqueDialogs.clear();
+            op->setVisible(false);
+            opEnabled = false;
+            return;
+        }
+    }
+
+    const QString overlayCss = isLightTheme()
+        ? "background-color: rgba(15, 23, 42, 145); border: none;"
+        : "background-color: rgba(4, 8, 18, 188); border: none;";
+    op->setStyleSheet(overlayCss);
+    op->setAutoFillBackground(false);
+    op->move(0, 0);
+    op->resize(width(), height());
+    if (!opaqueDialogs.isEmpty()) {
+        for (int i = 0; i + 1 < opaqueDialogs.size(); ++i) {
+            if (QDialog* lower = opaqueDialogs[i]; lower && lower->isVisible()) {
+                lower->raise();
+            }
+        }
+        op->raise();
+        op->setVisible(true);
+        if (QDialog* topDlg = opaqueDialogs.last()) {
+            topDlg->raise();
+        }
     } else {
-        const QString overlayCss = isLightTheme()
-            ? "background-color: rgba(15, 23, 42, 145); border: none;"
-            : "background-color: rgba(4, 8, 18, 188); border: none;";
-        op->setStyleSheet(overlayCss);
-        op->setAutoFillBackground(false);
-        op->move(0, 0);
-        op->resize(width(), height());
         op->raise();
         op->setVisible(true);
         for (QDialog* dlg : findChildren<QDialog*>(QString(), Qt::FindDirectChildrenOnly)) {
@@ -916,8 +988,8 @@ void KRISTATECHGUI::showHide(bool show)
                 dlg->raise();
             }
         }
-        opEnabled = true;
     }
+    opEnabled = true;
 }
 
 int KRISTATECHGUI::getNavWidth()

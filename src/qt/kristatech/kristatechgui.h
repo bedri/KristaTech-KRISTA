@@ -13,10 +13,13 @@
 
 #include <functional>
 
+#include <QDialog>
 #include <QMainWindow>
+#include <QPointer>
 #include <QStackedWidget>
 #include <QSystemTrayIcon>
 #include <QLabel>
+#include <QVector>
 
 #include "qt/kristatech/navmenuwidget.h"
 #include "qt/kristatech/topbar.h"
@@ -60,6 +63,9 @@ public:
 
     void resizeEvent(QResizeEvent *event) override;
     void showHide(bool show);
+    void pushOpaqueDialog(QDialog* dialog);
+    void popOpaqueDialog(QDialog* dialog);
+    bool isOpaqueOverlayVisible() const;
     int getNavWidth();
     void focusActiveContent();
     void setMinerHubFullScreen(bool enable);
@@ -195,6 +201,7 @@ private:
 
     QLabel *op = nullptr;
     bool opEnabled = false;
+    QVector<QPointer<QDialog>> opaqueDialogs;
     bool fMinerHubFullScreen = false;
     Qt::WindowStates prevWindowStateBeforeMinerFullScreen = Qt::WindowNoState;
 
