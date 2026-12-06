@@ -32,6 +32,7 @@
 #include "kernel.h"
 #include "llmq.h"
 #include "llmq_messages.h"
+#include "evo/sharedmnoffer.h"
 #include "masternode-payments.h"
 #include "merkleblock.h"
 #include "miner.h"
@@ -185,6 +186,7 @@ static std::map<NodeId, PeerRateLimitEntry> mapPeerQuorumSigShareRate GUARDED_BY
 static std::map<NodeId, PeerTokenBucketEntry> mapPeerGetBlocksRate GUARDED_BY(cs_p2p_rate);
 static std::map<NodeId, PeerRateLimitEntry> mapPeerCmpctBlockRate GUARDED_BY(cs_p2p_rate);
 static std::map<NodeId, PeerRateLimitEntry> mapPeerGetBlockTxnRate GUARDED_BY(cs_p2p_rate);
+static std::map<NodeId, PeerRateLimitEntry> mapPeerShmnOfferRate GUARDED_BY(cs_p2p_rate);
 
 // Must be invoked with NO locks held. Automatically assembles vQuorumSig and submits a cached
 // PROPOSEBLOCK via ProcessNewBlock once >= threshold quorum shares arrive (preserving a short
@@ -314,6 +316,7 @@ static std::map<COutPoint, std::set<uint256>> mapSeenStakeCoordReqs GUARDED_BY(c
 static uint256 hashSeenStakeCoordParent GUARDED_BY(cs_pos_coord_sigs);
 static std::map<NodeId, std::deque<uint256>> mapPeerKnownProposals GUARDED_BY(cs_seen_prop);
 static std::map<NodeId, std::deque<uint256>> mapPeerKnownPoSCoordReqs GUARDED_BY(cs_pos_coord_sigs);
+static std::map<NodeId, std::vector<uint256>> mapPeerDeferredOffers GUARDED_BY(cs_main);
 
 static void RecordPeerKnownHashLocked(std::map<NodeId, std::deque<uint256>>& table, NodeId peerId, const uint256& hash)
 {
@@ -657,6 +660,7 @@ void FinalizeNode(NodeId nodeid, bool& fUpdateConnectionTime)
         mapBlocksInFlight.erase(entry.hash);
     EraseOrphansFor(nodeid);
     EraseHeadersSyncStateLocked(nodeid);
+    mapPeerDeferredOffers.erase(nodeid);
     {
         LOCK(cs_seen_prop);
         mapPeerKnownProposals.erase(nodeid);
@@ -694,6 +698,7 @@ void FinalizeNode(NodeId nodeid, bool& fUpdateConnectionTime)
         mapPeerGetBlocksRate.erase(nodeid);
         mapPeerCmpctBlockRate.erase(nodeid);
         mapPeerGetBlockTxnRate.erase(nodeid);
+        mapPeerShmnOfferRate.erase(nodeid);
     }
     for (auto itSrc = mapBlockSource.begin(); itSrc != mapBlockSource.end(); ) {
         if (itSrc->second == nodeid) {
@@ -987,6 +992,7 @@ void ClearNetProcessingState()
 {
     mapBlockSource.clear();
     mapBlocksInFlight.clear();
+    mapPeerDeferredOffers.clear();
     nQueuedValidatedHeaders = 0;
     nPreferredDownload = 0;
     mapNodeState.clear();
@@ -1024,9 +1030,25 @@ bool static AlreadyHave(const CInv& inv) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
 
     case MSG_BLOCK:
         return mapBlockIndex.count(inv.hash);
+
+    case MSG_SHMN_OFFER:
+        return sharedmn::g_sharedMNOffers.HaveOffer(inv.hash);
     }
     // Don't know what it is, just say we already got one
     return true;
+}
+
+void RelaySharedMNOffer(const uint256& offerId, CConnman& connman, NodeId skipPeer)
+{
+    const CInv inv(MSG_SHMN_OFFER, offerId);
+    connman.ForEachNode([&inv, skipPeer](CNode* pnode) {
+        if (pnode->GetId() == skipPeer || pnode->fFeeler ||
+            !pnode->fSuccessfullyConnected || pnode->fPauseSend ||
+            pnode->nVersion < SHMN_OFFER_PROTO_VERSION) {
+            return;
+        }
+        pnode->PushInventory(inv);
+    });
 }
 
 static void RelayTransaction(const CTransaction& tx, CConnman& connman)
@@ -1165,9 +1187,19 @@ void static ProcessGetData(CNode* pfrom, CConnman& connman, std::atomic<bool>& i
                         connman.PushMessage(pfrom, msgMaker.Make(nTxSendFlags, NetMsgType::TX, tx));
                         pushed = true;
                     }
+                } else if (inv.type == MSG_SHMN_OFFER) {
+                    if (pfrom->nVersion >= SHMN_OFFER_PROTO_VERSION) {
+                        sharedmn::COfferEntry entry;
+                        if (sharedmn::g_sharedMNOffers.GetOffer(inv.hash, entry) &&
+                            entry.offer.nExpiresAt > GetAdjustedTime()) {
+                            connman.PushMessage(pfrom, msgMaker.Make(NetMsgType::SHMNOFFER, entry.offer));
+                            pfrom->AddInventoryKnown(inv);
+                            pushed = true;
+                        }
+                    }
                 }
 
-                if (!pushed) {
+                if (!pushed && inv.type != MSG_SHMN_OFFER) {
                     const CInv lookupInv((inv.type == MSG_WITNESS_TX) ? MSG_TX : inv.type, inv.hash);
                     LOCK(cs_mapRelay);
                     std::map<CInv, CDataStream>::iterator mi = mapRelay.find(lookupInv);
@@ -1635,6 +1667,20 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
                 }
             }
         }
+
+        if (!pfrom->fFeeler && pfrom->nVersion >= SHMN_OFFER_PROTO_VERSION && !GetBoolArg("-blocksonly", false)) {
+            std::vector<sharedmn::COfferEntry> vOffers;
+            {
+                LOCK(cs_main);
+                if (pcoinsTip && !IsInitialBlockDownload()) {
+                    sharedmn::g_sharedMNOffers.RemoveStale(*pcoinsTip, std::max(0, chainActive.Height()), GetAdjustedTime());
+                    vOffers = sharedmn::g_sharedMNOffers.GetOffers();
+                }
+            }
+            for (const sharedmn::COfferEntry& entry : vOffers) {
+                pfrom->PushInventory(CInv(MSG_SHMN_OFFER, entry.offer.GetId()));
+            }
+        }
     }
 
 
@@ -1708,6 +1754,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         LOCK(cs_main);
 
         std::vector<CInv> vToFetch;
+        size_t nOfferAsked = 0;
 
         for (unsigned int nInv = 0; nInv < vInv.size(); nInv++) {
             const CInv& inv = vInv[nInv];
@@ -1721,12 +1768,33 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             LogPrint(BCLog::NET, "got inv: %s  %s peer=%d\n", inv.ToString(), fAlreadyHave ? "have" : "new", pfrom->id);
 
             bool fBlocksOnly = GetBoolArg("-blocksonly", false);
-            const bool fIsBlock = ((inv.type & MSG_TYPE_MASK) == MSG_BLOCK);
-            if (fBlocksOnly && (inv.type & MSG_TYPE_MASK) == MSG_TX) {
+            const int baseType = (inv.type & MSG_TYPE_MASK);
+            const bool fIsBlock = (baseType == MSG_BLOCK);
+            if (baseType == MSG_SHMN_OFFER) {
+                if (inv.type != MSG_SHMN_OFFER || pfrom->nVersion < SHMN_OFFER_PROTO_VERSION || fBlocksOnly) {
+                    continue;
+                }
+                if (nOfferAsked >= sharedmn::MAX_OFFERS_IN_POOL) {
+                    continue;
+                }
+            }
+            if (fBlocksOnly && baseType == MSG_TX) {
                 continue;
             }
-            if (!fAlreadyHave && !fImporting && !fReindex && !fIsBlock)
+            if (!fAlreadyHave && !fImporting && !fReindex && !fIsBlock) {
+                if (inv.type == MSG_SHMN_OFFER) {
+                    if (chainActive.Height() < pfrom->nStartingHeight || IsInitialBlockDownload()) {
+                        auto& q = mapPeerDeferredOffers[pfrom->GetId()];
+                        if (q.size() < sharedmn::MAX_OFFERS_IN_POOL &&
+                            std::find(q.begin(), q.end(), inv.hash) == q.end()) {
+                            q.push_back(inv.hash);
+                        }
+                        continue;
+                    }
+                    ++nOfferAsked;
+                }
                 pfrom->AskFor(CInv(inv.type & MSG_TYPE_MASK, inv.hash));
+            }
 
 
             if (fIsBlock) {
@@ -3783,6 +3851,78 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         }
     }
 
+    else if (strCommand == NetMsgType::SHMNOFFER) {
+        if (pfrom->nVersion < SHMN_OFFER_PROTO_VERSION || GetBoolArg("-blocksonly", false)) {
+            return true;
+        }
+        if (!pfrom->fWhitelisted) {
+            LOCK(cs_p2p_rate);
+            if (!CheckSlidingRateLimitLocked(mapPeerShmnOfferRate, pfrom->GetId(), GetTime(), 60, 10)) {
+                LogPrint(BCLog::NET, "ProcessMessage: shmnoffer rate limit exceeded peer=%d\n", pfrom->GetId());
+                return true;
+            }
+        }
+        if (vRecv.size() > sharedmn::MAX_OFFER_SERIALIZED_SIZE) {
+            LOCK(cs_main);
+            Misbehaving(pfrom->GetId(), 20);
+            return true;
+        }
+
+        sharedmn::CSharedMNOffer offer;
+        try {
+            vRecv >> offer;
+        } catch (const std::exception& e) {
+            LogPrintf("ProcessMessage: shmnoffer: Failed to deserialize offer from peer=%d: %s\n", pfrom->GetId(), e.what());
+            LOCK(cs_main);
+            Misbehaving(pfrom->GetId(), 20);
+            return true;
+        }
+        if (!vRecv.empty()) {
+            LOCK(cs_main);
+            Misbehaving(pfrom->GetId(), 20);
+            return true;
+        }
+
+        const uint256 offerId = offer.GetId();
+        pfrom->AddInventoryKnown(CInv(MSG_SHMN_OFFER, offerId));
+
+        if (sharedmn::g_sharedMNOffers.HaveOffer(offerId)) {
+            return true;
+        }
+
+        const int64_t nNow = GetAdjustedTime();
+        std::string strErr;
+        if (!sharedmn::CheckOfferContextFree(offer, nNow, strErr)) {
+            LogPrintf("ProcessMessage: shmnoffer: Invalid offer %s from peer=%d: %s\n", offerId.ToString(), pfrom->GetId(), strErr);
+            LOCK(cs_main);
+            Misbehaving(pfrom->GetId(), 20);
+            return true;
+        }
+        if (IsInitialBlockDownload()) {
+            return true;
+        }
+
+        sharedmn::OfferAddResult addRes = sharedmn::OfferAddResult::INVALID;
+        {
+            LOCK(cs_main);
+            if (!pcoinsTip) {
+                return true;
+            }
+            addRes = sharedmn::g_sharedMNOffers.AddOffer(offer, sharedmn::OfferSource::P2P, *pcoinsTip,
+                                                         std::max(0, chainActive.Height()), nNow, strErr);
+        }
+        if (addRes == sharedmn::OfferAddResult::INVALID) {
+            LogPrintf("ProcessMessage: shmnoffer: Contextual check failed for offer %s from peer=%d: %s\n",
+                      offerId.ToString(), pfrom->GetId(), strErr);
+            LOCK(cs_main);
+            Misbehaving(pfrom->GetId(), 20);
+            return true;
+        }
+        if (addRes == sharedmn::OfferAddResult::ADDED || addRes == sharedmn::OfferAddResult::REPLACED) {
+            RelaySharedMNOffer(offerId, connman, pfrom->GetId());
+        }
+    }
+
     else if (strCommand == NetMsgType::REJECT) {
         try {
             std::string strMsg;
@@ -4071,7 +4211,7 @@ bool SendMessages(CNode* pto, CConnman& connman, std::atomic<bool>& interruptMsg
             for (const CInv& inv : pto->vInventoryToSend) {
                 if (inv.type == MSG_TX && fBlocksOnly)
                     continue;
-                if (inv.type == MSG_TX && pto->filterInventoryKnown.contains(inv.hash))
+                if ((inv.type == MSG_TX || inv.type == MSG_SHMN_OFFER) && pto->filterInventoryKnown.contains(inv.hash))
                     continue;
                 if (inv.type == MSG_TX && pto->minFeeFilter > 0) {
                     auto itTx = mempool.mapTx.find(inv.hash);
@@ -4171,6 +4311,19 @@ bool SendMessages(CNode* pto, CConnman& connman, std::atomic<bool>& interruptMsg
         //
         // Message: getdata (non-blocks)
         //
+        if (!pto->fClient && !fImporting && !fReindex && !IsInitialBlockDownload() &&
+            chainActive.Height() >= pto->nStartingHeight) {
+            auto itDef = mapPeerDeferredOffers.find(pto->GetId());
+            if (itDef != mapPeerDeferredOffers.end()) {
+                for (const uint256& offerId : itDef->second) {
+                    const CInv offerInv(MSG_SHMN_OFFER, offerId);
+                    if (!AlreadyHave(offerInv)) {
+                        pto->AskFor(offerInv);
+                    }
+                }
+                mapPeerDeferredOffers.erase(itDef);
+            }
+        }
         while (!pto->mapAskFor.empty() && (*pto->mapAskFor.begin()).first <= nNow) {
             const CInv& inv = (*pto->mapAskFor.begin()).second;
             if (!AlreadyHave(inv)) {

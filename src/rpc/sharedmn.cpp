@@ -14,6 +14,8 @@
 #include "keystore.h"
 #include "main.h"
 #include "masternode.h"
+#include "net.h"
+#include "net_processing.h"
 #include "policy/policy.h"
 #include "primitives/transaction.h"
 #include "random.h"
@@ -1486,6 +1488,9 @@ UniValue HandleSharedMnPublishOffer(const JSONRPCRequest& request)
         res == sharedmn::OfferAddResult::POOL_FULL) {
         throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Offer rejected (%s): %s", OfferAddResultToString(res), strErr));
     }
+    if ((res == sharedmn::OfferAddResult::ADDED || res == sharedmn::OfferAddResult::REPLACED) && g_connman) {
+        RelaySharedMNOffer(offer.GetId(), *g_connman);
+    }
 
     sharedmn::COfferEntry entry;
     entry.offer = offer;
@@ -1521,6 +1526,9 @@ UniValue HandleSharedMnImportOffer(const JSONRPCRequest& request)
     }
     if (res == sharedmn::OfferAddResult::INVALID) {
         throw JSONRPCError(RPC_VERIFY_ERROR, "Offer rejected: " + strErr);
+    }
+    if ((res == sharedmn::OfferAddResult::ADDED || res == sharedmn::OfferAddResult::REPLACED) && g_connman) {
+        RelaySharedMNOffer(offer.GetId(), *g_connman);
     }
     UniValue ret(UniValue::VOBJ);
     ret.push_back(Pair("result", OfferAddResultToString(res)));
@@ -1562,11 +1570,18 @@ UniValue HandleSharedMnGetOffer(const JSONRPCRequest& request)
         throw JSONRPCError(RPC_INVALID_PARAMETER, "sharedmn getoffer <offer_id>");
     }
     const uint256 id = ParseHashV(request.params[1], "offer_id");
+    const int64_t nNow = GetAdjustedTime();
+    {
+        LOCK(cs_main);
+        if (pcoinsTip) {
+            sharedmn::g_sharedMNOffers.RemoveStale(*pcoinsTip, std::max(0, chainActive.Height()), nNow);
+        }
+    }
     sharedmn::COfferEntry entry;
     if (!sharedmn::g_sharedMNOffers.GetOffer(id, entry)) {
         throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Offer not found (expired, filled, or unknown)");
     }
-    UniValue ret = OfferEntryToJSON(entry, GetAdjustedTime());
+    UniValue ret = OfferEntryToJSON(entry, nNow);
     ret.push_back(Pair("package", sharedmn::EncodeOfferPackage(entry.offer)));
     return ret;
 }

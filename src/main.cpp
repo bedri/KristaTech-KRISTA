@@ -22,6 +22,7 @@
 #include "validation_treasury.h"
 #include "evo/deterministicmns.h"
 #include "evo/rewardledger.h"
+#include "evo/sharedmnoffer.h"
 
 #include "addrman.h"
 #include "amount.h"
@@ -3471,6 +3472,10 @@ bool ActivateBestChain(CValidationState& state, const CBlock* pblock, bool fAlre
             pindexNewTip = chainActive.Tip();
             pindexFork = chainActive.FindFork(pindexOldTip);
             fInitialDownload = IsInitialBlockDownload();
+
+            if (pindexFork != pindexNewTip && pcoinsTip && pindexNewTip) {
+                sharedmn::g_sharedMNOffers.RemoveStale(*pcoinsTip, pindexNewTip->nHeight, GetAdjustedTime());
+            }
 
             // throw all transactions though the signal-interface
             for (const CTransaction &tx : txConflicted) {

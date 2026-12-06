@@ -52,6 +52,7 @@ const char* CMPCTBLOCK = "cmpctblock";
 const char* GETBLOCKTXN = "getblocktxn";
 const char* BLOCKTXN = "blocktxn";
 const char* FEEFILTER = "feefilter";
+const char* SHMNOFFER = "shmnoffer";
 }; // namespace NetMsgType
 
 // ppszTypeName removed in favor of switch-based type resolution
@@ -94,6 +95,7 @@ const static std::string allNetMessageTypes[] = {
     NetMsgType::GETBLOCKTXN,
     NetMsgType::BLOCKTXN,
     NetMsgType::FEEFILTER,
+    NetMsgType::SHMNOFFER,
 };
 const static std::vector<std::string> allNetMessageTypesVec(allNetMessageTypes, allNetMessageTypes + ARRAYLEN(allNetMessageTypes));
 
@@ -181,6 +183,7 @@ CInv::CInv(const std::string& strType, const uint256& hashIn)
     else if (strType == NetMsgType::BLOCK) type = MSG_BLOCK;
     else if (strType == "filtered block") type = MSG_FILTERED_BLOCK;
     else if (strType == NetMsgType::CMPCTBLOCK) type = MSG_CMPCT_BLOCK;
+    else if (strType == NetMsgType::SHMNOFFER) type = MSG_SHMN_OFFER;
     else if (strType == NetMsgType::IX) type = 4;
     else if (strType == NetMsgType::IXLOCKVOTE) type = 5;
     else if (strType == "dstx") type = MSG_DSTX;
@@ -209,6 +212,7 @@ bool CInv::IsKnownType() const
     case 5:
     case MSG_DSTX:
     case MSG_CMPCT_BLOCK:
+    case MSG_SHMN_OFFER:
         return true;
     default:
         return false;
@@ -238,6 +242,7 @@ const char* CInv::GetCommand() const
     case 5:                              return NetMsgType::IXLOCKVOTE;
     case MSG_DSTX:                       return "dstx";
     case MSG_CMPCT_BLOCK:                return NetMsgType::CMPCTBLOCK;
+    case MSG_SHMN_OFFER:                 return NetMsgType::SHMNOFFER;
     default:
         LogPrint(BCLog::NET, "CInv::GetCommand() : type=%d unknown type", type);
         return "UNKNOWN";

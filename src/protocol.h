@@ -236,6 +236,11 @@ extern const char* BLOCKTXN;
  * below a specified minimum fee rate.
  */
 extern const char* FEEFILTER;
+/**
+ * KTIP-0013 open shared masternode offer announcement.
+ * @since protocol version 71011 (SHMN_OFFER_PROTO_VERSION).
+ */
+extern const char* SHMNOFFER;
 }; // namespace NetMsgType
 
 /* Get a vector of all valid message types (see above) */
@@ -355,6 +360,7 @@ enum {
     // MSG_SPORK                       = 6, (retired — do not reuse wire ID)
     MSG_DSTX                        = 16,
     MSG_CMPCT_BLOCK                 = 20,
+    MSG_SHMN_OFFER                  = 21,
     MSG_WITNESS_BLOCK               = MSG_BLOCK | MSG_WITNESS_FLAG,
     MSG_WITNESS_TX                  = MSG_TX | MSG_WITNESS_FLAG,
     MSG_FILTERED_WITNESS_BLOCK      = MSG_FILTERED_BLOCK | MSG_WITNESS_FLAG,

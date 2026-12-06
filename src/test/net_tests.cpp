@@ -197,6 +197,12 @@ BOOST_AUTO_TEST_CASE(c1_h9_m9_net_hardening_regression)
     BOOST_CHECK(!CInv(MSG_TX, uint256()).IsMasterNodeType());
     BOOST_CHECK(!CInv(MSG_BLOCK, uint256()).IsMasterNodeType());
     BOOST_CHECK(CInv(MSG_DSTX, uint256()).IsMasterNodeType());
+    BOOST_CHECK(!CInv(MSG_SHMN_OFFER, uint256()).IsMasterNodeType());
+    BOOST_CHECK(CInv(MSG_SHMN_OFFER, uint256()).IsKnownType());
+    BOOST_CHECK_EQUAL(std::string(CInv(MSG_SHMN_OFFER, uint256()).GetCommand()), std::string(NetMsgType::SHMNOFFER));
+    BOOST_CHECK_EQUAL(CInv(NetMsgType::SHMNOFFER, uint256()).type, static_cast<int>(MSG_SHMN_OFFER));
+    const std::vector<std::string>& allMsgs = getAllNetMessageTypes();
+    BOOST_CHECK(std::find(allMsgs.begin(), allMsgs.end(), std::string(NetMsgType::SHMNOFFER)) != allMsgs.end());
     BOOST_CHECK(!CInv(6, uint256()).IsKnownType());
     BOOST_CHECK(!CInv(6, uint256()).IsMasterNodeType());
 

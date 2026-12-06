@@ -66,4 +66,7 @@ void ResetRecentRejects();
 /** Parse and validate an inbound HEADERS payload (with low-work presync buffering). */
 bool ProcessHeadersMessage(CNode* pfrom, CDataStream& vRecv, CConnman& connman);
 
+/** Announce a validated open shared masternode offer to compatible peers via inv(MSG_SHMN_OFFER). */
+void RelaySharedMNOffer(const uint256& offerId, CConnman& connman, NodeId skipPeer = -1);
+
 #endif // KRISTATECH_NET_PROCESSING_H

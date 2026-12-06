@@ -790,8 +790,15 @@ public:
     {
         {
             LOCK(cs_inventory);
-            if (inv.type == MSG_TX && filterInventoryKnown.contains(inv.hash))
+            if ((inv.type == MSG_TX || inv.type == MSG_SHMN_OFFER) && filterInventoryKnown.contains(inv.hash))
                 return;
+            if (inv.type == MSG_SHMN_OFFER &&
+                std::find_if(vInventoryToSend.begin(), vInventoryToSend.end(),
+                             [&inv](const CInv& existing) {
+                                 return existing.type == MSG_SHMN_OFFER && existing.hash == inv.hash;
+                             }) != vInventoryToSend.end()) {
+                return;
+            }
             if (inv.type != MSG_BLOCK && vInventoryToSend.size() >= MAX_INV_SZ - 1024)
                 return;
             if (vInventoryToSend.size() >= MAX_INV_SZ)

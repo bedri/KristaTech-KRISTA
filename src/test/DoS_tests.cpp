@@ -16,9 +16,12 @@
 #include "blockencodings.h"
 #include "chainparams.h"
 #include "consensus/merkle.h"
+#include "evo/deterministicmns.h"
+#include "evo/sharedmnoffer.h"
 #include "hash.h"
 #include "keystore.h"
 #include "main.h"
+#include "masternode.h"
 #include "net.h"
 #include "net_processing.h"
 #include "netmessagemaker.h"
@@ -531,6 +534,283 @@ BOOST_AUTO_TEST_CASE(DoS_cmpctblock_empty_shorttxids)
 
     bool fUpdate = false;
     GetNodeSignals().FinalizeNode(dummyNode.GetId(), fUpdate);
+}
+
+BOOST_AUTO_TEST_CASE(DoS_shmnoffer_p2p_relay_version_gate_and_ratelimit)
+{
+    connman->ClearBanned();
+    sharedmn::g_sharedMNOffers.Clear();
+    const CBaseChainParams::Network prevNet = Params().NetworkID();
+    CBlockIndex* pOrigTip = chainActive.Tip();
+    CBlockIndex* pOrigBestHeader = pindexBestHeader;
+    BOOST_REQUIRE(pOrigTip != nullptr);
+    SelectParams(CBaseChainParams::REGTEST);
+
+    std::vector<uint256> vHashes;
+    std::vector<CBlockIndex*> vIndices;
+    std::vector<COutPoint> vAddedCoins;
+    CBlockIndex* pPrev = pOrigTip;
+    const int64_t nNow = GetAdjustedTime();
+    for (int i = 0; i < 205; ++i) {
+        CBlockIndex* pIdx = new CBlockIndex();
+        pIdx->pprev = pPrev;
+        pIdx->nHeight = pPrev->nHeight + 1;
+        pIdx->nTime = static_cast<unsigned int>(GetTime());
+        pIdx->nBits = pOrigTip->nBits;
+        pIdx->nChainWork = ArithToUint256(arith_uint256(i + 1));
+        uint256 h = InsecureRand256();
+        auto itMap = mapBlockIndex.emplace(h, pIdx).first;
+        pIdx->phashBlock = &itMap->first;
+        pIdx->BuildSkip();
+        vHashes.push_back(h);
+        vIndices.push_back(pIdx);
+        pPrev = pIdx;
+    }
+    chainActive.SetTip(pPrev);
+    pindexBestHeader = pPrev;
+    const int nTipHeight = pPrev->nHeight;
+
+    auto makeValidOffer = [&](const CKey& key, int64_t createdOffset = 0, const std::string& contact = "desk: coord") {
+        const COutPoint fundsOut(InsecureRand256(), 0);
+        const CAmount shareAmt = CMasternode::GetMasternodeNodeCollateral(nTipHeight + 1) * 4000 / dip3::SHARED_MN_TOTAL_BPS;
+        {
+            LOCK(cs_main);
+            pcoinsTip->AddCoin(fundsOut,
+                               Coin(CTxOut(shareAmt, GetScriptForDestination(WitnessV0KeyHash(key.GetPubKey().GetID()))),
+                                    nTipHeight - sharedmn::OFFER_MIN_FUNDS_CONFS, false, false),
+                               false);
+        }
+        vAddedCoins.push_back(fundsOut);
+
+        sharedmn::CSharedMNOffer offer;
+        offer.nNetworkMagic = sharedmn::GetActiveNetworkMagic();
+        offer.coordinatorPubKey = key.GetPubKey();
+        offer.nCsvLock = sharedmn::DEFAULT_OFFER_CSV_LOCK;
+        offer.nAdminThreshold = 2;
+        offer.nCollateral = CMasternode::GetMasternodeNodeCollateral(nTipHeight + 1);
+        offer.nRefundFeeSat = dip3::DEFAULT_CTV_REFUND_FEE;
+        offer.nOpenSlots = 2;
+        offer.vSlotShareBps = {4000, 3000, 3000};
+        offer.nCreatedTime = nNow + createdOffset;
+        offer.nExpiresAt = offer.nCreatedTime + 3600;
+        offer.fundsOutpoint = fundsOut;
+        offer.strContact = contact;
+        BOOST_REQUIRE(offer.Sign(key));
+        return offer;
+    };
+
+    CKey kLocal;
+    kLocal.MakeNewKey(true);
+    const sharedmn::CSharedMNOffer localOffer = makeValidOffer(kLocal);
+    {
+        LOCK(cs_main);
+        std::string err;
+        BOOST_CHECK(sharedmn::g_sharedMNOffers.AddOffer(localOffer, sharedmn::OfferSource::LOCAL, *pcoinsTip, nTipHeight, nNow, err) ==
+                    sharedmn::OfferAddResult::ADDED);
+    }
+
+    // 1. Legacy peer (71010) must NOT receive MSG_SHMN_OFFER on VERACK or INV(MSG_SHMN_OFFER) AskFor
+    CAddress addrOld(ip(0xa0b0c201), NODE_NONE);
+    CNode oldPeer(id++, NODE_NETWORK, 0, INVALID_SOCKET, addrOld, 0, 0, "", true);
+    oldPeer.fV2AutoDetect = false;
+    oldPeer.fV2Transport = false;
+    oldPeer.SetSendVersion(MIN_PEER_PROTO_VERSION);
+    GetNodeSignals().InitializeNode(&oldPeer, *connman);
+    oldPeer.nVersion = MIN_PEER_PROTO_VERSION;
+    PushV1WireMessage(oldPeer, NetMsgType::VERACK, "", *connman);
+    BOOST_CHECK(oldPeer.vInventoryToSend.empty());
+
+    // Even if a legacy peer receives an INV for MSG_SHMN_OFFER, it must not schedule AskFor or disconnect
+    {
+        std::vector<CInv> vInv = {CInv(MSG_SHMN_OFFER, InsecureRand256())};
+        CDataStream ssInv(SER_NETWORK, MIN_PEER_PROTO_VERSION);
+        ssInv << vInv;
+        PushV1WireMessage(oldPeer, NetMsgType::INV, ssInv.str(), *connman);
+        BOOST_CHECK(oldPeer.mapAskFor.empty());
+        BOOST_CHECK(!oldPeer.fDisconnect);
+    }
+
+    // 2. Upgraded peer (71011) receives local offer inv on VERACK and GETDATA returns SHMNOFFER
+    CAddress addrNew(ip(0xa0b0c202), NODE_NONE);
+    CNode newPeer(id++, NODE_NETWORK, 0, INVALID_SOCKET, addrNew, 0, 0, "", true);
+    newPeer.fV2AutoDetect = false;
+    newPeer.fV2Transport = false;
+    newPeer.SetSendVersion(PROTOCOL_VERSION);
+    GetNodeSignals().InitializeNode(&newPeer, *connman);
+    newPeer.nVersion = PROTOCOL_VERSION;
+    PushV1WireMessage(newPeer, NetMsgType::VERACK, "", *connman);
+    {
+        LOCK(newPeer.cs_inventory);
+        BOOST_CHECK_EQUAL(newPeer.vInventoryToSend.size(), 1U);
+        BOOST_CHECK_EQUAL(newPeer.vInventoryToSend[0].type, static_cast<int>(MSG_SHMN_OFFER));
+        BOOST_CHECK(newPeer.vInventoryToSend[0].hash == localOffer.GetId());
+    }
+    std::atomic<bool> interruptDummy(false);
+    SendMessages(&newPeer, *connman, interruptDummy);
+    {
+        LOCK(newPeer.cs_vSend);
+        BOOST_CHECK(!newPeer.vSendMsg.empty());
+        newPeer.vSendMsg.clear();
+        newPeer.nSendSize = 0;
+        newPeer.fPauseSend = false;
+    }
+    // Now PushInventory for the same offer must be suppressed by filterInventoryKnown
+    newPeer.PushInventory(CInv(MSG_SHMN_OFFER, localOffer.GetId()));
+    {
+        LOCK(newPeer.cs_inventory);
+        BOOST_CHECK(newPeer.vInventoryToSend.empty());
+    }
+    // GETDATA for the offer returns SHMNOFFER
+    {
+        std::vector<CInv> vGet = {CInv(MSG_SHMN_OFFER, localOffer.GetId())};
+        CDataStream ssGet(SER_NETWORK, PROTOCOL_VERSION);
+        ssGet << vGet;
+        PushV1WireMessage(newPeer, NetMsgType::GETDATA, ssGet.str(), *connman);
+        LOCK(newPeer.cs_vSend);
+        BOOST_REQUIRE_EQUAL(newPeer.vSendMsg.size(), 2U);
+        CMessageHeader sentHdr(Params().MessageStart());
+        CDataStream ssHdr(newPeer.vSendMsg[0], SER_NETWORK, INIT_PROTO_VERSION);
+        ssHdr >> sentHdr;
+        BOOST_CHECK_EQUAL(sentHdr.GetCommand(), std::string(NetMsgType::SHMNOFFER));
+        sharedmn::CSharedMNOffer sentOffer;
+        CDataStream ssPayload(newPeer.vSendMsg[1], SER_NETWORK, PROTOCOL_VERSION);
+        ssPayload >> sentOffer;
+        BOOST_CHECK(sentOffer.GetId() == localOffer.GetId());
+        newPeer.vSendMsg.clear();
+        newPeer.nSendSize = 0;
+        newPeer.fPauseSend = false;
+    }
+    // INV for unknown MSG_SHMN_OFFER schedules AskFor immediately when synced
+    {
+        const uint256 unseenId = InsecureRand256();
+        std::vector<CInv> vInv = {CInv(MSG_SHMN_OFFER, unseenId)};
+        CDataStream ssInv(SER_NETWORK, PROTOCOL_VERSION);
+        ssInv << vInv;
+        PushV1WireMessage(newPeer, NetMsgType::INV, ssInv.str(), *connman);
+        BOOST_CHECK_EQUAL(newPeer.mapAskFor.size(), 1U);
+        newPeer.mapAskFor.clear();
+    }
+    // INV for unknown MSG_SHMN_OFFER from an ahead peer is deferred until chain catches up, then drained in SendMessages
+    {
+        const uint256 deferredId = InsecureRand256();
+        newPeer.nStartingHeight = nTipHeight + 5;
+        std::vector<CInv> vInv = {CInv(MSG_SHMN_OFFER, deferredId)};
+        CDataStream ssInv(SER_NETWORK, PROTOCOL_VERSION);
+        ssInv << vInv;
+        PushV1WireMessage(newPeer, NetMsgType::INV, ssInv.str(), *connman);
+        BOOST_CHECK(newPeer.mapAskFor.empty());
+
+        // Once tip reaches peer height, SendMessages drains deferred offer invs into GETDATA
+        newPeer.nStartingHeight = nTipHeight;
+        SendMessages(&newPeer, *connman, interruptDummy);
+        LOCK(newPeer.cs_vSend);
+        bool sawGetData = false;
+        for (size_t i = 0; i + 1 < newPeer.vSendMsg.size(); i += 2) {
+            CMessageHeader hdr(Params().MessageStart());
+            CDataStream ssHdr(newPeer.vSendMsg[i], SER_NETWORK, INIT_PROTO_VERSION);
+            ssHdr >> hdr;
+            if (hdr.GetCommand() == NetMsgType::GETDATA) {
+                std::vector<CInv> vGot;
+                CDataStream ssBody(newPeer.vSendMsg[i + 1], SER_NETWORK, PROTOCOL_VERSION);
+                ssBody >> vGot;
+                for (const CInv& item : vGot) {
+                    if (item.type == MSG_SHMN_OFFER && item.hash == deferredId) {
+                        sawGetData = true;
+                    }
+                }
+            }
+        }
+        BOOST_CHECK(sawGetData);
+        newPeer.vSendMsg.clear();
+        newPeer.nSendSize = 0;
+        newPeer.fPauseSend = false;
+    }
+
+    // 3. Per-peer sliding rate limit: 10 offers / 60s allowed, 11th dropped WITHOUT Misbehaving
+    for (int i = 0; i < 11; ++i) {
+        CKey k;
+        k.MakeNewKey(true);
+        const sharedmn::CSharedMNOffer peerOffer = makeValidOffer(k, -i);
+        CDataStream ssOffer(SER_NETWORK, PROTOCOL_VERSION);
+        ssOffer << peerOffer;
+        PushV1WireMessage(newPeer, NetMsgType::SHMNOFFER, ssOffer.str(), *connman);
+        if (i < 10) {
+            BOOST_CHECK(sharedmn::g_sharedMNOffers.HaveOffer(peerOffer.GetId()));
+        } else {
+            BOOST_CHECK(!sharedmn::g_sharedMNOffers.HaveOffer(peerOffer.GetId()));
+        }
+    }
+    CNodeStateStats statsNew;
+    BOOST_REQUIRE(GetNodeStateStats(newPeer.GetId(), statsNew));
+    BOOST_CHECK_EQUAL(statsNew.nMisbehavior, 0);
+    BOOST_CHECK(!connman->IsBanned(addrNew));
+
+    // 4. Separate peer sending invalid signature or unbacked proof-of-funds or oversized payload gets Misbehaving(20)
+    CAddress addrBad(ip(0xa0b0c203), NODE_NONE);
+    CNode badPeer(id++, NODE_NETWORK, 0, INVALID_SOCKET, addrBad, 0, 0, "", true);
+    badPeer.fV2AutoDetect = false;
+    badPeer.fV2Transport = false;
+    badPeer.SetSendVersion(PROTOCOL_VERSION);
+    GetNodeSignals().InitializeNode(&badPeer, *connman);
+    badPeer.nVersion = PROTOCOL_VERSION;
+    PushV1WireMessage(badPeer, NetMsgType::VERACK, "", *connman);
+
+    CKey kBad;
+    kBad.MakeNewKey(true);
+    sharedmn::CSharedMNOffer badSigOffer = makeValidOffer(kBad);
+    badSigOffer.vchSig[0] ^= 0xff;
+    {
+        CDataStream ssBad(SER_NETWORK, PROTOCOL_VERSION);
+        ssBad << badSigOffer;
+        PushV1WireMessage(badPeer, NetMsgType::SHMNOFFER, ssBad.str(), *connman);
+        CNodeStateStats statsBad;
+        BOOST_REQUIRE(GetNodeStateStats(badPeer.GetId(), statsBad));
+        BOOST_CHECK_GE(statsBad.nMisbehavior, 20);
+    }
+
+    // Fake proof-of-funds (UTXO not in pcoinsTip) adds another Misbehaving(20)
+    {
+        sharedmn::CSharedMNOffer fakeUtxoOffer = localOffer;
+        fakeUtxoOffer.fundsOutpoint = COutPoint(InsecureRand256(), 1);
+        BOOST_REQUIRE(fakeUtxoOffer.Sign(kLocal));
+        CDataStream ssFake(SER_NETWORK, PROTOCOL_VERSION);
+        ssFake << fakeUtxoOffer;
+        PushV1WireMessage(badPeer, NetMsgType::SHMNOFFER, ssFake.str(), *connman);
+        CNodeStateStats statsBad;
+        BOOST_REQUIRE(GetNodeStateStats(badPeer.GetId(), statsBad));
+        BOOST_CHECK_GE(statsBad.nMisbehavior, 40);
+    }
+
+    // Trailing garbage triggers Misbehaving(20)
+    {
+        CDataStream ssTrail(SER_NETWORK, PROTOCOL_VERSION);
+        ssTrail << localOffer << static_cast<uint8_t>(0x42);
+        PushV1WireMessage(badPeer, NetMsgType::SHMNOFFER, ssTrail.str(), *connman);
+        CNodeStateStats statsBad;
+        BOOST_REQUIRE(GetNodeStateStats(badPeer.GetId(), statsBad));
+        BOOST_CHECK_GE(statsBad.nMisbehavior, 60);
+    }
+
+    bool fUpdate = false;
+    GetNodeSignals().FinalizeNode(oldPeer.GetId(), fUpdate);
+    GetNodeSignals().FinalizeNode(newPeer.GetId(), fUpdate);
+    GetNodeSignals().FinalizeNode(badPeer.GetId(), fUpdate);
+    sharedmn::g_sharedMNOffers.Clear();
+    {
+        LOCK(cs_main);
+        pindexBestHeader = pOrigBestHeader;
+        chainActive.SetTip(pOrigTip);
+        for (const COutPoint& out : vAddedCoins) {
+            pcoinsTip->SpendCoin(out);
+        }
+        for (const uint256& h : vHashes) {
+            mapBlockIndex.erase(h);
+        }
+    }
+    for (CBlockIndex* pIdx : vIndices) {
+        delete pIdx;
+    }
+    SelectParams(prevNet);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
