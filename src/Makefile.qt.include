@@ -118,6 +118,7 @@ QT_MOC_CPP = \
   qt/kristatech/moc_optionbutton.cpp \
   qt/kristatech/moc_mnmodel.cpp \
   qt/kristatech/moc_masternodewizarddialog.cpp \
+  qt/kristatech/moc_sharedmncontroller.cpp \
   qt/kristatech/moc_mnrow.cpp \
   qt/kristatech/moc_masternodeswidget.cpp \
   qt/kristatech/moc_myaddressrow.cpp \
@@ -234,6 +235,8 @@ BITCOIN_QT_H = \
   qt/kristatech/optionbutton.h \
   qt/kristatech/mnmodel.h \
   qt/kristatech/masternodewizarddialog.h \
+  qt/kristatech/sharedmnsession.h \
+  qt/kristatech/sharedmncontroller.h \
   qt/kristatech/mnrow.h \
   qt/kristatech/masternodeswidget.h \
   qt/kristatech/myaddressrow.h \
@@ -539,6 +542,8 @@ BITCOIN_QT_WALLET_CPP = \
   qt/kristatech/mninfodialog.cpp \
   qt/kristatech/mnmodel.cpp \
   qt/kristatech/masternodewizarddialog.cpp \
+  qt/kristatech/sharedmnsession.cpp \
+  qt/kristatech/sharedmncontroller.cpp \
   qt/kristatech/mnrow.cpp \
   qt/kristatech/masternodeswidget.cpp \
   qt/kristatech/myaddressrow.cpp \

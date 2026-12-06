@@ -1,0 +1,302 @@
+// Copyright (c) 2026 The KristaTech Core Developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+#include "qt/test/sharedmnsessiontests.h"
+
+#include "chainparams.h"
+#include "qt/kristatech/sharedmncontroller.h"
+#include "qt/kristatech/sharedmnsession.h"
+
+#include <univalue.h>
+
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QTemporaryDir>
+
+namespace {
+
+SharedMNSession MakeSampleSession()
+{
+    SharedMNSession s;
+    s.version = SharedMNSession::SESSION_VERSION;
+    s.network = SharedMNSession::activeChainNetworkId();
+    s.sessionId = QStringLiteral("0123456789abcdef0123456789abcdef");
+    s.role = SharedMNRole::Coordinator;
+    s.stage = SharedMNStage::Setup;
+    s.csvLock = 43200;
+    s.adminM = 2;
+    s.collateralSat = 4200LL * COIN;
+    s.refundFeeSat = 100000;
+    s.totalSlots = 2;
+    s.slotSharesBps = {5000, 5000};
+    s.myPubKey = QStringLiteral("0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798");
+    s.myPayoutAddress = QStringLiteral("kt1qalicepayoutaddress0000000000000000000000");
+
+    SharedMNParticipantEntry p1;
+    p1.pubkey = s.myPubKey;
+    p1.payoutAddress = s.myPayoutAddress;
+    p1.shareBps = 5000;
+    p1.fundingTxid = QString(64, QLatin1Char('1'));
+    p1.fundingVout = 0;
+    p1.fundingAmountSat = 2101LL * COIN;
+    p1.changeAddress = QStringLiteral("kt1qalicechange0000000000000000000000000");
+    p1.changeAmountSat = 99950000; // 0.9995 KRISTA
+
+    SharedMNParticipantEntry p2;
+    p2.pubkey = QStringLiteral("02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5");
+    p2.payoutAddress = QStringLiteral("kt1qbobpayoutaddress000000000000000000000000");
+    p2.shareBps = 5000;
+    p2.fundingTxid = QString(64, QLatin1Char('2'));
+    p2.fundingVout = 1;
+    p2.fundingAmountSat = 2105LL * COIN;
+    p2.changeAddress = QStringLiteral("kt1qbobchange000000000000000000000000000");
+    p2.changeAmountSat = 499950000; // 4.9995 KRISTA
+
+    s.participants = {p1, p2};
+    s.vault.taprootAddress = QStringLiteral("kt1pvaulttaprootaddress0000000000000000000000");
+    s.vault.ownerPubKey = QStringLiteral("02") + QString(64, QLatin1Char('a'));
+    s.vault.merkleRoot = QString(64, QLatin1Char('b'));
+    s.vault.musig2PubKeys = {p1.pubkey, p2.pubkey};
+    s.vault.verifiedLocally = true;
+    return s;
+}
+
+QString EncodeRawObjAsPackage(const QJsonObject& obj)
+{
+    const QByteArray rawJson = QJsonDocument(obj).toJson(QJsonDocument::Compact);
+    const QByteArray sum = QCryptographicHash::hash(rawJson, QCryptographicHash::Sha256).left(8).toHex();
+    return QString::fromLatin1(SharedMNSession::PACKAGE_PREFIX) +
+           QString::fromLatin1(rawJson.toBase64()) +
+           QStringLiteral(":") +
+           QString::fromLatin1(sum);
+}
+
+UniValue BuildSampleDecodedPsbt(const SharedMNSession& s,
+                                qint64 vaultOutSat,
+                                qint64 aliceChangeSat,
+                                qint64 bobChangeSat,
+                                const QString& extraAddr = QString(),
+                                qint64 extraSat = 0)
+{
+    UniValue decoded(UniValue::VOBJ);
+    UniValue txObj(UniValue::VOBJ);
+
+    UniValue vin(UniValue::VARR);
+    UniValue psbtIns(UniValue::VARR);
+    for (const SharedMNParticipantEntry& p : s.participants) {
+        UniValue inObj(UniValue::VOBJ);
+        inObj.pushKV("txid", p.fundingTxid.toStdString());
+        inObj.pushKV("vout", p.fundingVout);
+        vin.push_back(inObj);
+
+        UniValue pIn(UniValue::VOBJ);
+        UniValue wu(UniValue::VOBJ);
+        wu.push_back(Pair("amount", SharedMNController::amountValueFromSat(p.fundingAmountSat)));
+        pIn.pushKV("witness_utxo", wu);
+        psbtIns.push_back(pIn);
+    }
+    txObj.pushKV("vin", vin);
+
+    auto makeVout = [](const QString& addr, qint64 sat, int n) {
+        UniValue o(UniValue::VOBJ);
+        o.push_back(Pair("value", SharedMNController::amountValueFromSat(sat)));
+        o.pushKV("n", n);
+        UniValue spk(UniValue::VOBJ);
+        UniValue addrs(UniValue::VARR);
+        addrs.push_back(addr.toStdString());
+        spk.pushKV("addresses", addrs);
+        o.pushKV("scriptPubKey", spk);
+        return o;
+    };
+
+    UniValue vout(UniValue::VARR);
+    int nIdx = 0;
+    vout.push_back(makeVout(s.vault.taprootAddress, vaultOutSat, nIdx++));
+    vout.push_back(makeVout(s.participants[0].changeAddress, aliceChangeSat, nIdx++));
+    vout.push_back(makeVout(s.participants[1].changeAddress, bobChangeSat, nIdx++));
+    if (!extraAddr.isEmpty() && extraSat > 0) {
+        vout.push_back(makeVout(extraAddr, extraSat, nIdx++));
+    }
+    txObj.pushKV("vout", vout);
+
+    decoded.pushKV("tx", txObj);
+    decoded.pushKV("inputs", psbtIns);
+    return decoded;
+}
+
+} // namespace
+
+void SharedMNSessionTests::packageCodecAndValidationTests()
+{
+    SelectParams(CBaseChainParams::MAIN);
+    const SharedMNSession orig = MakeSampleSession();
+    QString err;
+    const QString pkg = orig.encodePackage(&err);
+    QVERIFY2(err.isEmpty(), qPrintable(err));
+    QVERIFY(pkg.startsWith(QStringLiteral("KTSM1:")));
+
+    // Line-wrapped copy/paste round-trip must decode cleanly and clear verifiedLocally
+    QString wrapped = pkg.left(40) + QStringLiteral("\n  ") + pkg.mid(40, 40) + QStringLiteral("\r\n") + pkg.mid(80);
+    SharedMNSession decoded;
+    QVERIFY2(SharedMNSession::decodePackage(wrapped, QStringLiteral("main"), decoded, err), qPrintable(err));
+    QCOMPARE(decoded.sessionId, orig.sessionId);
+    QCOMPARE(decoded.csvLock, orig.csvLock);
+    QCOMPARE(decoded.adminM, orig.adminM);
+    QCOMPARE(decoded.collateralSat, orig.collateralSat);
+    QCOMPARE(decoded.participants.size(), 2);
+    QCOMPARE(decoded.vault.taprootAddress, orig.vault.taprootAddress);
+    QVERIFY(!decoded.vault.verifiedLocally); // Remote vault must never be pre-trusted
+
+    // Wrong network rejection
+    QVERIFY(!SharedMNSession::decodePackage(pkg, QStringLiteral("regtest"), decoded, err));
+    QVERIFY(err.contains(QStringLiteral("Network mismatch")));
+
+    // Checksum tamper rejection
+    QString tampered = pkg;
+    const QChar last = tampered.at(tampered.size() - 1);
+    tampered[tampered.size() - 1] = (last == QLatin1Char('a')) ? QLatin1Char('b') : QLatin1Char('a');
+    QVERIFY(!SharedMNSession::decodePackage(tampered, QStringLiteral("main"), decoded, err));
+    QVERIFY(err.contains(QStringLiteral("checksum"), Qt::CaseInsensitive));
+
+    // Missing required field / unsupported version
+    QJsonObject badVer = orig.toPackageJson();
+    badVer.insert(QStringLiteral("version"), 99);
+    QVERIFY(!SharedMNSession::decodePackage(EncodeRawObjAsPackage(badVer), QStringLiteral("main"), decoded, err));
+}
+
+void SharedMNSessionTests::secretInjectionRejectionTests()
+{
+    SelectParams(CBaseChainParams::MAIN);
+    const SharedMNSession base = MakeSampleSession();
+    SharedMNSession decoded;
+    QString err;
+
+    const QStringList secretKeys = {
+        QStringLiteral("privkey"),
+        QStringLiteral("wif"),
+        QStringLiteral("secNonce"),
+        QStringLiteral("nonceHandle"),
+        QStringLiteral("opBlsSecret"),
+        QStringLiteral("seedPhrase"),
+    };
+    for (const QString& key : secretKeys) {
+        QJsonObject obj = base.toPackageJson();
+        obj.insert(key, QStringLiteral("should_never_be_allowed"));
+        QVERIFY(!SharedMNSession::decodePackage(EncodeRawObjAsPackage(obj), QStringLiteral("main"), decoded, err));
+        QVERIFY2(err.contains(QStringLiteral("secret/forbidden"), Qt::CaseInsensitive), qPrintable(err));
+    }
+
+    // Nested unknown / injected key inside protx object must also fail
+    QJsonObject nested = base.toPackageJson();
+    QJsonObject pto = nested.value(QStringLiteral("protx")).toObject();
+    pto.insert(QStringLiteral("unexpectedField"), QStringLiteral("abc"));
+    nested.insert(QStringLiteral("protx"), pto);
+    QVERIFY(!SharedMNSession::decodePackage(EncodeRawObjAsPackage(nested), QStringLiteral("main"), decoded, err));
+}
+
+void SharedMNSessionTests::mergeAndReplayProtectionTests()
+{
+    SelectParams(CBaseChainParams::MAIN);
+    SharedMNSession coord = MakeSampleSession();
+    coord.protx.keyPathMsgHash = QString(64, QLatin1Char('c'));
+    coord.coopExit.keyPathMsgHash = QString(64, QLatin1Char('d'));
+    coord.activeNonceHandle = QStringLiteral("sn_ram_only_handle");
+    coord.activeNonceContext = QStringLiteral("protx:") + coord.protx.keyPathMsgHash;
+
+    // 1. Mismatched sessionId must be rejected
+    SharedMNSession other = coord;
+    other.sessionId = QStringLiteral("ffffffffffffffffffffffffffffffff");
+    QString err;
+    QVERIFY(!coord.mergeIncomingPackage(other, err));
+
+    // 2. PartialSig for a different ProRegTx keyPathMsgHash must be rejected (replay guard)
+    SharedMNSession replayProtx = coord;
+    replayProtx.protx.keyPathMsgHash = QString(64, QLatin1Char('e'));
+    replayProtx.protxPartialSigs.insert(coord.participants[1].pubkey, QString(64, QLatin1Char('1')));
+    // Because keyPathMsgHash changed in replayProtx, merge accepts the NEW msgHash, OR verify stale sig guard:
+    // Test opposite order: incoming has a partialSig bound to a DIFFERENT keyPathMsgHash while draft has NONE
+    SharedMNSession staleSig = coord;
+    staleSig.protx.keyPathMsgHash.clear();
+    staleSig.protxPartialSigs.insert(coord.participants[1].pubkey, QString(64, QLatin1Char('1')));
+    QVERIFY(!coord.mergeIncomingPackage(staleSig, err));
+    QVERIFY(err.contains(QStringLiteral("keyPathMsgHash")));
+
+    // 3. Matching keyPathMsgHash partialSigs merge cleanly without touching coopExit maps
+    SharedMNSession validCoop = MakeSampleSession();
+    validCoop.coopExit.keyPathMsgHash = coord.coopExit.keyPathMsgHash;
+    validCoop.coopExit.txHex = QStringLiteral("02000000");
+    validCoop.coopPubNonces.insert(coord.participants[1].pubkey, QString(132, QLatin1Char('2')));
+    validCoop.coopPartialSigs.insert(coord.participants[1].pubkey, QString(64, QLatin1Char('3')));
+    QVERIFY2(coord.mergeIncomingPackage(validCoop, err), qPrintable(err));
+    QVERIFY(coord.protxPartialSigs.isEmpty());
+    QCOMPARE(coord.coopPartialSigs.value(coord.participants[1].pubkey), QString(64, QLatin1Char('3')));
+}
+
+void SharedMNSessionTests::sessionStorePersistenceTests()
+{
+    SelectParams(CBaseChainParams::MAIN);
+    QTemporaryDir tmpDir;
+    QVERIFY(tmpDir.isValid());
+    SharedMNSessionStore::setOverrideStorageDir(tmpDir.path());
+
+    SharedMNSession s = MakeSampleSession();
+    s.colTxid = QString(64, QLatin1Char('9'));
+    s.colVout = 0;
+    s.protx.proTxHash = QString(64, QLatin1Char('8'));
+    s.activeNonceHandle = QStringLiteral("sn_secret_never_write_to_disk");
+    s.activeNonceContext = QStringLiteral("protx:test");
+
+    QString err;
+    QVERIFY2(SharedMNSessionStore::saveSession(s, err), qPrintable(err));
+
+    // Verify RAM-only handle was NEVER written to the JSON file on disk
+    QFile rawFile(QDir(tmpDir.path()).filePath(s.sessionId + QStringLiteral(".json")));
+    QVERIFY(rawFile.open(QIODevice::ReadOnly));
+    const QByteArray diskBytes = rawFile.readAll();
+    QVERIFY(!diskBytes.contains("sn_secret_never_write_to_disk"));
+    QVERIFY(!diskBytes.contains("activeNonceHandle"));
+
+    SharedMNSession loaded;
+    QVERIFY2(SharedMNSessionStore::loadSession(s.sessionId, QStringLiteral("main"), loaded, err), qPrintable(err));
+    QCOMPARE(loaded.sessionId, s.sessionId);
+    QVERIFY(loaded.activeNonceHandle.isEmpty());
+    QVERIFY(loaded.vault.verifiedLocally);
+
+    QVERIFY(SharedMNSessionStore::findByCollateral(s.colTxid, 0, QStringLiteral("main"), loaded));
+    QVERIFY(SharedMNSessionStore::findByProTxHash(s.protx.proTxHash, QStringLiteral("main"), loaded));
+    QCOMPARE(SharedMNSessionStore::listSessions(QStringLiteral("main")).size(), 1);
+    QVERIFY(SharedMNSessionStore::removeSession(s.sessionId));
+    QCOMPARE(SharedMNSessionStore::listSessions(QStringLiteral("main")).size(), 0);
+
+    SharedMNSessionStore::setOverrideStorageDir(QString());
+}
+
+void SharedMNSessionTests::psbtAuditSafetyTests()
+{
+    SelectParams(CBaseChainParams::MAIN);
+    SharedMNSession s = MakeSampleSession();
+    QString summary, err;
+
+    // 1. Valid balanced PSBT (collateral 4200, Alice in 2101 -> out 0.9995, Bob in 2105 -> out 4.9995, fee 0.001)
+    const UniValue validPsbt = BuildSampleDecodedPsbt(s, 4200LL * COIN, 99950000, 499950000);
+    QVERIFY2(SharedMNController::auditFundingPsbt(validPsbt, s, s.myPubKey, summary, err), qPrintable(err));
+    QVERIFY(summary.contains(s.vault.taprootAddress));
+
+    // 2. Reject unknown attacker output
+    const UniValue thiefPsbt = BuildSampleDecodedPsbt(
+        s, 4200LL * COIN, 49950000, 499950000, QStringLiteral("kt1qattacker00000000000000000000000000000"), 50000000);
+    QVERIFY(!SharedMNController::auditFundingPsbt(thiefPsbt, s, s.myPubKey, summary, err));
+    QVERIFY(err.contains(QStringLiteral("Unknown output")));
+
+    // 3. Reject wrong vault amount
+    const UniValue shortVault = BuildSampleDecodedPsbt(s, 4199LL * COIN, 99950000, 499950000);
+    QVERIFY(!SharedMNController::auditFundingPsbt(shortVault, s, s.myPubKey, summary, err));
+
+    // 4. Reject siphon via inflated fee / missing Alice change
+    const UniValue hugeFeePsbt = BuildSampleDecodedPsbt(s, 4200LL * COIN, 10000000, 499950000);
+    QVERIFY(!SharedMNController::auditFundingPsbt(hugeFeePsbt, s, s.myPubKey, summary, err));
+}

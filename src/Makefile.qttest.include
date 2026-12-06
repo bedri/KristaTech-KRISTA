@@ -4,15 +4,19 @@
 bin_PROGRAMS += qt/test/test_kristatech-qt
 TESTS += qt/test/test_kristatech-qt
 
-TEST_QT_MOC_CPP = qt/test/moc_uritests.cpp
+TEST_QT_MOC_CPP = \
+  qt/test/moc_sharedmnsessiontests.cpp \
+  qt/test/moc_uritests.cpp
 
 TEST_QT_H = \
+  qt/test/sharedmnsessiontests.h \
   qt/test/uritests.h
 
 qt_test_test_kristatech_qt_CPPFLAGS = $(AM_CPPFLAGS) $(BITCOIN_INCLUDES) $(BITCOIN_QT_INCLUDES) \
   $(QT_INCLUDES) $(QT_TEST_INCLUDES)
 
 qt_test_test_kristatech_qt_SOURCES = \
+  qt/test/sharedmnsessiontests.cpp \
   qt/test/test_main.cpp \
   qt/test/uritests.cpp \
   $(TEST_QT_H)
