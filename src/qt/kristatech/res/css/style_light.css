@@ -4117,6 +4117,149 @@ QMessageBox QPushButton:hover {
   background-color: #4A679E;
 }
 
+QFileDialog {
+  background-color: #F8FAFC;
+  color: #1C2B45;
+}
+
+QFileDialog QLabel {
+  color: #1C2B45;
+  background-color: transparent;
+}
+
+QFileDialog QLineEdit {
+  background-color: #FFFFFF;
+  color: #0F172A;
+  border: 1px solid #CBD5E1;
+  border-radius: 5px;
+  padding: 4px 8px;
+  selection-background-color: #3E5B94;
+  selection-color: #FFFFFF;
+}
+
+QFileDialog QLineEdit:focus {
+  border: 1px solid #3E5B94;
+}
+
+QFileDialog QComboBox {
+  background-color: #FFFFFF;
+  color: #0F172A;
+  border: 1px solid #CBD5E1;
+  border-radius: 5px;
+  padding: 4px 24px 4px 8px;
+  font-size: 13px;
+}
+
+QFileDialog QComboBox QAbstractItemView {
+  background-color: #FFFFFF;
+  color: #1C2B45;
+  border: 1px solid #CBD5E1;
+  selection-background-color: #3E5B94;
+  selection-color: #FFFFFF;
+}
+
+QFileDialog QTreeView,
+QFileDialog QListView {
+  background-color: #FFFFFF;
+  alternate-background-color: #F8FAFC;
+  color: #1C2B45;
+  border: 1px solid #CBD5E1;
+  border-radius: 6px;
+  outline: none;
+}
+
+QFileDialog QTreeView::item,
+QFileDialog QListView::item {
+  padding: 3px 6px;
+  color: #1C2B45;
+}
+
+QFileDialog QTreeView::item:hover,
+QFileDialog QListView::item:hover {
+  background-color: #EEF3FA;
+  color: #0F172A;
+}
+
+QFileDialog QTreeView::item:selected,
+QFileDialog QListView::item:selected {
+  background-color: #3E5B94;
+  color: #FFFFFF;
+}
+
+QFileDialog QHeaderView {
+  background-color: #F1F5F9;
+  border: none;
+}
+
+QFileDialog QHeaderView::section {
+  background-color: #F1F5F9;
+  color: #334155;
+  border: none;
+  border-bottom: 1px solid #CBD5E1;
+  border-right: 1px solid #E2E8F0;
+  padding: 5px 8px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+QFileDialog QSplitter::handle {
+  background-color: #CBD5E1;
+}
+
+QFileDialog QToolButton {
+  background-color: #FFFFFF;
+  color: #1C2B45;
+  border: 1px solid #CBD5E1;
+  border-radius: 5px;
+  padding: 3px;
+  min-width: 22px;
+  min-height: 22px;
+}
+
+QFileDialog QToolButton:hover {
+  background-color: #EEF3FA;
+}
+
+QFileDialog QToolButton:checked,
+QFileDialog QToolButton:pressed {
+  background-color: #DBEAFE;
+}
+
+QFileDialog QToolButton:disabled {
+  background-color: #F1F5F9;
+  border-color: #CBD5E1;
+}
+
+QFileDialog QDialogButtonBox {
+  dialogbuttonbox-buttons-have-icons: 0;
+}
+
+QFileDialog QPushButton {
+  background-color: #3E5B94;
+  color: #FFFFFF;
+  border: 1px solid #3E5B94;
+  border-radius: 6px;
+  padding: 5px 16px;
+  min-height: 24px;
+  min-width: 72px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+QFileDialog QPushButton:hover {
+  background-color: #2F4A7D;
+}
+
+QFileDialog QPushButton:pressed {
+  background-color: #253B63;
+}
+
+QFileDialog QPushButton:disabled {
+  background-color: #E2E8F0;
+  color: #94A3B8;
+  border-color: #CBD5E1;
+}
+
 /* Keyboard Focus Rings (Light Theme) */
 QPushButton:focus,
 QToolButton:focus,

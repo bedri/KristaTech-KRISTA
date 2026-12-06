@@ -1330,6 +1330,12 @@ void URITests::visualDesignerLifecycleTests()
         QVERIFY(!light1.isEmpty());
         QCOMPARE(light1, light2);
         QVERIFY(light1 != dark1);
+        for (const QString& themed : {dark1, light1}) {
+            QVERIFY(themed.contains(QStringLiteral("QFileDialog {")));
+            QVERIFY(themed.contains(QStringLiteral("QFileDialog QTreeView")));
+            QVERIFY(themed.contains(QStringLiteral("QFileDialog QLineEdit")));
+            QVERIFY(themed.contains(QStringLiteral("QFileDialog QHeaderView")));
+        }
 
         const QString sLight1 = buildSettingsPageStyleSheet(true);
         const QString sLight2 = buildSettingsPageStyleSheet(true);
