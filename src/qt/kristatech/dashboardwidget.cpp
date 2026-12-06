@@ -1093,8 +1093,8 @@ void DashboardWidget::refreshOverviewStats()
             .arg(dAccruedPct, 0, 'f', 1)
             .arg(nInactivityBlocks);
     }
-    if (cardKpiAccruing) cardKpiAccruing->setToolTip(accruedTip);
-    if (lblKpiAccruingVal) lblKpiAccruingVal->setToolTip(accruedTip);
+    if (cardKpiAccruing) GUIUtil::setRichToolTip(cardKpiAccruing, accruedTip);
+    if (lblKpiAccruingVal) GUIUtil::setRichToolTip(lblKpiAccruingVal, accruedTip);
 
     // 2. Earnings Snapshot (full wallet history via cached aggregator: 24h, 7d, 4-series split)
     WalletModel::WalletActivitySummary activity;

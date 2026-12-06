@@ -151,6 +151,12 @@ bool showBackups();
 // Replace invalid default fonts with known good ones
 void SubstituteFonts(const QString& language);
 
+/** Set a developer-authored rich-HTML tooltip on a widget so ToolTipToRichTextFilter
+ *  preserves its trusted markup while keeping ordinary widget->setToolTip() calls
+ *  unconditionally HTML-escaped. Any untrusted placeholders interpolated into richHtml
+ *  MUST already be escaped with QString::toHtmlEscaped(). */
+void setRichToolTip(QWidget* widget, const QString& richHtml);
+
 /** Qt event filter that intercepts ToolTipChange events, and replaces the tooltip with a rich text
       representation if needed. This assures that Qt can word-wrap long tooltip messages.
       Tooltips longer than the provided size threshold (in characters) are wrapped.

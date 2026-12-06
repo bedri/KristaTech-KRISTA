@@ -238,7 +238,8 @@ void MinerHubWidget::initMinerHub()
     lblMinerHubTitle->setFont(titleFont);
 
     lblMinerHubSubtitle = new QLabel(tr("Cooperative CPU & GPU Mining — validators sleep idle until VRF-elected (no 24/7 CPU burn): 0 → 250 KRISTA."), minerHubCard);
-    lblMinerHubSubtitle->setToolTip(tr("<qt><b>3-Tier Role-Separated ADAM Consensus (Model D — 10 miner seats):</b> 5 Coin-Lock (250 KRISTA) + 5 Free Entry (0 KRISTA), each earning <b>3.50%+</b> net per solved puzzle (35% base + early-MN ramp surplus when active MNs &lt; 25).<br/><b>Masternodes (4,200 KRISTA):</b> Dedicated to LLMQ Finality (up to 35%), Passive MN Queue (10%), and PoBLS Coordinator (3% PoS) — MNs do not compete for miner seats.<br/><b>Idle-Until-Elected CPU Model:</b> Registered miners burn zero CPU while waiting and solve only 1 short puzzle per elected block.<br/><b>Progression Ladder:</b> 0 KRISTA (Free Entry) &rarr; PoS Staking / 250 KRISTA (Coin-Lock) &rarr; 4,200 KRISTA (Masternode).</qt>"));
+    GUIUtil::setRichToolTip(lblMinerHubSubtitle, tr("<qt><b>3-Tier Role-Separated ADAM Consensus (Model D — 10 miner seats):</b> 5 Coin-Lock (250 KRISTA) + 5 Free Entry (0 KRISTA), each earning <b>3.50%+</b> net per solved puzzle (35% base + early-MN ramp surplus when active MNs &lt; 25).<br/><b>Masternodes (4,200 KRISTA):</b> Dedicated to LLMQ Finality (up to 35%), Passive MN Queue (10%), and PoBLS Coordinator (3% PoS) — MNs do not compete for miner seats.<br/><b>Idle-Until-Elected CPU Model:</b> Registered miners burn zero CPU while waiting and solve only 1 short puzzle per elected block.<br/><b>Progression Ladder:</b> 0 KRISTA (Free Entry) &rarr; PoS Staking / 250 KRISTA (Coin-Lock) &rarr; 4,200 KRISTA (Masternode).</qt>"));
+    lblMinerHubSubtitle->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
     titleCol->addWidget(lblMinerHubTitle);
     titleCol->addWidget(lblMinerHubSubtitle);
 
@@ -274,7 +275,7 @@ void MinerHubWidget::initMinerHub()
     spinMinerThreads->setSuffix(spinMinerThreads->value() == 1 ? tr(" thread") : tr(" threads"));
     spinMinerThreads->setFixedHeight(34);
     spinMinerThreads->setMinimumWidth(96);
-    spinMinerThreads->setToolTip(tr("<qt>Number of CPU threads to use for cooperative ADAM puzzle solving and block coordination.<br/>Use − / + buttons, mouse wheel, or keyboard arrows.</qt>"));
+    GUIUtil::setRichToolTip(spinMinerThreads, tr("<qt>Number of CPU threads to use for cooperative ADAM puzzle solving and block coordination.<br/>Use − / + buttons, mouse wheel, or keyboard arrows.</qt>"));
 
     btnMinerThreadsInc = new QPushButton(QStringLiteral("+"), minerThreadsStepperFrame);
     btnMinerThreadsInc->setFixedSize(32, 34);
@@ -395,7 +396,7 @@ void MinerHubWidget::initMinerHub()
         btnOut->setMinimumHeight(36);
         btnOut->setCursor(Qt::PointingHandCursor);
         btnOut->setFocusPolicy(Qt::TabFocus);
-        btnOut->setToolTip(btnTip);
+        GUIUtil::setRichToolTip(btnOut, btnTip);
 
         cl->addWidget(lTitle);
         cl->addWidget(lSpecs);
@@ -997,7 +998,7 @@ void MinerHubWidget::refreshMinerHubStatus()
             "QLabel#lblAdamSolutionsLive { background-color: %1; color: %2; border: 1px solid %3; "
             "border-radius: 6px; padding: 3px 8px; font-size: 12px; font-weight: bold; }"
         ).arg(solBg, solFg, solBorder));
-        lblAdamSolutionsLive->setToolTip(tr("<qt><b>Live Block #%1 ADAM Solutions:</b> %2 cached solutions out of %3 elected seats (quorum threshold: %4).<br/><b>Time since Block #%5:</b> %6s</qt>")
+        GUIUtil::setRichToolTip(lblAdamSolutionsLive, tr("<qt><b>Live Block #%1 ADAM Solutions:</b> %2 cached solutions out of %3 elected seats (quorum threshold: %4).<br/><b>Time since Block #%5:</b> %6s</qt>")
             .arg(tipHeight + 1).arg(nSolCount).arg(nDisplaySeats).arg(nEffThresh).arg(tipHeight).arg(nTipAge));
     };
 
@@ -1596,8 +1597,8 @@ void MinerHubWidget::refreshMinerHubStatus()
         .arg(nUnregExtCount)
         .arg(nNextHeight)
         .arg(nElectedNowCount);
-    lblStatMyMinersVal->setToolTip(seatsTip);
-    if (lblStatMyMinersTitle) lblStatMyMinersTitle->setToolTip(seatsTip);
+    GUIUtil::setRichToolTip(lblStatMyMinersVal, seatsTip);
+    if (lblStatMyMinersTitle) GUIUtil::setRichToolTip(lblStatMyMinersTitle, seatsTip);
 
     const int displayUnit = (walletModel && walletModel->getOptionsModel())
         ? walletModel->getOptionsModel()->getDisplayUnit()
@@ -1617,8 +1618,8 @@ void MinerHubWidget::refreshMinerHubStatus()
         .arg(QLocale().toString(nPosStakeHits))
         .arg(QLocale().toString(nMinerValidatorHits + nPosStakeHits));
     lblStatHitsVal->setText(hitsStr);
-    lblStatHitsVal->setToolTip(hitsTip);
-    if (lblStatHitsTitle) lblStatHitsTitle->setToolTip(hitsTip);
+    GUIUtil::setRichToolTip(lblStatHitsVal, hitsTip);
+    if (lblStatHitsTitle) GUIUtil::setRichToolTip(lblStatHitsTitle, hitsTip);
 
     const QString minerEarnedStr = BitcoinUnits::floorWithUnit(displayUnit, nMinerValidatorEarned, false, BitcoinUnits::separatorAlways, true);
     const QString posEarnedStr = BitcoinUnits::floorWithUnit(displayUnit, nPosStakeEarned, false, BitcoinUnits::separatorAlways, true);
@@ -1631,14 +1632,14 @@ void MinerHubWidget::refreshMinerHubStatus()
         .arg(posEarnedStr)
         .arg(grandEarnedStr);
     lblStatEarnedVal->setText(minerEarnedStr);
-    lblStatEarnedVal->setToolTip(earnedTip);
-    if (lblStatEarnedTitle) lblStatEarnedTitle->setToolTip(earnedTip);
+    GUIUtil::setRichToolTip(lblStatEarnedVal, earnedTip);
+    if (lblStatEarnedTitle) GUIUtil::setRichToolTip(lblStatEarnedTitle, earnedTip);
 
     const QString immatureStr = BitcoinUnits::floorWithUnit(displayUnit, nImmatureBalance, false, BitcoinUnits::separatorAlways, true);
     const QString immatureTip = tr("<qt>Newly minted mining, staking, Masternode, and LLMQ rewards awaiting %1-block maturity before becoming spendable.</qt>").arg(nMatConfs);
     lblStatImmatureVal->setText(immatureStr);
-    lblStatImmatureVal->setToolTip(immatureTip);
-    if (lblStatImmatureTitle) lblStatImmatureTitle->setToolTip(immatureTip);
+    GUIUtil::setRichToolTip(lblStatImmatureVal, immatureTip);
+    if (lblStatImmatureTitle) GUIUtil::setRichToolTip(lblStatImmatureTitle, immatureTip);
 
     const CAmount nFlushThreshold = rewardledger::GetRewardFlushThreshold(nNextHeight);
     const double dAccruedPct = (nFlushThreshold > 0)
@@ -1673,8 +1674,8 @@ void MinerHubWidget::refreshMinerHubStatus()
                 .arg(nInactivityBlocks);
             lblStatAccruedVal->setText(tr("%1 (%2%)").arg(accruedStr).arg(dAccruedPct, 0, 'f', 1));
         }
-        lblStatAccruedVal->setToolTip(accruedTip);
-        if (lblStatAccruedTitle) lblStatAccruedTitle->setToolTip(accruedTip);
+        GUIUtil::setRichToolTip(lblStatAccruedVal, accruedTip);
+        if (lblStatAccruedTitle) GUIUtil::setRichToolTip(lblStatAccruedTitle, accruedTip);
     }
 
     lblRosterSection->setText(tr("My Registered Miner Addresses & Live Block #%1 Committee Status:").arg(QLocale().toString(nNextHeight)));
@@ -1794,7 +1795,7 @@ void MinerHubWidget::refreshMinerHubStatus()
                      formatDailyEst(estCoinLock));
             lblTrackCoinLockMeta->setText(walletLine + "\n" + econLine);
             if (cardTrackCoinLock) {
-                cardTrackCoinLock->setToolTip(tr("<qt><b>Coin-Lock (250 KRISTA):</b> Refundable 2,880-block (~24h) CLTV lock.<br/>• Active Pool: <b>%1</b> miners sharing <b>%2</b> dedicated seats.<br/>• Est. Selection Chance: <b>%3%</b>/block (%4).<br/>• <b>Idle CPU:</b> Sleeps idle unless VRF-elected; earns toward 4,200 KRISTA MN.</qt>")
+                GUIUtil::setRichToolTip(cardTrackCoinLock, tr("<qt><b>Coin-Lock (250 KRISTA):</b> Refundable 2,880-block (~24h) CLTV lock.<br/>• Active Pool: <b>%1</b> miners sharing <b>%2</b> dedicated seats.<br/>• Est. Selection Chance: <b>%3%</b>/block (%4).<br/>• <b>Idle CPU:</b> Sleeps idle unless VRF-elected; earns toward 4,200 KRISTA MN.</qt>")
                     .arg(loc.toString((qulonglong)powStats.nCoinLockCount),
                          QString::number(nCoinLockSeats),
                          formatChancePct(estCoinLock),
@@ -1824,7 +1825,7 @@ void MinerHubWidget::refreshMinerHubStatus()
                      formatDailyEst(estZeroPoW));
             lblTrackZeroPoWMeta->setText(walletLine + "\n" + econLine);
             if (cardTrackZeroPoW) {
-                cardTrackZeroPoW->setToolTip(tr("<qt><b>Free Entry Zero-Coin (0 KRISTA):</b> 240-block (~2h) zero-collateral seat.<br/>• Active Pool: <b>%1 / %2</b> miners sharing <b>%3</b> permanent seats.<br/>• Current Reg Difficulty: <b>%4</b> (%5, %6-block challenge window).<br/>• Est. Selection Chance: <b>%7%</b>/block (%8).<br/>• <b>Starter Track:</b> Ideal for 0 KRISTA — save 250 KRISTA to upgrade to Coin-Lock (5 dedicated seats + 24h lock).</qt>")
+                GUIUtil::setRichToolTip(cardTrackZeroPoW, tr("<qt><b>Free Entry Zero-Coin (0 KRISTA):</b> 240-block (~2h) zero-collateral seat.<br/>• Active Pool: <b>%1 / %2</b> miners sharing <b>%3</b> permanent seats.<br/>• Current Reg Difficulty: <b>%4</b> (%5, %6-block challenge window).<br/>• Est. Selection Chance: <b>%7%</b>/block (%8).<br/>• <b>Starter Track:</b> Ideal for 0 KRISTA — save 250 KRISTA to upgrade to Coin-Lock (5 dedicated seats + 24h lock).</qt>")
                     .arg(loc.toString((qulonglong)powStats.nZeroCoinCount),
                          loc.toString((qulonglong)MAX_ZEROCOIN_BOOTSTRAP_MINERS_FAIRNESS),
                          QString::number(nFreeSeats),
@@ -1855,7 +1856,7 @@ void MinerHubWidget::refreshMinerHubStatus()
 
         if (btnRegZeroPoW && !isSolvingPoWReg.load()) {
             const bool fZeroPoolFull = (powStats.nZeroCoinCount >= MAX_ZEROCOIN_BOOTSTRAP_MINERS_FAIRNESS);
-            btnRegZeroPoW->setToolTip(tr("<qt><b>Free Entry Zero-Coin PoW</b> (%1 permanent seats for 0-KRISTA newcomers, cap %2 • %3-bit reg PoW)</qt>")
+            GUIUtil::setRichToolTip(btnRegZeroPoW, tr("<qt><b>Free Entry Zero-Coin PoW</b> (%1 permanent seats for 0-KRISTA newcomers, cap %2 • %3-bit reg PoW)</qt>")
                 .arg(QString::number(nFreeSeats), loc.toString((qulonglong)MAX_ZEROCOIN_BOOTSTRAP_MINERS_FAIRNESS), QString::number(powStats.nZeroCoinBits)));
             if (fPendingPoW) {
                 btnRegZeroPoW->setEnabled(false);

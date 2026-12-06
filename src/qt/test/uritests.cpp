@@ -1599,6 +1599,43 @@ void URITests::securityUiHardeningTests()
             QCOMPARE(clipboard->text(QClipboard::Clipboard), QStringLiteral("other_public_text"));
             clipboard->clear(QClipboard::Clipboard);
         }
+
+        // Verify ToolTipToRichTextFilter escapes untrusted rich tooltips (short & long) while preserving GUIUtil::setRichToolTip()
+        {
+            QCoreApplication* app = QCoreApplication::instance();
+            QVERIFY(app != nullptr);
+            GUIUtil::ToolTipToRichTextFilter filter(80);
+            struct FilterGuard {
+                QCoreApplication* app;
+                QObject* filter;
+                ~FilterGuard() { if (app && filter) app->removeEventFilter(filter); }
+            } guard{app, &filter};
+            app->installEventFilter(&filter);
+
+            QLabel lbl;
+            // 1. Long untrusted HTML passed to setToolTip must be escaped
+            lbl.setToolTip(QStringLiteral("<qt><b>evil</b><img src=x></qt>") + QString(90, QLatin1Char('a')));
+            QVERIFY(lbl.toolTip().contains(QStringLiteral("&lt;qt&gt;&lt;b&gt;evil&lt;/b&gt;&lt;img")));
+
+            // 2. Short untrusted HTML passed to setToolTip must also be escaped
+            lbl.setToolTip(QStringLiteral("<img src=x>"));
+            QVERIFY(lbl.toolTip().contains(QStringLiteral("&lt;img")));
+
+            // 3. Trusted rich tooltip via GUIUtil::setRichToolTip must not be double-escaped
+            const QString trustedHtml = QStringLiteral("<qt><b>Model D</b><br/>M &lt; 25</qt>") + QString(90, QLatin1Char(' '));
+            GUIUtil::setRichToolTip(&lbl, trustedHtml);
+            QVERIFY(lbl.toolTip().startsWith(QStringLiteral("<qt><b>Model D</b>")));
+            QVERIFY(!lbl.toolTip().contains(QStringLiteral("&lt;b&gt;")));
+
+            // 4. Subsequent untrusted setToolTip on the same widget must still be escaped
+            lbl.setToolTip(QStringLiteral("<qt><b>injected</b></qt>") + QString(90, QLatin1Char('b')));
+            QVERIFY(lbl.toolTip().contains(QStringLiteral("&lt;b&gt;injected")));
+
+            // 5. Clearing tooltip resets trusted marker so re-passing the same HTML via setToolTip is escaped
+            lbl.setToolTip(QString());
+            lbl.setToolTip(trustedHtml);
+            QVERIFY(lbl.toolTip().contains(QStringLiteral("&lt;b&gt;Model&nbsp;D")));
+        }
     }
 }
 

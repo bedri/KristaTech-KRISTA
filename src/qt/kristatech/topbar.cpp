@@ -1184,17 +1184,17 @@ void TopBar::updateBalances(const interfaces::WalletBalances& newBalance)
         "• <b>Pending (Unconfirmed):</b> %5<br/>"
         "• <b>Accruing Rewards (%6):</b> %7</qt>")
         .arg(strTotal, strAvail, strLocked, strImmature, strPending, accruedStatusNote, strAccrued);
-    ui->labelAmountTopPiv->setToolTip(balTooltip);
+    GUIUtil::setRichToolTip(ui->labelAmountTopPiv, balTooltip);
     if (labelLockedTopPiv) {
-        labelLockedTopPiv->setToolTip(balTooltip);
+        GUIUtil::setRichToolTip(labelLockedTopPiv, balTooltip);
     }
     if (labelAccruingTopPiv) {
-        labelAccruingTopPiv->setToolTip(balTooltip);
+        GUIUtil::setRichToolTip(labelAccruingTopPiv, balTooltip);
     }
 
     // Expanded (Home header)
     ui->labelAmountPiv->setText(strTotal);
-    ui->labelAmountPiv->setToolTip(balTooltip);
+    GUIUtil::setRichToolTip(ui->labelAmountPiv, balTooltip);
     ui->labelAvailablePiv->setText(strAvail);
     ui->labelAvailablePiv->setToolTip(tr("Spendable balance ready for transactions and staking"));
     ui->labelPendingPiv->setText(strPending);

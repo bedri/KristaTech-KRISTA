@@ -939,12 +939,12 @@ void CoinControlDialog::updateLabels()
 
     ui->labelCoinControlFee->setToolTip(toolTip4);
     ui->labelCoinControlAfterFee->setToolTip(toolTip4);
-    ui->labelCoinControlBytes->setToolTip(toolTip1);
+    GUIUtil::setRichToolTip(ui->labelCoinControlBytes, toolTip1);
     ui->labelCoinControlLowOutput->setToolTip(toolTip3);
     ui->labelCoinControlChange->setToolTip(toolTip4);
     ui->labelCoinControlFeeText->setToolTip(ui->labelCoinControlFee->toolTip());
     ui->labelCoinControlAfterFeeText->setToolTip(ui->labelCoinControlAfterFee->toolTip());
-    ui->labelCoinControlBytesText->setToolTip(ui->labelCoinControlBytes->toolTip());
+    GUIUtil::setRichToolTip(ui->labelCoinControlBytesText, toolTip1);
     ui->labelCoinControlLowOutputText->setToolTip(ui->labelCoinControlLowOutput->toolTip());
     ui->labelCoinControlChangeText->setToolTip(ui->labelCoinControlChange->toolTip());
 

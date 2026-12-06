@@ -69,6 +69,7 @@
 #include <QThread>
 #include <QTimer>
 #include <QUrlQuery>
+#include <QVariant>
 #include <QMouseEvent>
 
 
@@ -616,6 +617,17 @@ void SubstituteFonts(const QString& language)
 #endif
 }
 
+void setRichToolTip(QWidget* widget, const QString& richHtml)
+{
+    if (!widget) return;
+    QString normalized = richHtml;
+    if (!normalized.isEmpty() && !normalized.startsWith(QLatin1String("<qt"), Qt::CaseInsensitive)) {
+        normalized = QStringLiteral("<qt>") + normalized + QStringLiteral("</qt>");
+    }
+    widget->setProperty("_krista_esc_tip", normalized);
+    widget->setToolTip(normalized);
+}
+
 ToolTipToRichTextFilter::ToolTipToRichTextFilter(int size_threshold, QObject* parent) : QObject(parent),
                                                                                         size_threshold(size_threshold),
                                                                                         m_adjustingTip(false)
@@ -656,7 +668,7 @@ static void FixToolTipPopupGeometry(QLabel* tip, bool updateSize, bool updatePos
             tip->setWordWrap(true);
             int wrappedH = tip->heightForWidth(maxTipWidth);
             if (wrappedH <= 0) wrappedH = tip->sizeHint().height();
-            targetSize = QSize(maxTipWidth, std::max(wrappedH, unwrapped.height()) + 4);
+            targetSize = QSize(maxTipWidth, std::max(wrappedH, unwrapped.height()) + 8);
         }
         if (tip->size() != targetSize) {
             tip->resize(targetSize);
@@ -723,7 +735,12 @@ bool ToolTipToRichTextFilter::eventFilter(QObject* obj, QEvent* evt)
     if (evt->type() == QEvent::ToolTipChange) {
         QWidget* widget = static_cast<QWidget*>(obj);
         QString tooltip = widget->toolTip();
-        if (tooltip.size() > size_threshold && widget->property("_krista_esc_tip").toString() != tooltip) {
+        if (tooltip.isEmpty()) {
+            widget->setProperty("_krista_esc_tip", QVariant());
+            return false;
+        }
+        if ((tooltip.size() > size_threshold || Qt::mightBeRichText(tooltip)) &&
+            widget->property("_krista_esc_tip").toString() != tooltip) {
             // Unconditionally escape HTML metacharacters so untrusted metadata cannot inject rich text
             tooltip = "<qt>" + HtmlEscape(tooltip, true) + "</qt>";
             widget->setProperty("_krista_esc_tip", tooltip);
