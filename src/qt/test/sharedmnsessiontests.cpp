@@ -11,12 +11,16 @@
 
 #include <univalue.h>
 
+#include <QApplication>
+#include <QCloseEvent>
 #include <QCryptographicHash>
+#include <QDialog>
 #include <QDir>
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QTemporaryDir>
+#include <QTimer>
 
 namespace {
 
@@ -348,6 +352,64 @@ void SharedMNSessionTests::wizardSteps0to2GateAndThemeTests()
     QVERIFY(!dlg.isNextButtonEnabled());
     dlg.setSessionForTesting(s, 15);
     QVERIFY(dlg.isNextButtonEnabled());
+
+    SharedMNSessionStore::setOverrideStorageDir(QString());
+}
+
+void SharedMNSessionTests::wizardSteps3to4AndCloseGuardTests()
+{
+    SelectParams(CBaseChainParams::MAIN);
+    QTemporaryDir tmpDir;
+    QVERIFY(tmpDir.isValid());
+    SharedMNSessionStore::setOverrideStorageDir(tmpDir.path());
+
+    SharedMNWizardDialog dlg(nullptr);
+    SharedMNSession s = MakeSampleSession();
+    s.colTxid = QString(64, QLatin1Char('9'));
+    s.colVout = 0;
+    s.protx.txHex = QStringLiteral("0200");
+    s.protx.keyPathMsgHash = QString(64, QLatin1Char('c'));
+
+    // Step 3 Round 2 disabled before all N pubNonces + activeNonceHandle
+    s.protxPubNonces.insert(s.participants[0].pubkey, QString(132, QLatin1Char('1')));
+    s.activeNonceHandle = QStringLiteral("sn_active_1");
+    s.activeNonceContext = QStringLiteral("protx");
+    dlg.setSessionForTesting(s, 15);
+    dlg.navigateToStep(3);
+    QVERIFY(!dlg.isStep3Round2Enabled());
+
+    // Round 2 enabled once all N pubNonces arrive and activeNonceHandle is set
+    s.protxPubNonces.insert(s.participants[1].pubkey, QString(132, QLatin1Char('2')));
+    dlg.setSessionForTesting(s, 15);
+    QVERIFY(dlg.isStep3Round2Enabled());
+
+    // Step 4 CTV exit disabled below csvLock (43199 < 43200), enabled at csvLock (43200)
+    dlg.navigateToStep(4);
+    dlg.setSessionForTesting(s, 43199);
+    QVERIFY(!dlg.isStep4CtvExitEnabled());
+    dlg.setSessionForTesting(s, 43200);
+    QVERIFY(dlg.isStep4CtvExitEnabled());
+
+    // Close guard when activeNonceHandle is present: cancelling confirmation preserves handle and blocks close
+    dlg.show();
+    QTest::qWait(10);
+    QTimer::singleShot(15, []() {
+        if (QDialog* activeModal = qobject_cast<QDialog*>(QApplication::activeModalWidget())) {
+            activeModal->reject();
+        }
+    });
+    QVERIFY(!dlg.close());
+    QVERIFY(dlg.isVisible());
+    QCOMPARE(dlg.session().activeNonceHandle, QStringLiteral("sn_active_1"));
+
+    // Accepting confirmation clears activeNonceHandle and closes cleanly
+    QTimer::singleShot(15, []() {
+        if (QDialog* activeModal = qobject_cast<QDialog*>(QApplication::activeModalWidget())) {
+            activeModal->accept();
+        }
+    });
+    QVERIFY(dlg.close());
+    QVERIFY(dlg.session().activeNonceHandle.isEmpty());
 
     SharedMNSessionStore::setOverrideStorageDir(QString());
 }

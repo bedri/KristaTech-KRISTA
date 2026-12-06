@@ -113,6 +113,26 @@ private Q_SLOTS:
     void onFinalizeBroadcastPsbtClicked();
     void onCheckCollateralConfsClicked();
 
+    // Step 3 slots (MuSig2 Register & 3-of-5 Tapscript Operator Rotation)
+    void onGenerateLegacyVoteAddrClicked(bool forRotation);
+    void onProtxPrepareClicked();
+    void onProtxRound1Clicked();
+    void onProtxRound2Clicked();
+    void onProtxResetRoundsClicked();
+    void onProtxBroadcastClicked();
+    void onProtxRefreshInfoClicked();
+    void onRotPrepareClicked();
+    void onRotSignLeafClicked();
+    void onRotBroadcastClicked();
+
+    // Step 4 slots (Cooperative Exit & CTV Emergency Exit)
+    void onCoopBuildClicked();
+    void onCoopRound1Clicked();
+    void onCoopRound2Clicked();
+    void onCoopResetRoundsClicked();
+    void onCoopBroadcastClicked();
+    void onCtvExitClicked();
+
 private:
     enum class BannerTone { Info, Success, Warning, Error };
 
@@ -144,6 +164,10 @@ private:
     qint64 resolveActiveChainCollateralSat() const;
     bool confirmAbandonActiveNonce();
     void releaseMuSig2Unlock();
+    void runMuSig2Round1(bool isCoopExit);
+    void runMuSig2Round2(bool isCoopExit);
+    void resetMuSig2Rounds(bool isCoopExit);
+    QStringList sortedMuSig2PubKeys() const;
 
     WalletModel* m_walletModel{nullptr};
     SharedMNController* m_controller{nullptr};
@@ -251,11 +275,54 @@ private:
     QTimer* m_colPollTimer{nullptr};
     QVector<OfferUtxoItem> m_fundingUtxos;
 
-    // Step 3 & Step 4 widgets (wired in F6; guard handles exposed cleanly)
-    QWidget* m_step3Placeholder{nullptr};
-    QWidget* m_step4Placeholder{nullptr};
+    // Step 3 widgets (MuSig2 ProRegTx & 3-of-5 Operator Rotation)
+    QTabWidget* m_step3Tabs{nullptr};
+    QLineEdit* m_editProtxService{nullptr};
+    QLineEdit* m_editProtxOpBlsPub{nullptr};
+    QLineEdit* m_editProtxOpBlsPoP{nullptr};
+    QLineEdit* m_editProtxVoteAddr{nullptr};
+    QPushButton* m_btnGenProtxVoteAddr{nullptr};
+    QSpinBox* m_spinProtxOpRewardBps{nullptr};
+    QPushButton* m_btnProtxPrepare{nullptr};
+    QLineEdit* m_editProtxMsgHash{nullptr};
+    QLabel* m_lblProtxNonceWarn{nullptr};
+    QTableWidget* m_tblProtxMuSig2{nullptr};
+    QPushButton* m_btnProtxRound1{nullptr};
     QPushButton* m_btnStep3Round2{nullptr};
+    QPushButton* m_btnProtxResetRounds{nullptr};
+    QPushButton* m_btnProtxBroadcast{nullptr};
+    QLineEdit* m_editProtxHashOut{nullptr};
+    QPushButton* m_btnProtxRefreshInfo{nullptr};
+    QPlainTextEdit* m_editProtxInfoSummary{nullptr};
+
+    // Step 3 Rotation sub-tab widgets
+    QLineEdit* m_editRotProTxHash{nullptr};
+    QLineEdit* m_editRotOpBlsPub{nullptr};
+    QLineEdit* m_editRotOpBlsPoP{nullptr};
+    QLineEdit* m_editRotVoteAddr{nullptr};
+    QPushButton* m_btnGenRotVoteAddr{nullptr};
+    QPushButton* m_btnRotPrepare{nullptr};
+    QLabel* m_lblRotProgress{nullptr};
+    QPushButton* m_btnRotSignLeaf{nullptr};
+    QPushButton* m_btnRotBroadcast{nullptr};
+
+    // Step 4 widgets (Instant Cooperative Exit & CTV Emergency Exit)
+    QPushButton* m_btnCoopBuild{nullptr};
+    QLineEdit* m_editCoopMsgHash{nullptr};
+    QTableWidget* m_tblCoopOutputs{nullptr};
+    QLabel* m_lblCoopNonceWarn{nullptr};
+    QTableWidget* m_tblCoopMuSig2{nullptr};
+    QPushButton* m_btnCoopRound1{nullptr};
+    QPushButton* m_btnCoopRound2{nullptr};
+    QPushButton* m_btnCoopResetRounds{nullptr};
+    QPushButton* m_btnCoopBroadcast{nullptr};
+    QLineEdit* m_editCoopTxidOut{nullptr};
+    QGroupBox* m_grpCtvEmergency{nullptr};
+    QProgressBar* m_progCtvCsvConfs{nullptr};
+    QLabel* m_lblCtvCsvStatus{nullptr};
+    QPushButton* m_btnCtvRefreshConfs{nullptr};
     QPushButton* m_btnStep4CtvExit{nullptr};
+    QLineEdit* m_editCtvTxidOut{nullptr};
 };
 
 #endif // KRISTATECH_QT_SHAREDMNWIZARDDIALOG_H

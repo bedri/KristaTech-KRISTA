@@ -44,8 +44,11 @@
 #include <QStackedWidget>
 #include <QTableWidget>
 #include <QTableWidgetItem>
+#include <QTabWidget>
 #include <QTimer>
 #include <QVBoxLayout>
+
+#include <algorithm>
 
 namespace {
 
@@ -99,6 +102,25 @@ bool IsCompressedPubKeyHex(const QString& hexStr)
         if (!ok) return false;
     }
     return true;
+}
+
+bool IsHexFixedLen(const QString& hexStr, int exactChars)
+{
+    const QString s = hexStr.trimmed();
+    if (s.size() != exactChars) return false;
+    for (QChar ch : s) {
+        const bool ok = (ch >= QLatin1Char('0') && ch <= QLatin1Char('9')) ||
+                        (ch >= QLatin1Char('a') && ch <= QLatin1Char('f')) ||
+                        (ch >= QLatin1Char('A') && ch <= QLatin1Char('F'));
+        if (!ok) return false;
+    }
+    return true;
+}
+
+bool IsP2PKHDestination(const QString& addr)
+{
+    const CTxDestination dest = DecodeDestination(addr.trimmed().toStdString());
+    return boost::get<CKeyID>(&dest) != nullptr;
 }
 
 bool IsP2PKHOrP2WPKHDestination(const QString& addr)
@@ -827,28 +849,293 @@ QWidget* SharedMNWizardDialog::buildStep2Page(QWidget* parent)
 
 QWidget* SharedMNWizardDialog::buildStep3Page(QWidget* parent)
 {
-    m_step3Placeholder = new QWidget(parent);
-    QVBoxLayout* lay = new QVBoxLayout(m_step3Placeholder);
-    lay->addWidget(new QLabel(tr("Adım 4 (MuSig2 Kayıt & 3-of-5 Operatör Rotasyonu) Faz F6'da tamamlanacaktır."), m_step3Placeholder));
-    m_btnStep3Round2 = new QPushButton(tr("Tur 2: Kısmi İmzala (musig2 partial_sign)"), m_step3Placeholder);
+    QWidget* page = new QWidget(parent);
+    QVBoxLayout* outer = new QVBoxLayout(page);
+    outer->setContentsMargins(2, 2, 6, 8);
+    outer->setSpacing(10);
+
+    m_step3Tabs = new QTabWidget(page);
+    outer->addWidget(m_step3Tabs);
+
+    // --- Tab A: MuSig2 Key-Path ProRegTx Registration ---
+    QWidget* regTab = new QWidget(m_step3Tabs);
+    QVBoxLayout* regLay = new QVBoxLayout(regTab);
+    regLay->setSpacing(10);
+
+    QVBoxLayout* cfgLay = nullptr;
+    QFrame* cfgCard = MakeCardFrame(regTab, cfgLay, tr("1. Operatör & Kayıt Parametreleri (protx register_shared)"));
+    QGridLayout* pGrid = new QGridLayout();
+
+    m_editProtxService = MakeMonoEdit(cfgCard, tr("VPS IP:Port (ör. 185.x.x.x:29999)"));
+    m_editProtxOpBlsPub = MakeMonoEdit(cfgCard, tr("48-byte (96 hex) operatör BLS genel anahtarı"));
+    m_editProtxOpBlsPoP = MakeMonoEdit(cfgCard, tr("96-byte (192 hex) BLS Proof-of-Possession (gizli anahtar istenmez)"));
+    m_editProtxVoteAddr = MakeMonoEdit(cfgCard, tr("P2PKH (legacy) oylama adresi"));
+    m_btnGenProtxVoteAddr = new QPushButton(tr("Yeni P2PKH Adres"), cfgCard);
+    m_btnGenProtxVoteAddr->setProperty("smwSecondary", true);
+    connect(m_btnGenProtxVoteAddr, &QPushButton::clicked, this, [this]() { onGenerateLegacyVoteAddrClicked(false); });
+
+    m_spinProtxOpRewardBps = new QSpinBox(cfgCard);
+    m_spinProtxOpRewardBps->setRange(0, 10000);
+    m_spinProtxOpRewardBps->setSingleStep(100);
+    m_spinProtxOpRewardBps->setSuffix(tr(" bps"));
+
+    m_btnProtxPrepare = new QPushButton(tr("ProRegTx Hazırla (register_shared prepare)"), cfgCard);
+    m_btnProtxPrepare->setProperty("smwPrimary", true);
+    connect(m_btnProtxPrepare, &QPushButton::clicked, this, &SharedMNWizardDialog::onProtxPrepareClicked);
+
+    pGrid->addWidget(new QLabel(tr("VPS IP:Port:"), cfgCard), 0, 0);
+    pGrid->addWidget(m_editProtxService, 0, 1, 1, 2);
+    pGrid->addWidget(new QLabel(tr("Operatör BLS PubKey:"), cfgCard), 1, 0);
+    pGrid->addWidget(m_editProtxOpBlsPub, 1, 1, 1, 2);
+    pGrid->addWidget(new QLabel(tr("Operatör BLS PoP:"), cfgCard), 2, 0);
+    pGrid->addWidget(m_editProtxOpBlsPoP, 2, 1, 1, 2);
+    pGrid->addWidget(new QLabel(tr("Oylama Adresi (P2PKH):"), cfgCard), 3, 0);
+    pGrid->addWidget(m_editProtxVoteAddr, 3, 1);
+    pGrid->addWidget(m_btnGenProtxVoteAddr, 3, 2);
+    pGrid->addWidget(new QLabel(tr("Operatör Ödülü (bps):"), cfgCard), 4, 0);
+    QHBoxLayout* opRow = new QHBoxLayout();
+    opRow->addWidget(m_spinProtxOpRewardBps);
+    opRow->addWidget(m_btnProtxPrepare, 1);
+    pGrid->addLayout(opRow, 4, 1, 1, 2);
+    cfgLay->addLayout(pGrid);
+
+    m_editProtxMsgHash = MakeMonoEdit(cfgCard, tr("keyPathMsgHash (prepare sonrası dolar)"), true);
+    QHBoxLayout* hashRow = new QHBoxLayout();
+    hashRow->addWidget(new QLabel(tr("MuSig2 İmza Özeti:"), cfgCard));
+    hashRow->addWidget(m_editProtxMsgHash, 1);
+    cfgLay->addLayout(hashRow);
+    regLay->addWidget(cfgCard);
+
+    QVBoxLayout* msLay = nullptr;
+    QFrame* msCard = MakeCardFrame(regTab, msLay, tr("2. MuSig2 Key-Path İki Turlu İmza (N-of-N)"));
+    m_lblProtxNonceWarn = new QLabel(
+        tr("⚠ GÜVENLİK: MuSig2 tek kullanımlık gizli nonce'u yalnızca RAM'de tutulur. "
+           "Tur 1 → Tur 2 tamamlanmadan cüzdanı kilitlemeyin veya pencereyi kapatmayın."),
+        msCard);
+    m_lblProtxNonceWarn->setWordWrap(true);
+    m_lblProtxNonceWarn->setProperty("smwWarnBox", true);
+    msLay->addWidget(m_lblProtxNonceWarn);
+
+    m_tblProtxMuSig2 = new QTableWidget(0, 3, msCard);
+    m_tblProtxMuSig2->setHorizontalHeaderLabels({tr("Ortak PubKey"), tr("Tur 1 (pubNonce)"), tr("Tur 2 (partialSig)")});
+    m_tblProtxMuSig2->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    m_tblProtxMuSig2->setSelectionMode(QAbstractItemView::NoSelection);
+    m_tblProtxMuSig2->setMinimumHeight(130);
+    msLay->addWidget(m_tblProtxMuSig2);
+
+    QHBoxLayout* msBtns = new QHBoxLayout();
+    m_btnProtxRound1 = new QPushButton(tr("Tur 1: Nonce Üret (nonce_gen)"), msCard);
+    m_btnProtxRound1->setProperty("smwSecondary", true);
+    m_btnStep3Round2 = new QPushButton(tr("Tur 2: Kısmi İmzala (partial_sign)"), msCard);
     m_btnStep3Round2->setObjectName(QStringLiteral("btnSmwStep3Round2"));
+    m_btnStep3Round2->setProperty("smwPrimary", true);
     m_btnStep3Round2->setEnabled(false);
-    lay->addWidget(m_btnStep3Round2);
-    lay->addStretch(1);
-    return m_step3Placeholder;
+    m_btnProtxResetRounds = new QPushButton(tr("Tur 1'i Yeniden Başlat"), msCard);
+    m_btnProtxResetRounds->setProperty("smwSecondary", true);
+    m_btnProtxBroadcast = new QPushButton(tr("Birleştir & ProRegTx Yayınla"), msCard);
+    m_btnProtxBroadcast->setProperty("smwPrimary", true);
+
+    connect(m_btnProtxRound1, &QPushButton::clicked, this, &SharedMNWizardDialog::onProtxRound1Clicked);
+    connect(m_btnStep3Round2, &QPushButton::clicked, this, &SharedMNWizardDialog::onProtxRound2Clicked);
+    connect(m_btnProtxResetRounds, &QPushButton::clicked, this, &SharedMNWizardDialog::onProtxResetRoundsClicked);
+    connect(m_btnProtxBroadcast, &QPushButton::clicked, this, &SharedMNWizardDialog::onProtxBroadcastClicked);
+
+    msBtns->addWidget(m_btnProtxRound1);
+    msBtns->addWidget(m_btnStep3Round2);
+    msBtns->addWidget(m_btnProtxResetRounds);
+    msBtns->addWidget(m_btnProtxBroadcast);
+    msLay->addLayout(msBtns);
+
+    QHBoxLayout* resRow = new QHBoxLayout();
+    m_editProtxHashOut = MakeMonoEdit(msCard, tr("Yayınlanan proTxHash"), true);
+    m_btnProtxRefreshInfo = new QPushButton(tr("Zincir Durumu (protx info)"), msCard);
+    m_btnProtxRefreshInfo->setProperty("smwSecondary", true);
+    connect(m_btnProtxRefreshInfo, &QPushButton::clicked, this, &SharedMNWizardDialog::onProtxRefreshInfoClicked);
+    resRow->addWidget(new QLabel(tr("ProTxHash:"), msCard));
+    resRow->addWidget(m_editProtxHashOut, 1);
+    resRow->addWidget(m_btnProtxRefreshInfo);
+    msLay->addLayout(resRow);
+
+    m_editProtxInfoSummary = new QPlainTextEdit(msCard);
+    m_editProtxInfoSummary->setReadOnly(true);
+    m_editProtxInfoSummary->setMaximumHeight(85);
+    msLay->addWidget(m_editProtxInfoSummary);
+    regLay->addWidget(msCard);
+    regLay->addStretch(1);
+
+    m_step3Tabs->addTab(regTab, tr("MuSig2 Key-Path Kayıt"));
+
+    // --- Tab B: 3-of-5 Tapscript Operator Rotation ---
+    QWidget* rotTab = new QWidget(m_step3Tabs);
+    QVBoxLayout* rotLay = new QVBoxLayout(rotTab);
+    rotLay->setSpacing(10);
+
+    QVBoxLayout* rotCardLay = nullptr;
+    QFrame* rotCard = MakeCardFrame(rotTab, rotCardLay, tr("3-of-5 Yönetici Tapscript Yaprağı ile Operatör Değişikliği"));
+    QGridLayout* rGrid = new QGridLayout();
+
+    m_editRotProTxHash = MakeMonoEdit(rotCard, tr("Aktif Shared MN proTxHash (64 hex)"));
+    m_editRotOpBlsPub = MakeMonoEdit(rotCard, tr("Yeni 48-byte (96 hex) operatör BLS genel anahtarı"));
+    m_editRotOpBlsPoP = MakeMonoEdit(rotCard, tr("Yeni 96-byte (192 hex) BLS Proof-of-Possession"));
+    m_editRotVoteAddr = MakeMonoEdit(rotCard, tr("Yeni P2PKH (legacy) oylama adresi"));
+    m_btnGenRotVoteAddr = new QPushButton(tr("Yeni P2PKH Adres"), rotCard);
+    m_btnGenRotVoteAddr->setProperty("smwSecondary", true);
+    connect(m_btnGenRotVoteAddr, &QPushButton::clicked, this, [this]() { onGenerateLegacyVoteAddrClicked(true); });
+
+    rGrid->addWidget(new QLabel(tr("ProTxHash:"), rotCard), 0, 0);
+    rGrid->addWidget(m_editRotProTxHash, 0, 1, 1, 2);
+    rGrid->addWidget(new QLabel(tr("Yeni Operatör BLS PubKey:"), rotCard), 1, 0);
+    rGrid->addWidget(m_editRotOpBlsPub, 1, 1, 1, 2);
+    rGrid->addWidget(new QLabel(tr("Yeni Operatör BLS PoP:"), rotCard), 2, 0);
+    rGrid->addWidget(m_editRotOpBlsPoP, 2, 1, 1, 2);
+    rGrid->addWidget(new QLabel(tr("Yeni Oylama Adresi:"), rotCard), 3, 0);
+    rGrid->addWidget(m_editRotVoteAddr, 3, 1);
+    rGrid->addWidget(m_btnGenRotVoteAddr, 3, 2);
+    rotCardLay->addLayout(rGrid);
+
+    m_lblRotProgress = new QLabel(rotCard);
+    rotCardLay->addWidget(m_lblRotProgress);
+
+    QHBoxLayout* rBtns = new QHBoxLayout();
+    m_btnRotPrepare = new QPushButton(tr("Rotasyonu Hazırla (update_registrar_shared prepare)"), rotCard);
+    m_btnRotPrepare->setProperty("smwSecondary", true);
+    m_btnRotSignLeaf = new QPushButton(tr("Yönetici İmzası Ekle (sign_protx_leaf)"), rotCard);
+    m_btnRotSignLeaf->setProperty("smwPrimary", true);
+    m_btnRotBroadcast = new QPushButton(tr("Eşik Tamam — Yayınla (tapscript)"), rotCard);
+    m_btnRotBroadcast->setProperty("smwPrimary", true);
+    connect(m_btnRotPrepare, &QPushButton::clicked, this, &SharedMNWizardDialog::onRotPrepareClicked);
+    connect(m_btnRotSignLeaf, &QPushButton::clicked, this, &SharedMNWizardDialog::onRotSignLeafClicked);
+    connect(m_btnRotBroadcast, &QPushButton::clicked, this, &SharedMNWizardDialog::onRotBroadcastClicked);
+    rBtns->addWidget(m_btnRotPrepare);
+    rBtns->addWidget(m_btnRotSignLeaf);
+    rBtns->addWidget(m_btnRotBroadcast);
+    rotCardLay->addLayout(rBtns);
+
+    rotLay->addWidget(rotCard);
+    rotLay->addStretch(1);
+    m_step3Tabs->addTab(rotTab, tr("Operatör Değiştir (3-of-5 Tapscript)"));
+
+    return page;
 }
 
 QWidget* SharedMNWizardDialog::buildStep4Page(QWidget* parent)
 {
-    m_step4Placeholder = new QWidget(parent);
-    QVBoxLayout* lay = new QVBoxLayout(m_step4Placeholder);
-    lay->addWidget(new QLabel(tr("Adım 5 (Anında Ortak Çıkış & Acil CTV Çıkışı) Faz F6'da tamamlanacaktır."), m_step4Placeholder));
-    m_btnStep4CtvExit = new QPushButton(tr("Acil CTV Çıkışını Oluştur & Yayınla"), m_step4Placeholder);
+    QWidget* page = new QWidget(parent);
+    QVBoxLayout* outer = new QVBoxLayout(page);
+    outer->setContentsMargins(2, 2, 6, 8);
+    outer->setSpacing(10);
+
+    // --- Section A: Instant N-of-N Cooperative Exit ---
+    QVBoxLayout* coopLay = nullptr;
+    QFrame* coopCard = MakeCardFrame(page, coopLay, tr("1. Anında Ortak Çıkış (N-of-N MuSig2 Key-Path — CSV Beklemesiz)"));
+    QLabel* lblCoopInfo = new QLabel(
+        tr("Tüm eş-sahipler çevrimiçiyse CTV zaman kilidini beklemeden teminat paylarını oransal olarak anında iade eder."),
+        coopCard);
+    lblCoopInfo->setWordWrap(true);
+    coopLay->addWidget(lblCoopInfo);
+
+    m_lblCoopNonceWarn = new QLabel(
+        tr("⚠ GÜVENLİK: Ortak çıkış MuSig2 nonce oturumu yalnızca RAM'de tutulur ve Kayıt oturumundan tamamen izoledir."),
+        coopCard);
+    m_lblCoopNonceWarn->setWordWrap(true);
+    m_lblCoopNonceWarn->setProperty("smwWarnBox", true);
+    coopLay->addWidget(m_lblCoopNonceWarn);
+
+    QHBoxLayout* coopPrepRow = new QHBoxLayout();
+    m_btnCoopBuild = new QPushButton(tr("Ortak Çıkış İşlemini Hazırla (build_coop_exit)"), coopCard);
+    m_btnCoopBuild->setProperty("smwPrimary", true);
+    m_editCoopMsgHash = MakeMonoEdit(coopCard, tr("keyPathMsgHash (build_coop_exit sonrası)"), true);
+    connect(m_btnCoopBuild, &QPushButton::clicked, this, &SharedMNWizardDialog::onCoopBuildClicked);
+    coopPrepRow->addWidget(m_btnCoopBuild);
+    coopPrepRow->addWidget(m_editCoopMsgHash, 1);
+    coopLay->addLayout(coopPrepRow);
+
+    m_tblCoopOutputs = new QTableWidget(0, 2, coopCard);
+    m_tblCoopOutputs->setHorizontalHeaderLabels({tr("Çıkış Adresi"), tr("İade Tutarı")});
+    m_tblCoopOutputs->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    m_tblCoopOutputs->setSelectionMode(QAbstractItemView::NoSelection);
+    m_tblCoopOutputs->setMaximumHeight(120);
+    coopLay->addWidget(m_tblCoopOutputs);
+
+    m_tblCoopMuSig2 = new QTableWidget(0, 3, coopCard);
+    m_tblCoopMuSig2->setHorizontalHeaderLabels({tr("Ortak PubKey"), tr("Tur 1 (pubNonce)"), tr("Tur 2 (partialSig)")});
+    m_tblCoopMuSig2->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    m_tblCoopMuSig2->setSelectionMode(QAbstractItemView::NoSelection);
+    m_tblCoopMuSig2->setMinimumHeight(115);
+    coopLay->addWidget(m_tblCoopMuSig2);
+
+    QHBoxLayout* coopBtns = new QHBoxLayout();
+    m_btnCoopRound1 = new QPushButton(tr("Tur 1: Nonce Üret"), coopCard);
+    m_btnCoopRound1->setProperty("smwSecondary", true);
+    m_btnCoopRound2 = new QPushButton(tr("Tur 2: Kısmi İmzala"), coopCard);
+    m_btnCoopRound2->setObjectName(QStringLiteral("btnSmwCoopRound2"));
+    m_btnCoopRound2->setProperty("smwPrimary", true);
+    m_btnCoopRound2->setEnabled(false);
+    m_btnCoopResetRounds = new QPushButton(tr("Tur 1'i Yeniden Başlat"), coopCard);
+    m_btnCoopResetRounds->setProperty("smwSecondary", true);
+    m_btnCoopBroadcast = new QPushButton(tr("Birleştir & Ortak Çıkışı Yayınla"), coopCard);
+    m_btnCoopBroadcast->setProperty("smwPrimary", true);
+    connect(m_btnCoopRound1, &QPushButton::clicked, this, &SharedMNWizardDialog::onCoopRound1Clicked);
+    connect(m_btnCoopRound2, &QPushButton::clicked, this, &SharedMNWizardDialog::onCoopRound2Clicked);
+    connect(m_btnCoopResetRounds, &QPushButton::clicked, this, &SharedMNWizardDialog::onCoopResetRoundsClicked);
+    connect(m_btnCoopBroadcast, &QPushButton::clicked, this, &SharedMNWizardDialog::onCoopBroadcastClicked);
+    coopBtns->addWidget(m_btnCoopRound1);
+    coopBtns->addWidget(m_btnCoopRound2);
+    coopBtns->addWidget(m_btnCoopResetRounds);
+    coopBtns->addWidget(m_btnCoopBroadcast);
+    coopLay->addLayout(coopBtns);
+
+    QHBoxLayout* coopOutRow = new QHBoxLayout();
+    m_editCoopTxidOut = MakeMonoEdit(coopCard, tr("Yayınlanan Ortak Çıkış TXID"), true);
+    QPushButton* btnJumpCtv = new QPushButton(tr("Bir ortak çevrimdışı mı? Acil CTV Çıkışına geç ↓"), coopCard);
+    btnJumpCtv->setProperty("smwSecondary", true);
+    connect(btnJumpCtv, &QPushButton::clicked, this, [this]() {
+        if (m_grpCtvEmergency) m_grpCtvEmergency->setFocus();
+    });
+    coopOutRow->addWidget(new QLabel(tr("Ortak Çıkış TXID:"), coopCard));
+    coopOutRow->addWidget(m_editCoopTxidOut, 1);
+    coopOutRow->addWidget(btnJumpCtv);
+    coopLay->addLayout(coopOutRow);
+    outer->addWidget(coopCard);
+
+    // --- Section B: Unilateral Emergency CTV Exit (CSV-Locked) ---
+    m_grpCtvEmergency = new QGroupBox(tr("2. Acil Tek Taraflı CTV Çıkışı (Sadece CSV Süresi Dolduğunda Açılır)"), page);
+    QVBoxLayout* ctvLay = new QVBoxLayout(m_grpCtvEmergency);
+    QLabel* lblCtvDesc = new QLabel(
+        tr("Ortaklardan biri kaybolur veya imza vermeyi reddederse tek bir katılımcı dahi CSV blok kilidi dolduğunda her ortağın payını adresine tek taraflı iade edebilir."),
+        m_grpCtvEmergency);
+    lblCtvDesc->setWordWrap(true);
+    ctvLay->addWidget(lblCtvDesc);
+
+    m_progCtvCsvConfs = new QProgressBar(m_grpCtvEmergency);
+    m_progCtvCsvConfs->setRange(0, std::max(1, static_cast<int>(m_session.csvLock)));
+    m_progCtvCsvConfs->setValue(0);
+    ctvLay->addWidget(m_progCtvCsvConfs);
+
+    QHBoxLayout* ctvCtrlRow = new QHBoxLayout();
+    m_lblCtvCsvStatus = new QLabel(m_grpCtvEmergency);
+    m_btnCtvRefreshConfs = new QPushButton(tr("Onay Sayısını Yenile"), m_grpCtvEmergency);
+    m_btnCtvRefreshConfs->setProperty("smwSecondary", true);
+    m_btnStep4CtvExit = new QPushButton(tr("Acil CTV Çıkışını Oluştur & Yayınla"), m_grpCtvEmergency);
     m_btnStep4CtvExit->setObjectName(QStringLiteral("btnSmwStep4CtvExit"));
+    m_btnStep4CtvExit->setProperty("smwDanger", true);
     m_btnStep4CtvExit->setEnabled(false);
-    lay->addWidget(m_btnStep4CtvExit);
-    lay->addStretch(1);
-    return m_step4Placeholder;
+    connect(m_btnCtvRefreshConfs, &QPushButton::clicked, this, &SharedMNWizardDialog::onCheckCollateralConfsClicked);
+    connect(m_btnStep4CtvExit, &QPushButton::clicked, this, &SharedMNWizardDialog::onCtvExitClicked);
+    ctvCtrlRow->addWidget(m_lblCtvCsvStatus, 1);
+    ctvCtrlRow->addWidget(m_btnCtvRefreshConfs);
+    ctvCtrlRow->addWidget(m_btnStep4CtvExit);
+    ctvLay->addLayout(ctvCtrlRow);
+
+    QHBoxLayout* ctvOutRow = new QHBoxLayout();
+    m_editCtvTxidOut = MakeMonoEdit(m_grpCtvEmergency, tr("Yayınlanan Acil CTV Çıkış TXID"), true);
+    ctvOutRow->addWidget(new QLabel(tr("Acil CTV TXID:"), m_grpCtvEmergency));
+    ctvOutRow->addWidget(m_editCtvTxidOut, 1);
+    ctvLay->addLayout(ctvOutRow);
+
+    outer->addWidget(m_grpCtvEmergency);
+    outer->addStretch(1);
+    return page;
 }
 
 void SharedMNWizardDialog::setBanner(const QString& text, BannerTone tone)
@@ -1039,6 +1326,9 @@ void SharedMNWizardDialog::openForActiveSharedMn(const QString& proTxHash,
     int targetStep = 3;
     if (initialStage == SharedMNStage::CoopExit || initialStage == SharedMNStage::CtvExit) {
         targetStep = 4;
+    }
+    if (m_step3Tabs && targetStep == 3) {
+        m_step3Tabs->setCurrentIndex(initialStage == SharedMNStage::RotateOperator ? 1 : 0);
     }
     m_psbtAuditPassed = false;
     syncAllViewsFromSession();
@@ -1480,20 +1770,208 @@ void SharedMNWizardDialog::syncStep2FromSession()
     }
 }
 
+namespace {
+void SyncMuSig2StatusTable(QTableWidget* tbl,
+                           const QStringList& sortedKeys,
+                           const QMap<QString, QString>& nonces,
+                           const QMap<QString, QString>& partialSigs,
+                           const QString& myPubKey)
+{
+    if (!tbl) return;
+    tbl->setRowCount(0);
+    for (const QString& pk : sortedKeys) {
+        const int r = tbl->rowCount();
+        tbl->insertRow(r);
+        const QString label = (pk == myPubKey) ? QStringLiteral("%1... (Ben)").arg(pk.left(12)) : QStringLiteral("%1...").arg(pk.left(12));
+        tbl->setItem(r, 0, new QTableWidgetItem(label));
+        tbl->setItem(r, 1, new QTableWidgetItem(nonces.value(pk).isEmpty() ? QObject::tr("Bekleniyor") : QObject::tr("✓ Alındı")));
+        tbl->setItem(r, 2, new QTableWidgetItem(partialSigs.value(pk).isEmpty() ? QObject::tr("Bekleniyor") : QObject::tr("✓ İmzalı")));
+    }
+}
+} // namespace
+
+QStringList SharedMNWizardDialog::sortedMuSig2PubKeys() const
+{
+    if (!m_session.vault.musig2PubKeys.isEmpty()) {
+        return m_session.vault.musig2PubKeys;
+    }
+    QStringList keys;
+    for (const auto& p : m_session.participants) {
+        keys.append(p.pubkey.trimmed().toLower());
+    }
+    std::sort(keys.begin(), keys.end());
+    return keys;
+}
+
 void SharedMNWizardDialog::syncStep3FromSession()
 {
+    const bool isCoord = (m_session.role == SharedMNRole::Coordinator);
+    const QStringList sortedPks = sortedMuSig2PubKeys();
+    const bool hasDraft = !m_session.protx.keyPathMsgHash.isEmpty() && !m_session.protx.txHex.isEmpty();
+    const bool allNonces = (!sortedPks.isEmpty() && m_session.protxPubNonces.size() == sortedPks.size());
+    const bool allSigs = (!sortedPks.isEmpty() && m_session.protxPartialSigs.size() == sortedPks.size());
+    const bool hasActiveProtxNonce = (!m_session.activeNonceHandle.isEmpty() &&
+                                      (m_session.activeNonceContext.isEmpty() || m_session.activeNonceContext.startsWith(QStringLiteral("protx"))));
+
+    if (m_editProtxService && m_editProtxService->text().isEmpty() && !m_session.protx.service.isEmpty()) {
+        m_editProtxService->setText(m_session.protx.service);
+    }
+    if (m_editProtxOpBlsPub && m_editProtxOpBlsPub->text().isEmpty() && !m_session.protx.opBlsPub.isEmpty()) {
+        m_editProtxOpBlsPub->setText(m_session.protx.opBlsPub);
+    }
+    if (m_editProtxOpBlsPoP && m_editProtxOpBlsPoP->text().isEmpty() && !m_session.protx.opBlsPoP.isEmpty()) {
+        m_editProtxOpBlsPoP->setText(m_session.protx.opBlsPoP);
+    }
+    if (m_editProtxVoteAddr && m_editProtxVoteAddr->text().isEmpty() && !m_session.protx.voteAddr.isEmpty()) {
+        m_editProtxVoteAddr->setText(m_session.protx.voteAddr);
+    }
+    if (m_spinProtxOpRewardBps && m_session.protx.opRewardBps > 0 && m_spinProtxOpRewardBps->value() == 0) {
+        m_spinProtxOpRewardBps->setValue(m_session.protx.opRewardBps);
+    }
+    if (m_editProtxMsgHash) m_editProtxMsgHash->setText(m_session.protx.keyPathMsgHash);
+    if (m_editProtxHashOut) m_editProtxHashOut->setText(m_session.protx.proTxHash);
+
+    SyncMuSig2StatusTable(m_tblProtxMuSig2, sortedPks, m_session.protxPubNonces, m_session.protxPartialSigs, m_session.myPubKey);
+
+    if (m_btnProtxPrepare) {
+        m_btnProtxPrepare->setVisible(isCoord);
+        m_btnProtxPrepare->setEnabled(isCoord && !m_session.colTxid.isEmpty() && m_session.colVout >= 0 && m_session.protx.proTxHash.isEmpty());
+    }
+    if (m_btnProtxRound1) {
+        m_btnProtxRound1->setEnabled(hasDraft && !m_session.myPubKey.isEmpty() &&
+                                     m_session.protxPubNonces.value(m_session.myPubKey).isEmpty());
+    }
     if (m_btnStep3Round2) {
-        const bool allNonces = (!m_session.participants.isEmpty() &&
-                                m_session.protxPubNonces.size() == m_session.participants.size());
-        m_btnStep3Round2->setEnabled(allNonces && !m_session.activeNonceHandle.isEmpty());
+        m_btnStep3Round2->setEnabled(hasDraft && allNonces && hasActiveProtxNonce);
+    }
+    if (m_btnProtxResetRounds) {
+        m_btnProtxResetRounds->setEnabled(hasDraft && (!m_session.protxPubNonces.isEmpty() || !m_session.activeNonceHandle.isEmpty()));
+    }
+    if (m_btnProtxBroadcast) {
+        m_btnProtxBroadcast->setVisible(isCoord);
+        m_btnProtxBroadcast->setEnabled(isCoord && hasDraft && allSigs && m_session.protx.proTxHash.isEmpty());
+    }
+    if (m_btnProtxRefreshInfo) {
+        m_btnProtxRefreshInfo->setEnabled(!m_session.protx.proTxHash.trimmed().isEmpty());
+    }
+
+    // Operator Rotation sub-tab sync
+    if (m_editRotProTxHash && m_editRotProTxHash->text().isEmpty()) {
+        m_editRotProTxHash->setText(!m_session.rotation.proTxHash.isEmpty() ? m_session.rotation.proTxHash : m_session.protx.proTxHash);
+    }
+    if (m_editRotOpBlsPub && m_editRotOpBlsPub->text().isEmpty() && !m_session.rotation.newOpBlsPub.isEmpty()) {
+        m_editRotOpBlsPub->setText(m_session.rotation.newOpBlsPub);
+    }
+    if (m_editRotOpBlsPoP && m_editRotOpBlsPoP->text().isEmpty() && !m_session.rotation.newOpBlsPoP.isEmpty()) {
+        m_editRotOpBlsPoP->setText(m_session.rotation.newOpBlsPoP);
+    }
+    if (m_editRotVoteAddr && m_editRotVoteAddr->text().isEmpty() && !m_session.rotation.newVoteAddr.isEmpty()) {
+        m_editRotVoteAddr->setText(m_session.rotation.newVoteAddr);
+    }
+    int rotSigCount = 0;
+    for (const QString& s : m_session.rotation.leafSignatures) {
+        if (!s.trimmed().isEmpty()) ++rotSigCount;
+    }
+    const bool hasRotDraft = !m_session.rotation.signHash.isEmpty() && !m_session.rotation.txHex.isEmpty();
+    if (m_lblRotProgress) {
+        m_lblRotProgress->setText(hasRotDraft
+            ? tr("Yönetici Tapscript imzaları: %1 / %2 (leafHash: %3)")
+                  .arg(rotSigCount)
+                  .arg(m_session.adminM)
+                  .arg(m_session.rotation.leafHash.left(12))
+            : tr("Aktif Shared MN üzerinde %1-of-%2 yönetici yaprağı ile yeni operatör anahtarı atamak için önce hazırlayın.")
+                  .arg(m_session.adminM)
+                  .arg(m_session.participants.size()));
+    }
+    if (m_btnRotPrepare) {
+        m_btnRotPrepare->setVisible(isCoord);
+        m_btnRotPrepare->setEnabled(isCoord && !m_session.vault.leaf1ScriptHex.isEmpty());
+    }
+    if (m_btnRotSignLeaf) {
+        m_btnRotSignLeaf->setEnabled(hasRotDraft && !m_session.vault.leaf1ScriptHex.isEmpty() &&
+                                     !m_session.vault.leaf1ControlBlockHex.isEmpty() && !m_session.myPubKey.isEmpty());
+    }
+    if (m_btnRotBroadcast) {
+        m_btnRotBroadcast->setVisible(isCoord);
+        m_btnRotBroadcast->setEnabled(isCoord && hasRotDraft && rotSigCount >= m_session.adminM);
     }
 }
 
 void SharedMNWizardDialog::syncStep4FromSession()
 {
+    const bool isCoord = (m_session.role == SharedMNRole::Coordinator);
+    const QStringList sortedPks = sortedMuSig2PubKeys();
+    const bool hasCoopDraft = !m_session.coopExit.keyPathMsgHash.isEmpty() && !m_session.coopExit.txHex.isEmpty();
+    const bool allNonces = (!sortedPks.isEmpty() && m_session.coopPubNonces.size() == sortedPks.size());
+    const bool allSigs = (!sortedPks.isEmpty() && m_session.coopPartialSigs.size() == sortedPks.size());
+    const bool hasActiveCoopNonce = (!m_session.activeNonceHandle.isEmpty() &&
+                                     m_session.activeNonceContext.startsWith(QStringLiteral("coop")));
+
+    if (m_btnCoopBuild) {
+        m_btnCoopBuild->setVisible(isCoord);
+        m_btnCoopBuild->setEnabled(isCoord && !m_session.colTxid.isEmpty() && m_session.colVout >= 0 && m_session.vault.isPopulated());
+    }
+    if (m_editCoopMsgHash) m_editCoopMsgHash->setText(m_session.coopExit.keyPathMsgHash);
+    if (m_editCoopTxidOut && !m_session.coopExit.txid.isEmpty() && hasCoopDraft) {
+        m_editCoopTxidOut->setPlaceholderText(tr("Hazırlandı: %1 (yayın bekleniyor)").arg(m_session.coopExit.txid.left(12)));
+    }
+    if (m_tblCoopOutputs && m_tblCoopOutputs->rowCount() == 0 && !m_session.participants.isEmpty()) {
+        for (const auto& p : m_session.participants) {
+            const int r = m_tblCoopOutputs->rowCount();
+            m_tblCoopOutputs->insertRow(r);
+            m_tblCoopOutputs->setItem(r, 0, new QTableWidgetItem(p.payoutAddress));
+            m_tblCoopOutputs->setItem(r, 1, new QTableWidgetItem(BitcoinUnits::formatWithUnit(BitcoinUnits::PIV, m_session.exitPayoutForBps(p.shareBps))));
+        }
+    }
+
+    SyncMuSig2StatusTable(m_tblCoopMuSig2, sortedPks, m_session.coopPubNonces, m_session.coopPartialSigs, m_session.myPubKey);
+
+    if (m_btnCoopRound1) {
+        m_btnCoopRound1->setEnabled(hasCoopDraft && !m_session.myPubKey.isEmpty() &&
+                                    m_session.coopPubNonces.value(m_session.myPubKey).isEmpty());
+    }
+    if (m_btnCoopRound2) {
+        m_btnCoopRound2->setEnabled(hasCoopDraft && allNonces && hasActiveCoopNonce);
+    }
+    if (m_btnCoopResetRounds) {
+        m_btnCoopResetRounds->setEnabled(hasCoopDraft && (!m_session.coopPubNonces.isEmpty() || hasActiveCoopNonce));
+    }
+    if (m_btnCoopBroadcast) {
+        m_btnCoopBroadcast->setVisible(isCoord);
+        m_btnCoopBroadcast->setEnabled(isCoord && hasCoopDraft && allSigs);
+    }
+
+    const int csvTarget = std::max(1, static_cast<int>(m_session.csvLock));
+    const int confsShown = std::max(0, m_colConfs);
+    if (m_progCtvCsvConfs) {
+        m_progCtvCsvConfs->setRange(0, csvTarget);
+        m_progCtvCsvConfs->setValue(std::min(csvTarget, confsShown));
+    }
+    const bool ctvMature = (!m_session.colTxid.isEmpty() && m_session.colVout >= 0 &&
+                            m_colConfs >= csvTarget);
+    if (m_lblCtvCsvStatus) {
+        if (m_session.colTxid.isEmpty() || m_session.colVout < 0) {
+            m_lblCtvCsvStatus->setText(tr("Teminat outpoint henüz tanımlı değil."));
+        } else if (m_colConfs < 0) {
+            m_lblCtvCsvStatus->setText(tr("Onay durumu kontrol edilmedi ('Onay Sayısını Yenile' düğmesine basın)."));
+        } else if (ctvMature) {
+            m_lblCtvCsvStatus->setText(tr("✓ CSV kilidi doldu: %1 / %2 onay — Acil CTV Çıkışı aktif!")
+                                           .arg(m_colConfs)
+                                           .arg(csvTarget));
+        } else {
+            const int rem = csvTarget - m_colConfs;
+            const double remDays = CsvBlocksToDays(static_cast<quint32>(rem));
+            m_lblCtvCsvStatus->setText(tr("⏳ CSV Kilit Sayacı: %1 / %2 onay (kalan: %3 blok ≈ %4 gün)")
+                                           .arg(m_colConfs)
+                                           .arg(csvTarget)
+                                           .arg(rem)
+                                           .arg(QString::number(remDays, 'f', 1)));
+        }
+    }
+    if (m_btnCtvRefreshConfs) {
+        m_btnCtvRefreshConfs->setEnabled(!m_session.colTxid.isEmpty() && m_session.colVout >= 0);
+    }
     if (m_btnStep4CtvExit) {
-        const bool ctvMature = (!m_session.colTxid.isEmpty() && m_session.colVout >= 0 &&
-                                m_colConfs >= static_cast<int>(m_session.csvLock));
         m_btnStep4CtvExit->setEnabled(ctvMature);
     }
 }
@@ -2501,6 +2979,608 @@ void SharedMNWizardDialog::onCheckCollateralConfsClicked()
     });
 }
 
+void SharedMNWizardDialog::onGenerateLegacyVoteAddrClicked(bool forRotation)
+{
+    UniValue params(UniValue::VARR);
+    params.push_back("");
+    params.push_back("legacy");
+    QPointer<SharedMNWizardDialog> self(this);
+    m_controller->callRpc(QStringLiteral("getnewaddress"), params, [self, forRotation](bool ok, const UniValue& res, const QString& err) {
+        if (!self) return;
+        if (!ok || !res.isStr()) {
+            self->setBanner(SharedMNController::formatRpcErrorForUser(err), BannerTone::Error);
+            return;
+        }
+        const QString addr = QString::fromStdString(res.get_str());
+        if (forRotation && self->m_editRotVoteAddr) {
+            self->m_editRotVoteAddr->setText(addr);
+        } else if (!forRotation && self->m_editProtxVoteAddr) {
+            self->m_editProtxVoteAddr->setText(addr);
+        }
+        self->setBanner(tr("P2PKH oylama adresi oluşturuldu: %1").arg(addr), BannerTone::Success);
+    });
+}
+
+void SharedMNWizardDialog::runMuSig2Round1(bool isCoopExit)
+{
+    if (m_session.myPubKey.trimmed().isEmpty()) {
+        setBanner(tr("Önce Adım 1'de yerel kimliğinizi üretin."), BannerTone::Error);
+        return;
+    }
+    const QString msgHash = isCoopExit ? m_session.coopExit.keyPathMsgHash : m_session.protx.keyPathMsgHash;
+    if (!IsHexFixedLen(msgHash, 64)) {
+        setBanner(tr("Önce imzalanacak taslak işlem hazırlanmalıdır."), BannerTone::Warning);
+        return;
+    }
+    if (!m_session.activeNonceHandle.isEmpty()) {
+        setBanner(tr("RAM'de zaten aktif bir nonce oturumu var. Tur 2'yi tamamlayın veya Tur 1'i sıfırlayın."), BannerTone::Warning);
+        return;
+    }
+
+    // Hold m_musig2UnlockCtx across Round 1 -> Round 2 so CWallet::Lock() does not scrub RAM secnonces
+    if (m_walletModel && !m_musig2UnlockCtx) {
+        m_musig2UnlockCtx = std::make_unique<WalletModel::UnlockContext>(m_walletModel->requestUnlock());
+        if (!m_musig2UnlockCtx->isValid()) {
+            m_musig2UnlockCtx.reset();
+            setBanner(tr("MuSig2 nonce üretimi için cüzdan kilidi açılmadı."), BannerTone::Warning);
+            return;
+        }
+    }
+
+    const QStringList sortedPks = sortedMuSig2PubKeys();
+    setBusy(true, tr("MuSig2 Tur 1 gizli nonce (RAM) ve genel pubNonce üretiliyor..."));
+    QPointer<SharedMNWizardDialog> self(this);
+    m_controller->musig2NonceGen(m_session.myPubKey, msgHash, sortedPks, m_session.vault.merkleRoot,
+                                 nullptr, [self, isCoopExit](bool ok, const UniValue& res, const QString& err) {
+        if (!self) return;
+        self->setBusy(false);
+        if (!ok || !res.isObject()) {
+            self->releaseMuSig2Unlock();
+            self->setBanner(SharedMNController::formatRpcErrorForUser(err), BannerTone::Error);
+            return;
+        }
+        const QString handle = QString::fromStdString(find_value(res, "nonceHandle").get_str());
+        const QString pubNonce = QString::fromStdString(find_value(res, "pubNonce").get_str());
+        if (handle.isEmpty() || pubNonce.isEmpty()) {
+            self->releaseMuSig2Unlock();
+            self->setBanner(tr("musig2 nonce_gen eksik yanıt döndürdü."), BannerTone::Error);
+            return;
+        }
+        self->m_session.activeNonceHandle = handle;
+        self->m_session.activeNonceContext = isCoopExit ? QStringLiteral("coop") : QStringLiteral("protx");
+        if (isCoopExit) {
+            self->m_session.coopPubNonces.insert(self->m_session.myPubKey, pubNonce);
+        } else {
+            self->m_session.protxPubNonces.insert(self->m_session.myPubKey, pubNonce);
+        }
+        self->persistSession();
+        self->syncAllViewsFromSession();
+        self->setBanner(tr("✓ Tur 1 pubNonce üretildi ve gizli nonce RAM'de kilitlendi. KTSM1 paketini kopyalayıp ortaklarla paylaşın."),
+                        BannerTone::Success);
+    });
+}
+
+void SharedMNWizardDialog::runMuSig2Round2(bool isCoopExit)
+{
+    if (m_session.activeNonceHandle.isEmpty()) {
+        setBanner(tr("RAM'deki MuSig2 nonce oturumu kaybolmuş. 'Tur 1'i Yeniden Başlat' düğmesine basın."), BannerTone::Error);
+        return;
+    }
+    const QString msgHash = isCoopExit ? m_session.coopExit.keyPathMsgHash : m_session.protx.keyPathMsgHash;
+    const QStringList sortedPks = sortedMuSig2PubKeys();
+    const QMap<QString, QString>& nonceMap = isCoopExit ? m_session.coopPubNonces : m_session.protxPubNonces;
+
+    QStringList orderedNonces;
+    for (const QString& pk : sortedPks) {
+        const QString pn = nonceMap.value(pk);
+        if (pn.isEmpty()) {
+            setBanner(tr("Ortak %1 için Tur 1 pubNonce henüz gelmedi.").arg(pk.left(12)), BannerTone::Warning);
+            return;
+        }
+        orderedNonces.append(pn);
+    }
+
+    setBusy(true, tr("MuSig2 Tur 2 kısmi imza oluşturuluyor (partial_sign)..."));
+    QPointer<SharedMNWizardDialog> self(this);
+    m_controller->musig2PartialSign(m_session.activeNonceHandle, m_session.myPubKey, msgHash,
+                                    sortedPks, orderedNonces, m_session.vault.merkleRoot,
+                                    nullptr, [self, isCoopExit](bool ok, const UniValue& res, const QString& err) {
+        if (!self) return;
+        // partial_sign scrubs secNonce on first attempt; clear RAM handle and release unlock context cleanly
+        self->m_session.activeNonceHandle.clear();
+        self->m_session.activeNonceContext.clear();
+        self->releaseMuSig2Unlock();
+        self->setBusy(false);
+
+        if (!ok || !res.isObject()) {
+            self->syncAllViewsFromSession();
+            self->setBanner(SharedMNController::formatRpcErrorForUser(err), BannerTone::Error);
+            return;
+        }
+        const QString pSig = QString::fromStdString(find_value(res, "partialSig").get_str());
+        if (pSig.isEmpty()) {
+            self->syncAllViewsFromSession();
+            self->setBanner(tr("musig2 partial_sign boş kısmi imza döndürdü."), BannerTone::Error);
+            return;
+        }
+        if (isCoopExit) {
+            self->m_session.coopPartialSigs.insert(self->m_session.myPubKey, pSig);
+        } else {
+            self->m_session.protxPartialSigs.insert(self->m_session.myPubKey, pSig);
+        }
+        self->persistSession();
+        self->syncAllViewsFromSession();
+        self->setBanner(tr("✓ Tur 2 kısmi imzanız oluşturuldu! KTSM1 paketini koordinatöre gönderin."), BannerTone::Success);
+    });
+}
+
+void SharedMNWizardDialog::resetMuSig2Rounds(bool isCoopExit)
+{
+    m_session.activeNonceHandle.clear();
+    m_session.activeNonceContext.clear();
+    releaseMuSig2Unlock();
+    if (isCoopExit) {
+        m_session.coopPubNonces.clear();
+        m_session.coopPartialSigs.clear();
+    } else {
+        m_session.protxPubNonces.clear();
+        m_session.protxPartialSigs.clear();
+    }
+    persistSession();
+    syncAllViewsFromSession();
+    setBanner(tr("MuSig2 turları sıfırlandı. Tüm ortaklar güncel KTSM1 paketi ile Tur 1'i yeniden başlatabilir."), BannerTone::Warning);
+}
+
+void SharedMNWizardDialog::onProtxPrepareClicked()
+{
+    if (m_session.role != SharedMNRole::Coordinator) return;
+    const QString service = m_editProtxService->text().trimmed();
+    const QString opBlsPub = m_editProtxOpBlsPub->text().trimmed().toLower();
+    const QString opBlsPoP = m_editProtxOpBlsPoP->text().trimmed().toLower();
+    const QString voteAddr = m_editProtxVoteAddr->text().trimmed();
+    const int opRewardBps = m_spinProtxOpRewardBps->value();
+
+    if (service.isEmpty() || !IsHexFixedLen(opBlsPub, 96) || !IsHexFixedLen(opBlsPoP, 192)) {
+        setBanner(tr("Geçerli VPS IP:Port, 96-hex BLS PubKey ve 192-hex BLS PoP girin."), BannerTone::Error);
+        return;
+    }
+    if (!IsP2PKHDestination(voteAddr)) {
+        setBanner(tr("Oylama adresi mutlaka P2PKH (legacy K...) adresi olmalıdır ('Yeni P2PKH Adres' kullanın)."), BannerTone::Error);
+        return;
+    }
+
+    setBusy(true, tr("ProRegTx taslağı hazırlanıyor (protx register_shared prepare)..."));
+    QPointer<SharedMNWizardDialog> self(this);
+    m_controller->protxRegisterSharedPrepare(
+        m_session.colTxid, m_session.colVout, service, m_session.vault.ownerPubKey,
+        opBlsPub, voteAddr, opRewardBps, m_session.participants, opBlsPoP,
+        [self, service, opBlsPub, opBlsPoP, voteAddr, opRewardBps](bool ok, const UniValue& res, const QString& err) {
+        if (!self) return;
+        self->setBusy(false);
+        if (!ok || !res.isObject()) {
+            self->setBanner(SharedMNController::formatRpcErrorForUser(err), BannerTone::Error);
+            return;
+        }
+        self->m_session.protx.service = service;
+        self->m_session.protx.opBlsPub = opBlsPub;
+        self->m_session.protx.opBlsPoP = opBlsPoP;
+        self->m_session.protx.voteAddr = voteAddr;
+        self->m_session.protx.opRewardBps = opRewardBps;
+        self->m_session.protx.txHex = QString::fromStdString(find_value(res, "txHex").get_str());
+        self->m_session.protx.inputsHash = QString::fromStdString(find_value(res, "inputsHash").get_str());
+        self->m_session.protx.signHash = QString::fromStdString(find_value(res, "signHash").get_str());
+        self->m_session.protx.keyPathMsgHash = QString::fromStdString(find_value(res, "keyPathMsgHash").get_str());
+        self->m_session.protxPubNonces.clear();
+        self->m_session.protxPartialSigs.clear();
+        self->m_session.activeNonceHandle.clear();
+        self->m_session.activeNonceContext.clear();
+        self->releaseMuSig2Unlock();
+        self->m_session.stage = SharedMNStage::Register;
+        self->persistSession();
+        self->syncAllViewsFromSession();
+        self->setBanner(tr("ProRegTx taslağı hazır! KTSM1 paketini ortaklara gönderip MuSig2 Tur 1'i başlatın."), BannerTone::Success);
+    });
+}
+
+void SharedMNWizardDialog::onProtxRound1Clicked() { runMuSig2Round1(false); }
+void SharedMNWizardDialog::onProtxRound2Clicked() { runMuSig2Round2(false); }
+void SharedMNWizardDialog::onProtxResetRoundsClicked() { resetMuSig2Rounds(false); }
+
+void SharedMNWizardDialog::onProtxBroadcastClicked()
+{
+    if (m_session.role != SharedMNRole::Coordinator) return;
+    const QStringList sortedPks = sortedMuSig2PubKeys();
+    QStringList nonces, pSigs;
+    for (const QString& pk : sortedPks) {
+        const QString n = m_session.protxPubNonces.value(pk);
+        const QString s = m_session.protxPartialSigs.value(pk);
+        if (n.isEmpty() || s.isEmpty()) {
+            setBanner(tr("Ortak %1 için pubNonce veya partialSig eksik.").arg(pk.left(12)), BannerTone::Warning);
+            return;
+        }
+        nonces.append(n);
+        pSigs.append(s);
+    }
+
+    setBusy(true, tr("MuSig2 imzaları birleştiriliyor ve ProRegTx ağa yayınlanıyor..."));
+    QPointer<SharedMNWizardDialog> self(this);
+    m_controller->musig2Aggregate(sortedPks, nonces, m_session.protx.keyPathMsgHash, pSigs, m_session.vault.merkleRoot,
+                                  [self](bool ok, const UniValue& aggRes, const QString& err) {
+        if (!self) return;
+        if (!ok || !aggRes.isObject()) {
+            self->setBusy(false);
+            self->setBanner(SharedMNController::formatRpcErrorForUser(err), BannerTone::Error);
+            return;
+        }
+        const QString sig64 = QString::fromStdString(find_value(aggRes, "signature").get_str());
+        self->m_controller->protxRegisterSharedKeypath(
+            self->m_session.colTxid, self->m_session.colVout, self->m_session.protx.service,
+            self->m_session.vault.ownerPubKey, self->m_session.protx.opBlsPub, self->m_session.protx.voteAddr,
+            self->m_session.protx.opRewardBps, self->m_session.participants, self->m_session.protx.txHex,
+            sig64, self->m_session.protx.opBlsPoP,
+            [self](bool pOk, const UniValue& pRes, const QString& pErr) {
+            if (!self) return;
+            self->setBusy(false);
+            if (!pOk || !pRes.isStr()) {
+                self->setBanner(SharedMNController::formatRpcErrorForUser(pErr), BannerTone::Error);
+                return;
+            }
+            self->m_session.protx.proTxHash = QString::fromStdString(pRes.get_str());
+            self->m_session.stage = SharedMNStage::Active;
+            self->persistSession();
+            self->syncAllViewsFromSession();
+            self->setBanner(tr("✓ Paylaşımlı Masternode başarıyla kaydedildi! ProTxHash: %1").arg(self->m_session.protx.proTxHash),
+                            BannerTone::Success);
+            self->onProtxRefreshInfoClicked();
+        });
+    });
+}
+
+void SharedMNWizardDialog::onProtxRefreshInfoClicked()
+{
+    const QString proTx = m_session.protx.proTxHash.trimmed();
+    if (proTx.isEmpty()) return;
+    QPointer<SharedMNWizardDialog> self(this);
+    m_controller->protxInfo(proTx, [self](bool ok, const UniValue& res, const QString& err) {
+        if (!self) return;
+        if (!ok || !res.isObject()) {
+            if (self->m_editProtxInfoSummary) {
+                self->m_editProtxInfoSummary->setPlainText(SharedMNController::formatRpcErrorForUser(err));
+            }
+            return;
+        }
+        if (self->m_editProtxInfoSummary) {
+            self->m_editProtxInfoSummary->setPlainText(QString::fromStdString(res.write(2)));
+        }
+    });
+}
+
+void SharedMNWizardDialog::onRotPrepareClicked()
+{
+    if (m_session.role != SharedMNRole::Coordinator) return;
+    const QString proTx = m_editRotProTxHash->text().trimmed();
+    const QString newPub = m_editRotOpBlsPub->text().trimmed().toLower();
+    const QString newPoP = m_editRotOpBlsPoP->text().trimmed().toLower();
+    const QString newVote = m_editRotVoteAddr->text().trimmed();
+
+    if (!IsHexFixedLen(proTx, 64) || !IsHexFixedLen(newPub, 96) || !IsHexFixedLen(newPoP, 192)) {
+        setBanner(tr("Geçerli ProTxHash (64 hex), yeni 96-hex BLS PubKey ve 192-hex BLS PoP girin."), BannerTone::Error);
+        return;
+    }
+    if (!IsP2PKHDestination(newVote)) {
+        setBanner(tr("Yeni oylama adresi P2PKH (legacy) formatında olmalıdır."), BannerTone::Error);
+        return;
+    }
+
+    setBusy(true, tr("Operatör rotasyon işlemi hazırlanıyor (update_registrar_shared prepare)..."));
+    QPointer<SharedMNWizardDialog> self(this);
+    m_controller->protxUpdateRegistrarPrepare(
+        proTx, newPub, newVote, m_session.vault.leaf1ScriptHex, newPoP,
+        [self, proTx, newPub, newPoP, newVote](bool ok, const UniValue& res, const QString& err) {
+        if (!self) return;
+        self->setBusy(false);
+        if (!ok || !res.isObject()) {
+            self->setBanner(SharedMNController::formatRpcErrorForUser(err), BannerTone::Error);
+            return;
+        }
+        self->m_session.rotation.proTxHash = proTx;
+        self->m_session.rotation.newOpBlsPub = newPub;
+        self->m_session.rotation.newOpBlsPoP = newPoP;
+        self->m_session.rotation.newVoteAddr = newVote;
+        self->m_session.rotation.txHex = QString::fromStdString(find_value(res, "txHex").get_str());
+        self->m_session.rotation.signHash = QString::fromStdString(find_value(res, "signHash").get_str());
+        self->m_session.rotation.leafHash = QString::fromStdString(find_value(res, "leafHash").get_str());
+        self->m_session.rotation.tapscriptMsgHash = QString::fromStdString(find_value(res, "tapscriptMsgHash").get_str());
+        self->m_session.rotation.leafSignatures.clear();
+        self->m_session.stage = SharedMNStage::RotateOperator;
+        self->persistSession();
+        self->syncAllViewsFromSession();
+        self->setBanner(tr("Operatör değişikliği taslağı hazır. KTSM1 paketini en az %1 yöneticiye imzalatın.").arg(self->m_session.adminM),
+                        BannerTone::Success);
+    });
+}
+
+void SharedMNWizardDialog::onRotSignLeafClicked()
+{
+    if (m_session.rotation.signHash.isEmpty() || m_session.vault.leaf1ScriptHex.isEmpty() || m_session.vault.leaf1ControlBlockHex.isEmpty()) {
+        setBanner(tr("Önce rotasyon taslağı ve kasa Tapscript yaprağı yüklenmelidir."), BannerTone::Warning);
+        return;
+    }
+    std::shared_ptr<WalletModel::UnlockContext> unlockCtx;
+    if (m_walletModel) {
+        unlockCtx = std::make_shared<WalletModel::UnlockContext>(m_walletModel->requestUnlock());
+        if (!unlockCtx->isValid()) {
+            setBanner(tr("Yönetici yaprağını imzalamak için cüzdan kilidi açılmadı."), BannerTone::Warning);
+            return;
+        }
+    }
+
+    setBusy(true, tr("Yönetici Tapscript yaprağı imzalanıyor (sign_protx_leaf)..."));
+    QPointer<SharedMNWizardDialog> self(this);
+    m_controller->signProTxLeaf(
+        m_session.rotation.signHash, m_session.vault.leaf1ScriptHex, m_session.vault.leaf1ControlBlockHex,
+        m_session.myPubKey, m_session.rotation.leafSignatures, unlockCtx,
+        [self](bool ok, const UniValue& res, const QString& err) {
+        if (!self) return;
+        self->setBusy(false);
+        if (!ok || !res.isObject()) {
+            self->setBanner(SharedMNController::formatRpcErrorForUser(err), BannerTone::Error);
+            return;
+        }
+        const UniValue& sigsArr = find_value(res, "signatures");
+        if (sigsArr.isArray()) {
+            self->m_session.rotation.leafSignatures.clear();
+            for (size_t i = 0; i < sigsArr.size(); ++i) {
+                self->m_session.rotation.leafSignatures.append(sigsArr[i].isStr()
+                    ? QString::fromStdString(sigsArr[i].get_str())
+                    : QString());
+            }
+        }
+        self->persistSession();
+        self->syncAllViewsFromSession();
+        const int signedCount = find_value(res, "signedCount").isNum() ? find_value(res, "signedCount").get_int() : 0;
+        self->setBanner(tr("✓ Yönetici imzası eklendi (%1 / %2). KTSM1 paketini koordinatörle paylaşın.")
+                            .arg(signedCount)
+                            .arg(self->m_session.adminM),
+                        BannerTone::Success);
+    });
+}
+
+void SharedMNWizardDialog::onRotBroadcastClicked()
+{
+    if (m_session.role != SharedMNRole::Coordinator) return;
+    setBusy(true, tr("Operatör değişikliği ağa yayınlanıyor (update_registrar_shared tapscript)..."));
+    QPointer<SharedMNWizardDialog> self(this);
+    m_controller->protxUpdateRegistrarTapscript(
+        m_session.rotation.proTxHash, m_session.rotation.newOpBlsPub, m_session.rotation.newVoteAddr,
+        m_session.rotation.txHex, m_session.vault.leaf1ScriptHex, m_session.vault.leaf1ControlBlockHex,
+        m_session.rotation.leafSignatures, m_session.rotation.newOpBlsPoP,
+        [self](bool ok, const UniValue& res, const QString& err) {
+        if (!self) return;
+        self->setBusy(false);
+        if (!ok || !res.isStr()) {
+            self->setBanner(SharedMNController::formatRpcErrorForUser(err), BannerTone::Error);
+            return;
+        }
+        const QString txid = QString::fromStdString(res.get_str());
+        self->m_session.protx.opBlsPub = self->m_session.rotation.newOpBlsPub;
+        self->m_session.protx.opBlsPoP = self->m_session.rotation.newOpBlsPoP;
+        self->m_session.protx.voteAddr = self->m_session.rotation.newVoteAddr;
+        self->m_session.stage = SharedMNStage::Active;
+        self->persistSession();
+        self->syncAllViewsFromSession();
+        self->setBanner(tr("✓ Operatör değişikliği yayınlandı (ProUpRegTx TXID: %1)").arg(txid), BannerTone::Success);
+    });
+}
+
+void SharedMNWizardDialog::onCoopBuildClicked()
+{
+    if (m_session.role != SharedMNRole::Coordinator) return;
+    if (m_session.colTxid.isEmpty() || m_session.colVout < 0) {
+        setBanner(tr("Ortak çıkış için geçerli teminat outpoint gerekli."), BannerTone::Warning);
+        return;
+    }
+    setBusy(true, tr("Anında ortak çıkış işlemi hazırlanıyor (build_coop_exit)..."));
+    QPointer<SharedMNWizardDialog> self(this);
+    m_controller->buildCoopExit(
+        m_session.colTxid, m_session.colVout, m_session.csvLock, m_session.adminM,
+        m_session.participants, m_session.refundFeeSat, m_session.collateralSat,
+        [self](bool ok, const UniValue& res, const QString& err) {
+        if (!self) return;
+        self->setBusy(false);
+        if (!ok || !res.isObject()) {
+            self->setBanner(SharedMNController::formatRpcErrorForUser(err), BannerTone::Error);
+            return;
+        }
+        self->m_session.coopExit.txid = QString::fromStdString(find_value(res, "txid").get_str());
+        self->m_session.coopExit.txHex = QString::fromStdString(find_value(res, "hex").get_str());
+        self->m_session.coopExit.keyPathMsgHash = QString::fromStdString(find_value(res, "keyPathMsgHash").get_str());
+        self->m_session.coopExit.feeSat = find_value(res, "feeSat").isNum() ? find_value(res, "feeSat").get_int64() : self->m_session.refundFeeSat;
+        self->m_session.coopPubNonces.clear();
+        self->m_session.coopPartialSigs.clear();
+        if (self->m_session.activeNonceContext.startsWith(QStringLiteral("coop"))) {
+            self->m_session.activeNonceHandle.clear();
+            self->m_session.activeNonceContext.clear();
+            self->releaseMuSig2Unlock();
+        }
+        if (self->m_tblCoopOutputs) {
+            const UniValue& outs = find_value(res, "outputs");
+            if (outs.isArray()) {
+                self->m_tblCoopOutputs->setRowCount(0);
+                for (size_t i = 0; i < outs.size(); ++i) {
+                    const int r = self->m_tblCoopOutputs->rowCount();
+                    self->m_tblCoopOutputs->insertRow(r);
+                    self->m_tblCoopOutputs->setItem(r, 0, new QTableWidgetItem(QString::fromStdString(find_value(outs[i], "address").get_str())));
+                    const qint64 sat = find_value(outs[i], "amountSat").get_int64();
+                    self->m_tblCoopOutputs->setItem(r, 1, new QTableWidgetItem(BitcoinUnits::formatWithUnit(BitcoinUnits::PIV, sat)));
+                }
+            }
+        }
+        self->persistSession();
+        self->syncAllViewsFromSession();
+        self->setBanner(tr("Ortak çıkış taslağı hazır! KTSM1 paketini kopyalayıp tüm ortaklarla MuSig2 Tur 1'i çalıştırın."), BannerTone::Success);
+    });
+}
+
+void SharedMNWizardDialog::onCoopRound1Clicked() { runMuSig2Round1(true); }
+void SharedMNWizardDialog::onCoopRound2Clicked() { runMuSig2Round2(true); }
+void SharedMNWizardDialog::onCoopResetRoundsClicked() { resetMuSig2Rounds(true); }
+
+void SharedMNWizardDialog::onCoopBroadcastClicked()
+{
+    if (m_session.role != SharedMNRole::Coordinator) return;
+    const QStringList sortedPks = sortedMuSig2PubKeys();
+    QStringList nonces, pSigs;
+    for (const QString& pk : sortedPks) {
+        const QString n = m_session.coopPubNonces.value(pk);
+        const QString s = m_session.coopPartialSigs.value(pk);
+        if (n.isEmpty() || s.isEmpty()) {
+            setBanner(tr("Ortak %1 için ortak çıkış pubNonce veya partialSig eksik.").arg(pk.left(12)), BannerTone::Warning);
+            return;
+        }
+        nonces.append(n);
+        pSigs.append(s);
+    }
+
+    QStringList summaryLines;
+    for (const auto& p : m_session.participants) {
+        summaryLines.append(QStringLiteral("• %1 → %2").arg(p.payoutAddress,
+                                                              BitcoinUnits::formatWithUnit(BitcoinUnits::PIV, m_session.exitPayoutForBps(p.shareBps))));
+    }
+    if (!showThemedConfirm(
+            this,
+            tr("Anında Ortak Çıkışı Onayla ve Yayınla?"),
+            tr("Bu işlem teminat UTXO'sunu harcayarak Masternode'u kalıcı olarak sonlandıracak ve payları aşağıdaki adreslere dağıtacaktır:\n\n%1\n\nDevam edilsin mi?")
+                .arg(summaryLines.join(QStringLiteral("\n"))),
+            tr("Birleştir & Çıkışı Yayınla"), tr("İptal"), /*isDanger=*/true)) {
+        return;
+    }
+
+    setBusy(true, tr("Ortak çıkış imzaları birleştiriliyor ve doğrulanıyor (musig2 aggregate + finalize_coop_exit)..."));
+    QPointer<SharedMNWizardDialog> self(this);
+    m_controller->musig2Aggregate(sortedPks, nonces, m_session.coopExit.keyPathMsgHash, pSigs, m_session.vault.merkleRoot,
+                                  [self](bool ok, const UniValue& aggRes, const QString& err) {
+        if (!self) return;
+        if (!ok || !aggRes.isObject()) {
+            self->setBusy(false);
+            self->setBanner(SharedMNController::formatRpcErrorForUser(err), BannerTone::Error);
+            return;
+        }
+        const QString sig64 = QString::fromStdString(find_value(aggRes, "signature").get_str());
+        self->m_controller->finalizeCoopExit(self->m_session.coopExit.txHex, sig64, [self](bool fOk, const UniValue& fRes, const QString& fErr) {
+            if (!self) return;
+            if (!fOk || !fRes.isObject()) {
+                self->setBusy(false);
+                self->setBanner(SharedMNController::formatRpcErrorForUser(fErr), BannerTone::Error);
+                return;
+            }
+            const QString finalHex = QString::fromStdString(find_value(fRes, "hex").get_str());
+            self->m_controller->sendRawTransaction(finalHex, [self](bool sOk, const UniValue& sRes, const QString& sErr) {
+                if (!self) return;
+                self->setBusy(false);
+                if (!sOk || !sRes.isStr()) {
+                    self->setBanner(SharedMNController::formatRpcErrorForUser(sErr), BannerTone::Error);
+                    return;
+                }
+                const QString txid = QString::fromStdString(sRes.get_str());
+                self->m_session.stage = SharedMNStage::CoopExit;
+                self->persistSession();
+                if (self->m_editCoopTxidOut) self->m_editCoopTxidOut->setText(txid);
+                self->syncAllViewsFromSession();
+                self->setBanner(tr("✓ Anında ortak çıkış ağa yayınlandı! TXID: %1").arg(txid), BannerTone::Success);
+            });
+        });
+    });
+}
+
+void SharedMNWizardDialog::onCtvExitClicked()
+{
+    if (m_session.colTxid.isEmpty() || m_session.colVout < 0 || m_colConfs < static_cast<int>(m_session.csvLock)) {
+        setBanner(tr("CSV kilidi (%1 blok) henüz dolmadı.").arg(m_session.csvLock), BannerTone::Warning);
+        return;
+    }
+
+    setBusy(true, tr("Acil CTV çıkış şablonu doğrulanıyor (build_ctv_exit önizleme)..."));
+    QPointer<SharedMNWizardDialog> self(this);
+    m_controller->buildCtvExit(
+        m_session.colTxid, m_session.colVout, m_session.csvLock, m_session.adminM,
+        m_session.participants, m_session.refundFeeSat, /*signWithWallet=*/false,
+        m_session.collateralSat, nullptr, [self](bool ok, const UniValue& res, const QString& err) {
+        if (!self) return;
+        self->setBusy(false);
+        if (!ok || !res.isObject()) {
+            self->setBanner(SharedMNController::formatRpcErrorForUser(err), BannerTone::Error);
+            return;
+        }
+        QStringList outLines;
+        const UniValue& outs = find_value(res, "outputs");
+        if (outs.isArray()) {
+            for (size_t i = 0; i < outs.size(); ++i) {
+                const QString addr = QString::fromStdString(find_value(outs[i], "address").get_str());
+                const qint64 sat = find_value(outs[i], "amountSat").get_int64();
+                outLines.append(QStringLiteral("• %1 → %2").arg(addr, BitcoinUnits::formatWithUnit(BitcoinUnits::PIV, sat)));
+            }
+        }
+        if (!showThemedConfirm(
+                self,
+                tr("Acil CTV Çıkışı (1/2): Çıktıları İncele"),
+                tr("CTV şablonu aşağıdaki dağıtımı oluşturacaktır:\n\n%1\n\nDevam edilsin mi?")
+                    .arg(outLines.join(QStringLiteral("\n"))),
+                tr("Devam Et"), tr("İptal"), /*isDanger=*/true)) {
+            return;
+        }
+        if (!showThemedConfirm(
+                self,
+                tr("Acil CTV Çıkışı (2/2): Kalıcı Yayın Onayı"),
+                tr("Bu işlem tek taraflı acil çıkışı ağa kalıcı olarak yayınlayacak ve Masternode teminatını çözecektir.\n\nEmin misiniz?"),
+                tr("İmzala & Ağa Yayınla"), tr("Vazgeç"), /*isDanger=*/true)) {
+            return;
+        }
+
+        std::shared_ptr<WalletModel::UnlockContext> unlockCtx;
+        if (self->m_walletModel) {
+            unlockCtx = std::make_shared<WalletModel::UnlockContext>(self->m_walletModel->requestUnlock());
+            if (!unlockCtx->isValid()) {
+                self->setBanner(tr("CTV acil çıkış imzası için cüzdan kilidi açılmadı."), BannerTone::Warning);
+                return;
+            }
+        }
+        self->setBusy(true, tr("Acil CTV çıkışı imzalanıyor ve yayınlanıyor..."));
+        self->m_controller->buildCtvExit(
+            self->m_session.colTxid, self->m_session.colVout, self->m_session.csvLock, self->m_session.adminM,
+            self->m_session.participants, self->m_session.refundFeeSat, /*signWithWallet=*/true,
+            self->m_session.collateralSat, unlockCtx, [self](bool sOk, const UniValue& sRes, const QString& sErr) {
+            if (!self) return;
+            if (!sOk || !sRes.isObject()) {
+                self->setBusy(false);
+                self->setBanner(SharedMNController::formatRpcErrorForUser(sErr), BannerTone::Error);
+                return;
+            }
+            const bool signedFlag = find_value(sRes, "signed").isBool() && find_value(sRes, "signed").get_bool();
+            const QString txHex = QString::fromStdString(find_value(sRes, "hex").get_str());
+            if (!signedFlag || txHex.isEmpty()) {
+                self->setBusy(false);
+                self->setBanner(tr("Cüzdan bu CTV çıkışındaki hiçbir katılımcı anahtarına sahip değil."), BannerTone::Error);
+                return;
+            }
+            self->m_controller->sendRawTransaction(txHex, [self](bool bOk, const UniValue& bRes, const QString& bErr) {
+                if (!self) return;
+                self->setBusy(false);
+                if (!bOk || !bRes.isStr()) {
+                    self->setBanner(SharedMNController::formatRpcErrorForUser(bErr), BannerTone::Error);
+                    return;
+                }
+                const QString txid = QString::fromStdString(bRes.get_str());
+                self->m_session.stage = SharedMNStage::CtvExit;
+                self->persistSession();
+                if (self->m_editCtvTxidOut) self->m_editCtvTxidOut->setText(txid);
+                self->syncAllViewsFromSession();
+                self->setBanner(tr("✓ Acil CTV çıkışı yayınlandı! TXID: %1").arg(txid), BannerTone::Success);
+            });
+        });
+    });
+}
+
 void SharedMNWizardDialog::applyModernTheme(bool isLight)
 {
     if (!m_rootFrame) return;
@@ -2520,6 +3600,10 @@ void SharedMNWizardDialog::applyModernTheme(bool isLight)
     const QString pillFg    = isLight ? QStringLiteral("#3E5B94") : QStringLiteral("#A8C1EE");
     const QString disBg     = isLight ? QStringLiteral("#E2E8F0") : QStringLiteral("#1E293B");
     const QString disFg     = isLight ? QStringLiteral("#94A3B8") : QStringLiteral("#64748B");
+    const QString warnBg    = isLight ? QStringLiteral("#FFFBEB") : QStringLiteral("#78350F");
+    const QString warnFg    = isLight ? QStringLiteral("#92400E") : QStringLiteral("#FDE68A");
+    const QString warnBrd   = isLight ? QStringLiteral("#F59E0B") : QStringLiteral("#D97706");
+    const QString dngBg     = isLight ? QStringLiteral("#DC2626") : QStringLiteral("#B91C1C");
 
     const QString css = QString(
         "QFrame#smwRootFrame { background-color: %1; color: %4; }"
@@ -2530,16 +3614,22 @@ void SharedMNWizardDialog::applyModernTheme(bool isLight)
         "QLabel[smwCardTitle=\"true\"] { font-size: 13px; font-weight: 700; color: %4; }"
         "QLabel[smwBold=\"true\"] { font-weight: 700; }"
         "QLabel[smwPill=\"true\"] { background-color: %12; color: %13; border: 1px solid %3; border-radius: 9px; padding: 2px 8px; font-size: 11px; font-weight: 600; }"
+        "QLabel[smwWarnBox=\"true\"] { background-color: %16; color: %17; border: 1px solid %18; border-radius: 7px; padding: 7px 10px; font-size: 12px; font-weight: 600; }"
         "QLineEdit, QPlainTextEdit, QSpinBox, QComboBox { background-color: %6; color: %4; border: 1.5px solid %7; border-radius: 6px; padding: 4px 8px; }"
         "QTableWidget { background-color: %6; color: %4; border: 1px solid %7; gridline-color: %3; }"
         "QHeaderView::section { background-color: %2; color: %5; border: none; border-bottom: 1px solid %3; padding: 4px 6px; font-weight: 600; }"
+        "QTabWidget::pane { border: none; background: transparent; }"
+        "QTabBar::tab { background-color: %10; color: %4; border: 1px solid %11; border-radius: 6px; padding: 6px 14px; margin-right: 6px; font-weight: 600; }"
+        "QTabBar::tab:selected { background-color: %12; color: %13; border-color: %8; }"
         "QPushButton[smwPrimary=\"true\"] { background-color: %8; color: #FFFFFF; border: 1px solid %8; border-radius: 7px; padding: 4px 14px; font-weight: 600; }"
         "QPushButton[smwPrimary=\"true\"]:hover:enabled { background-color: %9; }"
+        "QPushButton[smwDanger=\"true\"] { background-color: %19; color: #FFFFFF; border: 1px solid %19; border-radius: 7px; padding: 4px 14px; font-weight: 600; }"
         "QPushButton[smwSecondary=\"true\"], QPushButton[smwStepBtn=\"true\"] { background-color: %10; color: %4; border: 1px solid %11; border-radius: 7px; padding: 4px 12px; font-weight: 600; }"
         "QPushButton[smwStepBtn=\"true\"]:checked { background-color: %12; color: %13; border-color: %8; }"
         "QPushButton:disabled { background-color: %14; color: %15; border-color: %11; }"
     ).arg(canvasBg, cardBg, cardBrd, titleCol, subCol, inputBg, inputBrd,
-          priBg, priHov, secBg, secBrd, pillBg, pillFg, disBg, disFg);
+          priBg, priHov, secBg, secBrd, pillBg, pillFg, disBg, disFg,
+          warnBg, warnFg, warnBrd, dngBg);
 
     m_rootFrame->setStyleSheet(css);
 }
