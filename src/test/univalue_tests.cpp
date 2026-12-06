@@ -287,6 +287,33 @@ BOOST_AUTO_TEST_CASE(univalue_object)
     BOOST_CHECK_EQUAL(obj.size(), 0);
 }
 
+BOOST_AUTO_TEST_CASE(univalue_push_bool)
+{
+    UniValue arr(UniValue::VARR);
+    BOOST_CHECK(arr.push_back(true));
+    BOOST_CHECK(arr.push_back(false));
+    BOOST_REQUIRE_EQUAL(arr.size(), 2U);
+    BOOST_CHECK(arr[0].isBool());
+    BOOST_CHECK_EQUAL(arr[0].getType(), UniValue::VBOOL);
+    BOOST_CHECK_EQUAL(arr[0].get_bool(), true);
+    BOOST_CHECK(arr[1].isBool());
+    BOOST_CHECK_EQUAL(arr[1].getType(), UniValue::VBOOL);
+    BOOST_CHECK_EQUAL(arr[1].get_bool(), false);
+    BOOST_CHECK_EQUAL(arr.write(), "[true,false]");
+
+    UniValue obj(UniValue::VOBJ);
+    BOOST_CHECK(obj.pushKV("complete", true));
+    BOOST_CHECK(obj.pushKV("incomplete", false));
+    BOOST_REQUIRE_EQUAL(obj.size(), 2U);
+    BOOST_CHECK(obj["complete"].isBool());
+    BOOST_CHECK_EQUAL(obj["complete"].getType(), UniValue::VBOOL);
+    BOOST_CHECK_EQUAL(obj["complete"].get_bool(), true);
+    BOOST_CHECK(obj["incomplete"].isBool());
+    BOOST_CHECK_EQUAL(obj["incomplete"].getType(), UniValue::VBOOL);
+    BOOST_CHECK_EQUAL(obj["incomplete"].get_bool(), false);
+    BOOST_CHECK_EQUAL(obj.write(), "{\"complete\":true,\"incomplete\":false}");
+}
+
 static const char *json1 =
 "[1.10000000,{\"key1\":\"str\",\"key2\":800,\"key3\":{\"name\":\"martian\"}}]";
 
