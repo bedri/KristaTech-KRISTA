@@ -7,6 +7,7 @@
 #include "chainparams.h"
 #include "qt/kristatech/sharedmncontroller.h"
 #include "qt/kristatech/sharedmnsession.h"
+#include "qt/kristatech/sharedmnwizarddialog.h"
 
 #include <univalue.h>
 
@@ -299,4 +300,54 @@ void SharedMNSessionTests::psbtAuditSafetyTests()
     // 4. Reject siphon via inflated fee / missing Alice change
     const UniValue hugeFeePsbt = BuildSampleDecodedPsbt(s, 4200LL * COIN, 10000000, 499950000);
     QVERIFY(!SharedMNController::auditFundingPsbt(hugeFeePsbt, s, s.myPubKey, summary, err));
+}
+
+void SharedMNSessionTests::wizardSteps0to2GateAndThemeTests()
+{
+    SelectParams(CBaseChainParams::MAIN);
+    QTemporaryDir tmpDir;
+    QVERIFY(tmpDir.isValid());
+    SharedMNSessionStore::setOverrideStorageDir(tmpDir.path());
+
+    SharedMNWizardDialog dlg(nullptr);
+    dlg.applyModernTheme(true);
+    dlg.applyModernTheme(false);
+
+    // Step 0 gate: empty identity cannot advance
+    dlg.navigateToStep(0);
+    QCOMPARE(dlg.currentStep(), 0);
+    QVERIFY(!dlg.isNextButtonEnabled());
+
+    // Step 1 gate: unverified vault MUST block advancing from Step 1
+    SharedMNSession s = MakeSampleSession();
+    s.vault.verifiedLocally = false;
+    s.psbtBase64 = QStringLiteral("cHNidP8BAHECAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAD/////AQAAAAAAAAAA");
+    dlg.setSessionForTesting(s, -1);
+    dlg.navigateToStep(1);
+    QCOMPARE(dlg.currentStep(), 1);
+    QVERIFY(!dlg.isVaultVerifiedLocally());
+    QVERIFY(!dlg.isNextButtonEnabled());
+
+    // Step 1 unlocked once locally verified
+    s.vault.verifiedLocally = true;
+    dlg.setSessionForTesting(s, -1);
+    QVERIFY(dlg.isVaultVerifiedLocally());
+    QVERIFY(dlg.isNextButtonEnabled());
+
+    // Step 2 gate: Sign PSBT MUST remain disabled prior to independent auditFundingPsbt pass,
+    // and Next stays disabled until 15 confirmations on collateral.
+    dlg.navigateToStep(2);
+    QCOMPARE(dlg.currentStep(), 2);
+    QVERIFY(!dlg.isPsbtAuditPassed());
+    QVERIFY(!dlg.isSignPsbtEnabled());
+    QVERIFY(!dlg.isNextButtonEnabled());
+
+    s.colTxid = QString(64, QLatin1Char('9'));
+    s.colVout = 0;
+    dlg.setSessionForTesting(s, 14);
+    QVERIFY(!dlg.isNextButtonEnabled());
+    dlg.setSessionForTesting(s, 15);
+    QVERIFY(dlg.isNextButtonEnabled());
+
+    SharedMNSessionStore::setOverrideStorageDir(QString());
 }

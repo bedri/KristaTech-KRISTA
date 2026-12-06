@@ -18,6 +18,7 @@ private Q_SLOTS:
     void mergeAndReplayProtectionTests();
     void sessionStorePersistenceTests();
     void psbtAuditSafetyTests();
+    void wizardSteps0to2GateAndThemeTests();
 };
 
 #endif // KRISTATECH_QT_TEST_SHAREDMNSESSIONTESTS_H
