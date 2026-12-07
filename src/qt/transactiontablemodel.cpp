@@ -469,6 +469,22 @@ public:
                     if (firstRow == -1) firstRow = i;
                     lastRow = i;
                 }
+            } else {
+                const TransactionStatus::Status prevStatus = rec.status.status;
+                if (rec.statusUpdateNeeded()) {
+                    if (pLastWtx == nullptr || rec.hash != lastHash) {
+                        auto mi = wallet->mapWallet.find(rec.hash);
+                        pLastWtx = (mi != wallet->mapWallet.end()) ? &mi->second : nullptr;
+                        lastHash = rec.hash;
+                    }
+                    if (pLastWtx != nullptr) {
+                        rec.updateStatus(*pLastWtx);
+                        if (rec.status.status != prevStatus) {
+                            if (firstRow == -1) firstRow = i;
+                            lastRow = i;
+                        }
+                    }
+                }
             }
         }
         return firstRow != -1;
@@ -575,6 +591,7 @@ void TransactionTableModel::updateConfirmations()
             beginResetModel();
             priv->refreshWallet();
             endResetModel();
+            Q_EMIT confirmationsUpdated();
             return;
         }
     }
@@ -586,6 +603,33 @@ void TransactionTableModel::updateConfirmations()
     if (priv->getUnconfirmedBounds(firstRow, lastRow)) {
         Q_EMIT dataChanged(index(firstRow, 0), index(lastRow, columnCount(QModelIndex()) - 1));
     }
+    Q_EMIT confirmationsUpdated();
+}
+
+bool TransactionTableModel::refreshTransactionRecord(TransactionRecord& rec, bool* lockContended) const
+{
+    if (lockContended) {
+        *lockContended = false;
+    }
+    if (!wallet || rec.hash.IsNull()) {
+        return false;
+    }
+    TRY_LOCK(cs_main, lockMain);
+    if (!lockMain) {
+        if (lockContended) *lockContended = true;
+        return false;
+    }
+    TRY_LOCK(wallet->cs_wallet, lockWallet);
+    if (!lockWallet) {
+        if (lockContended) *lockContended = true;
+        return false;
+    }
+    auto mi = wallet->mapWallet.find(rec.hash);
+    if (mi == wallet->mapWallet.end()) {
+        return false;
+    }
+    rec.updateStatus(mi->second);
+    return true;
 }
 
 int TransactionTableModel::rowCount(const QModelIndex& parent) const

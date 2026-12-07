@@ -937,6 +937,11 @@ void DashboardWidget::loadWalletModel()
     listTransactions->setModelColumn(TransactionTableModel::ToAddress);
 
     connect(txModel, &TransactionTableModel::txArrived, this, &DashboardWidget::onTxArrived, Qt::UniqueConnection);
+    connect(txModel, &TransactionTableModel::confirmationsUpdated, this, [this]() {
+        if (listTransactions && listTransactions->viewport()) {
+            listTransactions->viewport()->update();
+        }
+    });
     connect(txModel, &QAbstractItemModel::modelReset, this, [this]() {
         showList();
         if (filter && filter->rowCount() > 0) {

@@ -88,9 +88,11 @@ public:
     void setPendingSyncRefresh();
     bool hasPendingSyncRefresh() const;
     bool isTruncatedLoad() const;
+    bool refreshTransactionRecord(TransactionRecord& rec, bool* lockContended = nullptr) const;
 
 Q_SIGNALS:
     void txArrived(const QString& hash, const bool& isCoinStake);
+    void confirmationsUpdated();
 
 private:
     CWallet* wallet;

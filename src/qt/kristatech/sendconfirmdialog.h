@@ -7,6 +7,7 @@
 #ifndef SENDCONFIRMDIALOG_H
 #define SENDCONFIRMDIALOG_H
 
+#include "transactionrecord.h"
 #include "walletmodeltransaction.h"
 #include "qt/kristatech/focuseddialog.h"
 #include "qt/kristatech/snackbar.h"
@@ -42,6 +43,7 @@ public Q_SLOTS:
     void reject() override;
     void onInputsClicked();
     void onOutputsClicked();
+    void refreshConfirmationStatus();
 
 private:
     Ui::TxDetailDialog *ui;
@@ -53,6 +55,10 @@ private:
     WalletModel::SendCoinsReturn sendStatus;
     WalletModelTransaction *tx = nullptr;
     uint256 txHash;
+    TransactionRecord txRecord{0};
+    bool hasTxRecord = false;
+    bool liveConnectionsBound = false;
+    bool retryScheduled = false;
 
     bool inputsLoaded = false;
     bool outputsLoaded = false;

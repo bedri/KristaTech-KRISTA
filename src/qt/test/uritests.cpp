@@ -26,6 +26,7 @@
 #include "pubkey.h"
 #include "random.h"
 #include "transactionrecord.h"
+#include "transactiontablemodel.h"
 #include "wallet/wallet.h"
 #include "walletmodel.h"
 #include "psbt.h"
@@ -39,6 +40,7 @@
 #include "qt/kristatech/minerhubwidget.h"
 #include "qt/kristatech/mnrow.h"
 #include "qt/kristatech/qtutils.h"
+#include "qt/kristatech/sendconfirmdialog.h"
 #include "qt/kristatech/settings/settingsaboutwidget.h"
 #include "qt/kristatech/settings/settingsdisplayoptionswidget.h"
 #include "qt/kristatech/settings/settingsfaqwidget.h"
@@ -2247,9 +2249,9 @@ void URITests::dashboardLifecycleAndTxClickTests()
     const uint256 blkHash = uint256S("0000000000000000000000000000000000000000000000000000000000000042");
     const uint256 tipHash = uint256S("0000000000000000000000000000000000000000000000000000000000000050");
 
-    std::vector<uint256> fakeHashes(16);
-    std::vector<CBlockIndex> fakeChain(16);
-    for (int h = 0; h < 16; ++h) {
+    std::vector<uint256> fakeHashes(19);
+    std::vector<CBlockIndex> fakeChain(19);
+    for (int h = 0; h < 19; ++h) {
         fakeHashes[h] = uint256S(strprintf("%064x", h + 1));
         fakeChain[h].nHeight = h;
         fakeChain[h].nTime = 1700000000 + h * 30;
@@ -2363,6 +2365,50 @@ void URITests::dashboardLifecycleAndTxClickTests()
                                           Q_ARG(QModelIndex, QModelIndex())));
 
         QCoreApplication::processEvents();
+    }
+
+    // Subtest 3: TxDetailDialog and TransactionTableModel increment confirmations live past Confirmed threshold (6+)
+    {
+        {
+            LOCK(cs_main);
+            chainActive.SetTip(&fakeChain[14]);
+        }
+        wmodel.pollBalanceChanged();
+
+        TransactionTableModel* txModel = wmodel.getTransactionTableModel();
+        QVERIFY(txModel != nullptr);
+        const QModelIndex srcIdx = txModel->index(0, 0);
+        QVERIFY(srcIdx.isValid());
+
+        TxDetailDialog detailDlg(nullptr, false);
+        detailDlg.setData(&wmodel, srcIdx);
+
+        QLabel* lblConf = detailDlg.findChild<QLabel*>(QStringLiteral("textConfirmations"));
+        QLabel* lblStatus = detailDlg.findChild<QLabel*>(QStringLiteral("textStatus"));
+        QVERIFY(lblConf != nullptr);
+        QVERIFY(lblStatus != nullptr);
+        QCOMPARE(lblConf->text(), QStringLiteral("5"));
+        QCOMPARE(lblStatus->text(), QStringLiteral("Confirming"));
+
+        {
+            LOCK(cs_main);
+            chainActive.SetTip(&fakeChain[15]);
+        }
+        wmodel.pollBalanceChanged();
+        QCOMPARE(lblConf->text(), QStringLiteral("6"));
+        QCOMPARE(lblStatus->text(), QStringLiteral("Confirmed"));
+
+        {
+            LOCK(cs_main);
+            chainActive.SetTip(&fakeChain[18]);
+        }
+        wmodel.pollBalanceChanged();
+        QCOMPARE(lblConf->text(), QStringLiteral("9"));
+        QCOMPARE(lblStatus->text(), QStringLiteral("Confirmed"));
+
+        TransactionRecord* cachedRec = static_cast<TransactionRecord*>(txModel->index(0, 0).internalPointer());
+        QVERIFY(cachedRec != nullptr);
+        QCOMPARE(cachedRec->status.depth, static_cast<qint64>(9));
     }
 }
 

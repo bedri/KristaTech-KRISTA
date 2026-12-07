@@ -16,6 +16,8 @@
 #include "script/standard.h"
 #include <QList>
 #include <QDateTime>
+#include <QPointer>
+#include <QTimer>
 
 TxDetailDialog::TxDetailDialog(QWidget *parent, bool _isConfirmDialog, const QString& warningStr) :
     FocusedDialog(parent),
@@ -91,8 +93,13 @@ TxDetailDialog::TxDetailDialog(QWidget *parent, bool _isConfirmDialog, const QSt
 
 void TxDetailDialog::setData(WalletModel *model, const QModelIndex &index)
 {
+    if (!model || !index.isValid()) return;
     this->model = model;
     TransactionRecord *rec = static_cast<TransactionRecord*>(index.internalPointer());
+    if (!rec) return;
+    this->txRecord = *rec;
+    this->hasTxRecord = true;
+
     QDateTime date = index.data(TransactionTableModel::DateRole).toDateTime();
     QString address = index.data(Qt::DisplayRole).toString();
     qint64 amount = index.data(TransactionTableModel::AmountRole).toLongLong();
@@ -118,15 +125,54 @@ void TxDetailDialog::setData(WalletModel *model, const QModelIndex &index)
         ui->textStatus->setText(QString::fromStdString(rec->statusToString()));
         ui->textSize->setText(QString::number(rec->size) + " bytes");
 
-        connect(ui->pushCopy, &QPushButton::clicked, [this](){
-            GUIUtil::setClipboard(QString::fromStdString(this->txHash.GetHex()));
-            if (!snackBar) snackBar = new SnackBar(nullptr, this);
-            snackBar->setText(tr("ID copied"));
-            snackBar->resize(this->width(), snackBar->height());
-            openDialog(snackBar, this);
-        });
-    }
+        refreshConfirmationStatus();
 
+        if (!liveConnectionsBound) {
+            liveConnectionsBound = true;
+            connect(ui->pushCopy, &QPushButton::clicked, this, [this](){
+                GUIUtil::setClipboard(QString::fromStdString(this->txHash.GetHex()));
+                if (!snackBar) snackBar = new SnackBar(nullptr, this);
+                snackBar->setText(tr("ID copied"));
+                snackBar->resize(this->width(), snackBar->height());
+                openDialog(snackBar, this);
+            });
+            if (TransactionTableModel* txModel = model->getTransactionTableModel()) {
+                connect(txModel, &TransactionTableModel::confirmationsUpdated,
+                        this, &TxDetailDialog::refreshConfirmationStatus);
+                connect(txModel, &QAbstractItemModel::modelReset,
+                        this, &TxDetailDialog::refreshConfirmationStatus);
+                connect(txModel, &QAbstractItemModel::dataChanged,
+                        this, &TxDetailDialog::refreshConfirmationStatus);
+            }
+        }
+    }
+}
+
+void TxDetailDialog::refreshConfirmationStatus()
+{
+    if (isConfirmDialog || !model || !hasTxRecord || txHash.IsNull()) {
+        return;
+    }
+    TransactionTableModel* txModel = model->getTransactionTableModel();
+    bool lockBusy = false;
+    if (txModel && !txModel->refreshTransactionRecord(txRecord, &lockBusy) && lockBusy) {
+        if (!retryScheduled) {
+            retryScheduled = true;
+            QPointer<TxDetailDialog> self(this);
+            QTimer::singleShot(500, this, [self]() {
+                if (!self) return;
+                self->retryScheduled = false;
+                self->refreshConfirmationStatus();
+            });
+        }
+        return;
+    }
+    ui->textConfirmations->setText(QString::number(txRecord.status.depth));
+    ui->textStatus->setText(QString::fromStdString(txRecord.statusToString()));
+    if (txRecord.time > 0) {
+        ui->textDate->setText(GUIUtil::dateTimeStrWithSeconds(
+            QDateTime::fromSecsSinceEpoch(static_cast<qint64>(txRecord.time))));
+    }
 }
 
 void TxDetailDialog::setData(WalletModel *model, WalletModelTransaction &tx)
