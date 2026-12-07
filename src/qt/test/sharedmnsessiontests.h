@@ -22,6 +22,7 @@ private Q_SLOTS:
     void wizardSteps3to4AndCloseGuardTests();
     void sharedOffersUiAndMasterNodesScopeTests();
     void nestedOpaqueDialogOverlayTests();
+    void savedSessionFirstOptionSelectAndDeleteTests();
 };
 
 #endif // KRISTATECH_QT_TEST_SHAREDMNSESSIONTESTS_H

@@ -18,6 +18,7 @@
 
 #include <QApplication>
 #include <QCloseEvent>
+#include <QComboBox>
 #include <QCryptographicHash>
 #include <QDialog>
 #include <QDir>
@@ -33,6 +34,7 @@
 #include <QPushButton>
 #include <QTableWidget>
 #include <QTemporaryDir>
+#include <QTextEdit>
 #include <QTimer>
 
 #include <memory>
@@ -751,4 +753,96 @@ void SharedMNSessionTests::nestedOpaqueDialogOverlayTests()
     }
     gui.prepareForShutdown();
     gui.close();
+}
+
+void SharedMNSessionTests::savedSessionFirstOptionSelectAndDeleteTests()
+{
+    SelectParams(CBaseChainParams::MAIN);
+    QTemporaryDir tmpDir;
+    QVERIFY(tmpDir.isValid());
+    SharedMNSessionStore::setOverrideStorageDir(tmpDir.path());
+
+    SharedMNSession s1 = MakeSampleSession();
+    s1.sessionId = QStringLiteral("aaaa1111222233334444555566667777");
+    SharedMNSession s2 = MakeSampleSession();
+    s2.sessionId = QStringLiteral("bbbb1111222233334444555566668888");
+    QString err;
+    QVERIFY2(SharedMNSessionStore::saveSession(s1, err), qPrintable(err));
+    QTest::qWait(15);
+    QVERIFY2(SharedMNSessionStore::saveSession(s2, err), qPrintable(err));
+
+    SharedMNWizardDialog dlg(nullptr);
+    dlg.show();
+    QTest::qWait(10);
+
+    QComboBox* combo = dlg.findChild<QComboBox*>(QStringLiteral("savedSessionsCombo"));
+    QPushButton* btnDelete = dlg.findChild<QPushButton*>(QStringLiteral("deleteSessionButton"));
+    QVERIFY(combo != nullptr);
+    QVERIFY(btnDelete != nullptr);
+    QCOMPARE(combo->count(), 2);
+    QCOMPARE(combo->currentIndex(), 0);
+    QVERIFY(btnDelete->isEnabled());
+
+    const QString firstSid = combo->itemData(0).toString();
+    const QString secondSid = combo->itemData(1).toString();
+    const QString initialDraftSid = dlg.session().sessionId;
+    QVERIFY(firstSid == s1.sessionId || firstSid == s2.sessionId);
+    QVERIFY(secondSid == s1.sessionId || secondSid == s2.sessionId);
+    QVERIFY(firstSid != secondSid);
+    QVERIFY(initialDraftSid != firstSid && initialDraftSid != secondSid);
+
+    // Clicking Delete while initial unsaved draft is open must target and delete option #0 (firstSid)
+    auto readModalText = [](QDialog* modal) {
+        QString out;
+        if (!modal) return out;
+        for (QLabel* lbl : modal->findChildren<QLabel*>()) {
+            out += lbl->text() + QLatin1Char('\n');
+        }
+        for (QTextEdit* edit : modal->findChildren<QTextEdit*>()) {
+            out += edit->toPlainText() + QLatin1Char('\n');
+        }
+        return out;
+    };
+
+    QString confirmTextFirst;
+    QTimer::singleShot(15, [&confirmTextFirst, &readModalText]() {
+        if (QDialog* activeModal = qobject_cast<QDialog*>(QApplication::activeModalWidget())) {
+            confirmTextFirst = readModalText(activeModal);
+            activeModal->accept();
+        }
+    });
+    btnDelete->click();
+
+    QVERIFY2(confirmTextFirst.contains(firstSid.left(8)), qPrintable(confirmTextFirst));
+    QVERIFY2(!confirmTextFirst.contains(initialDraftSid.left(8)), qPrintable(confirmTextFirst));
+
+    QVector<SharedMNSession> remaining = SharedMNSessionStore::listSessions(QStringLiteral("main"));
+    QCOMPARE(remaining.size(), 1);
+    QCOMPARE(remaining[0].sessionId, secondSid);
+    QCOMPARE(combo->count(), 1);
+    QCOMPARE(combo->itemData(0).toString(), secondSid);
+    QCOMPARE(dlg.session().sessionId, initialDraftSid);
+    QVERIFY(btnDelete->isEnabled());
+
+    // Clicking option #0 in popup (activated signal without index change) must load secondSid
+    Q_EMIT combo->activated(0);
+    QCOMPARE(dlg.session().sessionId, secondSid);
+
+    // Deleting the now-active session removes it from disk, empties combo, disables Delete, and resets draft
+    QString confirmTextSecond;
+    QTimer::singleShot(15, [&confirmTextSecond, &readModalText]() {
+        if (QDialog* activeModal = qobject_cast<QDialog*>(QApplication::activeModalWidget())) {
+            confirmTextSecond = readModalText(activeModal);
+            activeModal->accept();
+        }
+    });
+    btnDelete->click();
+
+    QVERIFY2(confirmTextSecond.contains(secondSid.left(8)), qPrintable(confirmTextSecond));
+    QVERIFY(SharedMNSessionStore::listSessions(QStringLiteral("main")).isEmpty());
+    QCOMPARE(combo->count(), 0);
+    QVERIFY(!btnDelete->isEnabled());
+    QVERIFY(dlg.session().sessionId != secondSid);
+
+    SharedMNSessionStore::setOverrideStorageDir(QString());
 }

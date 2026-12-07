@@ -546,13 +546,17 @@ QWidget* SharedMNWizardDialog::buildStep0Page(QWidget* parent)
     savedRow->setSpacing(10);
     savedRow->addWidget(new QLabel(tr("Kayıtlı Oturumlar:"), sessCard));
     m_comboSavedSessions = new QComboBox(sessCard);
+    m_comboSavedSessions->setObjectName(QStringLiteral("savedSessionsCombo"));
     m_comboSavedSessions->setMinimumWidth(260);
     connect(m_comboSavedSessions, qOverload<int>(&QComboBox::currentIndexChanged),
+            this, &SharedMNWizardDialog::onSavedSessionSelected);
+    connect(m_comboSavedSessions, qOverload<int>(&QComboBox::activated),
             this, &SharedMNWizardDialog::onSavedSessionSelected);
     m_btnNewSession = new QPushButton(tr("Yeni Oturum"), sessCard);
     m_btnNewSession->setProperty("smwSecondary", true);
     connect(m_btnNewSession, &QPushButton::clicked, this, &SharedMNWizardDialog::onNewSessionClicked);
     m_btnDeleteSession = new QPushButton(tr("Sil"), sessCard);
+    m_btnDeleteSession->setObjectName(QStringLiteral("deleteSessionButton"));
     m_btnDeleteSession->setProperty("smwSecondary", true);
     connect(m_btnDeleteSession, &QPushButton::clicked, this, &SharedMNWizardDialog::onDeleteSessionClicked);
     savedRow->addWidget(m_comboSavedSessions, 1);
@@ -1513,6 +1517,11 @@ void SharedMNWizardDialog::reloadSavedSessionsCombo()
     if (selectIdx >= 0) {
         m_comboSavedSessions->setCurrentIndex(selectIdx);
     }
+    if (m_btnDeleteSession) {
+        const bool hasSelected = m_comboSavedSessions->currentIndex() >= 0 &&
+                                 !m_comboSavedSessions->currentData().toString().trimmed().isEmpty();
+        m_btnDeleteSession->setEnabled(hasSelected);
+    }
 }
 
 void SharedMNWizardDialog::loadSavedSession(const QString& sessionId)
@@ -1527,6 +1536,7 @@ void SharedMNWizardDialog::loadSavedSession(const QString& sessionId)
     m_psbtAuditPassed = false;
     m_auditedPsbtSnapshot.clear();
     m_colConfs = -1;
+    reloadSavedSessionsCombo();
     syncAllViewsFromSession();
     navigateToStep(std::min(4, std::max(0, static_cast<int>(m_session.stage))));
     if (!m_session.colTxid.isEmpty()) {
@@ -1618,6 +1628,7 @@ void SharedMNWizardDialog::openForActiveSharedMn(const QString& proTxHash,
         m_step3Tabs->setCurrentIndex(initialStage == SharedMNStage::RotateOperator ? 1 : 0);
     }
     m_psbtAuditPassed = false;
+    reloadSavedSessionsCombo();
     syncAllViewsFromSession();
     navigateToStep(targetStep);
     if (!m_session.colTxid.isEmpty()) {
@@ -2750,20 +2761,39 @@ void SharedMNWizardDialog::onNewSessionClicked()
     m_auditedPsbtSnapshot.clear();
     m_colConfs = -1;
     clearBanner();
+    reloadSavedSessionsCombo();
     syncAllViewsFromSession();
     navigateToStep(0);
 }
 
 void SharedMNWizardDialog::onDeleteSessionClicked()
 {
+    QString targetSessionId;
+    if (m_comboSavedSessions && m_comboSavedSessions->currentIndex() >= 0) {
+        targetSessionId = m_comboSavedSessions->currentData().toString().trimmed();
+    }
+    if (targetSessionId.isEmpty()) {
+        return;
+    }
+
+    const bool deletingActiveSession = (targetSessionId == m_session.sessionId);
+    if (deletingActiveSession && !confirmAbandonActiveNonce()) {
+        return;
+    }
+
     if (!showThemedConfirm(this, tr("Oturumu Sil?"),
                            tr("Seçili Shared MN oturum kaydı (%1) yerel diskten kaldırılacak. Devam edilsin mi?")
-                               .arg(m_session.sessionId.left(8)),
+                               .arg(targetSessionId.left(8)),
                            tr("Sil"), tr("İptal"), /*isDanger=*/true)) {
         return;
     }
-    SharedMNSessionStore::removeSession(m_session.sessionId);
-    onNewSessionClicked();
+
+    SharedMNSessionStore::removeSession(targetSessionId);
+    if (deletingActiveSession) {
+        m_session.activeNonceHandle.clear();
+        m_session.activeNonceContext.clear();
+        onNewSessionClicked();
+    }
     reloadSavedSessionsCombo();
 }
 
