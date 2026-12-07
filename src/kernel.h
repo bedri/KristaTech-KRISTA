@@ -36,6 +36,9 @@ public:
     // Check that the kernel hash meets the target required
     bool CheckKernelHash(bool fSkipLog = false) const;
 
+    // Return MPA-weighted stake amount (including PoL multiplier if active)
+    CAmount GetStakeValue() const { return stakeValue; }
+
 private:
     const CBlockIndex* pindexPrev{nullptr};
     // kernel message hashed
@@ -92,5 +95,28 @@ bool GetTransactionBurnAmount(const CTransaction& tx, int nHeight, CAmount& nBur
 bool ResolveCoinOnBranch(const COutPoint& prevout, CTxOut& txoutOut, int& nHeightOut, CBlockIndex** ppindexFromOut = nullptr, const CBlockIndex* pindexPrev = nullptr, const CCoinsViewCache* pView = nullptr);
 bool IsValidPoLSelfRenewal(const CTransaction& tx, unsigned int nIn, const CTxOut& prevout, int nSpendHeight);
 CAmount CalculateMPAWeight(const COutPoint& prevout, CAmount nAmount, int nTimeTx, const CBlockIndex* pindexPrev, int& nWeightType, const CCoinsViewCache* pView = nullptr);
+
+/** Normalized PoS kernel score for fair best-kernel selection and coordinator auction comparison. */
+struct CPoSKernelScore {
+    int64_t nTime{0};
+    uint256 hashKernel;
+    CAmount nStakeWeight{0};
+    COutPoint prevout;
+};
+
+/** Compute the V2 stake modifier matching CStakeKernel's initialization for pindexPrev. */
+uint256 ComputeStakeModifierV2ForKernel(const CBlockIndex* pindexPrev);
+
+/** Compute the PoS kernel hash directly from pre-resolved inputs without temporary CDataStream allocations. */
+uint256 ComputeStakeKernelHash(const uint256& modV2, int nTimeBlockFrom, const COutPoint& outpoint, int nTime);
+
+/** Verify whether hashProofOfStake meets the weighted PoS target for nBits / stakeValue at nNextHeight. */
+bool CheckStakeKernelTarget(const uint256& hashProofOfStake, unsigned int nBits, CAmount stakeValue, int nNextHeight, uint256* pbnTargetOut = nullptr);
+
+/** Return true iff score a is strictly better than score b (earlier slot wins, then exact 320-bit H/weight). */
+bool IsBetterPoSKernelScore(const CPoSKernelScore& a, const CPoSKernelScore& b);
+
+/** Compute the PoS kernel score of a PoS block relative to pindexPrev. */
+bool ComputeBlockPoSKernelScore(const CBlock& block, const CBlockIndex* pindexPrev, const CCoinsViewCache* pView, CPoSKernelScore& scoreOut);
 
 #endif // KRISTATECH_KERNEL_H

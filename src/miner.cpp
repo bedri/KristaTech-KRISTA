@@ -27,6 +27,7 @@
 #include "consensus/tx_verify.h" // needed in case of no ENABLE_WALLET
 #include "evo/deterministicmns.h"
 #include "hash.h"
+#include "kernel.h"
 #include "main.h"
 #include "activemasternodeman.h"
 #include "masternode.h"
@@ -40,6 +41,7 @@
 #include "utilmoneystr.h"
 #include "base58.h"
 #include "utilstrencodings.h"
+#include <array>
 #ifdef ENABLE_WALLET
 #include "coincontrol.h"
 #include "wallet/wallet.h"
@@ -383,11 +385,11 @@ static bool TrySelectFallbackSlotCoordinator(
     return true;
 }
 
-// Alternating PoW / PoS cooperative slot-opening priority window (1500ms within each 15s TimeProtocolV2 slot).
-// After a PoS block, PoW coordinators act immediately (0ms) while PoS stakers wait 1500ms;
-// after a PoW block, PoS stakers act immediately (0ms) while PoW coordinators wait 1500ms.
-// If the prioritized side does not produce within 1500ms, the other side falls back in the same 15s slot.
-static constexpr int64_t ADAM_SLOT_PRIORITY_WINDOW_MS = 1500;
+// Alternating PoW / PoS cooperative slot-opening priority window (2500ms within each 15s TimeProtocolV2 slot).
+// After a PoS block, PoW coordinators act immediately (0ms) while PoS stakers wait 2500ms;
+// after a PoW block, PoS stakers act immediately (0ms) while PoW coordinators wait 2500ms.
+// This gives PoS stakers enough time for kernel selection, P2P POSCOORDREQ delivery, and coordinator auction before PoW fallback.
+static constexpr int64_t ADAM_SLOT_PRIORITY_WINDOW_MS = 2500;
 
 static int64_t GetObservedSlotOpeningMs(const uint256& tipHash, int64_t curSlot)
 {
@@ -574,6 +576,19 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
     CBlock* pblock = &pblocktemplate->block; // pointer for convenience
     CPubKey expectedCoordinator;
     bool fNeedsRemotePoSCoordSig = false;
+    bool fNeedsLocalPoSCoordAuction = false;
+    CKey localAuctionCoordKey;
+    CBLSSecretKey localAuctionBlsKey;
+    bool fLocalAuctionOpOnly = false;
+    CPoSKernelScore localAuctionScore;
+    struct AuctionKeyCleanseGuard {
+        CKey& k;
+        CBLSSecretKey& b;
+        ~AuctionKeyCleanseGuard() {
+            k = CKey();
+            b.Reset();
+        }
+    } localAuctionKeyGuard{localAuctionCoordKey, localAuctionBlsKey};
 
     // Tip
     CBlockIndex* pindexPrev = GetChainTip();
@@ -793,17 +808,18 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
             if (fShouldWaitGrace) {
                 static constexpr int64_t ADAM_SOLUTION_GRACE_WINDOW_MS = 3000;
                 static std::mutex cs_grace_window;
-                static uint256 hashGraceParent;
-                static int64_t nGraceStartMs = 0;
+                static std::array<uint256, 2> hashGraceParent{};
+                static std::array<int64_t, 2> nGraceStartMs{};
+                const size_t graceIdx = fProofOfStake ? 1 : 0;
                 int64_t nStartMs = 0;
                 {
                     std::lock_guard<std::mutex> lock(cs_grace_window);
                     const int64_t nNowMs = GetTimeMillis();
-                    if (hashGraceParent != pblock->hashPrevBlock) {
-                        hashGraceParent = pblock->hashPrevBlock;
-                        nGraceStartMs = nNowMs;
+                    if (hashGraceParent[graceIdx] != pblock->hashPrevBlock) {
+                        hashGraceParent[graceIdx] = pblock->hashPrevBlock;
+                        nGraceStartMs[graceIdx] = nNowMs;
                     }
-                    nStartMs = nGraceStartMs;
+                    nStartMs = nGraceStartMs[graceIdx];
                 }
                 while (availableSolutions < (int)vPrimaryExpectedMiners.size() &&
                        (GetTimeMillis() - nStartMs) < ADAM_SOLUTION_GRACE_WINDOW_MS &&
@@ -912,10 +928,22 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
             return nullptr;
         }
 
-        if (!proposalGuard.Acquire(pblock->hashPrevBlock, expectedCoordinator)) {
-            LogPrint(BCLog::MASTERNODE, "CreateNewBlock: Another thread is already producing or has produced a block for parent %s and coordinator %s; deferring duplicate block.\n",
-                     pblock->hashPrevBlock.ToString(), expectedCoordinator.GetID().ToString());
-            return nullptr;
+        const bool fDeferGuardForLocalPoSAuction =
+            fProofOfStake && ownsCoordinator && (GetPoSCoordAuctionWindowMs() > 0);
+        if (!fDeferGuardForLocalPoSAuction) {
+            if (!proposalGuard.Acquire(pblock->hashPrevBlock, expectedCoordinator)) {
+                LogPrint(BCLog::MASTERNODE, "CreateNewBlock: Another thread is already producing or has produced a block for parent %s and coordinator %s; deferring duplicate block.\n",
+                         pblock->hashPrevBlock.ToString(), expectedCoordinator.GetID().ToString());
+                return nullptr;
+            }
+        } else {
+            if ((IsParentBlockProducedOrInFlight(pblock->hashPrevBlock, expectedCoordinator) &&
+                 !HasOpenPoSCoordAuction(pblock->hashPrevBlock, expectedCoordinator)) ||
+                HasLocalCandidateInPoSCoordAuction(pblock->hashPrevBlock, expectedCoordinator)) {
+                LogPrint(BCLog::MASTERNODE, "CreateNewBlock: PoS coordinator auction slot unavailable or local candidate already submitted for parent %s and coordinator %s.\n",
+                         pblock->hashPrevBlock.ToString(), expectedCoordinator.GetID().ToString());
+                return nullptr;
+            }
         }
     }
 
@@ -1471,31 +1499,40 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
             bool fOpOnly = false;
             bool gotKey = ResolveLocalSigningKey(expectedCoordinator, pwallet, nHeight, coordKey, blsKey, fOpOnly, pindexPrev);
             if (gotKey && blsKey.IsValid()) {
-                if (SignAdamOrDip3(adamSeed, coordKey, blsKey, fOpOnly, pblock->vAdamVRFProof, GetBLSDomainTag(BLSDomain::ADAM_VRF))) {
-                    LogPrint(BCLog::MASTERNODE, "CreateNewBlock: Signed block VRF proof for TestBlockValidity, seed: %s, size=%d\n", adamSeed.ToString(), pblock->vAdamVRFProof.size());
+                if (fProofOfStake && GetPoSCoordAuctionWindowMs() > 0) {
+                    fNeedsLocalPoSCoordAuction = true;
+                    localAuctionCoordKey = coordKey;
+                    localAuctionBlsKey = blsKey;
+                    fLocalAuctionOpOnly = fOpOnly;
                 } else {
-                    LogPrintf("CreateNewBlock ERROR: Failed to sign block VRF proof!\n");
-                }
-                if (SignAdamOrDip3(pblock->GetHash(), coordKey, blsKey, fOpOnly, pblock->vAdamCoordinatorSig, GetBLSDomainTag(BLSDomain::ADAM_COORD))) {
-                    LogPrint(BCLog::MASTERNODE, "CreateNewBlock: Signed block header for TestBlockValidity, hash: %s, size=%d\n", pblock->GetHash().ToString(), pblock->vAdamCoordinatorSig.size());
-                    fSignedLocally = !pblock->vAdamVRFProof.empty();
-                } else {
-                    LogPrintf("CreateNewBlock ERROR: Failed to sign block header!\n");
+                    if (SignAdamOrDip3(adamSeed, coordKey, blsKey, fOpOnly, pblock->vAdamVRFProof, GetBLSDomainTag(BLSDomain::ADAM_VRF))) {
+                        LogPrint(BCLog::MASTERNODE, "CreateNewBlock: Signed block VRF proof for TestBlockValidity, seed: %s, size=%d\n", adamSeed.ToString(), pblock->vAdamVRFProof.size());
+                    } else {
+                        LogPrintf("CreateNewBlock ERROR: Failed to sign block VRF proof!\n");
+                    }
+                    if (SignAdamOrDip3(pblock->GetHash(), coordKey, blsKey, fOpOnly, pblock->vAdamCoordinatorSig, GetBLSDomainTag(BLSDomain::ADAM_COORD))) {
+                        LogPrint(BCLog::MASTERNODE, "CreateNewBlock: Signed block header for TestBlockValidity, hash: %s, size=%d\n", pblock->GetHash().ToString(), pblock->vAdamCoordinatorSig.size());
+                        fSignedLocally = !pblock->vAdamVRFProof.empty();
+                    } else {
+                        LogPrintf("CreateNewBlock ERROR: Failed to sign block header!\n");
+                    }
                 }
             } else if (!fOpOnly && HasCoordinatorKey(expectedCoordinator, pwallet, coordKey)) {
                 LogPrintf("CreateNewBlock ERROR: Cannot sign block VRF proof or header because no direct BLS key is associated with coordinator key %s\n", expectedCoordinator.GetID().ToString());
             }
+            coordKey = CKey();
+            blsKey.Reset();
         }
-        if (!fSignedLocally && fProofOfStake && expectedCoordinator.IsValid() && pwallet != nullptr && g_connman != nullptr) {
+        if (!fNeedsLocalPoSCoordAuction && !fSignedLocally && fProofOfStake && expectedCoordinator.IsValid() && pwallet != nullptr && g_connman != nullptr) {
             fNeedsRemotePoSCoordSig = true;
-        } else if ((pblock->vAdamVRFProof.empty() || pblock->vAdamCoordinatorSig.empty()) && !Params().IsRegTestNet()) {
+        } else if (!fNeedsLocalPoSCoordAuction && !fNeedsRemotePoSCoordSig && (pblock->vAdamVRFProof.empty() || pblock->vAdamCoordinatorSig.empty()) && !Params().IsRegTestNet()) {
             LogPrintf("CreateNewBlock: Coordinator signature or VRF proof missing for %s, aborting block template.\n",
                 expectedCoordinator.GetID().ToString());
             return nullptr;
         }
     }
 
-    if (!fNeedsRemotePoSCoordSig) {
+    if (!fNeedsRemotePoSCoordSig && !fNeedsLocalPoSCoordAuction) {
         if (fProofOfStake) {
             LogPrintf("CPUMiner : proof-of-stake block found %s \n", pblock->GetHash().GetHex());
             if (!SignBlock(*pblock, *pwallet, nHeight)) {
@@ -1531,9 +1568,55 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
         if (!CheckBlock(*pblock, state, false, true, false, pcoinsTip) ||
             !ContextualCheckBlock(*pblock, state, pindexPrev) ||
             !ConnectBlock(*pblock, state, &indexDummy, viewNew, true, true)) {
-            LogPrintf("CreateNewBlock() : Pre-validation failed before requesting remote PoS coordinator signature (%s)\n", FormatStateMessage(state));
+            LogPrintf("CreateNewBlock() : Pre-validation failed before PoS coordinator %s (%s)\n",
+                fNeedsLocalPoSCoordAuction ? "auction" : "signature request", FormatStateMessage(state));
             nMintableLastCheck.store(0);
             return nullptr;
+        }
+        if (fNeedsLocalPoSCoordAuction && !ComputeBlockPoSKernelScore(*pblock, pindexPrev, pcoinsTip, localAuctionScore)) {
+            LogPrintf("CreateNewBlock() : ComputeBlockPoSKernelScore failed for local PoS auction draft at height %d\n", nHeight);
+            return nullptr;
+        }
+    }
+
+    if (fNeedsLocalPoSCoordAuction) {
+        const uint256 localReqHash = ComputePoSCoordRequestHash(*pblock, expectedCoordinator);
+        const bool fSubmitted = SubmitPoSCoordAuctionCandidate(
+            *pblock, localReqHash, expectedCoordinator, adamSeed, nHeight,
+            localAuctionCoordKey, localAuctionBlsKey, fLocalAuctionOpOnly,
+            localAuctionScore, /*fIsLocal=*/true);
+        localAuctionCoordKey = CKey();
+        localAuctionBlsKey.Reset();
+        if (!fSubmitted) {
+            LogPrintf("CreateNewBlock: Local PoS auction candidate could not enter slot for height %d (req=%s)\n",
+                nHeight, localReqHash.ToString());
+            return nullptr;
+        }
+        if (!WaitForLocalPoSCoordAuctionResult(
+                pblock->hashPrevBlock, expectedCoordinator, localReqHash, pindexPrev,
+                pblock->vAdamVRFProof, pblock->vAdamCoordinatorSig)) {
+            LogPrintf("CreateNewBlock: Local PoS auction candidate yielded to stronger kernel or timed out (height=%d, req=%s)\n",
+                nHeight, localReqHash.ToString());
+            return nullptr;
+        }
+        LogPrintf("CPUMiner : proof-of-stake block found %s \n", pblock->GetHash().GetHex());
+        if (!SignBlock(*pblock, *pwallet, nHeight)) {
+            LogPrintf("%s: Signing local auction-winning PoS block with UTXO key failed\n", __func__);
+            return nullptr;
+        }
+        {
+            LOCK(cs_main);
+            if (pindexPrev != GetChainTip()) {
+                return nullptr;
+            }
+            CValidationState state;
+            if (!TestBlockValidity(state, *pblock, pindexPrev, false, false)) {
+                if (state.GetRejectReason() != "time-too-new") {
+                    LogPrintf("CreateNewBlock() : TestBlockValidity failed after local PoS auction win (%s)\n", state.GetRejectReason());
+                }
+                nMintableLastCheck.store(0);
+                return nullptr;
+            }
         }
     }
 
@@ -2826,7 +2909,10 @@ void BitcoinMiner(CWallet* pwallet, bool fProofOfStake)
                         }
                     }
                 }
-                if (!expectedCoordinator.IsValid() || IsParentBlockProducedOrInFlight(pindexPrev->GetBlockHash(), expectedCoordinator)) {
+                if (!expectedCoordinator.IsValid() ||
+                    (IsParentBlockProducedOrInFlight(pindexPrev->GetBlockHash(), expectedCoordinator) &&
+                     (!HasOpenPoSCoordAuction(pindexPrev->GetBlockHash(), expectedCoordinator) ||
+                      HasLocalCandidateInPoSCoordAuction(pindexPrev->GetBlockHash(), expectedCoordinator)))) {
                     MilliSleep(250);
                     continue;
                 }

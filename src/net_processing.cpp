@@ -339,41 +339,6 @@ static bool PeerKnowsHashLocked(const std::map<NodeId, std::deque<uint256>>& tab
     return std::find(it->second.begin(), it->second.end(), hash) != it->second.end();
 }
 
-static void RecordPoSCoordSigLocked(const uint256& reqHash, const CPoSCoordSigEntry& entry)
-{
-    AssertLockHeld(cs_pos_coord_sigs);
-    static std::deque<uint256> dequePoSCoordSigOrder;
-    const bool fNew = (mapPoSCoordSigs.count(reqHash) == 0);
-    while (fNew && mapPoSCoordSigs.size() > 1000) {
-        uint256 evictHash;
-        bool fHaveEvict = false;
-        while (!dequePoSCoordSigOrder.empty()) {
-            uint256 cand = dequePoSCoordSigOrder.front();
-            dequePoSCoordSigOrder.pop_front();
-            if (cand != reqHash && mapPoSCoordSigs.count(cand) > 0) {
-                evictHash = cand;
-                fHaveEvict = true;
-                break;
-            }
-        }
-        if (!fHaveEvict) {
-            auto itEvict = mapPoSCoordSigs.begin();
-            if (itEvict != mapPoSCoordSigs.end() && itEvict->first == reqHash) {
-                ++itEvict;
-            }
-            if (itEvict == mapPoSCoordSigs.end()) {
-                break;
-            }
-            evictHash = itEvict->first;
-        }
-        mapPoSCoordSigs.erase(evictHash);
-    }
-    if (fNew) {
-        dequePoSCoordSigOrder.push_back(reqHash);
-    }
-    mapPoSCoordSigs[reqHash] = entry;
-}
-
 struct HeadersSyncState {
     std::vector<CBlockHeader> vHeadersBuffer;
     arith_uint256 nBaseWork;
@@ -3458,11 +3423,11 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         if (!pfrom->fWhitelisted) {
             LOCK(cs_p2p_rate);
             const int64_t now = GetTime();
-            if (!CheckSlidingRateLimitLocked(mapPeerPoSCoordRate, pfrom->GetId(), now, 15, 8)) {
+            if (!CheckSlidingRateLimitLocked(mapPeerPoSCoordRate, pfrom->GetId(), now, 15, 32)) {
                 return true;
             }
             const std::vector<unsigned char> netGroup = pfrom->addr.GetGroup();
-            if (!CheckSlidingRateLimitLocked(mapSubnetPoSCoordRate, netGroup, now, 15, 32)) {
+            if (!CheckSlidingRateLimitLocked(mapSubnetPoSCoordRate, netGroup, now, 15, 64)) {
                 return true;
             }
         }
@@ -3645,6 +3610,8 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         const bool fLocalTargetCoord = ResolveLocalSigningKey(msg.targetCoordinator, nullptr, nProposalHeight, coordKey, blsKey, fOpOnly, pindexPrev) && blsKey.IsValid();
 
         bool fDraftValid = false;
+        CPoSKernelScore candScore;
+        bool fHaveCandScore = false;
         {
             LOCK(cs_main);
             if (!pindexPrev || pindexPrev != chainActive.Tip() || !pcoinsTip || pcoinsTip->GetBestBlock() != msg.block.hashPrevBlock) {
@@ -3665,6 +3632,9 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
                     indexDummy.nHeight = nProposalHeight;
                     if (ConnectBlock(msg.block, state, &indexDummy, viewNew, true, true)) {
                         fDraftValid = true;
+                        if (GetPoSCoordAuctionWindowMs() > 0) {
+                            fHaveCandScore = ComputeBlockPoSKernelScore(msg.block, pindexPrev, pcoinsTip, candScore);
+                        }
                     }
                 }
             }
@@ -3701,6 +3671,30 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         if (!fLocalTargetCoord) {
             return true;
         }
+        struct LocalCoordKeyGuard {
+            CKey& k;
+            CBLSSecretKey& b;
+            ~LocalCoordKeyGuard() {
+                k = CKey();
+                b.Reset();
+            }
+        } localCoordKeyGuard{coordKey, blsKey};
+
+        if (GetPoSCoordAuctionWindowMs() > 0) {
+            if (!fHaveCandScore) {
+                LogPrint(BCLog::MASTERNODE, "ProcessMessage: poscoordreq: Failed to compute PoS kernel score for req %s on height %d\n",
+                         reqHash.ToString(), nProposalHeight);
+                return true;
+            }
+            if (!SubmitPoSCoordAuctionCandidate(
+                    msg.block, reqHash, msg.targetCoordinator, adamSeed, nProposalHeight,
+                    coordKey, blsKey, fOpOnly, candScore, /*fIsLocal=*/false)) {
+                LogPrintf("ProcessMessage: poscoordreq: Declining req %s for coordinator %s (auction closed or slot already committed on parent %s)\n",
+                    reqHash.ToString(), msg.targetCoordinator.GetID().ToString(), msg.block.hashPrevBlock.ToString());
+            }
+            return true;
+        }
+
         RemoteCoordinatorProposalGuard coordSlotGuard;
         if (!coordSlotGuard.Acquire(msg.block.hashPrevBlock, msg.targetCoordinator, reqHash)) {
             LogPrintf("ProcessMessage: poscoordreq: Declining req %s for coordinator %s (slot already in-flight or committed on parent %s)\n",

@@ -2956,6 +2956,7 @@ void static UpdateTip(CBlockIndex* pindexNew)
 
     NotifyQuorumSigShareArrived();
     NotifyPoSCoordSigArrived();
+    NotifyPoSCoordAuction();
 }
 
 /** Disconnect chainActive's tip. You probably want to call mempool.removeForReorg and manually re-limit mempool size after this, with cs_main held. */

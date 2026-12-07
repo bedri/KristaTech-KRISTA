@@ -18,6 +18,7 @@
 #include "evo/deterministicmns.h"
 #include "init.h"
 #include "guiinterfaceutil.h"
+#include "kernel.h"
 #include "llmq.h"
 #include "masternode.h"
 #include "masternode-payments.h"
@@ -26,6 +27,7 @@
 #include "script/mescal.h"
 #include "script/sign.h"
 #include "script/standard.h"
+#include "timedata.h"
 #include "util.h"
 #include "utilmoneystr.h"
 #include "utilstrencodings.h"
@@ -3403,7 +3405,12 @@ bool CWallet::CreateCoinStake(
         )
 {
 
+    if (!pindexPrev || !availableCoins) {
+        return false;
+    }
+
     const Consensus::Params& consensus = Params().GetConsensus();
+    const int nNextHeight = pindexPrev->nHeight + 1;
 
     // Mark coin stake transaction
     txNew.vin.clear();
@@ -3415,68 +3422,172 @@ bool CWallet::CreateCoinStake(
     pStakerStatus->SetLastCoins((int) availableCoins->size());
 
     // P2PKH block signatures were not accepted before ModelD update.
-    bool onlyP2PK = !consensus.NetworkUpgradeActive(pindexPrev->nHeight + 1, Consensus::UPGRADE_MODELD);
+    bool onlyP2PK = !consensus.NetworkUpgradeActive(nNextHeight, Consensus::UPGRADE_MODELD);
 
-    // Kernel Search
-    CAmount nCredit;
-    CScript scriptPubKeyKernel;
-    bool fKernelFound = false;
+    // Precompute kernel evaluation time bounds matching Stake()
+    const bool fRegTest = Params().IsRegTestNet();
+    const bool fTimeProtocolV2 = consensus.IsTimeProtocolV2(nNextHeight) && !fRegTest;
+    const int nTimeSlotLength = consensus.nTimeSlotLength;
+    const int slotStep = fTimeProtocolV2 ? nTimeSlotLength : 1;
+    int64_t nMinTimeTx = fTimeProtocolV2
+        ? std::max(pindexPrev->MinPastBlockTime() + nTimeSlotLength, GetCurrentTimeSlot())
+        : GetAdjustedTime();
+    nMinTimeTx = (nMinTimeTx / slotStep) * slotStep;
+    while (nMinTimeTx <= pindexPrev->MinPastBlockTime()) {
+        nMinTimeTx += slotStep;
+    }
+    const int64_t nMaxTimeTx = fTimeProtocolV2
+        ? pindexPrev->MaxFutureBlockTime()
+        : (pindexPrev->GetBlockTime() + HASH_DRIFT);
+    if (nMinTimeTx > nMaxTimeTx) {
+        pStakerStatus->SetLastTime(nMinTimeTx);
+        pStakerStatus->SetLastTries(0);
+        return false;
+    }
+
+    const uint256 modV2 = ComputeStakeModifierV2ForKernel(pindexPrev);
+
+    // Best-kernel scan across all stakeable UTXOs (batches keep locks short and avoid redundant CTransaction copies)
+    struct CPreResolvedStakeCoin {
+        const COutput* pOut;
+        CBlockIndex* pIndexFrom;
+        COutPoint outpoint;
+        int nHeightFrom;
+        uint32_t nTimeFrom;
+        CAmount nStakeWeight;
+    };
+    struct CBestStakeCandidate {
+        const COutput* pOut;
+        CBlockIndex* pIndexFrom;
+        CPoSKernelScore score;
+    };
+    static constexpr size_t STAKE_SCAN_BATCH_SIZE = 256;
+    static constexpr size_t MAX_BEST_STAKE_CANDIDATES = 4;
+
+    std::vector<CBestStakeCandidate> vBestCands;
+    vBestCands.reserve(MAX_BEST_STAKE_CANDIDATES + 1);
+    std::vector<CPreResolvedStakeCoin> vBatch;
+    vBatch.reserve(STAKE_SCAN_BATCH_SIZE);
+
     int nAttempts = 0;
-    CPivStake stakeInput;
     const CWalletTx* pLastTx = nullptr;
     CBlockIndex* pLastIndexFrom = nullptr;
-    for (const COutput &out : *availableCoins) {
-        const uint256& txHash = out.tx->GetHash();
-        const COutPoint outpoint(txHash, out.i);
+    const size_t nCoinsTotal = availableCoins->size();
+
+    for (size_t batchStart = 0; batchStart < nCoinsTotal; batchStart += STAKE_SCAN_BATCH_SIZE) {
+        if (IsLocked() || ShutdownRequested()) return false;
+
+        const size_t batchEnd = std::min(nCoinsTotal, batchStart + STAKE_SCAN_BATCH_SIZE);
+        vBatch.clear();
         {
             LOCK2(cs_main, cs_wallet);
-            if (IsSpent(txHash, out.i) || IsLockedCoin(txHash, out.i) || (pcoinsTip && !pcoinsTip->HaveCoin(outpoint))) {
-                continue;
+            if (chainActive.Height() != pindexPrev->nHeight || chainActive.Tip() != pindexPrev) {
+                return false;
             }
-        }
-        if (out.tx != pLastTx) {
-            pLastTx = out.tx;
-            pLastIndexFrom = nullptr;
-            {
-                LOCK(cs_main);
-                if (chainActive.Height() != pindexPrev->nHeight) return false;
-                if (!out.tx->hashUnset()) {
-                    BlockMap::iterator mi = mapBlockIndex.find(out.tx->hashBlock);
-                    if (mi != mapBlockIndex.end() && (*mi).second && chainActive.Contains((*mi).second)) {
-                        pLastIndexFrom = (*mi).second;
+            for (size_t idx = batchStart; idx < batchEnd; ++idx) {
+                const COutput& out = (*availableCoins)[idx];
+                const uint256& txHash = out.tx->GetHash();
+                const COutPoint outpoint(txHash, out.i);
+                if (IsSpent(txHash, out.i) || IsLockedCoin(txHash, out.i) ||
+                    (pcoinsTip && !pcoinsTip->HaveCoin(outpoint))) {
+                    continue;
+                }
+                if (out.tx != pLastTx) {
+                    pLastTx = out.tx;
+                    pLastIndexFrom = nullptr;
+                    if (!out.tx->hashUnset()) {
+                        BlockMap::iterator mi = mapBlockIndex.find(out.tx->hashBlock);
+                        if (mi != mapBlockIndex.end() && (*mi).second && chainActive.Contains((*mi).second)) {
+                            pLastIndexFrom = (*mi).second;
+                        }
                     }
                 }
+                if (!pLastIndexFrom) {
+                    continue;
+                }
+                const CAmount nVal = (out.i >= 0 && static_cast<size_t>(out.i) < out.tx->vout.size())
+                    ? out.tx->vout[out.i].nValue : 0;
+                if (nVal <= 0) {
+                    continue;
+                }
+                int nWeightType = MPA_WEIGHT_POS;
+                const CAmount nStakeWeight = CalculateMPAWeight(
+                    outpoint, nVal, static_cast<int>(nMinTimeTx), pindexPrev, nWeightType, pcoinsTip);
+                if (nStakeWeight <= 0) {
+                    continue;
+                }
+                vBatch.push_back(CPreResolvedStakeCoin{
+                    &out,
+                    pLastIndexFrom,
+                    outpoint,
+                    pLastIndexFrom->nHeight,
+                    static_cast<uint32_t>(pLastIndexFrom->nTime),
+                    nStakeWeight
+                });
             }
-            stakeInput.SetPrevout(*out.tx, out.i, pLastIndexFrom);
-        } else {
-            if ((nAttempts & 0xFF) == 0) {
-                if (WITH_LOCK(cs_main, return chainActive.Height()) != pindexPrev->nHeight) return false;
-            }
-            stakeInput.SetPrevoutIndex(out.i);
         }
 
-        // Make sure the wallet is unlocked and shutdown hasn't been requested
-        if (IsLocked() || ShutdownRequested()) return false; 
+        for (const CPreResolvedStakeCoin& item : vBatch) {
+            if (IsLocked() || ShutdownRequested()) return false;
+            ++nAttempts;
 
-        nCredit = 0;
+            const int64_t nTimeLimit = (!vBestCands.empty() && vBestCands.front().score.nTime == nMinTimeTx)
+                ? nMinTimeTx
+                : ((vBestCands.size() >= MAX_BEST_STAKE_CANDIDATES) ? vBestCands.back().score.nTime : nMaxTimeTx);
 
-        nAttempts++;
-        fKernelFound = Stake(pindexPrev, &stakeInput, nBits, nTxNewTime);
+            for (int64_t nTimeTry = nMinTimeTx; nTimeTry <= nTimeLimit; nTimeTry += slotStep) {
+                if (!consensus.HasStakeMinAgeOrDepth(nNextHeight, static_cast<uint32_t>(nTimeTry),
+                                                     item.nHeightFrom, item.nTimeFrom)) {
+                    continue;
+                }
+                const uint256 hashKernel = ComputeStakeKernelHash(
+                    modV2, static_cast<int>(item.nTimeFrom), item.outpoint, static_cast<int>(nTimeTry));
+                if (CheckStakeKernelTarget(hashKernel, nBits, item.nStakeWeight, nNextHeight)) {
+                    CBestStakeCandidate cand{
+                        item.pOut,
+                        item.pIndexFrom,
+                        CPoSKernelScore{nTimeTry, hashKernel, item.nStakeWeight, item.outpoint}
+                    };
+                    vBestCands.push_back(std::move(cand));
+                    std::sort(vBestCands.begin(), vBestCands.end(),
+                        [](const CBestStakeCandidate& a, const CBestStakeCandidate& b) {
+                            return IsBetterPoSKernelScore(a.score, b.score);
+                        });
+                    if (vBestCands.size() > MAX_BEST_STAKE_CANDIDATES) {
+                        vBestCands.pop_back();
+                    }
+                    break;
+                }
+            }
+        }
+    }
 
-        // update staker status (time, attempts)
-        pStakerStatus->SetLastTime(nTxNewTime);
-        pStakerStatus->SetLastTries(nAttempts);
+    const int64_t nLastStatusTime = !vBestCands.empty()
+        ? vBestCands.front().score.nTime
+        : std::max(nMinTimeTx, nMaxTimeTx);
+    pStakerStatus->SetLastTime(nLastStatusTime);
+    pStakerStatus->SetLastTries(nAttempts);
 
-        if (!fKernelFound) continue;
+    LogPrint(BCLog::STAKING, "%s: attempted staking %d times (candidates=%u)\n",
+             __func__, nAttempts, static_cast<unsigned int>(vBestCands.size()));
 
-        // Found a kernel
-        LogPrintf("CreateCoinStake : kernel found\n");
-        nCredit += stakeInput.GetValue();
+    if (vBestCands.empty()) {
+        return false;
+    }
 
-        // Add block reward to the credit
-        const int nNextHeight = pindexPrev->nHeight + 1;
+    // Build coinstake using the best candidate first (falling back only if output/input assembly fails)
+    bool fKernelFound = false;
+    for (const CBestStakeCandidate& cand : vBestCands) {
+        txNew.vin.clear();
+        txNew.vout.clear();
+        txNew.vout.emplace_back(CTxOut(0, CScript()));
+
+        CPivStake stakeInput;
+        stakeInput.SetPrevout(*cand.pOut->tx, cand.pOut->i, cand.pIndexFrom);
+        nTxNewTime = cand.score.nTime;
+
         const CAmount nBlockValActual = CMasternode::GetBlockValue(nNextHeight);
-        nCredit += nBlockValActual;
+        const CAmount nCredit = stakeInput.GetValue() + nBlockValActual;
         CAmount nMasternodeCredit = CMasternode::GetMasternodePayment(nNextHeight);
         if (IsModelDActive(nNextHeight)) {
             const CAmount nTreasurySplit = (nNextHeight > 1) ? (nBlockValActual * 7 / 100) : 0;
@@ -3516,11 +3627,11 @@ bool CWallet::CreateCoinStake(
         // Masternode payment
         FillBlockPayee(txNew, pindexPrev, true, pvValidMiners, pCoordinatorKey);
 
-        if (pindexPrev && IsLlmqReceiptRequired(pindexPrev->nHeight + 1, pindexPrev)) {
+        if (pindexPrev && IsLlmqReceiptRequired(nNextHeight, pindexPrev)) {
             llmq::CQuorumSignature qsigCheck;
             bool fFoundReceipt = false;
             if (!llmq::ExtractLlmqReceiptFromTx(txNew, qsigCheck, fFoundReceipt) || !fFoundReceipt) {
-                LogPrintf("%s : failed to attach required lag-1 KTLQ receipt at height %d\n", __func__, pindexPrev->nHeight + 1);
+                LogPrintf("%s : failed to attach required lag-1 KTLQ receipt at height %d\n", __func__, nNextHeight);
                 txNew.vin.clear();
                 txNew.vout.clear();
                 return false;
@@ -3537,9 +3648,11 @@ bool CWallet::CreateCoinStake(
         }
         txNew.vin.emplace_back(in);
 
+        LogPrintf("CreateCoinStake : kernel found (best of %d coins scanned, weight=%s)\n",
+                  nAttempts, FormatMoney(cand.score.nStakeWeight));
+        fKernelFound = true;
         break;
     }
-    LogPrint(BCLog::STAKING, "%s: attempted staking %d times\n", __func__, nAttempts);
 
     if (!fKernelFound)
         return false;

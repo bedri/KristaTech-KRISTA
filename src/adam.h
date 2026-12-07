@@ -25,6 +25,7 @@
 class CBlockIndex;
 class CCoinsViewCache;
 class CKeyStore;
+struct CPoSKernelScore;
 
 extern RecursiveMutex cs_adam_seeds;
 extern std::map<uint256, uint256> mapAdamSeeds;
@@ -443,8 +444,43 @@ extern std::map<uint256, CPoSCoordSigEntry> mapPoSCoordSigs;
 extern std::map<uint256, CSeenPoSCoordReqEntry> mapSeenPoSCoordReqs;
 
 bool RecordSeenPoSCoordReq(const uint256& reqHash, const CPubKey& targetCoordinator, const CBlockHeader& draftHeader, const uint256& adamSeed);
+void RecordPoSCoordSigLocked(const uint256& reqHash, const CPoSCoordSigEntry& entry);
 uint256 ComputePoSCoordRequestHash(const CBlock& block, const CPubKey& targetCoordinator);
 bool SignPoSCoordRequest(const CBlock& block, const uint256& reqHash, const CKeyStore& keystore, std::vector<unsigned char>& vchSigOut, int nHeight = -1);
 bool VerifyPoSCoordRequestAuth(const CBlock& block, const uint256& reqHash, const std::vector<unsigned char>& vchSig, bool enableP2PKH, int nHeight = -1);
+
+// Unified Coordinator PoS Auction (best normalized kernel score wins within a short collection window)
+static constexpr int64_t DEFAULT_POS_COORD_AUCTION_WINDOW_MS = 800;
+static constexpr int64_t MAX_POS_COORD_AUCTION_WINDOW_MS = 2000;
+static constexpr int64_t POS_COORD_AUCTION_SLOT_ANCHOR_CAP_MS = 2000;
+static constexpr size_t MAX_POS_COORD_AUCTION_CANDIDATES = 64;
+
+int64_t GetPoSCoordAuctionWindowMs();
+void SetPoSCoordAuctionWindowOverrideForTest(int64_t nMs);
+void ResetPoSCoordAuctionForTest();
+bool HasOpenPoSCoordAuction(const uint256& parentHash, const CPubKey& targetCoordinator);
+bool HasLocalCandidateInPoSCoordAuction(const uint256& parentHash, const CPubKey& targetCoordinator);
+bool SubmitPoSCoordAuctionCandidate(
+    const CBlock& draftBlock,
+    const uint256& reqHash,
+    const CPubKey& targetCoordinator,
+    const uint256& adamSeed,
+    int nProposalHeight,
+    const CKey& coordKey,
+    const CBLSSecretKey& blsKey,
+    bool fOpOnly,
+    const CPoSKernelScore& score,
+    bool fIsLocal,
+    int64_t nNowMsOverride = -1);
+bool WaitForLocalPoSCoordAuctionResult(
+    const uint256& parentHash,
+    const CPubKey& targetCoordinator,
+    const uint256& localReqHash,
+    const CBlockIndex* pindexPrev,
+    std::vector<unsigned char>& vVRFProofOut,
+    std::vector<unsigned char>& vCoordSigOut);
+size_t FlushExpiredPoSCoordAuctions(int64_t nNowMsOverride = -1);
+void NotifyPoSCoordAuction();
+void ThreadPoSCoordAuction();
 
 #endif // BITCOIN_ADAM_H

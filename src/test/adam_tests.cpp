@@ -15,6 +15,7 @@
 #include "consensus/upgrades.h"
 #include "consensus/validation.h"
 #include "crypto/bls.h"
+#include "kernel.h"
 #include "keystore.h"
 #include "llmq.h"
 #include "llmq_messages.h"
@@ -5380,6 +5381,591 @@ BOOST_AUTO_TEST_CASE(security_audit_h1_h2_m11_regression_test)
         const CScript paddedPol = CScript() << paddedOne << OP_CHECKLOCKTIMEVERIFY << OP_DROP
                                             << OP_DUP << OP_HASH160 << ToByteVector(pkId) << OP_EQUALVERIFY << OP_CHECKSIG;
         BOOST_CHECK(!MatchPoLTimelockScript(paddedPol, outLock, outId));
+    }
+}
+
+BOOST_AUTO_TEST_CASE(pos_best_kernel_score_and_coord_auction_test)
+{
+    // 1. IsBetterPoSKernelScore exact 320-bit comparison, ordering, overflow safety & tie-breakers
+    {
+        COutPoint outA(uint256S("0101010101010101010101010101010101010101010101010101010101010101"), 0);
+        COutPoint outB(uint256S("0202020202020202020202020202020202020202020202020202020202020202"), 0);
+        COutPoint outC(uint256S("0303030303030303030303030303030303030303030303030303030303030303"), 0);
+
+        // 1a. Earlier nTime strictly beats later nTime even with huge hash & tiny weight
+        CPoSKernelScore earlyWeak{1780000015, ~UINT256_ZERO, 1 * COIN, outB};
+        CPoSKernelScore lateStrong{1780000030, uint256S("0000000000000000000000000000000000000000000000000000000000000001"), 1000000 * COIN, outA};
+        BOOST_CHECK(IsBetterPoSKernelScore(earlyWeak, lateStrong));
+        BOOST_CHECK(!IsBetterPoSKernelScore(lateStrong, earlyWeak));
+
+        // 1b. Same nTime: exact 320-bit cross-multiplication with near-max uint256 x 200M KRISTA (no overflow)
+        const uint256 hugeHashA = uint256S("fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff0");
+        const uint256 hugeHashB = uint256S("ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
+        const CAmount bigWeightA = 199999999 * COIN;
+        const CAmount bigWeightB = 200000000 * COIN;
+        // hugeHashA / bigWeightA > hugeHashB / bigWeightB? Check exact values:
+        // (2^256 - 16) * 200M vs (2^256 - 1) * (200M - 1) -> LHS has +2^256 - 16*200M + (200M - 1) > RHS,
+        // so B has strictly smaller normalized score!
+        CPoSKernelScore ovfA{1780000030, hugeHashA, bigWeightA, outA};
+        CPoSKernelScore ovfB{1780000030, hugeHashB, bigWeightB, outB};
+        BOOST_CHECK(IsBetterPoSKernelScore(ovfB, ovfA));
+        BOOST_CHECK(!IsBetterPoSKernelScore(ovfA, ovfB));
+
+        // 1c. Irreflexive, asymmetric, transitive tie-breaking when H/w ratios are identical
+        CPoSKernelScore eqA{1780000030, uint256S("000000000000000000000000000000000000000000000000000000000000000a"), 1 * COIN, outC};
+        CPoSKernelScore eqB{1780000030, uint256S("0000000000000000000000000000000000000000000000000000000000000014"), 2 * COIN, outB};
+        CPoSKernelScore eqC{1780000030, uint256S("000000000000000000000000000000000000000000000000000000000000001e"), 3 * COIN, outA};
+        BOOST_CHECK(!IsBetterPoSKernelScore(eqA, eqA));
+        BOOST_CHECK(IsBetterPoSKernelScore(eqA, eqB));
+        BOOST_CHECK(IsBetterPoSKernelScore(eqB, eqC));
+        BOOST_CHECK(IsBetterPoSKernelScore(eqA, eqC));
+
+        // 1d. Invalid weight handling
+        CPoSKernelScore invalidZero{1780000030, uint256S("0000000000000000000000000000000000000000000000000000000000000001"), 0, outA};
+        BOOST_CHECK(IsBetterPoSKernelScore(earlyWeak, invalidZero));
+        BOOST_CHECK(!IsBetterPoSKernelScore(invalidZero, earlyWeak));
+        BOOST_CHECK(!IsBetterPoSKernelScore(invalidZero, invalidZero));
+    }
+
+    // 2. Monte Carlo fairness test (10,000 rounds): verify proportional win shares & split invariance
+    {
+        uint64_t rng = 0x9e3779b97f4a7c15ULL;
+        auto nextU256 = [&]() -> uint256 {
+            uint256 h;
+            for (int w = 0; w < 4; ++w) {
+                uint64_t z = (rng += 0x9e3779b97f4a7c15ULL);
+                z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+                z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+                z ^= (z >> 31);
+                std::memcpy(h.begin() + w * 8, &z, 8);
+            }
+            return h;
+        };
+
+        // Group weights: A=1x (1/25=4%), B=4x (4/25=16%), C=10x single (10/25=40%), D=10x1x split (10/25=40%)
+        // Sample uniform 256-bit hashes filtered by realistic PoS unit target (p_unit = 1/500 = 0.2%) matching CheckStakeKernelTarget
+        constexpr int N_WINS = 10000;
+        int wins[4] = {0, 0, 0, 0};
+        const uint64_t mults[13] = {1, 4, 10, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
+        const CAmount weights[13] = {
+            1 * COIN,   // idx 0 -> Group A
+            4 * COIN,   // idx 1 -> Group B
+            10 * COIN,  // idx 2 -> Group C (single consolidated UTXO)
+            1 * COIN, 1 * COIN, 1 * COIN, 1 * COIN, 1 * COIN,
+            1 * COIN, 1 * COIN, 1 * COIN, 1 * COIN, 1 * COIN // idx 3..12 -> Group D (10 split UTXOs)
+        };
+        const arith_uint256 unitTarget = UintToArith256(~UINT256_ZERO) / 500;
+        std::vector<COutPoint> prevouts;
+        prevouts.reserve(13);
+        for (int i = 0; i < 13; ++i) {
+            prevouts.emplace_back(uint256S("0100000000000000000000000000000000000000000000000000000000000000"), static_cast<uint32_t>(i));
+        }
+
+        int nWonBlocks = 0;
+        while (nWonBlocks < N_WINS) {
+            CPoSKernelScore bestScore;
+            int bestIdx = -1;
+            for (int i = 0; i < 13; ++i) {
+                const uint256 h = nextU256();
+                if (UintToArith256(h) < unitTarget * mults[i]) {
+                    CPoSKernelScore cand{1780000030, h, weights[i], prevouts[i]};
+                    if (bestIdx < 0 || IsBetterPoSKernelScore(cand, bestScore)) {
+                        bestScore = cand;
+                        bestIdx = i;
+                    }
+                }
+            }
+            if (bestIdx >= 0) {
+                const int group = (bestIdx == 0) ? 0 : ((bestIdx == 1) ? 1 : ((bestIdx == 2) ? 2 : 3));
+                ++wins[group];
+                ++nWonBlocks;
+            }
+        }
+
+        const double fracA = static_cast<double>(wins[0]) / N_WINS; // expected ~0.04
+        const double fracB = static_cast<double>(wins[1]) / N_WINS; // expected ~0.16
+        const double fracC = static_cast<double>(wins[2]) / N_WINS; // expected ~0.40
+        const double fracD = static_cast<double>(wins[3]) / N_WINS; // expected ~0.40
+        BOOST_CHECK_SMALL(fracA - 0.04, 0.025);
+        BOOST_CHECK_SMALL(fracB - 0.16, 0.025);
+        BOOST_CHECK_SMALL(fracC - 0.40, 0.025);
+        BOOST_CHECK_SMALL(fracD - 0.40, 0.025);
+        BOOST_CHECK_SMALL(fracC - fracD, 0.025);
+    }
+
+    // 3. Kernel helper equivalence + Unified Coordinator PoS Auction end-to-end tests
+    ScopedChainParams regParams(CBaseChainParams::REGTEST);
+    CBlockIndex* const pOrigTip = WITH_LOCK(cs_main, return chainActive.Tip());
+    BOOST_REQUIRE(pOrigTip != nullptr);
+    const uint256 origBestBlock = WITH_LOCK(cs_main, return pcoinsTip->GetBestBlock());
+    std::unique_ptr<dip3::CDeterministicMNManager> origMgr = std::move(deterministicMNManager);
+    std::unique_ptr<rewardledger::CRewardLedgerManager> origRewardMgr = std::move(rewardLedgerManager);
+    const bool fOrigPingInit = g_fAdamStateInitialized;
+    std::vector<uint256> vCreatedHashes;
+    std::vector<CBlockIndex*> vCreatedIndices;
+    std::vector<COutPoint> vAddedCoins;
+
+    struct AuctionTestCleanup {
+        CBlockIndex* origTip;
+        uint256 origBest;
+        std::unique_ptr<dip3::CDeterministicMNManager> origM;
+        std::unique_ptr<rewardledger::CRewardLedgerManager> origR;
+        bool origPingInit;
+        std::vector<uint256>& hashes;
+        std::vector<CBlockIndex*>& indices;
+        std::vector<COutPoint>& coins;
+        ~AuctionTestCleanup() {
+            SetPoSCoordAuctionWindowOverrideForTest(-1);
+            ResetPoSCoordAuctionForTest();
+            {
+                LOCK(cs_pos_coord_sigs);
+                mapPoSCoordSigs.clear();
+                mapSeenPoSCoordReqs.clear();
+            }
+            {
+                LOCK(cs_main);
+                g_fAdamStateInitialized = origPingInit;
+                BumpAdamStateGen();
+                for (const COutPoint& outp : coins) {
+                    if (pcoinsTip->HaveCoin(outp)) pcoinsTip->SpendCoin(outp);
+                }
+                pcoinsTip->SetBestBlock(origBest);
+                for (const uint256& h : hashes) {
+                    mapBlockIndex.erase(h);
+                    LOCK(cs_recent_vrf_proofs);
+                    mapRecentVRFProofs.erase(h);
+                }
+                chainActive.SetTip(origTip);
+                for (CBlockIndex* p : indices) delete p;
+                rewardLedgerManager = std::move(origR);
+                deterministicMNManager = std::move(origM);
+                InitializeAdamMinerRegCache(true);
+                llmq::ClearQuorumCache();
+                boost::system::error_code ec;
+                fs::remove(GetBlockPosFilename(CDiskBlockPos(99, 0), "blk"), ec);
+            }
+        }
+    } auctionCleanup{pOrigTip, origBestBlock, std::move(origMgr), std::move(origRewardMgr), fOrigPingInit, vCreatedHashes, vCreatedIndices, vAddedCoins};
+
+    SetPoSCoordAuctionWindowOverrideForTest(500);
+    ResetPoSCoordAuctionForTest();
+    BOOST_CHECK_EQUAL(GetPoSCoordAuctionWindowMs(), 500);
+
+    std::vector<CKey> vBootKeys(20);
+    std::map<CPubKey, CKey> mapBootKeys;
+    for (int i = 0; i < 20; ++i) {
+        vBootKeys[i] = GetAdamDeterministicKey(i);
+        mapBootKeys[vBootKeys[i].GetPubKey()] = vBootKeys[i];
+    }
+    auto findBootKey = [&](const CPubKey& pk) -> CKey {
+        auto it = mapBootKeys.find(pk);
+        return (it != mapBootKeys.end()) ? it->second : CKey();
+    };
+
+    const int64_t nowMsAligned = ((GetTimeMillis() / 15000) * 15000);
+    const int64_t nowSec = nowMsAligned / 1000;
+    const int64_t baseTime = nowSec - 210 * 30;
+    // 0x1d1fffff * (100 KRISTA / 100 sat) < 2^255.6: ~74.5% pass rate per coin without 256-bit wraparound
+    const unsigned int nEasypoSBits = 0x1d1fffff;
+
+    CBlockIndex* pIdx200 = nullptr;
+    llmq::CQuorumSignature qsig200;
+    CKey stakerKeyA, stakerKeyB, stakerKeyC;
+    stakerKeyA.MakeNewKey(true);
+    stakerKeyB.MakeNewKey(true);
+    stakerKeyC.MakeNewKey(true);
+    CBasicKeyStore stakerStore;
+    stakerStore.AddKey(stakerKeyA);
+    stakerStore.AddKey(stakerKeyB);
+    stakerStore.AddKey(stakerKeyC);
+
+    struct DraftBundle {
+        CBlock block;
+        CPoSKernelScore score;
+        uint256 reqHash;
+    };
+    std::vector<DraftBundle> vSortedDrafts;
+    std::vector<DraftBundle> vFutureDrafts;
+    CPubKey expectedCoord201;
+    CKey coordKey201;
+    CBLSSecretKey coordBls201;
+    uint256 adamSeed201;
+
+    {
+        LOCK(cs_main);
+        deterministicMNManager.reset(new dip3::CDeterministicMNManager(1 << 20, true, true));
+        rewardLedgerManager.reset(new rewardledger::CRewardLedgerManager(1 << 20, true, true));
+        InitializeAdamMinerRegCache(true);
+        llmq::ClearQuorumCache();
+        g_fAdamStateInitialized = true;
+
+        CBlockIndex* pPrev = pOrigTip;
+        unsigned int nextDiskPos = 0;
+        const Consensus::Params& consensus = Params().GetConsensus();
+
+        auto connectSynth = [&](const CBlock& blk, int h) -> CBlockIndex* {
+            const uint256 blkHash = blk.GetHash();
+            vCreatedHashes.push_back(blkHash);
+            {
+                LOCK(cs_recent_vrf_proofs);
+                mapRecentVRFProofs[blkHash] = blk.vAdamVRFProof;
+            }
+            CBlockIndex* pIdx = new CBlockIndex(blk);
+            pIdx->nHeight = h;
+            pIdx->pprev = pPrev;
+            auto ins = mapBlockIndex.insert(std::make_pair(blkHash, pIdx));
+            pIdx->phashBlock = &(ins.first->first);
+            pIdx->BuildSkip();
+            pIdx->SetNewStakeModifier(blkHash);
+            CDiskBlockPos pos(99, nextDiskPos);
+            BOOST_REQUIRE(WriteBlockToDisk(blk, pos));
+            nextDiskPos = pos.nPos + ::GetSerializeSize(blk, SER_DISK, CLIENT_VERSION);
+            pIdx->nFile = pos.nFile;
+            pIdx->nDataPos = pos.nPos;
+            pIdx->nStatus |= BLOCK_HAVE_DATA;
+            vCreatedIndices.push_back(pIdx);
+            chainActive.SetTip(pIdx);
+            CValidationState stDip3;
+            BOOST_REQUIRE(deterministicMNManager->ProcessBlock(blk, pIdx, stDip3, *pcoinsTip, false));
+            if (rewardledger::IsRewardLedgerActive(h) && rewardLedgerManager) {
+                CModelDBlockAccounting acct;
+                std::string strLedgerErr;
+                BOOST_REQUIRE_MESSAGE(
+                    ComputeBlockRewardLedgerAccounting(blk, h, pPrev, pcoinsTip, acct, rewardLedgerManager.get(), true, &strLedgerErr),
+                    strLedgerErr);
+                rewardledger::CRewardLedgerDiff diff;
+                const uint256 prevLedgerHash = (pPrev && pPrev->phashBlock && rewardledger::IsRewardLedgerActive(h - 1))
+                    ? pPrev->GetBlockHash()
+                    : uint256();
+                BOOST_REQUIRE_MESSAGE(
+                    rewardLedgerManager->PrepareBlock(blkHash, prevLedgerHash, h, acct.vCreditedPayments, acct.flushes, diff, &strLedgerErr),
+                    strLedgerErr);
+                BOOST_REQUIRE(rewardLedgerManager->CommitBlock(diff, false, false));
+            }
+            RegisterBlockAdamActivity(blk, h, pcoinsTip, false);
+            pcoinsTip->SetBestBlock(blkHash);
+            pPrev = pIdx;
+            return pIdx;
+        };
+
+        auto solveRegtestAdam = [&](const uint256& seed, const uint256& prevHash, size_t minerIdx, const CKey& minerKey) -> std::vector<unsigned char> {
+            const CPubKey minerPk = minerKey.GetPubKey();
+            int algo1 = 0, algo2 = 0, algo3 = 0;
+            GetAdam3PermutationAlgos(prevHash, minerPk, algo1, algo2, algo3);
+
+            std::vector<unsigned char> buf(70, 0);
+            std::memcpy(buf.data(), seed.begin(), 32);
+            buf[32] = 33;
+            std::memcpy(buf.data() + 33, minerPk.begin(), 33);
+            const uint32_t bestNonce = 0;
+            WriteLE32(buf.data() + 66, bestNonce);
+
+            uint256 h3 = CalculateAdamPuzzleHash(algo3, buf.data(), buf.data() + 70);
+            uint256 m1 = ArithToUint256(UintToArith256(h3) * (minerIdx + 1));
+            uint256 h2 = CalculateAdamPuzzleHash(algo2, m1.begin(), m1.begin() + 32);
+            uint256 m2 = ArithToUint256(UintToArith256(h2) * (minerIdx + 1));
+            uint256 bestPuzzleHash = CalculateAdamPuzzleHash(algo1, m2.begin(), m2.begin() + 32);
+
+            CBLSSecretKey blsSk = DeriveBLSFromCKey(minerKey);
+            std::vector<unsigned char> vchSig;
+            BOOST_REQUIRE(SignBLSWithECDSAFallback(bestPuzzleHash, minerKey, blsSk, vchSig, GetBLSDomainTag(BLSDomain::ADAM_SOL)));
+            CDataStream ssSol(SER_NETWORK, PROTOCOL_VERSION);
+            ssSol << bestNonce << vchSig;
+            return std::vector<unsigned char>(ssSol.begin(), ssSol.end());
+        };
+
+        for (int h = 1; h <= 199; ++h) {
+            CBlock blk;
+            blk.nVersion = 7;
+            blk.hashPrevBlock = pPrev->GetBlockHash();
+            blk.nTime = static_cast<unsigned int>(baseTime + h * 30);
+            blk.nBits = nEasypoSBits;
+            blk.nNonce = static_cast<uint32_t>(h);
+            const CPubKey& minerPk = vBootKeys[(h - 1) % 8].GetPubKey();
+            CMutableTransaction cb;
+            cb.vin.resize(1);
+            cb.vin[0].scriptSig = CScript() << h << OP_0;
+            cb.vout.resize(1);
+            cb.vout[0].scriptPubKey = CScript() << ToByteVector(minerPk) << OP_CHECKSIG;
+            cb.vout[0].nValue = 0;
+            FillBlockPayee(cb, pPrev, false);
+            blk.vtx.push_back(cb);
+            blk.hashMerkleRoot = BlockMerkleRoot(blk);
+            connectSynth(blk, h);
+        }
+
+        // Height 200 (UPGRADE_MODELD activation block with LLMQ sig for #201 receipt)
+        {
+            const uint256 seed200 = GetAdamSeed(pPrev);
+            std::vector<CPubKey> vExp200;
+            CPubKey coord200;
+            BOOST_REQUIRE(SelectAdamNodes(seed200, consensus, vExp200, coord200, 200, pcoinsTip));
+            CKey ck200 = findBootKey(coord200);
+            CBLSSecretKey bls200 = DeriveBLSFromCKey(ck200);
+            const llmq::CQuorum q200 = llmq::GetActiveQuorum(200, pPrev, pcoinsTip);
+            const size_t qThresh200 = llmq::GetQuorumThreshold(q200.members.size());
+
+            CBlock blk200;
+            blk200.nVersion = 12;
+            blk200.hashPrevBlock = pPrev->GetBlockHash();
+            blk200.nTime = static_cast<unsigned int>(baseTime + 200 * 30);
+            blk200.nBits = nEasypoSBits;
+            blk200.nNonce = 200;
+            blk200.vAdamMiners = vExp200;
+            blk200.vAdamSolutions.resize(vExp200.size());
+            std::vector<CPubKey> vValid200;
+            for (size_t i = 0; i < 5; ++i) {
+                CKey mk = findBootKey(vExp200[i]);
+                blk200.vAdamSolutions[i] = solveRegtestAdam(seed200, blk200.hashPrevBlock, i, mk);
+                vValid200.push_back(vExp200[i]);
+            }
+            CMutableTransaction cb200;
+            cb200.vin.resize(1);
+            cb200.vin[0].scriptSig = CScript() << 200 << OP_0;
+            cb200.vout.resize(1);
+            cb200.vout[0].scriptPubKey = GetScriptForDestination(coord200.GetID());
+            cb200.vout[0].nValue = 0;
+            FillBlockPayee(cb200, pPrev, false, &vValid200, &coord200);
+            blk200.vtx.push_back(cb200);
+            blk200.hashMerkleRoot = BlockMerkleRoot(blk200);
+            BOOST_REQUIRE(SignBLSWithECDSAFallback(seed200, ck200, bls200, blk200.vAdamVRFProof, GetBLSDomainTag(BLSDomain::ADAM_VRF)));
+            BOOST_REQUIRE(SignBLSWithECDSAFallback(blk200.GetHash(), ck200, bls200, blk200.vAdamCoordinatorSig, GetBLSDomainTag(BLSDomain::ADAM_COORD)));
+
+            const uint256 h200 = blk200.GetHash();
+            std::vector<std::pair<COutPoint, std::vector<unsigned char>>> vShares200;
+            for (size_t i = 0; i < qThresh200; ++i) {
+                CKey mk = findBootKey(q200.members[i].pubKeyMasternode);
+                CBLSSecretKey mb = DeriveBLSFromCKey(mk);
+                std::vector<unsigned char> msig;
+                BOOST_REQUIRE(SignBLSWithECDSAFallback(h200, mk, mb, msig, GetBLSDomainTag(BLSDomain::LLMQ_BLOCK)));
+                vShares200.emplace_back(q200.members[i].collateralOutpoint, std::move(msig));
+            }
+            BOOST_REQUIRE(llmq::BuildCompactQuorumSignature(h200, q200, vShares200, qsig200, pPrev, BLSDomain::LLMQ_BLOCK, 200));
+            CDataStream ssQ(SER_NETWORK, PROTOCOL_VERSION);
+            ssQ << qsig200;
+            blk200.vQuorumSig.assign(ssQ.begin(), ssQ.end());
+
+            pIdx200 = connectSynth(blk200, 200);
+        }
+        BOOST_REQUIRE(pIdx200 != nullptr);
+
+        // Prepare height #201 shared ADAM state & 3 spendable P2PKH UTXOs
+        adamSeed201 = GetAdamSeed(pIdx200);
+        std::vector<CPubKey> vExp201;
+        BOOST_REQUIRE(SelectAdamNodes(adamSeed201, consensus, vExp201, expectedCoord201, 201, pcoinsTip));
+        coordKey201 = findBootKey(expectedCoord201);
+        BOOST_REQUIRE(coordKey201.IsValid());
+        coordBls201 = DeriveBLSFromCKey(coordKey201);
+
+        std::vector<std::vector<unsigned char>> vSols201(vExp201.size());
+        std::vector<CPubKey> vSolved201;
+        for (size_t i = 0; i < 5; ++i) {
+            CKey mk = findBootKey(vExp201[i]);
+            vSols201[i] = solveRegtestAdam(adamSeed201, pIdx200->GetBlockHash(), i, mk);
+            vSolved201.push_back(vExp201[i]);
+        }
+
+        const CKey keys[4] = {stakerKeyA, stakerKeyB, stakerKeyC, stakerKeyA};
+        const CAmount amts[4] = {100 * COIN, 100 * COIN, 100 * COIN, 100 * COIN};
+        const uint32_t targetTimes[4] = {
+            static_cast<uint32_t>(nowSec),
+            static_cast<uint32_t>(nowSec),
+            static_cast<uint32_t>(nowSec),
+            static_cast<uint32_t>(nowSec + 1)
+        };
+        std::vector<COutPoint> vStakeOuts;
+        for (int i = 0; i < 4; ++i) {
+            const CScript spk = GetScriptForDestination(keys[i].GetPubKey().GetID());
+            const uint256 modV2 = ComputeStakeModifierV2ForKernel(pIdx200);
+            const uint32_t testTime = targetTimes[i];
+            COutPoint op;
+            bool foundPassingCoin = false;
+            for (int attempt = 0; attempt < 128; ++attempt) {
+                op = COutPoint(GetRandHash(), 0);
+                pcoinsTip->AddCoin(op, Coin(CTxOut(amts[i], spk), 10, false, false), true);
+                std::unique_ptr<CStakeInput> sIn(new CPivStake());
+                BOOST_REQUIRE(sIn->InitFromTxIn(CTxIn(op), pIdx200, pcoinsTip));
+                CStakeKernel sk(pIdx200, sIn.get(), nEasypoSBits, testTime, pcoinsTip);
+                const uint256 fastHash = ComputeStakeKernelHash(
+                    modV2,
+                    static_cast<int>(sIn->GetIndexFrom()->nTime),
+                    op,
+                    static_cast<int>(testTime));
+                BOOST_CHECK_EQUAL(fastHash.GetHex(), sk.GetHash().GetHex());
+                BOOST_CHECK_EQUAL(sk.GetStakeValue(), amts[i]);
+                const bool fastPass = CheckStakeKernelTarget(fastHash, nEasypoSBits, sk.GetStakeValue(), 201);
+                BOOST_CHECK_EQUAL(fastPass, sk.CheckKernelHash(true));
+                if (fastPass) {
+                    foundPassingCoin = true;
+                    break;
+                }
+                pcoinsTip->SpendCoin(op);
+            }
+            BOOST_REQUIRE(foundPassingCoin);
+            vAddedCoins.push_back(op);
+            vStakeOuts.push_back(op);
+        }
+
+        auto buildValidPoSDraft = [&](int idx, uint32_t nBlkTime) -> DraftBundle {
+            const CScript spk = GetScriptForDestination(keys[idx].GetPubKey().GetID());
+            CMutableTransaction cb;
+            cb.vin.emplace_back(COutPoint(), CScript() << 201 << OP_0);
+            cb.vout.emplace_back(0, CScript());
+
+            CMutableTransaction cs;
+            cs.vin.emplace_back(vStakeOuts[idx]);
+            cs.vout.emplace_back(0, CScript());
+            cs.vout.emplace_back(amts[idx] + CMasternode::GetBlockValue(201), spk);
+            FillBlockPayee(cs, pIdx200, true, &vSolved201, &expectedCoord201, &qsig200);
+            BOOST_REQUIRE(SignSignature(stakerStore, spk, cs, 0, amts[idx], SIGHASH_ALL));
+
+            CBlock blk;
+            blk.nVersion = 12;
+            blk.hashPrevBlock = pIdx200->GetBlockHash();
+            blk.nTime = nBlkTime;
+            blk.nBits = nEasypoSBits;
+            blk.nNonce = 0;
+            blk.vAdamMiners = vExp201;
+            blk.vAdamSolutions = vSols201;
+            blk.vtx.push_back(CTransaction(cb));
+            blk.vtx.push_back(CTransaction(cs));
+            blk.hashMerkleRoot = BlockMerkleRoot(blk);
+
+            DraftBundle out;
+            out.block = blk;
+            out.reqHash = ComputePoSCoordRequestHash(blk, expectedCoord201);
+            BOOST_REQUIRE(ComputeBlockPoSKernelScore(blk, pIdx200, pcoinsTip, out.score));
+            return out;
+        };
+
+        for (int i = 0; i < 3; ++i) {
+            vSortedDrafts.push_back(buildValidPoSDraft(i, static_cast<uint32_t>(nowSec)));
+        }
+        std::sort(vSortedDrafts.begin(), vSortedDrafts.end(),
+            [](const DraftBundle& a, const DraftBundle& b) {
+                return IsBetterPoSKernelScore(a.score, b.score);
+            });
+        // Assert deterministic strict ordering across our 3 distinct drafts
+        BOOST_REQUIRE(IsBetterPoSKernelScore(vSortedDrafts[0].score, vSortedDrafts[1].score));
+        BOOST_REQUIRE(IsBetterPoSKernelScore(vSortedDrafts[1].score, vSortedDrafts[2].score));
+
+        vFutureDrafts.push_back(buildValidPoSDraft(3, static_cast<uint32_t>(nowSec + 1)));
+    } // Releases cs_main cleanly!
+
+    const DraftBundle& strong = vSortedDrafts[0];
+    const DraftBundle& mid    = vSortedDrafts[1];
+    const DraftBundle& weak   = vSortedDrafts[2];
+
+    // 3a. Remote-vs-Remote: weak arrives first, strong second, mid third; only strong wins after deadline
+    {
+        ResetPoSCoordAuctionForTest();
+        {
+            LOCK(cs_pos_coord_sigs);
+            mapPoSCoordSigs.clear();
+        }
+        BOOST_CHECK(SubmitPoSCoordAuctionCandidate(weak.block, weak.reqHash, expectedCoord201, adamSeed201, 201, coordKey201, coordBls201, false, weak.score, false, nowMsAligned));
+        BOOST_CHECK(SubmitPoSCoordAuctionCandidate(strong.block, strong.reqHash, expectedCoord201, adamSeed201, 201, coordKey201, coordBls201, false, strong.score, false, nowMsAligned + 100));
+        BOOST_CHECK(SubmitPoSCoordAuctionCandidate(mid.block, mid.reqHash, expectedCoord201, adamSeed201, 201, coordKey201, coordBls201, false, mid.score, false, nowMsAligned + 200));
+
+        // Before 500ms deadline: nothing signed yet
+        BOOST_CHECK_EQUAL(FlushExpiredPoSCoordAuctions(nowMsAligned + 400), 0U);
+        BOOST_CHECK(HasOpenPoSCoordAuction(pIdx200->GetBlockHash(), expectedCoord201));
+        {
+            LOCK(cs_pos_coord_sigs);
+            BOOST_CHECK(mapPoSCoordSigs.empty());
+        }
+
+        // After deadline: ONLY strong is signed and cached
+        BOOST_CHECK_EQUAL(FlushExpiredPoSCoordAuctions(nowMsAligned + 600), 1U);
+        BOOST_CHECK(!HasOpenPoSCoordAuction(pIdx200->GetBlockHash(), expectedCoord201));
+        {
+            LOCK(cs_pos_coord_sigs);
+            BOOST_CHECK_EQUAL(mapPoSCoordSigs.size(), 1U);
+            auto itWin = mapPoSCoordSigs.find(strong.reqHash);
+            BOOST_REQUIRE(itWin != mapPoSCoordSigs.end());
+            BOOST_CHECK(mapPoSCoordSigs.count(weak.reqHash) == 0);
+            BOOST_CHECK(mapPoSCoordSigs.count(mid.reqHash) == 0);
+            CBlock signedCheck = strong.block;
+            signedCheck.vAdamVRFProof = itWin->second.vAdamVRFProof;
+            signedCheck.vAdamCoordinatorSig = itWin->second.vAdamCoordinatorSig;
+            BOOST_CHECK(VerifyAdamVRFProof(adamSeed201, signedCheck.vAdamVRFProof, expectedCoord201));
+            BOOST_CHECK(VerifyAdamCoordinatorSig(signedCheck, expectedCoord201));
+        }
+
+        // Anti-equivocation: late arrival after finalization must be rejected
+        BOOST_CHECK(!SubmitPoSCoordAuctionCandidate(mid.block, mid.reqHash, expectedCoord201, adamSeed201, 201, coordKey201, coordBls201, false, mid.score, false, nowMsAligned + 700));
+    }
+
+    // 3b. Local-vs-Remote (Remote Wins): local weak yields to stronger remote candidate
+    {
+        ResetPoSCoordAuctionForTest();
+        {
+            LOCK(cs_pos_coord_sigs);
+            mapPoSCoordSigs.clear();
+        }
+        BOOST_CHECK(SubmitPoSCoordAuctionCandidate(weak.block, weak.reqHash, expectedCoord201, adamSeed201, 201, coordKey201, coordBls201, false, weak.score, true, nowMsAligned));
+        BOOST_CHECK(HasLocalCandidateInPoSCoordAuction(pIdx200->GetBlockHash(), expectedCoord201));
+        BOOST_CHECK(SubmitPoSCoordAuctionCandidate(strong.block, strong.reqHash, expectedCoord201, adamSeed201, 201, coordKey201, coordBls201, false, strong.score, false, nowMsAligned + 100));
+
+        BOOST_CHECK_EQUAL(FlushExpiredPoSCoordAuctions(nowMsAligned + 600), 1U);
+        std::vector<unsigned char> localVrf, localCoordSig;
+        BOOST_CHECK(!WaitForLocalPoSCoordAuctionResult(pIdx200->GetBlockHash(), expectedCoord201, weak.reqHash, pIdx200, localVrf, localCoordSig));
+        BOOST_CHECK(localVrf.empty() && localCoordSig.empty());
+        {
+            LOCK(cs_pos_coord_sigs);
+            BOOST_CHECK(mapPoSCoordSigs.count(strong.reqHash) == 1U);
+            BOOST_CHECK(mapPoSCoordSigs.count(weak.reqHash) == 0U);
+        }
+    }
+
+    // 3c. Local-vs-Remote (Local Wins) + threaded wakeup verification
+    {
+        ResetPoSCoordAuctionForTest();
+        {
+            LOCK(cs_pos_coord_sigs);
+            mapPoSCoordSigs.clear();
+        }
+        BOOST_CHECK(SubmitPoSCoordAuctionCandidate(strong.block, strong.reqHash, expectedCoord201, adamSeed201, 201, coordKey201, coordBls201, false, strong.score, true, nowMsAligned));
+        BOOST_CHECK(SubmitPoSCoordAuctionCandidate(weak.block, weak.reqHash, expectedCoord201, adamSeed201, 201, coordKey201, coordBls201, false, weak.score, false, nowMsAligned + 100));
+
+        std::thread flusher([&]() {
+            MilliSleep(30);
+            BOOST_CHECK_EQUAL(FlushExpiredPoSCoordAuctions(nowMsAligned + 600), 1U);
+        });
+        std::vector<unsigned char> localVrf, localCoordSig;
+        BOOST_CHECK(WaitForLocalPoSCoordAuctionResult(pIdx200->GetBlockHash(), expectedCoord201, strong.reqHash, pIdx200, localVrf, localCoordSig));
+        flusher.join();
+
+        CBlock localWinBlock = strong.block;
+        localWinBlock.vAdamVRFProof = localVrf;
+        localWinBlock.vAdamCoordinatorSig = localCoordSig;
+        BOOST_CHECK(VerifyAdamVRFProof(adamSeed201, localWinBlock.vAdamVRFProof, expectedCoord201));
+        BOOST_CHECK(VerifyAdamCoordinatorSig(localWinBlock, expectedCoord201));
+        {
+            LOCK(cs_pos_coord_sigs);
+            BOOST_CHECK(mapPoSCoordSigs.count(weak.reqHash) == 0U);
+        }
+    }
+
+    // 3d. Fast-clock anchor: block nTime +1s ahead does NOT close before nSlotStartMs + windowMs
+    {
+        ResetPoSCoordAuctionForTest();
+        {
+            LOCK(cs_pos_coord_sigs);
+            mapPoSCoordSigs.clear();
+        }
+        const DraftBundle& fut = vFutureDrafts[0];
+        // nTime is nowSec + 1 -> slotStart = nowMsAligned + 1000 -> deadline = nowMsAligned + 1500
+        BOOST_CHECK(SubmitPoSCoordAuctionCandidate(fut.block, fut.reqHash, expectedCoord201, adamSeed201, 201, coordKey201, coordBls201, false, fut.score, false, nowMsAligned));
+        BOOST_CHECK_EQUAL(FlushExpiredPoSCoordAuctions(nowMsAligned + 600), 0U);
+        BOOST_CHECK_EQUAL(FlushExpiredPoSCoordAuctions(nowMsAligned + 1400), 0U);
+        BOOST_CHECK(HasOpenPoSCoordAuction(pIdx200->GetBlockHash(), expectedCoord201));
+        BOOST_CHECK_EQUAL(FlushExpiredPoSCoordAuctions(nowMsAligned + 1600), 1U);
+        BOOST_CHECK(!HasOpenPoSCoordAuction(pIdx200->GetBlockHash(), expectedCoord201));
+        {
+            LOCK(cs_pos_coord_sigs);
+            BOOST_CHECK_EQUAL(mapPoSCoordSigs.count(fut.reqHash), 1U);
+        }
     }
 }
 

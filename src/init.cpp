@@ -161,6 +161,7 @@ void StartShutdown()
     fRequestShutdown = true;
     NotifyQuorumSigShareArrived();
     NotifyPoSCoordSigArrived();
+    NotifyPoSCoordAuction();
 }
 bool ShutdownRequested()
 {
@@ -237,7 +238,8 @@ void PrepareShutdown()
     if (g_connman)
         g_connman->Interrupt();
 
-    // Stop worker threads (ThreadStakeMinter, ThreadCheckMasternodes, scheduler, etc.) before destroying g_connman
+    // Stop worker threads (ThreadStakeMinter, ThreadCheckMasternodes, ThreadPoSCoordAuction, scheduler, etc.) before destroying g_connman
+    NotifyPoSCoordAuction();
     threadGroup.interrupt_all();
     threadGroup.join_all();
 
@@ -548,6 +550,7 @@ std::string HelpMessage(HelpMessageMode mode)
     strUsage += HelpMessageOpt("-blockminsize=<n>", strprintf(_("Set minimum block size in bytes (default: %u)"), DEFAULT_BLOCK_MIN_SIZE));
     strUsage += HelpMessageOpt("-blockmaxsize=<n>", strprintf(_("Set maximum block size in bytes (default: %d)"), DEFAULT_BLOCK_MAX_SIZE));
     strUsage += HelpMessageOpt("-blockprioritysize=<n>", strprintf(_("Set maximum size of high-priority/low-fee transactions in bytes (default: %d)"), DEFAULT_BLOCK_PRIORITY_SIZE));
+    strUsage += HelpMessageOpt("-poscoordauctionms=<n>", strprintf(_("PoS coordinator auction collection window in milliseconds (0-%d, default: %d, regtest: 0)"), static_cast<int>(MAX_POS_COORD_AUCTION_WINDOW_MS), static_cast<int>(DEFAULT_POS_COORD_AUCTION_WINDOW_MS)));
 
     strUsage += HelpMessageGroup(_("RPC server options:"));
     strUsage += HelpMessageOpt("-server", _("Accept command line and JSON-RPC commands"));
@@ -2021,6 +2024,9 @@ bool AppInit2()
 
     if (!connman.Start(scheduler, strNodeError, connOptions))
         return UIError(strNodeError);
+
+    // Start PoS coordinator auction thread unconditionally so pure MN/seed nodes without wallet/staking participate
+    threadGroup.create_thread(boost::bind(&ThreadPoSCoordAuction));
 
 #ifdef ENABLE_WALLET
     // Generate coins in the background

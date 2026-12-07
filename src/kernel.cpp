@@ -27,6 +27,55 @@
 
 #include <boost/assign/list_of.hpp>
 
+uint256 ComputeStakeModifierV2ForKernel(const CBlockIndex* pindexPrev)
+{
+    if (!pindexPrev) {
+        return UINT256_ZERO;
+    }
+    if (pindexPrev->nHeight > 0) {
+        return pindexPrev->GetStakeModifierV2();
+    }
+    CHashWriter ssSeed(SER_GETHASH, 0);
+    ssSeed << pindexPrev->GetBlockHash() << pindexPrev->GetStakeModifierV1();
+    return ssSeed.GetHash();
+}
+
+uint256 ComputeStakeKernelHash(const uint256& modV2, int nTimeBlockFrom, const COutPoint& outpoint, int nTime)
+{
+    CHashWriter ss(SER_GETHASH, 0);
+    ss << modV2 << nTimeBlockFrom << outpoint.n << outpoint.hash << nTime;
+    return ss.GetHash();
+}
+
+bool CheckStakeKernelTarget(const uint256& hashProofOfStake, unsigned int nBits, CAmount stakeValue, int nNextHeight, uint256* pbnTargetOut)
+{
+    uint256 bnTarget;
+    bnTarget.SetCompact(nBits);
+
+    if (stakeValue <= 0) {
+        if (pbnTargetOut) {
+            *pbnTargetOut = UINT256_ZERO;
+        }
+        return false;
+    }
+
+    if (nNextHeight >= 2280) {
+        uint256 bnWeight = uint256(stakeValue) / 100;
+        if (bnWeight > 0 && bnTarget > ~UINT256_ZERO / bnWeight) {
+            bnTarget = ~UINT256_ZERO;
+        } else {
+            bnTarget *= bnWeight;
+        }
+    } else {
+        bnTarget *= (uint256(stakeValue) / 100);
+    }
+
+    if (pbnTargetOut) {
+        *pbnTargetOut = bnTarget;
+    }
+    return hashProofOfStake < bnTarget;
+}
+
 /**
  * CStakeKernel Constructor
  *
@@ -48,15 +97,7 @@ CStakeKernel::CStakeKernel(const CBlockIndex* const pindexPrev, CStakeInput* sta
 
     // Set kernel stake modifier
     if (pindexPrev) {
-        uint256 modV2;
-        if (pindexPrev->nHeight > 0) {
-            modV2 = pindexPrev->GetStakeModifierV2();
-        } else {
-            CHashWriter ssSeed(SER_GETHASH, 0);
-            ssSeed << pindexPrev->GetBlockHash() << pindexPrev->GetStakeModifierV1();
-            modV2 = ssSeed.GetHash();
-        }
-        stakeModifier << modV2;
+        stakeModifier << ComputeStakeModifierV2ForKernel(pindexPrev);
     }
     CBlockIndex* pindexFrom = stakeInput->GetIndexFrom();
     nTimeBlockFrom = pindexFrom ? pindexFrom->nTime : 0;
@@ -73,24 +114,10 @@ uint256 CStakeKernel::GetHash() const
 // Check that the kernel hash meets the target required
 bool CStakeKernel::CheckKernelHash(bool fSkipLog) const
 {
-    // Get weighted target
     uint256 bnTarget;
-    bnTarget.SetCompact(nBits);
-
-    if (pindexPrev && pindexPrev->nHeight + 1 >= 2280) {
-        uint256 bnWeight = uint256(stakeValue) / 100;
-        if (bnWeight > 0 && bnTarget > ~UINT256_ZERO / bnWeight) {
-            bnTarget = ~UINT256_ZERO;
-        } else {
-            bnTarget *= bnWeight;
-        }
-    } else {
-        bnTarget *= (uint256(stakeValue) / 100);
-    }
-
-    // Check PoS kernel hash
     const uint256& hashProofOfStake = GetHash();
-    const bool res = hashProofOfStake < bnTarget;
+    const int nNextHeight = pindexPrev ? (pindexPrev->nHeight + 1) : 0;
+    const bool res = CheckStakeKernelTarget(hashProofOfStake, nBits, stakeValue, nNextHeight, &bnTarget);
 
     if (!fSkipLog || res) {
         LogPrint(BCLog::STAKING, "%s : Proof Of Stake:"
@@ -645,5 +672,65 @@ CAmount CalculateMPAWeight(const COutPoint& prevout, CAmount nAmount, int nTimeT
     // 2. Default: Proof of Stake (PoS)
     nWeightType = MPA_WEIGHT_POS;
     return nAmount;
+}
+
+static void MultiplyUint256ByUint64(const uint256& h, uint64_t w, uint64_t out[5])
+{
+    unsigned __int128 carry = 0;
+    for (int i = 0; i < 4; ++i) {
+        const unsigned __int128 prod = static_cast<unsigned __int128>(h.GetUint64(i)) * w + carry;
+        out[i] = static_cast<uint64_t>(prod);
+        carry = prod >> 64;
+    }
+    out[4] = static_cast<uint64_t>(carry);
+}
+
+bool IsBetterPoSKernelScore(const CPoSKernelScore& a, const CPoSKernelScore& b)
+{
+    if (a.nStakeWeight <= 0 || b.nStakeWeight <= 0) {
+        return a.nStakeWeight > 0 && b.nStakeWeight <= 0;
+    }
+    if (a.nTime != b.nTime) {
+        return a.nTime < b.nTime;
+    }
+    // Exact 320-bit cross-multiplication: a.hashKernel / a.w < b.hashKernel / b.w
+    uint64_t prodA[5];
+    uint64_t prodB[5];
+    MultiplyUint256ByUint64(a.hashKernel, static_cast<uint64_t>(b.nStakeWeight), prodA);
+    MultiplyUint256ByUint64(b.hashKernel, static_cast<uint64_t>(a.nStakeWeight), prodB);
+    for (int i = 4; i >= 0; --i) {
+        if (prodA[i] != prodB[i]) {
+            return prodA[i] < prodB[i];
+        }
+    }
+    if (a.hashKernel != b.hashKernel) {
+        return a.hashKernel < b.hashKernel;
+    }
+    if (a.nStakeWeight != b.nStakeWeight) {
+        return a.nStakeWeight > b.nStakeWeight;
+    }
+    return a.prevout < b.prevout;
+}
+
+bool ComputeBlockPoSKernelScore(const CBlock& block, const CBlockIndex* pindexPrev, const CCoinsViewCache* pView, CPoSKernelScore& scoreOut)
+{
+    scoreOut = CPoSKernelScore{};
+    if (!pindexPrev || !block.IsProofOfStake()) {
+        return false;
+    }
+    std::unique_ptr<CStakeInput> stakeInput;
+    if (!LoadStakeInput(block, pindexPrev, stakeInput, pView) || !stakeInput) {
+        return false;
+    }
+    CStakeKernel stakeKernel(pindexPrev, stakeInput.get(), block.nBits, block.nTime, pView);
+    const CAmount stakeWeight = stakeKernel.GetStakeValue();
+    if (stakeWeight <= 0) {
+        return false;
+    }
+    scoreOut.nTime = block.GetBlockTime();
+    scoreOut.hashKernel = stakeKernel.GetHash();
+    scoreOut.nStakeWeight = stakeWeight;
+    scoreOut.prevout = stakeInput->GetOutPoint();
+    return true;
 }
 

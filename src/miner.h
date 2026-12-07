@@ -78,6 +78,7 @@ public:
     RemoteCoordinatorProposalGuard& operator=(const RemoteCoordinatorProposalGuard&) = delete;
 
     bool Acquire(const uint256& parentHash, const CPubKey& coordKey, const uint256& requestId);
+    void SetRequestId(const uint256& reqId) { m_requestId = reqId; }
     void MarkProduced();
 
 private:
