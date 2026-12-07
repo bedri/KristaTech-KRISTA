@@ -76,9 +76,10 @@ private:
     QPushButton* btnFilterElected = nullptr;
     QPushButton* btnFilterExt = nullptr;
     QPushButton* btnFilterVps = nullptr;
+    QPushButton* btnFilterExpired = nullptr;
     QComboBox* comboTrackFilter = nullptr;
     QLineEdit* editMinerSearch = nullptr;
-    int minerRosterFilter = 0; // 0 = All, 1 = Active, 2 = Elected, 3 = Ext RPC, 4 = VPS MN
+    int minerRosterFilter = 1; // 0 = All, 1 = Active (default), 2 = Elected, 3 = Ext RPC, 4 = VPS MN, 5 = Expired
     void applyRosterFilters();
     bool fTrackRegVisible = true;
     QShortcut* shortcutMinerFullScreenEsc = nullptr;

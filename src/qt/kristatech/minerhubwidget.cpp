@@ -489,17 +489,25 @@ void MinerHubWidget::initMinerHub()
         b->setToolTip(tip);
         return b;
     };
-    btnFilterAll = makeRosterPill(tr("All"), tr("Show all registered addresses including expired locks"));
     btnFilterActive = makeRosterPill(tr("Active"), tr("Show only active Masternodes and valid locks"));
+    btnFilterActive->setObjectName(QStringLiteral("btnFilterActive"));
     btnFilterElected = makeRosterPill(tr("Elected"), tr("Show only addresses elected to the current block committee"));
+    btnFilterElected->setObjectName(QStringLiteral("btnFilterElected"));
     btnFilterExt = makeRosterPill(tr("Ext RPC"), tr("Show only active external cpuminer/ccminer RPC miners"));
+    btnFilterExt->setObjectName(QStringLiteral("btnFilterExt"));
     btnFilterVps = makeRosterPill(tr("VPS MN"), tr("Show only remote VPS Masternodes"));
-    btnFilterAll->setChecked(true);
-    rosterFilterRow->addWidget(btnFilterAll);
+    btnFilterVps->setObjectName(QStringLiteral("btnFilterVps"));
+    btnFilterExpired = makeRosterPill(tr("Expired"), tr("Show only expired or unlocked locks"));
+    btnFilterExpired->setObjectName(QStringLiteral("btnFilterExpired"));
+    btnFilterAll = makeRosterPill(tr("All"), tr("Show all registered addresses including expired locks"));
+    btnFilterAll->setObjectName(QStringLiteral("btnFilterAll"));
+    btnFilterActive->setChecked(true);
     rosterFilterRow->addWidget(btnFilterActive);
     rosterFilterRow->addWidget(btnFilterElected);
     rosterFilterRow->addWidget(btnFilterExt);
     rosterFilterRow->addWidget(btnFilterVps);
+    rosterFilterRow->addWidget(btnFilterExpired);
+    rosterFilterRow->addWidget(btnFilterAll);
 
     comboTrackFilter = new QComboBox(minerHubCard);
     comboTrackFilter->setObjectName("comboTrackFilter");
@@ -536,6 +544,7 @@ void MinerHubWidget::initMinerHub()
         if (btnFilterElected) btnFilterElected->setChecked(mode == 2);
         if (btnFilterExt) btnFilterExt->setChecked(mode == 3);
         if (btnFilterVps) btnFilterVps->setChecked(mode == 4);
+        if (btnFilterExpired) btnFilterExpired->setChecked(mode == 5);
         applyRosterFilters();
     };
     connect(btnFilterAll, &QPushButton::clicked, this, [setFilterMode]() { setFilterMode(0); });
@@ -543,6 +552,7 @@ void MinerHubWidget::initMinerHub()
     connect(btnFilterElected, &QPushButton::clicked, this, [setFilterMode]() { setFilterMode(2); });
     connect(btnFilterExt, &QPushButton::clicked, this, [setFilterMode]() { setFilterMode(3); });
     connect(btnFilterVps, &QPushButton::clicked, this, [setFilterMode]() { setFilterMode(4); });
+    connect(btnFilterExpired, &QPushButton::clicked, this, [setFilterMode]() { setFilterMode(5); });
     connect(comboTrackFilter, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) { applyRosterFilters(); });
     connect(editMinerSearch, &QLineEdit::textChanged, this, [this](const QString&) { applyRosterFilters(); });
     connect(btnToggleTrackReg, &QPushButton::clicked, this, [this]() {
@@ -768,7 +778,7 @@ void MinerHubWidget::updateMinerHubTheme()
         "QPushButton:checked:hover { background-color: %7; color: %8; border-color: %9; }"
         "QPushButton:focus { outline: none; border: 1.5px solid %10; }"
     ).arg(innerBg, textSecondary, cardBorder, textPrimary, slateBtnBg, slateBtnText, slateBtnHoverBg, slateBtnHoverText, slateBtnHoverBorder, focCol);
-    for (QPushButton* b : {btnFilterAll, btnFilterActive, btnFilterElected, btnFilterExt, btnFilterVps, btnToggleTrackReg}) {
+    for (QPushButton* b : {btnFilterActive, btnFilterElected, btnFilterExt, btnFilterVps, btnFilterExpired, btnFilterAll, btnToggleTrackReg}) {
         if (b) b->setStyleSheet(rosterPillCss);
     }
     if (comboTrackFilter) {
@@ -1052,6 +1062,7 @@ void MinerHubWidget::refreshMinerHubStatus()
         int nCoordSigned = 0;
         CAmount nEarned = 0;
         CAmount nAccrued = 0;
+        int nAccruedLastCreditHeight = 0;
         int nLastHitHeight = -1;
         int nLastPuzzleHeight = -1;
         int nLastCoordHeight = -1;
@@ -1414,6 +1425,7 @@ void MinerHubWidget::refreshMinerHubStatus()
     // 2d. Aggregate KTIP-0015 live accruing reward ledger balances (both wallet-wide and per-miner)
     CAmount nAccruedBalance = 0;
     std::map<CKeyID, CAmount> mapAccruedByKey;
+    std::map<CKeyID, int> mapAccruedLastCreditByKey;
     if (rewardLedgerManager) {
         rewardLedgerManager->ForEachEntry([&](const CScript& script, const rewardledger::CAccruedRewardEntry& entry) {
             if (entry.nBalance <= 0) return;
@@ -1429,9 +1441,11 @@ void MinerHubWidget::refreshMinerHubStatus()
                         targetKid = itMap->second;
                     }
                     mapAccruedByKey[targetKid] += entry.nBalance;
+                    mapAccruedLastCreditByKey[targetKid] = std::max(mapAccruedLastCreditByKey[targetKid], entry.nLastCreditHeight);
                     auto itMiner = mapMyMiners.find(targetKid);
                     if (itMiner != mapMyMiners.end()) {
                         itMiner->second.nAccrued += entry.nBalance;
+                        itMiner->second.nAccruedLastCreditHeight = std::max(itMiner->second.nAccruedLastCreditHeight, entry.nLastCreditHeight);
                     }
                 }
             }
@@ -1462,6 +1476,7 @@ void MinerHubWidget::refreshMinerHubStatus()
         auto itExtAcc = mapAccruedByKey.find(extInfo.keyId);
         if (itExtAcc != mapAccruedByKey.end()) {
             extEntry.nAccrued = itExtAcc->second;
+            extEntry.nAccruedLastCreditHeight = mapAccruedLastCreditByKey[extInfo.keyId];
         }
         auto itExtCb = mapExtCoinbaseByKey.find(extInfo.keyId);
         if (itExtCb != mapExtCoinbaseByKey.end()) {
@@ -2281,9 +2296,19 @@ void MinerHubWidget::refreshMinerHubStatus()
                 : tr("%1 • %2 (%3)")
                       .arg(rowHitsLabel, rowEarnedShort, rowPuzzlesLabel);
         }
+        const int nInactBlocks = Params().GetConsensus().nRewardInactivityFlushBlocks;
+        const int nRemFlushBlocks = (e.nAccrued > 0 && e.nAccruedLastCreditHeight > 0)
+            ? std::max(0, nInactBlocks - std::max(0, nTipHeight - e.nAccruedLastCreditHeight))
+            : -1;
         if (e.nAccrued > 0) {
             const QString rowAccruedShort = BitcoinUnits::floorWithUnit(displayUnit, e.nAccrued, false, BitcoinUnits::separatorAlways, true);
-            hitsStr += tr(" • +%1 accruing").arg(rowAccruedShort);
+            if (isExpiredRow) {
+                hitsStr += (nRemFlushBlocks > 0)
+                    ? tr(" • +%1 pending flush (~%2b)").arg(rowAccruedShort, loc.toString(nRemFlushBlocks))
+                    : tr(" • +%1 pending flush").arg(rowAccruedShort);
+            } else {
+                hitsStr += tr(" • +%1 accruing").arg(rowAccruedShort);
+            }
         }
         QTableWidgetItem* itemHits = new MinerTableItem(hitsStr);
         itemHits->setData(Qt::UserRole + 10, static_cast<qlonglong>(e.nEarned + e.nAccrued));
@@ -2300,7 +2325,15 @@ void MinerHubWidget::refreshMinerHubStatus()
                              "<b>Total Earned by Miner:</b> %2<br/>")
                 .arg(loc.toString(e.nPaidHits))
                 .arg(BitcoinUnits::formatWithUnit(displayUnit, e.nEarned, false, BitcoinUnits::separatorAlways));
-            if (e.nAccrued > 0 || nTipHeight >= nModelDStartHeight) {
+            if (isExpiredRow && e.nAccrued > 0) {
+                const QString remFlushStr = (nRemFlushBlocks >= 0)
+                    ? tr(", ~%1 blocks (~%2h) remaining").arg(loc.toString(nRemFlushBlocks), loc.toString((nRemFlushBlocks * blockSpacingSec) / 3600.0, 'f', 1))
+                    : QString();
+                hitsTooltip += tr("<b>Pending Auto-Flush (Reward Ledger):</b> %1 (earned before expiry; auto-pays with 0 fee after %2 inactivity blocks%3)<br/>")
+                    .arg(BitcoinUnits::formatWithUnit(displayUnit, e.nAccrued, false, BitcoinUnits::separatorAlways))
+                    .arg(loc.toString(nInactBlocks))
+                    .arg(remFlushStr);
+            } else if (e.nAccrued > 0 || nTipHeight >= nModelDStartHeight) {
                 hitsTooltip += tr("<b>Accruing (Reward Ledger):</b> %1<br/>")
                     .arg(BitcoinUnits::formatWithUnit(displayUnit, e.nAccrued, false, BitcoinUnits::separatorAlways));
             }
@@ -2509,12 +2542,16 @@ void MinerHubWidget::applyRosterFilters()
     const QString query = editMinerSearch ? editMinerSearch->text().trimmed() : QString();
 
     int visibleCount = 0;
+    int activeCount = 0;
+    int expiredCount = 0;
     const int totalCount = tableMyMiners->rowCount();
     for (int r = 0; r < totalCount; ++r) {
         QTableWidgetItem* addrItem = tableMyMiners->item(r, 0);
         if (!addrItem) continue;
 
         const bool isExpired = addrItem->data(Qt::UserRole + 1).toBool();
+        if (isExpired) ++expiredCount;
+        else ++activeCount;
         const bool isElected = addrItem->data(Qt::UserRole + 2).toBool();
         const bool isExt = addrItem->data(Qt::UserRole + 3).toBool();
         const bool isVps = addrItem->data(Qt::UserRole + 4).toBool();
@@ -2523,9 +2560,10 @@ void MinerHubWidget::applyRosterFilters()
 
         bool hide = false;
         if (minerRosterFilter == 1 && isExpired) hide = true;
-        else if (minerRosterFilter == 2 && !isElected) hide = true;
-        else if (minerRosterFilter == 3 && !isExt) hide = true;
-        else if (minerRosterFilter == 4 && !isVps) hide = true;
+        else if (minerRosterFilter == 2 && (!isElected || isExpired)) hide = true;
+        else if (minerRosterFilter == 3 && (!isExt || isExpired)) hide = true;
+        else if (minerRosterFilter == 4 && (!isVps || isExpired)) hide = true;
+        else if (minerRosterFilter == 5 && !isExpired) hide = true;
 
         if (!hide && selectedTrack >= 0 && trackCode != selectedTrack) {
             hide = true;
@@ -2535,6 +2573,15 @@ void MinerHubWidget::applyRosterFilters()
         }
         tableMyMiners->setRowHidden(r, hide);
         if (!hide) ++visibleCount;
+    }
+    if (btnFilterActive) {
+        btnFilterActive->setText((totalCount > 0 && activeCount > 0) ? tr("Active (%1)").arg(activeCount) : tr("Active"));
+    }
+    if (btnFilterExpired) {
+        btnFilterExpired->setText((totalCount > 0 && expiredCount > 0) ? tr("Expired (%1)").arg(expiredCount) : tr("Expired"));
+    }
+    if (btnFilterAll) {
+        btnFilterAll->setText(totalCount > 0 ? tr("All (%1)").arg(totalCount) : tr("All"));
     }
     if (lblRosterCount) {
         lblRosterCount->setText(tr("%1 / %2").arg(visibleCount).arg(totalCount));

@@ -36,6 +36,7 @@
 #include "qt/kristatech/dashboardwidget.h"
 #include "qt/kristatech/masternodeswidget.h"
 #include "qt/kristatech/masternodewizarddialog.h"
+#include "qt/kristatech/minerhubwidget.h"
 #include "qt/kristatech/mnrow.h"
 #include "qt/kristatech/qtutils.h"
 #include "qt/kristatech/settings/settingsaboutwidget.h"
@@ -2195,6 +2196,46 @@ void URITests::dashboardLifecycleAndTxClickTests()
         dash2.shutdownMinerWorkers();
         dash2.setMinerHubFullScreenMode(false);
         QVERIFY(!dash2.isMinerHubFullScreenMode());
+    }
+
+    // Subtest 1b: MinerHubWidget defaults to Active tab and isolates Expired rows into dedicated tab
+    {
+        MinerHubWidget hub(nullptr);
+        QPushButton* btnActive = hub.findChild<QPushButton*>(QStringLiteral("btnFilterActive"));
+        QPushButton* btnExpired = hub.findChild<QPushButton*>(QStringLiteral("btnFilterExpired"));
+        QPushButton* btnAll = hub.findChild<QPushButton*>(QStringLiteral("btnFilterAll"));
+        QTableWidget* tbl = hub.findChild<QTableWidget*>(QStringLiteral("tableMyMiners"));
+        QVERIFY(btnActive != nullptr);
+        QVERIFY(btnExpired != nullptr);
+        QVERIFY(btnAll != nullptr);
+        QVERIFY(tbl != nullptr);
+        QVERIFY(btnActive->isChecked());
+        QVERIFY(!btnExpired->isChecked());
+        QVERIFY(!btnAll->isChecked());
+
+        tbl->setRowCount(2);
+        QTableWidgetItem* activeItem = new QTableWidgetItem(QStringLiteral("active_seat"));
+        activeItem->setData(Qt::UserRole + 1, false);
+        activeItem->setData(Qt::UserRole + 5, 3);
+        tbl->setItem(0, 0, activeItem);
+
+        QTableWidgetItem* expiredItem = new QTableWidgetItem(QStringLiteral("expired_seat"));
+        expiredItem->setData(Qt::UserRole + 1, true);
+        expiredItem->setData(Qt::UserRole + 5, 1);
+        tbl->setItem(1, 0, expiredItem);
+
+        btnActive->click();
+        QVERIFY(!tbl->isRowHidden(0));
+        QVERIFY(tbl->isRowHidden(1));
+        QVERIFY(btnExpired->text().contains(QStringLiteral("(1)")));
+
+        btnExpired->click();
+        QVERIFY(tbl->isRowHidden(0));
+        QVERIFY(!tbl->isRowHidden(1));
+
+        btnAll->click();
+        QVERIFY(!tbl->isRowHidden(0));
+        QVERIFY(!tbl->isRowHidden(1));
     }
 
     // Subtest 2: handleTransactionClicked safely handles proxy filter invalidation during modal TxDetailDialog
