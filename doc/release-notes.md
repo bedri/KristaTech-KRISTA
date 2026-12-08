@@ -21,6 +21,14 @@
   - Updated `IsKnownMasternodePayoutScript`, `MNModel`, `MNRow`, `DashboardWidget`, `TopBar`, and `MinerHubWidget` so all shared MN co-owners see their MN rewards and active-MN status.
   - Added in-wallet **PoSe Revive** dialog (`ReviveMNDialog`) with strict IPv4/IPv6:port validation and dark-theme styling, and fixed multi-line `SnackBar` clipping.
   - All single-owner **KTDIP3 v2** registrations and updates remain 100% compatible.
+- **PoS Best-Kernel UTXO Selection & Unified Coordinator PoS Auction ([src/adam/adam_pos_coord.cpp](../src/adam/adam_pos_coord.cpp), [src/kernel.cpp](../src/kernel.cpp), [src/miner.cpp](../src/miner.cpp), [src/wallet/wallet.cpp](../src/wallet/wallet.cpp), [src/net_processing.cpp](../src/net_processing.cpp)):**
+  - Added best-kernel UTXO selection and unified coordinator PoS auction logic with unit test coverage in [src/test/adam_tests.cpp](../src/test/adam_tests.cpp).
+- **Miner Hub Active/Expired Tabs & Reward Flush Clarity ([src/qt/kristatech/minerhubwidget.cpp](../src/qt/kristatech/minerhubwidget.cpp)):**
+  - Defaulted Miner Hub seat listing to `Active` seats, added an `Expired` tab, and clarified pending `rewarddb` auto-flush status messaging.
+- **Live Confirmation Updates & Qt UX Polish ([src/qt/kristatech/sendconfirmdialog.cpp](../src/qt/kristatech/sendconfirmdialog.cpp), [src/qt/transactiontablemodel.cpp](../src/qt/transactiontablemodel.cpp), [src/qt/kristatech/dashboardwidget.cpp](../src/qt/kristatech/dashboardwidget.cpp), [src/qt/kristatech/sharedmnwizarddialog.cpp](../src/qt/kristatech/sharedmnwizarddialog.cpp)):**
+  - Live-updated confirmation counters in `TxDetailDialog` and Confirmed transaction rows ([src/qt/kristatech/dashboardwidget.cpp](../src/qt/kristatech/dashboardwidget.cpp), [src/qt/transactiontablemodel.cpp](../src/qt/transactiontablemodel.cpp)).
+  - Simplified `SharedMNWizardDialog` UX with guided coach bar, `%` share units, collapsible advanced panels, compact participant tables, saved-session selection/delete fixes, and EN/TR tutorials ([doc/Shared_Masternode_Tutorial.md](./Shared_Masternode_Tutorial.md), [doc/Shared_Masternode_Tutorial_TR.md](./Shared_Masternode_Tutorial_TR.md)).
+  - Unified dark/light `QFileDialog` stylesheets, preserved opaque backdrops across nested modal dialogs, preserved trusted rich-HTML tooltips, and kept Masternodes/Miner Hub header buttons compact.
 - **Reproducible 5-Node Live Demo, Narrated Videos & Guides ([contrib/demos/trustless_shared_mn_demo.py](../contrib/demos/trustless_shared_mn_demo.py), [doc/Trustless_Shared_Masternode_Demo.md](./Trustless_Shared_Masternode_Demo.md)):**
   - Added an automated ~11s 5-daemon Regtest verification demo (`OP_CTV` + `MuSig2` + BIP-371 PSBT + 4-of-5 offline unilateral rescue), Piper TTS narrated 1080p EN/TR MP4 + GIF showcases under [doc/media/](./media/), and EN/TR Mainnet CLI guides.
 
