@@ -3,10 +3,10 @@
 - **KTIP**: 0013
 - **Başlık**: Taproot, `OP_CTV` (BIP-119), `MuSig2` (BIP-327), BIP-371 PSBT ve KTDIP3 Çoklu Ödeme Konsensüsü ile Güvensiz Paylaşımlı Masternode (Rev 3)
 - **Yazar**: KristaTech Core Developers
-- **Durum**: Uygulandı ve Aktif (`v2.4.0.0` / `BASE_NETWORK`, `PROTOCOL_VERSION = 71010`)
+- **Durum**: Uygulandı ve Aktif (`v2.4.0.0` / `BASE_NETWORK`, `PROTOCOL_VERSION = 71011`, `MIN_PEER_PROTO_VERSION = 71010`)
 - **Tür**: Standart İz (Konsensüs / Script / KTDIP3 / Ödül Defteri / Cüzdan)
 - **Oluşturulma**: 2026-11-17
-- **Güncelleme**: 2026-12-05
+- **Güncelleme**: 2026-12-08
 - **Canlı Demo ve Kurulum Rehberi**: [Trustless_Shared_Masternode_Demo_TR.md](../Trustless_Shared_Masternode_Demo_TR.md) ([5 Düğümlü Regtest Betiği](../../contrib/demos/trustless_shared_mn_demo.py))
 - **Gereksinimler**: [KTIP-0005](./KTIP-0005_PoBLS_TR.md), [KTIP-0006](./KTIP-0006_Model_D_TR.md), [KTIP-0008](./KTIP-0008_MESCAL_TR.md), [KTIP-0012](./KTIP-0012_Security_BIP324_HeadersSync_PSBT_TR.md), [KTIP-0014](./KTIP-0014_Deterministic_Masternodes_TR.md), [KTIP-0015](./KTIP-0015_Reward_Ledger_TR.md), [KTIP-0016](./KTIP-0016_Role_Separation_Simplification_TR.md)
 
@@ -25,7 +25,7 @@ Bu şartname, KristaTech'in **Aşama B Tam Güvensiz Paylaşımlı Masternode** 
 > **`v2.3.1.0` / `v2.4.0.0` Ekonomi ve `UpgradeIndex` Konsolidasyonu ile Uyum:**
 > - **3 Katmanlı Rol Ayrımı ve `45 / 35 / 20` Model D Dağılımı ([KTIP-0016](./KTIP-0016_Role_Separation_Simplification_TR.md)):** Eski `10 KRISTA` `PoW-Lock` katmanı (önceki taslaklardaki `Track 2A`) kaldırılmış (`bad-txns-powlock-deprecated`), ağda sade `0 -> 250 -> 4.200 KRISTA` merdiveni bırakılmıştır (`PoS/PoL`, `5` Coin-Lock `250 KRISTA` + `5` Ücretsiz Giriş `0 KRISTA` ADAM koltuğu ve `4.200 KRISTA` MN'ler). Masternode'lar ADAM komitesinden tamamen ayrılmıştır (`%0` koltuk) ve **`%93` net havuzun `%10` Pasif MN + en fazla `%35` İmzacı Odaklı LLMQ = `%45`** payını (`M < 25` iken `35% * max(1, M) / 25` doğrusal rampa) ve PoS bloklarında `%3` PoS Koordinatör payını alır.
 > - **`rewarddb` ile Blok-Başı UTXO Şişmesine Son ([KTIP-0015](./KTIP-0015_Reward_Ledger_TR.md)):** Blok `1` itibarıyla kalıcı olarak aktif olan `rewarddb`, `scriptPubKey` bazlı alacakları `chainstate` dışında biriktirir ve `4,20000000 KRISTA` (Dönem 0) eşiğinde veya `2.880` blok hareketsizlikte blok başına en fazla `16` çıktı ile temiz biçimde öder.
-> - **Kalıcı `BASE_NETWORK` Aktivasyonu (`ALWAYS_ACTIVE = 0`, Blok `1+`):** `src/consensus/params.h` içindeki 3 epoch'luk konsolide `Consensus::UpgradeIndex` yapısını (`BASE_NETWORK`, `UPGRADE_MODELD`, `UPGRADE_TESTDUMMY`) koruyarak, KTIP-0013 Rev 3 temiz zincir / yeni genesis `v2.4.0.0` sürümünde (`PROTOCOL_VERSION = 71010`) Blok `1` itibarıyla **`BASE_NETWORK`** altında kalıcı olarak devreye girer; mevcut genesis `pszTimestamp` değeri aynen korunur.
+> - **Kalıcı `BASE_NETWORK` Aktivasyonu (`ALWAYS_ACTIVE = 0`, Blok `1+`):** `src/consensus/params.h` içindeki 3 epoch'luk konsolide `Consensus::UpgradeIndex` yapısını (`BASE_NETWORK`, `UPGRADE_MODELD`, `UPGRADE_TESTDUMMY`) koruyarak, KTIP-0013 Rev 3 `v2.4.0.0` sürümünde (`PROTOCOL_VERSION = 71011`, `MIN_PEER_PROTO_VERSION = 71010`) Blok `1` itibarıyla **`BASE_NETWORK`** altında kalıcı olarak devreye girer; mevcut genesis `pszTimestamp` değeri aynen korunur.
 
 ---
 
@@ -91,20 +91,20 @@ BIP-119 ile birebir uyumlu tekil `CSHA256` özeti (çift SHA-256 değil):
 
 1. **Gömülü `src/secp256k1` Güncellemesi:** `src/secp256k1` kütüphanesi `0.4.0` sürümünden bağımsız denetimli **`0.7.0+`** sürümüne yükseltilir ve `configure.ac` / `Makefile.am` mevcut `ecdh`, `ellswift`, `extrakeys`, `recovery`, `schnorrsig` modüllerine ek olarak **`--enable-module-musig`** ile derlenir. `libsecp256k1` dışında özel eğri veya nonce aritmetiği yazılmaz.
 2. **C++ Sarmalayıcı (`src/crypto/musig2.h/.cpp`):** `secp256k1_musig_*` API'leri bellek-güvenli bir C++ arayüzü ile sunulur:
-   - `MuSig2KeyAgg(...)`: `33` baytlık sıkıştırılmış ortak anahtarları sözlük sırasıyla (`KeySort`) sıralar, `secp256k1_musig_pubkey_agg` çalıştırır ve `32` baytlık x-only birleşik anahtar `P` ile opak `secp256k1_musig_keyagg_cache` döndürür.
-   - `MuSig2ApplyTapTweak(...)`: `secp256k1_musig_pubkey_xonly_tweak_add` ile iç anahtarı `P` Tapscript Merkle kökü `m` ile bükerek nihai çıktı anahtarı `Q`'yu üretir.
-   - `MuSig2NonceGen(...)`: İşletim sistemi CSPRNG entropisi (`GetStrongRandBytes`), `session_id32`, katılımcı `pubkey`, `agg_pk` ve isteğe bağlı `msg32`/`extra_input32` ile `(secnonce, pubnonce)` üretir.
-   - `MuSig2NonceAgg(...)`, `MuSig2SessionInit(...)`, `MuSig2PartialSign(...)`, `MuSig2PartialSigVerify(...)`, `MuSig2PartialSigAgg(...)`.
+   - `musig2::KeyAgg(...)`: `33` baytlık sıkıştırılmış ortak anahtarları sözlük sırasıyla (`KeySort`) sıralar, `secp256k1_musig_pubkey_agg` çalıştırır ve `32` baytlık x-only birleşik anahtar `P` ile opak `secp256k1_musig_keyagg_cache` döndürür.
+   - `musig2::ApplyTapTweak(...)`: `secp256k1_musig_pubkey_xonly_tweak_add` ile iç anahtarı `P` Tapscript Merkle kökü `m` ile bükerek nihai çıktı anahtarı `Q`'yu üretir.
+   - `musig2::NonceGen(...)`: İşletim sistemi CSPRNG entropisi (`GetStrongRandBytes`), `session_id32`, katılımcı `pubkey`, `agg_pk` ve isteğe bağlı `msg32`/`extra_input32` ile `(secnonce, pubnonce)` üretir.
+   - `musig2::NonceAgg(...)`, `musig2::SessionInit(...)`, `musig2::PartialSign(...)`, `musig2::PartialSigVerify(...)`, `musig2::PartialSigAgg(...)`.
 3. **Nonce Güvenlik Değişmezi (Kritik):**
    - `secnonce` **ASLA** diske yazılmaz, oturumlar arasında yeniden kullanılmaz veya bellek dışına kopyalanmaz.
-   - `MuSig2PartialSign(...)` çağrısı `secp256k1_musig_partial_sign` sonrasında çağıran belleğini `memory_cleanse()` ile derhal sıfırlar; aynı `secnonce` ile ikinci kez kısmi imza atılması imkânsız hale getirilir (`secnonce` tekrarı özel anahtarı açığa çıkarır).
+   - `musig2::PartialSign(...)` çağrısı `secp256k1_musig_partial_sign` sonrasında çağıran belleğini `memory_cleanse()` ile derhal sıfırlar; aynı `secnonce` ile ikinci kez kısmi imza atılması imkânsız hale getirilir (`secnonce` tekrarı özel anahtarı açığa çıkarır).
 4. **Konsensüsten Tam Ayrım:** `MuSig2` yalnızca cüzdan/RPC/PSBT imza oturumlarında off-chain çalışır. Zincir üstü konsensüs (`VerifySchnorr` ve `CheckProTx`), yalnızca `Q` altında doğrulanabilir standart `64` baytlık BIP-340 Schnorr imzası görür.
 
 ---
 
 ## Teknik Şartname — Bölüm 3: Standart Paylaşımlı Masternode Taproot Kasa Topolojisi
 
-Paylaşımlı Masternode, `4.200 KRISTA` (`MASTERNODE_COLLATERAL * COIN`) teminatını bir `WitnessV1Taproot` (`OP_1 <32B Q>`) çıktısına kilitler (`1 <= N <= 5`, her ortak `nShareBps >= 2.000`, toplam `10.000` bps). Ortaklar `32` baytlık x-only anahtarlarına göre deterministik biçimde sıralanır (`pk_1 < pk_2 < ... < pk_N`; yinelenen anahtar yasaktır).
+Paylaşımlı Masternode, `4.200 KRISTA` (`CMasternode::GetMasternodeNodeCollateral(nHeight)`) teminatını bir `WitnessV1Taproot` (`OP_1 <32B Q>`) çıktısına kilitler (`1 <= N <= 5`, her ortak `nShareBps >= 2.000`, toplam `10.000` bps). Ortaklar `32` baytlık x-only anahtarlarına göre deterministik biçimde sıralanır (`pk_1 < pk_2 < ... < pk_N`; yinelenen anahtar yasaktır).
 
 ### 3.1 Kasa Moduna Göre Taproot Yapısı
 
@@ -245,7 +245,7 @@ struct CProTxTapscriptAuth {
 class CProRegTx {
 public:
     // Mevcut v1/v2 alanları:
-    uint16_t nVersion{2};
+    uint16_t nVersion{1}; // Yapımda tek sahipli için v2 / paylaşımlı için v3 atanır
     COutPoint collateralOutpoint;
     CService addr;
     CPubKey pubKeyOwner;
@@ -303,7 +303,7 @@ public:
 ```cpp
 class CProUpRegTx {
 public:
-    uint16_t nVersion{2};
+    uint16_t nVersion{1}; // Yapımda tek sahipli için v2 / paylaşımlı için v3 atanır
     uint256 proTxHash;
     CBLSPubKey blsPubKeyOperator;
     CBLSSignature blsPoP;
@@ -517,26 +517,31 @@ Bilinmeyen özel/gelecek alanlar `PSBTInput::unknown` / `PSBTOutput::unknown` ü
 5. **Operatör Değişimi (`CProUpRegTx` v3):**
    - `MuSig2` key-path (`PROTX_AUTH_TAPROOT_KEYPATH`) VEYA `N - M` ortak erişilemez durumdaysa **harcanamaz** `KTPROTX` yaprağı (`PROTX_AUTH_TAPROOT_SCRIPT`, `M-of-N`) ile imzalanır. `vPayees` sabit kalır.
 6. **Çıkış / Dağıtım:**
-   - **İşbirlikçi Anlık Çıkış (Beklemesiz):** Ortaklar BIP-373 `MuSig2` Key-Path harcamasıyla (`64B` tanık) `4.200 KRISTA` teminatı anında bölüşebilir veya pay güncelleyebilir.
+   - **İşbirlikçi Anlık Çıkış (Beklemesiz):** Ortaklar `sharedmn build_coop_exit` $\rightarrow$ BIP-327 `MuSig2` Key-Path (`nonce_gen`, `partial_sign`, `aggregate`) $\rightarrow$ `sharedmn finalize_coop_exit` (toplam `64B` tanık) ile `csvLock` süresini beklemeden orantılı payları anında geri döndürür.
    - **Tek Taraflı Güvensiz Çıkış (Düşman/Cevapsız Çoğunluk):** `csvLock` süresi dolduğunda **tek bir ortak dahi** `sharedmn build_ctv_exit` (`nVersion = 2`, `vin[0].nSequence = csvLock`) çağırıp Yaprak 0'ı kendi tek Schnorr imzasıyla yayınlar (gerekirse kendi `840+ KRISTA` çıktısından CPFP ile hızlandırır) ve `refundFeeSat * pay` düşülmüş ana parasının `%100`'ünü geri alır.
 
-### 7.3 RPC ve Qt Masaüstü Cüzdan Yüzeyi
+### 7.3 RPC, P2P Açık Teklifler (`71011`) ve Qt Masaüstü Cüzdan Arayüzü
 
 | RPC Komutu | Argümanlar / Amaç |
 |---|---|
-| `sharedmn create_vault` | `<csv_lock> <admin_m> <participants_json> (<refund_fee_sat>) (<mode=trustless\|consortium>)` $\rightarrow$ `taproot_address`, `internal_pubkey`, `output_pubkey`, `merkle_root`, `ctv_refund_hash`, `refund_tx_template_hex` ve Tapleaf + control block'ları döndürür. |
-| `sharedmn verify_vault` | `<taproot_address> <csv_lock> <admin_m> <participants_json> (<refund_fee_sat>)` $\rightarrow$ `Q` değerini ve `H_ctv_refund` içinde çağıranın kendi `refundScriptPubKey` + pay oranını bağımsız doğrular. |
-| `sharedmn sign_protx_leaf` | `<unsigned_protx_hex> <leaf_script_hex> <control_block_hex> (<key_addr>)` $\rightarrow$ `tapscriptAuth.vchSigs` içine yerleştirilmek üzere `TaggedHash("KTProTxTapscript", leaf_hash \|\| signHash)` imzası üretir. |
-| `sharedmn build_ctv_exit` | `<col_txid> <col_vout> <csv_lock> <participants_json> (<refund_fee_sat>) (<sign_with_wallet=true>)` $\rightarrow$ deterministik `refundTx` işlemini yeniden kurar ve yayına hazır Yaprak 0 tanığını (`sig`, boş slotlar, `leaf0`, `control_block`) üretir. |
-| `musig2 keyagg` / `nonce_gen` / `partial_sign` / `aggregate` | PSBT/ProTx key-path koordinasyonu için düşük seviyeli BIP-327 RPC paketi (diske yazılmayan, tek kullanımda sıfırlanan `secnonce` tutamaçlarıyla). |
-| `protx register_shared` | `<colHash> <colIdx> <ip:port> <opBlsPub> <voteAddr> <opRewardBps> <payees_json> <auth_json> (<opBlsPoP>)` $\rightarrow$ `CProRegTx` v3 doğrular, serileştirir ve yayınlar. |
-| `protx update_registrar_shared` | `<proTxHash> <opBlsPub> <voteAddr> <auth_json> (<opBlsPoP>)` $\rightarrow$ değiştirilemez `vPayees` yapısını koruyarak `CProUpRegTx` v3 yayınlar. |
+| `sharedmn create_vault` | `<mode> <csv_lock> <admin_m> <participants_json> (<collateral_amount>) (<refund_fee_sat>)` $\rightarrow$ `taprootAddress`, `internalPubKey`, `outputPubKey`, `merkleRoot`, `ctvRefundHash`, `refundTxTemplateHex` ve Tapleaf + control block'ları döndürür. |
+| `sharedmn verify_vault` | `<mode> <csv_lock> <admin_m> <participants_json> <expected_taproot_address> (<collateral_amount>) (<refund_fee_sat>)` $\rightarrow$ `Q` değerini ve `H_ctv_refund` içinde çağıranın kendi `payout` ve pay oranını bağımsız doğrular. |
+| `sharedmn sign_protx_leaf` | `<sign_hash_hex> <leaf_script_hex> <control_block_hex> (<signer_pubkey_or_addr>) (<existing_sigs_json>)` $\rightarrow$ `tapscriptAuth.vchSigs` içine yerleştirilmek üzere cüzdan anahtarıyla `TaggedHash("KTProTxTapscript", leaf_hash \|\| signHash)` imzası üretir. |
+| `sharedmn build_ctv_exit` | `<col_txid> <col_vout> <csv_lock> [<admin_m>] <participants_json> (<refund_fee_sat>) (<sign_with_wallet=true>) (<collateral_amount>) (<mode>)` $\rightarrow$ deterministik `refundTx` işlemini yeniden kurar ve yayına hazır Yaprak 0 tanığını üretir. |
+| `sharedmn build_coop_exit` | `<col_txid> <col_vout> <csv_lock> <admin_m> <participants_json> (<refund_fee_sat>) (<collateral_amount>)` $\rightarrow$ imzasız anlık N-of-N `MuSig2` key-path işbirlikçi çıkış işlemini ve `keyPathMsgHash` özetini oluşturur. |
+| `sharedmn finalize_coop_exit` | `<tx_hex> <signature64_hex>` $\rightarrow$ birleştirilmiş `64B` `MuSig2` imzasını işbirlikçi çıkış işlemine ekler ve Schnorr ile doğrular. |
+| `sharedmn publishoffer` / `importoffer` / `listoffers` / `getoffer` | Harcanabilir `P2PKH`/`P2WPKH` fon-kanıtı UTXO'suna (`>= 15` onay, harcanınca veya süresi dolunca otomatik silinir) sabitlenmiş imzalı `KTSMOFFER1:` açık teklif keşfi (`PROTOCOL_VERSION = 71011` altında `shmnoffer` / `MSG_SHMN_OFFER` P2P yayını + yapıştırma / `.ktsm` içe aktarma). |
+| `musig2 keyagg` / `nonce_gen` / `partial_sign` / `aggregate` | PSBT/ProTx/CoopExit key-path koordinasyonu için düşük seviyeli BIP-327 RPC paketi (diske yazılmayan, tek kullanımda sıfırlanan `secnonce` tutamaçlarıyla). |
+| `protx register_shared` | `<colHash> <colIdx> <ip:port> <ownerPubKeyOrTaproot> <opBlsPub> <voteAddr> <opRewardBps> <payees_json> <auth_json> (<opBlsPoP>)` $\rightarrow$ `CProRegTx` v3 doğrular, serileştirir ve yayınlar. |
+| `protx update_registrar_shared` | `<proTxHash> <opBlsPub> <voteAddr> <auth_json> (<opBlsPoP>)` $\rightarrow$ değiştirilemez `vPayees` yapısını koruyarak `CProUpRegTx` v3 doğrular ve yayınlar. |
 | `protx info` / `protx list detailed` | `"collateralType": "p2pkh" \| "taproot"`, `"shared": bool`, `"payees": [ { "address", "scriptPubKey", "shareBps", "sharePct" } ]` alanlarını ekler. |
 
-**Qt Masaüstü Cüzdan Güncellemeleri (Kodlama Aşaması):**
+**Qt Masaüstü Cüzdan Güncellemeleri:**
 - `IsKnownMasternodePayoutScript()` ([src/qt/transactionrecord.cpp](../../src/qt/transactionrecord.cpp)) `scriptPayout` yanında `dmn.state.vPayees` dizisini de tarar; böylece paylaşımlı MN ödül ödemeleri her ortağın Qt işlem geçmişinde ve `StatsWidget` grafiklerinde `TransactionRecord::MNReward` olarak görünür.
-- `getwalletaccruedrewards`, `getwalletinfo`, `DashboardWidget` ve `MNModel`, her ortağın kendi `vPayees[i].scriptPubKey` adresi için canlı `rewarddb` bakiyesini ve `CRewardBreakdown` (`nPassiveMn`, `nLlmq`, `nCoordPos`) dağılımını otomatik gösterir ve izlenen/ortak `kt1p...` teminat coin'lerini kilitli tutar.
-- `MasternodeWizardDialog`, kasa doğrulama durumunu ve değiştirilemez pay dağılımını açıkça gösteren **Paylaşımlı Masternode (Konsorsiyum / Güvensiz `OP_CTV + MuSig2`)** sihirbaz akışını ekler.
+- `getwalletaccruedrewards`, `getwalletinfo`, `DashboardWidget` ve `MNModel` ([src/qt/kristatech/mnmodel.cpp](../../src/qt/kristatech/mnmodel.cpp)) her ortağın canlı birikmiş `rewarddb` payını, Taproot teminat adresini ve yerel oturum CTV geri sayımını gösterir.
+- **Masternode'lar -> Paylaşımlı (`Shared`) Sekmesi (`SharedMNOffersWidget`) ve "+ Paylaşımlı MN Oluştur / Katıl" Sihirbazı (`SharedMNWizardDialog`):**
+  - Zincir üstü Paylaşımlı Masternode'ları (3-of-5 operatör rotasyonu, anlık işbirlikçi çıkış ve acil CTV çıkışı için hızlı eylemlerle), kaydedilmiş yerel oturumları ve P2P (`shmnoffer`), yapıştırma veya `.ktsm` dosyası üzerinden alınan açık `KTSMOFFER1:` tekliflerini listeler (`csvLockDays > 7.0` için gecikme riski uyarısı gösterir ve iletişim notlarını katı biçimde `Qt::PlainText` olarak işler).
+  - Ortaklara **Adım 0** (kimlik + parametreler + isteğe bağlı `publishoffer`), **Adım 1** (`create_vault` + zorunlu yerel `verify_vault` kapısı), **Adım 2** (UTXO seçimi + `createpsbt`/`utxoupdatepsbt` + `walletprocesspsbt` öncesinde zorunlu `decodepsbt` istemci tarafı güvenlik denetim kapısı + 15-onay izleyici), **Adım 3** (Tur 1 $\rightarrow$ Tur 2 boyunca cüzdanı açık tutan iki turlu `MuSig2` `protx register_shared` + 3-of-5 Tapscript rotasyonu) ve **Adım 4** (`build_coop_exit`/`finalize_coop_exit` anlık işbirlikçi çıkış + CSV-kilitli `build_ctv_exit` acil çıkış) adımlarında rehberlik eder; sunucusuz, sağlama toplu `KTSM1:` oturum paketlerini yalnızca pano (`GUIUtil::setSensitiveClipboard`) veya `.ktsm` dosyaları üzerinden değiştirir.
 
 ---
 
@@ -552,7 +557,7 @@ Bilinmeyen özel/gelecek alanlar `PSBTInput::unknown` / `PSBTOutput::unknown` ü
 | **Kayıt Sonrası Ödül Kaçırma / v2 Sürüm Düşürme** | **`vPayees` değiştirilemezdir.** `CProUpRegTx` v3 içinde `vPayees`/`scriptPayout` yoktur; v3 MN üzerinde `CProUpRegTx` v2 (`bad-proupreg-version`) reddedilir. |
 | **Azınlık Rehin / Anahtar Kaybı Kilitlenmesi** | `csvLock` (`15`/`21`/`30` gün) sonrası hayatta kalan tek bir ortak dahi Yaprak 0'ı (`OP_CTV` + `CSV` + `1-of-N`) tek taraflı çalıştırarak orantılı ana parasını geri alır. |
 | **Dışarıdan Zamanından Önce veya Sonra Dağıtım Tacizi** | `csvLock` öncesinde `OP_CSV` başarısız olur; sonrasında Yaprak 0 en az `1-of-N` ortak Schnorr imzası gerektirir, dış saldırganlar tetikleyemez. |
-| **MuSig2 Nonce Tekrarı (`secnonce` Saldırısı)** | CSPRNG kaynaklı kesin tek kullanımlık `secnonce` asla diske yazılmaz ve `MuSig2PartialSign` sonrasında `memory_cleanse()` ile derhal silinir. |
+| **MuSig2 Nonce Tekrarı (`secnonce` Saldırısı)** | CSPRNG kaynaklı kesin tek kullanımlık `secnonce` asla diske yazılmaz ve `musig2::PartialSign` sonrasında `memory_cleanse()` ile derhal silinir. |
 | **Yapraklar Arası / Protokoller Arası İmza Tekrarı** | Ayrı BIP-340 etiketli özetler (`"KTProTxKeyPath"` ve `leaf_hash \|\| GetSignHash()` bağlayan `"KTProTxTapscript"`) ile UTXO harcama sighash'lerinden tam ayrım sağlanır. |
 | **Tek Taraflı Çıkışta Ücret Tıkanması / Pinning** | Yerleşik `DEFAULT_CTV_REFUND_FEE` (`0,001 KRISTA`) + her ortağına ait `>= 839,999 KRISTA` harcanabilir çıktı sayesinde herhangi bir ortak tek başına **CPFP** ile onay hızlandırabilir. |
 | **`5` Ortaklı Bölünmeden Kaynaklı `chainstate` Şişmesi** | **KTIP-0015 `rewarddb`** tüm ortak paylarını `chainstate` dışında biriktirir ve yalnızca `>= 4,20 KRISTA` (Dönem 0) eşiğinde veya `2.880`-blok hareketsizlikte (blok başı azami `16` flush) öder. |
@@ -576,5 +581,5 @@ Bilinmeyen özel/gelecek alanlar `PSBTInput::unknown` / `PSBTOutput::unknown` ü
 
 ## Aktivasyon ve Geriye Dönük Uyumluluk
 
-- **Aktivasyon:** Temiz zincir / yeni genesis ağ lansmanında **`v2.4.0.0` (`PROTOCOL_VERSION = 71010`)** ile **Blok `1` (`BASE_NETWORK`, `ALWAYS_ACTIVE = 0`)** itibarıyla kalıcı olarak aktiftir; `Consensus::UpgradeIndex` yapısı `3` girdi (`BASE_NETWORK`, `UPGRADE_MODELD`, `UPGRADE_TESTDUMMY`) olarak ve mevcut genesis `pszTimestamp` değeri değişmeden korunur.
+- **Aktivasyon:** `v2.4.0.0` sürümünde (`PROTOCOL_VERSION = 71011`, tam ağ uyumluluğu için `MIN_PEER_PROTO_VERSION = 71010` korunarak) **Blok `1` (`BASE_NETWORK`, `ALWAYS_ACTIVE = 0`)** itibarıyla kalıcı olarak aktiftir; `Consensus::UpgradeIndex` yapısı `3` girdi (`BASE_NETWORK`, `UPGRADE_MODELD`, `UPGRADE_TESTDUMMY`) olarak ve mevcut genesis `pszTimestamp` değeri değişmeden korunur.
 - **Geriye Dönük Uyumluluk:** Tüm tek sahipli **KTDIP3 v2** kayıtları (`P2PKH` teminat, `vPayees.empty()`, `CProUpRegTx` v2, `CProUpServTx`, `CProUpRevTx`) `v3` Paylaşımlı Masternode'larla birlikte %100 geçerli kalmaya devam eder. `mapSharedMeta` içermeyen eski `evodb` anlık görüntüleri/farkları sorunsuzca `fTaprootCollateral = false` olarak açılır.

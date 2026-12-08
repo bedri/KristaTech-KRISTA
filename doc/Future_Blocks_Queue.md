@@ -2,7 +2,7 @@
 
 > **Status: RETIRED / REMOVED.** The speculative `mapFutureBlocks` queue (`CFutureBlock`, `IsFutureBlockPreVerified`, `ProcessFutureBlocks`) was removed in `v2.0.0.1` (`PROTOCOL_VERSION = 71001`). Nodes retain standard `MaxFutureBlockTime()` clock-drift bounds; headers arriving transiently with `time-too-new` simply skip `AddInventoryKnown` so peers naturally re-announce once the local clock advances.
 >
-> **Current `v2.3.1.0` Alignment (`PROTOCOL_VERSION = 71009` / `MIN_PEER_PROTO_VERSION = 71009`):** Speculative queuing remains permanently retired in `v2.3.1.0`. Time Protocol v2 (`15`-second slots, `FutureBlockTimeDrift = 14s`) is unified under `Consensus::UPGRADE_MODELD` (height `200` on Mainnet, Testnet, and Regtest), while permanent Block-1 rules reside in `Consensus::BASE_NETWORK` (`ALWAYS_ACTIVE = 0`). Transient clock drift is resolved via natural P2P re-announcement alongside the `45s -> 60s -> 120s` PoBLS fallback coordinator handover (`4,200 KRISTA` Active Masternodes).
+> **Current `v2.4.0.0` Alignment (`PROTOCOL_VERSION = 71011` / `MIN_PEER_PROTO_VERSION = 71010`):** Speculative queuing remains permanently retired in `v2.4.0.0` (`SHMN_OFFER_PROTO_VERSION = 71011`). Time Protocol v2 (`15`-second slots, `FutureBlockTimeDrift = 14s`) is unified under `Consensus::UPGRADE_MODELD` (height `200` on Mainnet, Testnet, and Regtest), while permanent Block-1 rules reside in `Consensus::BASE_NETWORK` (`ALWAYS_ACTIVE = 0`). Transient clock drift is resolved via natural P2P re-announcement alongside the `45s -> 60s -> 120s` PoBLS fallback coordinator handover (`4,200 KRISTA` Active Masternodes).
 
 ---
 
@@ -14,7 +14,7 @@ This document describes the **Future Blocks Queue** mechanism originally develop
 
 ## 1. Background and Problem Statement
 
-KRISTA utilizes the **Time Protocol V2** standard for block timing (unified under `UPGRADE_MODELD` at height `200` on Mainnet, Testnet, and Regtest in `v2.3.1.0` / `PROTOCOL_VERSION = 71009`). Under this protocol:
+KRISTA utilizes the **Time Protocol V2** standard for block timing (unified under `UPGRADE_MODELD` at height `200` on Mainnet, Testnet, and Regtest in `v2.4.0.0` / `PROTOCOL_VERSION = 71011`). Under this protocol:
 - Block generation is aligned to fixed 15-second time slots.
 - For a block to be accepted by other nodes, its timestamp must not be further than 14 seconds (`nTimeSlotLength - 1`) in the future compared to the validating node's local adjusted time.
 - If a block or block header exceeds this threshold, it is rejected during validation with the error `time-too-new`.

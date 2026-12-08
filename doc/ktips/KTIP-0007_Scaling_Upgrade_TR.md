@@ -8,7 +8,7 @@ Oluşturulma Tarihi: 2026-06-19
 ```
 
 > [!NOTE]
-> **[KTIP-0015](./KTIP-0015_Reward_Ledger_TR.md) ve [KTIP-0016](./KTIP-0016_Role_Separation_Simplification_TR.md) ile Güncellendi (`v2.3.1.0`, `PROTOCOL_VERSION = 71009`):** Aşağıda anılan tarihsel `UPGRADE_SEGWIT` bayrağı, konsolide `3`-enum `Consensus::UpgradeIndex` (`BASE_NETWORK`, `UPGRADE_MODELD`, `UPGRADE_TESTDUMMY`) yapısı içinde **`BASE_NETWORK`** (`"Base"`, `ALWAYS_ACTIVE = 0`, kalıcı `nHeight >= 1` kuralları) altına alınmıştır. 8 MB blok ağırlığı (`MAX_BLOCK_WEIGHT = 8.000.000`, `NODE_WITNESS`), 30 sn blok süresi, 15 sn PoS zaman dilimi (`UPGRADE_MODELD = 200` ile Time Protocol v2 kapsamında zorunlu, Mainnet `600` onay Stake Min Depth v2 sonrası PoS `#601+`) ve BIP152 `wtxid` kompakt bloklar (`MSG_CMPCT_BLOCK = 20`) aynen korunmuştur; ayrıca `BASE_NETWORK` altındaki `KTIP-0015` `rewarddb` defteri ve `UPGRADE_MODELD = 200` altındaki `KTIP-0016` **`45 / 35 / 20` 3 katmanlı rol ayrımı** (`10` koltuklu ADAM komitesi) blok başı UTXO artışını daha da azaltır.
+> **[KTIP-0015](./KTIP-0015_Reward_Ledger_TR.md) ve [KTIP-0016](./KTIP-0016_Role_Separation_Simplification_TR.md) ile Güncellendi (`v2.4.0.0`, `PROTOCOL_VERSION = 71011`, `MIN_PEER_PROTO_VERSION = 71010`):** Aşağıda anılan tarihsel `UPGRADE_SEGWIT` bayrağı, konsolide `3`-enum `Consensus::UpgradeIndex` (`BASE_NETWORK`, `UPGRADE_MODELD`, `UPGRADE_TESTDUMMY`) yapısı içinde **`BASE_NETWORK`** (`"Base"`, `ALWAYS_ACTIVE = 0`, kalıcı `nHeight >= 1` kuralları) altına alınmıştır. 8 MB blok ağırlığı (`MAX_BLOCK_WEIGHT = 8.000.000`, `NODE_WITNESS`), 30 sn blok süresi, 15 sn PoS zaman dilimi (`UPGRADE_MODELD = 200` ile Time Protocol v2 kapsamında zorunlu, Mainnet `600` onay Stake Min Depth v2 sonrası PoS `#602+`) ve BIP152 `wtxid` kompakt bloklar (`MSG_CMPCT_BLOCK = 20`) aynen korunmuştur; ayrıca `BASE_NETWORK` altındaki `KTIP-0015` `rewarddb` defteri ve `UPGRADE_MODELD = 200` altındaki `KTIP-0016` **`45 / 35 / 20` 3 katmanlı rol ayrımı** (`10` koltuklu ADAM komitesi, `M < 25` erken-MN LLMQ kademeli geçişi) blok başı UTXO artışını daha da azaltır.
 
 ## Özet
 Bu teklif, KRISTA ağının işlem hacmini ve blok yayılım verimliliğini artıran **Protokol Ölçeklendirme Güncellemesi**'ni açıklamaktadır. Bu güncelleme, maksimum blok boyutu sınırını 8 MB'a çıkarır, hedef blok süresini 30 saniye olarak belirler, PoS staking zaman dilimini (time slot) 15 saniyeye düşürür ve ağ bant genişliği kullanımını ile blok yayılım gecikmesini en aza indirmek için BIP152 Compact Blocks protokolünü (özel olarak eşlenmiş envanter türü `MSG_CMPCT_BLOCK = 20` ile) ağa entegre eder.
@@ -30,7 +30,7 @@ Bu sorunları çözmek için dengeli bir yaklaşım uyguluyoruz:
 ### 1. Blok Boyutu, Ağırlık (Weight) ve Mesaj Sınırları
 * **Maksimum Blok Boyutu ve Ağırlığı (`MAX_BLOCK_SIZE_CURRENT`, `MAX_BLOCK_WEIGHT`)**: `src/consensus/consensus.h` dosyasında serileştirilmiş blok tavanı 2 MB'tan (`2.000.000` bayt) **8 MB**'a (`MAX_BLOCK_SIZE_CURRENT = 8.000.000`, `MAX_BLOCK_SERIALIZED_SIZE = 8.000.000`) çıkarılmış, `UPGRADE_SEGWIT = 1` (`v2.1.0.0`, `71002`) ile birlikte **`MAX_BLOCK_WEIGHT = 8.000.000`**, **`WITNESS_SCALE_FACTOR = 4`** ve **`MAX_BLOCK_SIGOPS_COST = 160.000`** BIP-141 ağırlık muhasebesi devreye alınmıştır.
 * **Maksimum Protokol Mesaj Uzunluğu (`MAX_PROTOCOL_MESSAGE_LENGTH`)**: Yeniden oluşturma başarısız olduğunda tam blokların iletimine izin vermek ve mesaj boyutu sınırı nedeniyle düğüm bağlantılarının kesilmesini önlemek için `src/net.h` dosyasında 2 MB'tan **10 MB**'a (`10 * 1024 * 1024` bayt) çıkarılmıştır.
-* **Varsayılan Maksimum Blok Oluşturma Boyutu (`DEFAULT_BLOCK_MAX_SIZE`)**: Madencilerin varsayılan olarak 6 MB'a kadar bloklar oluşturabilmesini sağlamak amacıyla `src/policy/policy.h` dosyasında 750 KB'tan **6 MB**'a (`6.000.000` bayt; `MAX_STANDARD_TX_WEIGHT = 600.000`) çıkarılmıştır.
+* **Varsayılan Maksimum Blok Oluşturma Boyutu (`DEFAULT_BLOCK_MAX_SIZE`)**: `src/policy/policy.h` dosyasında **`500.000` bayt (`500 KB`)** varsayılan madenci blok oluşturma politikası olarak tanımlanmıştır (`MAX_STANDARD_TX_WEIGHT = 600.000` ile birlikte; konsensüs üst sınırı `src/consensus/consensus.h` içinde `MAX_BLOCK_SIZE_CURRENT = 8.000.000` bayt / `8 MB` olup madenciler `-blockmaxsize=<n>` ile artırabilir).
 
 ### 2. Süreler ve Zaman Dilimleri
 * **Hedef Blok Süresi (`nTargetSpacing`)**: `src/chainparams.cpp` dosyasında hem Mainnet hem de Testnet için **30 saniye** (Regtest üzerinde **10 saniye**) olarak yapılandırılmıştır.
@@ -44,7 +44,7 @@ Bant genişliğini optimize etmek amacıyla ağ, BIP152 "Compact Blocks" (Kısa 
 * **Envanter Mesaj Türü (Inventory Message Type)**: Dash'e özgü eski komutlarla (örneğin InstantSend `MSG_TXLOCK_REQUEST = 4`) çakışmayı önlemek için `src/protocol.h` dosyasında `MSG_CMPCT_BLOCK` envanter türü **`20`** olarak eşlenmiştir.
 * **Mesaj Komutları**:
   - `sendcmpct`: Peers arasında compact block yeteneğini ve yüksek/düşük bant genişliği modlarını müzakere eder.
-  - `cmpctblock`: Blok başlığını, 32 bitlik bir nonce değerini, önceden doldurulmuş işlemler için diferansiyel indeksleri, kısa işlem kimliklerini ve (eğer PoS ise) PoS blok imzasını içeren serileştirilmiş bir `CBlockHeaderAndShortTxIDs` yapısını iletir.
+  - `cmpctblock`: Blok başlığını, 64 bitlik bir nonce (`uint64_t`) değerini, önceden doldurulmuş işlemler için diferansiyel indeksleri, kısa işlem kimliklerini ve (eğer PoS ise) PoS blok imzasını içeren serileştirilmiş bir `CBlockHeaderAndShortTxIDs` yapısını iletir.
   - `getblocktxn`: Blok indekslerine göre eksik olan işlemleri talep eder.
   - `blocktxn`: Talep edilen işlemleri sunar.
 
@@ -70,5 +70,5 @@ Bir `cmpctblock` mesajı alındığında:
 ## Referans Kod Konumları
 * Konsensüs parametre ayarları: `src/consensus/consensus.h`, `src/net.h`, `src/policy/policy.h`, `src/chainparams.cpp`.
 * Compact Block veri yapıları: `src/blockencodings.h`, `src/blockencodings.cpp`.
-* P2P mesaj işleme mantığı: `src/main.cpp` içindeki `ProcessMessage` ve `SendMessages`.
+* P2P mesaj işleme mantığı: `src/net_processing.cpp` içindeki `ProcessMessage` ve `SendMessages`.
 * Birim testleri: `src/test/blockencodings_tests.cpp`.

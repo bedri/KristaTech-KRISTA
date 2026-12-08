@@ -2,7 +2,7 @@
 
 **Birbirini hiç tanımayan ve güvenmeyen 5 bağımsız kullanıcı, anahtarlarını veya anapara emanetini hiçbir havuz operatörüne, koordinatöre ya da çoğunluk koalisyonuna devretmeden tek bir `4,200 KRISTA` Masternode kurabilir.**
 
-Klasik Masternode projelerindeki paylaşımlı havuzlar merkezi web sitelerine, emanet cüzdanlara veya çoğunluğun (`M-of-N`) anlaşarak fonu çekebildiği multisig kurgulara dayanır. KristaTech (`v2.4.0.0`, Protokol `71010`), emanetsizliği doğrudan konsensüs katmanında zorunlu kılar: **Bitcoin Taproot**, **`MuSig2` (`BIP-327`)**, **`OP_CHECKTEMPLATEVERIFY` (`OP_CTV`, `BIP-119`)**, **`OP_CHECKSEQUENCEVERIFY` (`CSV`, `BIP-68/112`)** ve zincir içi **`KTIP-0015` `rewarddb`** pay defteri.
+Klasik Masternode projelerindeki paylaşımlı havuzlar merkezi web sitelerine, emanet cüzdanlara veya çoğunluğun (`M-of-N`) anlaşarak fonu çekebildiği multisig kurgulara dayanır. KristaTech (`v2.4.0.0`, Protokol `71011`, `MIN_PEER_PROTO_VERSION = 71010`), emanetsizliği doğrudan konsensüs katmanında zorunlu kılar: **Bitcoin Taproot**, **`MuSig2` (`BIP-327`)**, **`OP_CHECKTEMPLATEVERIFY` (`OP_CTV`, `BIP-119`)**, **`OP_CHECKSEQUENCEVERIFY` (`CSV`, `BIP-68/112`)** ve zincir içi **`KTIP-0015` `rewarddb`** pay defteri.
 
 ---
 
@@ -138,7 +138,7 @@ PAYEES_JSON='[
 
 PREP=$(kristatech-cli protx register_shared "$COL_TXID" 0 "<VPS_IP>:27999" "$OWNER_PUBKEY" \
   "$OP_BLS_PUB" "$VOTE_P2PKH_ADDR" 0 "$PAYEES_JSON" '{"mode":"prepare"}' "$OP_BLS_POP")
-# Çıktıdan TX_HEX ve KEYPATH_MSG_HASH alınır
+# Çıktı JSON'daki "txHex" -> TX_HEX ve "keyPathMsgHash" -> KEYPATH_MSG_HASH alanları alınır
 ```
 
 2. Aşama (`keypath` — `KEYPATH_MSG_HASH` üzerinde `5-of-5 MuSig2`):
@@ -166,7 +166,7 @@ VPS operatörü kaybolursa veya değiştirilecekse — 2 ortak çevrimdışı ol
 ```bash
 PREP_UP=$(kristatech-cli protx update_registrar_shared "$PRO_TX_HASH" "$NEW_OP_BLS_PUB" "$NEW_VOTE_ADDR" \
   "{\"mode\":\"prepare\",\"leafScript\":\"$LEAF1_SCRIPT\"}" "$NEW_OP_BLS_POP")
-# Çıktıdan UP_TX_HEX ve UP_SIGN_HASH alınır
+# Çıktı JSON'daki "txHex" -> UP_TX_HEX ve "signHash" -> UP_SIGN_HASH alanları alınır
 
 # Sırayla Alice, Bob ve Carol üzerinde imzalanır (UP_SIGN_HASH + önceki signatures dizisi):
 S1=$(kristatech-cli sharedmn sign_protx_leaf "$UP_SIGN_HASH" "$LEAF1_SCRIPT" "$LEAF1_CB" "$ALICE_PUBKEY" | jq -c .signatures)
@@ -182,7 +182,7 @@ kristatech-cli protx update_registrar_shared "$PRO_TX_HASH" "$NEW_OP_BLS_PUB" "$
 ### Adım 6 — Çıkış Senaryoları (Anında İşbirlikçi vs Tek Taraflı `OP_CTV` Kurtarma)
 
 - **Anında İşbirlikçi Çıkış (`build_coop_exit` / `finalize_coop_exit`, Bekleme Yok):** Tüm 5 ortak anlaşarak `sharedmn build_coop_exit` $\rightarrow$ BIP-327 `MuSig2` $\rightarrow$ `sharedmn finalize_coop_exit` adımlarıyla `csv_lock` beklemeden teminatı anında böler.
-- **Qt Masaüstü Cüzdan Sihirbazı ve Açık Teklif Keşfi:** `kristatech-qt` içinde **Masternode'lar -> Paylaşımlı** sekmesinden canlı P2P `shmnoffer` (`KTSMOFFER1:`) açık tekliflerini inceleyebilir (veya yapıştır / `.ktsm` dosyası ile içe aktarabilir), **+ Paylaşımlı MN Oluştur / Katıl** sihirbazı üzerinden 5 adımlı emanetsiz kurulumu (`KTSM1:`, zorunlu yerel `verify_vault` ve `decodepsbt` denetimi, iki turlu `MuSig2`, 3-of-5 operatör değişikliği, anında ortak çıkış ve CTV acil çıkış) yönetebilirsiniz.
+- **Qt Masaüstü Cüzdan Sihirbazı ve Açık Teklif Keşfi:** `kristatech-qt` içinde **Masternode'lar** ekranındaki **+ Paylaşımlı MN Oluştur / Katıl** butonundan (veya **Paylaşımlı** alt sekmesindeki **+ Yeni Paylaşımlı MN Başlat** araç çubuğu butonundan) canlı P2P `shmnoffer` (`KTSMOFFER1:`) açık tekliflerini inceleyebilir (veya **Teklif Yapıştır (`KTSMOFFER1`)** / `.ktsm` dosyası ile içe aktarabilir) ve 5 adımlı emanetsiz sihirbazı (`KTSM1:`, zorunlu yerel `verify_vault` ve `decodepsbt` denetimi, iki turlu `MuSig2`, 3-of-5 operatör değişikliği, anında ortak çıkış ve CTV acil çıkış) yönetebilirsiniz.
 - **Tek Taraflı Kurtarma (`csv_lock` = `43,200` Blok Sonrası):** 4 ortak tamamen kaybolsa bile **hayatta kalan tek bir ortak** şu komutla tüm ortakların payını iade eder:
 
 ```bash
@@ -206,7 +206,7 @@ python3 contrib/demos/trustless_shared_mn_demo.py
 ./src/test/test_kristatech --run_test=rpc_protx_tests/rpc_sharedmn_5owner_full_lifecycle_e2e --log_level=test_suite
 ```
 
-### Gerçek Koşuda Yakalanan Canlı Doğrulama Çıktıları (`v2.4.0.0`, Protokol `71010`, `11.13 sn`)
+### Gerçek Koşuda Yakalanan Canlı Doğrulama Çıktıları (`v2.4.0.0`, Protokol `71011`, `11.13 sn`)
 
 | Aşama | Canlı Doğrulanmış Kriptografik / Zincir Çıktısı |
 |---|---|

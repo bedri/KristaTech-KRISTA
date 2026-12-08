@@ -1,6 +1,6 @@
 # KristaTech (KRISTA) Tokenomics Study & Design Proposal
 
-**Protocol Specification:** KristaTech Core `v2.3.1.0` (`PROTOCOL_VERSION = 71009`, `MIN_PEER_PROTO_VERSION = 71009`)  
+**Protocol Specification:** KristaTech Core `v2.4.0.0` (`PROTOCOL_VERSION = 71011`, `MIN_PEER_PROTO_VERSION = 71010`, `SHMN_OFFER_PROTO_VERSION = 71011`)  
 **Authoritative KTIPs:** [KTIP-0006](./ktips/KTIP-0006_Model_D.md), [KTIP-0014](./ktips/KTIP-0014_Deterministic_Masternodes.md), [KTIP-0015](./ktips/KTIP-0015_Reward_Ledger.md), [KTIP-0016](./ktips/KTIP-0016_Role_Separation_Simplification.md)
 
 This study represents a comprehensive **Tokenomics (Token Economy)** specification prepared to maximize the financial sustainability, security incentives, and market reputation of the KristaTech (KRISTA) blockchain.
@@ -29,11 +29,11 @@ In the original (dummy) setup, with a 30-second block time, approximately **1,05
 | :--- | :---: | :---: | :---: | :---: |
 | **Bitcoin (BTC)** | PoW | 21,000,000 BTC | 50% reduction every 4 years (Halving) | None |
 | **Dash (DASH)** | PoW/Masternode | ~18,900.000 DASH | 7.14% reduction every year (Decay) | 47.5% MN / 47.5% Miner / 5% Treasury |
-| **KRISTATECH (KRISTA)** | PoW/PoS Hybrid (ADAM/Model D `v2.3.1.0`) | 210,000,000 KRISTA | 2.15% reduction every ~90 days (Decay) | Option A Model D (`UPGRADE_MODELD`, KTIP-0016 `45/35/20`): 45% MN Infra (`10%` Passive MN + `35%` Signer-Only LLMQ) / 35% 10-Seat ADAM Miners (`5` Coin-Lock [`17.5%`] + `5` Free Entry [`17.5%`], `3.50%` each) / 20% Producer (PoW `20%`; PoS `17%` Staker + `3%` Coordinator) |
+| **KRISTATECH (KRISTA)** | PoW/PoS Hybrid (ADAM/Model D `v2.4.0.0`) | 210,000,000 KRISTA | 2.15% reduction every ~90 days (Decay) | Option A Model D (`UPGRADE_MODELD`, KTIP-0016 `45/35/20`): `45%` steady state MN Infra for `M >= 25` (`10%` Passive MN + `35%` Signer-Only LLMQ scaling as `35% * max(1, M) / 25` when `M < 25` shifting unused share 1:1 to ADAM) / `35%` 10-Seat ADAM Miners (`5` Coin-Lock [`17.5%`] + `5` Free Entry [`17.5%`], `3.50%` each) / `20%` Producer (PoW `20%`; PoS `17%` Staker + `3%` Coordinator) |
 
 ---
 
-## 3. KristaTech (`v2.3.1.0`) Tokenomics & Model D Specification
+## 3. KristaTech (`v2.4.0.0`) Tokenomics & Model D Specification
 
 In order for KRISTA to protect both finality infrastructure (Masternodes) and active block security (PoW/PoS & ADAM cooperative mining) at the maximum level, and to remain a **reputable digital asset**, the protocol enforces the following architecture:
 
@@ -48,15 +48,15 @@ The emission program launches cleanly at **17 KRISTA** per block from Block 2 (B
 ### 3.3. KTIP-0016 Model D (`45 / 35 / 20`) & Strict 3-Tier Role Separation
 Block reward distribution balances deterministic BFT finality, permissionless ADAM cooperative mining, and PoW/PoS block production under the KTIP-0016 Model D hybrid split:
 
-* **Blocks 2 – 199 (Classic PoW Period 0 Bootstrap under `BASE_NETWORK`):** `BASE_NETWORK` (`"Base"`, `ALWAYS_ACTIVE = 0`) enforces permanent Block-1 rules (`nHeight >= 1` directly: SegWit/Taproot, UTXO Hygiene zero-UTXO `OP_RETURN <"KTBRN">` burn & `240`-block epoch base treasury, Adaptive Registration PoW `HashX11KVS`, KTDIP3 Deterministic Masternodes, and KTIP-0015 `rewarddb`). Classic PoW miners receive **100%** of the `93%` net pool (`15.81000000 KRISTA` after the `7%` Base Treasury) to bootstrap initial coin distribution and hashpower.
-* **Blocks 200+ (Unified `UPGRADE_MODELD` & KTIP-0016 `45 / 35 / 20` Activation):** `UPGRADE_MODELD` (`"ModelD"`) activates cleanly at height **`200`** across Mainnet, Testnet, and Regtest (alongside `nAdamQuorumEnforcementHeight = 200` and `nTreasuryGovernanceStartHeight = 200`), absorbing PoS/PoL `v12`, `BIP65` CLTV, Time Protocol v2, P2PKH block signatures, Stake Min Depth v2 (`600` confs Mainnet -> PoS live at `#601+`; `30` Testnet), `10`-seat ADAM/PoMBL cooperative mining, PoBLS coordinator handover, and KTIP-0016 Model D economics. Lag-1 `"KTLQ"` LLMQ quorum receipts auto-activate at `UPGRADE_MODELD + 1` (**`201`**) via `IsModelDActive(nHeight - 1)`.
+* **Blocks 2 – 199 (Classic PoW Period 0 Bootstrap under `BASE_NETWORK`):** `BASE_NETWORK` (`"Base"`, `ALWAYS_ACTIVE = 0`) enforces permanent Block-1 rules (`nHeight >= 1` directly: SegWit/Taproot, UTXO Hygiene zero-UTXO `OP_RETURN <"KTBRN">` burn & `240`-block epoch base treasury, Adaptive Registration PoW `HashX11KVS`, KTDIP3 `v3` Deterministic Masternodes + KTIP-0013 Trustless Shared Masternodes [`OP_CTV`, `MuSig2`, `shmnoffer 71011`], and KTIP-0015 `rewarddb`). Classic PoW miners receive **100%** of the `93%` net pool (`15.81000000 KRISTA` after the `7%` Base Treasury) to bootstrap initial coin distribution and hashpower.
+* **Blocks 200+ (Unified `UPGRADE_MODELD` & KTIP-0016 `45 / 35 / 20` Activation):** `UPGRADE_MODELD` (`"ModelD"`) activates cleanly at height **`200`** across Mainnet, Testnet, and Regtest (alongside `nAdamQuorumEnforcementHeight = 200` and `nTreasuryGovernanceStartHeight = 200`), absorbing PoS/PoL `v12`, `BIP65` CLTV, Time Protocol v2, P2PKH block signatures, Stake Min Depth v2 (`600` confs Mainnet -> PoS live at `#602+` from Block 2 first coinbase; `30` Testnet; `2` Regtest), Best-Kernel PoS scanning (`STAKE_SCAN_BATCH_SIZE = 256`, `MAX_BEST_STAKE_CANDIDATES = 4`) & `ThreadPoSCoordAuction` (`800 ms`, `ADAM_SLOT_PRIORITY_WINDOW_MS = 2,500 ms`), `10`-seat ADAM/PoMBL cooperative mining, PoBLS coordinator handover, and KTIP-0016 Model D economics (`M < 25` LLMQ ramp-in). Lag-1 `"KTLQ"` LLMQ quorum receipts activate at **`202+` on Mainnet** (`nPrevHeight > nAdamQuorumEnforcementHeight = 200`) and **`201+` on Testnet/Regtest** (`UPGRADE_MODELD + 1`, `IsModelDActive(nHeight - 1)`).
 
 After deducting the fixed **`7%`** stateless `240`-block epoch Base Developer Treasury (`1.19000000 KRISTA`/block in Period 0), the **`93%`** net distributable pool (**`15.81000000 KRISTA`/block**; **`45,532.80 KRISTA`/day** across `2,880` blocks/day) divides as follows:
 
 | Allocation | Share of `93%` Net Pool | Period 0 / Block (`15.81 KRISTA` Net) | Period 0 / Day (`2,880` Blocks) | Settlement Path (`rewarddb` / Immediate) |
 | :--- | :---: | :---: | :---: | :--- |
 | **Passive Masternode** | **`10.00%`** | `1.58100000 KRISTA` | `4,553.28 KRISTA` | Accrued in `rewarddb` (`4.20 KRISTA` threshold) |
-| **Signer-Only LLMQ Quorum** | **`35.00%`** (`35% / N` per `"KTLQ"` signer) | `5.53350000 KRISTA` | `15,936.48 KRISTA` | Accrued in `rewarddb` (dynamic `5 -> 9 -> 11 -> 15`, `floor(2N/3)+1`) |
+| **Signer-Only LLMQ Quorum** | **`35.00%`** steady state for $M \ge 25$ (`35% / N` per `"KTLQ"` signer; $M < 25$ scales as $35\% \cdot \max(1, M)/25$ shifting unused share 1:1 to ADAM) | `5.53350000 KRISTA` | `15,936.48 KRISTA` | Accrued in `rewarddb` (dynamic `5 -> 9 -> 11 -> 15`, `floor(2N/3)+1`) |
 | **ADAM Miner Committee (`10` Seats)** | **`35.00%`** (`17.5%` CL + `17.5%` Free) | `5.53350000 KRISTA` (`0.55335000`/seat) | `15,936.48 KRISTA` | Accrued in `rewarddb` (`3.50%` per solved seat) |
 | **Block Producer (PoW / PoS)** | **`20.00%`** + `100%` tx fees | `3.16200000 KRISTA` *(PoS: `17%` `2.6877` Staker + fees; `3%` `0.4743` Coord)* | `9,106.56 KRISTA` *(PoS: `7,740.576` Staker + `1,365.984` Coord)* | PoW `20%` (`vout[0]`) & PoS `17%` immediate; PoS Coord `3%` accrued in `rewarddb` |
 | **Unclaimed LLMQ / Miner Slots** | `50%` Burn / `50%` Treasury | Dynamic | Dynamic | `50%` immediate `OP_RETURN <"KTBRN">` Burn; `50%` Accrued Treasury (`rewarddb`) |
@@ -73,13 +73,13 @@ After deducting the fixed **`7%`** stateless `240`-block epoch Base Developer Tr
 ### 3.4. Flat Masternode Collateral
 To balance network security, deterministic finality participation, and hosting ROI, the masternode collateral is locked to a flat **4,200 KRISTA** starting from block 1 under KTDIP3 (`protx`, BLS12-381). This enables rapid bootstrapping of the `5 -> 9 -> 11 -> 15` active masternodes required for BFT LLMQ quorums (`20+` nodes scaling smoothly) since the circulating supply easily supports the collateral requirement.
 
-### 3.5. Consolidated `Consensus::UpgradeIndex` Layout (`v2.3.1.0`)
-In `v2.3.1.0` (`PROTOCOL_VERSION = 71009`), consensus upgrades are consolidated into **3 canonical enum entries** in [src/consensus/params.h](../src/consensus/params.h):
+### 3.5. Consolidated `Consensus::UpgradeIndex` Layout (`v2.4.0.0`)
+In `v2.4.0.0` (`PROTOCOL_VERSION = 71011`, `MIN_PEER_PROTO_VERSION = 71010`), consensus upgrades remain consolidated into **3 canonical enum entries** in [src/consensus/params.h](../src/consensus/params.h):
 
 | `UpgradeIndex` | Name | Activation Height (Mainnet / Testnet / Regtest) | Scope |
 | :--- | :--- | :---: | :--- |
-| `BASE_NETWORK` | `"Base"` | `ALWAYS_ACTIVE (0)` | Base network + permanent Block-1 rules (`nHeight >= 1` directly): SegWit/Taproot (BIP-141/143/144/173/341/350, `NODE_WITNESS`, `wtxid` compact blocks), UTXO Hygiene (`OP_RETURN <"KTBRN">` zero-UTXO burn, `240`-block epoch base treasury), Adaptive Registration PoW (`HashX11KVS`), KTDIP3 Deterministic Masternodes, and KTIP-0015 `rewarddb`. |
-| `UPGRADE_MODELD` | `"ModelD"` | `200` / `200` / `200` | Unified Block-200 Hybrid Transition Epoch absorbing PoS/PoL `v12`, `BIP65` CLTV, Time Protocol v2, P2PKH block signatures, Stake Min Depth v2 (`600` confs Mainnet -> PoS `#601+`; `30` Testnet), `10`-seat ADAM/PoMBL cooperative mining, PoBLS coordinator handover, and KTIP-0016 Model D (`45/35/20`) economics. Lag-1 `"KTLQ"` receipts auto-activate at `201` via `IsModelDActive(nHeight - 1)`. |
+| `BASE_NETWORK` | `"Base"` | `ALWAYS_ACTIVE (0)` | Base network + permanent Block-1 rules (`nHeight >= 1` directly): SegWit/Taproot (BIP-141/143/144/173/341/350, `NODE_WITNESS`, `wtxid` compact blocks), UTXO Hygiene (`OP_RETURN <"KTBRN">` zero-UTXO burn, `240`-block epoch base treasury), Adaptive Registration PoW (`HashX11KVS`), KTDIP3 `v3` Deterministic Masternodes + KTIP-0013 (`OP_CTV`, `MuSig2`, `shmnoffer 71011`), and KTIP-0015 `rewarddb`. |
+| `UPGRADE_MODELD` | `"ModelD"` | `200` / `200` / `200` | Unified Block-200 Hybrid Transition Epoch absorbing PoS/PoL `v12`, `BIP65` CLTV, Time Protocol v2, P2PKH block signatures, Stake Min Depth v2 (`600` confs Mainnet -> PoS `#602+`; `30` Testnet; `2` Regtest), `10`-seat ADAM/PoMBL cooperative mining, PoBLS coordinator handover, and KTIP-0016 Model D (`45/35/20`) economics. Lag-1 `"KTLQ"` receipts activate at `202+` Mainnet (`nPrevHeight > nAdamQuorumEnforcementHeight = 200`) / `201+` TN-RT (`IsModelDActive(nHeight - 1)`). |
 | `UPGRADE_TESTDUMMY` | `"Test_dummy"` | `NO_ACTIVATION_HEIGHT (-1)` | Standard test and upgrade harness placeholder. |
 
 *(Historical note: Prior granular upgrade flags — `UPGRADE_HARDENING_V1..V4`, `UPGRADE_ADAM_V2`, `UPGRADE_DIP3`, `UPGRADE_FAIRNESS`, `UPGRADE_SEGWIT`, `UPGRADE_UTXO_HYGIENE`, `UPGRADE_ADAPTIVE_POW`, `UPGRADE_REWARD_LEDGER`, `UPGRADE_LLMQ_RECEIPT`, `UPGRADE_POS`, `UPGRADE_BIP65`, `UPGRADE_TIME_PROTOCOL_V2`, `UPGRADE_P2PKH_BLOCK_SIGNATURES`, `UPGRADE_STAKE_MIN_DEPTH_V2`, `UPGRADE_ADAM`, and `UPGRADE_POMBL` — were retired and consolidated into these `3` entries in `v2.3.1.0` with zero consensus drift and zero chain reset.)*
@@ -92,7 +92,7 @@ Under the **17 KRISTA + 2.15% Quarterly (~90 days) Decay** model (`period = (nHe
 
 * **Launch & Early Consensus Milestones (Blocks 0 – 5,000):**
   - **Blocks 0 – 1:** **0 KRISTA** (Fair Launch — Zero Premine on Mainnet)
-  - **Block 200 (Unified `UPGRADE_MODELD` Activation):** **17 KRISTA** per block (`3,383 KRISTA` cumulative gross / `3,146.19 KRISTA` net by Block 200) activates PoS/PoL `v12`, `BIP65` CLTV, Time Protocol v2, P2PKH block signatures, Stake Min Depth v2, `10`-seat ADAM/PoMBL cooperative mining, PoBLS coordinator handover, and KTIP-0016 `45/35/20` Model D simultaneously (`nAdamQuorumEnforcementHeight = 200`, `nTreasuryGovernanceStartHeight = 200`). Lag-1 `"KTLQ"` LLMQ quorum receipts auto-activate at Block **`201`** via `IsModelDActive(nHeight - 1)`, and `600`-block Mainnet PoS stake maturity makes Block 2+ coinbases stake-eligible from Block **`601+`**.
+  - **Block 200 (Unified `UPGRADE_MODELD` Activation):** **17 KRISTA** per block (`3,383 KRISTA` cumulative gross / `3,146.19 KRISTA` net by Block 200) activates PoS/PoL `v12`, `BIP65` CLTV, Time Protocol v2, P2PKH block signatures, Stake Min Depth v2, `10`-seat ADAM/PoMBL cooperative mining, PoBLS coordinator handover, and KTIP-0016 `45/35/20` Model D simultaneously (`nAdamQuorumEnforcementHeight = 200`, `nTreasuryGovernanceStartHeight = 200`). Lag-1 `"KTLQ"` LLMQ quorum receipts activate at Block **`202+` on Mainnet** (`nPrevHeight > nAdamQuorumEnforcementHeight = 200`; `201+` on Testnet/Regtest via `IsModelDActive(nHeight - 1)`), and `600`-block Mainnet PoS stake maturity makes Block 2+ coinbases stake-eligible from Block **`602+`**.
   - **Cumulative Liquidity by Block 5,000 (~42 Hours):** **17 KRISTA** per block (`84,983 KRISTA` cumulative gross / `79,034.19 KRISTA` net -> 18.82 MNs theoretical max)
 * **Year 1 (Periods 0–3, Blocks 2 – 1,036,801 [4Q] / ~365d Block 1,051,199):** **17 KRISTA** decaying 2.15% every 259,200 blocks
   - Period Rewards (`0..3`): `17.00` -> `16.6345` -> `16.2769` -> `15.9269 KRISTA` (Avg **16.46 KRISTA**)
@@ -133,7 +133,7 @@ Supply Saturation Projection Graph:
 
 ## 6. Code-Level Changes
 
-The finalized `v2.3.1.0` (`PROTOCOL_VERSION = 71009`) consensus implementation is as follows:
+The finalized `v2.4.0.0` (`PROTOCOL_VERSION = 71011`, `MIN_PEER_PROTO_VERSION = 71010`) consensus implementation is as follows:
 
 1. **Setting the Maximum Supply Limit, Consolidated Upgrades & `rewarddb` Parameters:**
    In [src/chainparams.cpp](../src/chainparams.cpp) and [src/consensus/params.h](../src/consensus/params.h):
@@ -224,7 +224,7 @@ The finalized `v2.3.1.0` (`PROTOCOL_VERSION = 71009`) consensus implementation i
 
 ## 7. Developer Treasury Split, Protocol Burn & KTIP-0015 `rewarddb` Settlement
 
-To secure long-term ecosystem funding without bloating the UTXO set, KristaTech (`v2.3.1.0`) enforces the following settlement architecture from `BASE_NETWORK` (`nHeight >= 1` for UTXO Hygiene & `rewarddb`; `nHeight >= 2` for emission; `nTreasuryGovernanceStartHeight = 200`):
+To secure long-term ecosystem funding without bloating the UTXO set, KristaTech (`v2.4.0.0`) enforces the following settlement architecture from `BASE_NETWORK` (`nHeight >= 1` for UTXO Hygiene & `rewarddb`; `nHeight >= 2` for emission; `nTreasuryGovernanceStartHeight = 200`):
 
 * **Stateless Epoch Base Developer Treasury (`7%`):**
   - **Deduction & Payout Cadence:** `7%` of `GetBlockValue(nHeight)` (`1.19000000 KRISTA`/block in Period 0) is withheld from every block starting at height `2` (`GetBlockBaseTreasurySplit`) and settled cleanly once every **`240`-block epoch** (`nTreasuryPayoutInterval = 240` on Mainnet, `20` Testnet, `10` Regtest; `285.60 KRISTA`/epoch in Period 0) via `GetEpochBaseTreasuryPayout` to the Developer Fund Address (`KTeRC2Kj8hXcuzRohxPp2LtYFRJm2BceRoP`; `strTreasuryPubKey` unchanged). Blocks `0` and `1` (zero premine) are exempt.

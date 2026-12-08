@@ -6,10 +6,10 @@
 - **Status**: Implemented (`v2.2.0.0`, `PROTOCOL_VERSION = 71007`; consolidated into `BASE_NETWORK` in `v2.3.1.0`, `PROTOCOL_VERSION = 71009`)
 - **Type**: Consensus & Protocol Upgrade (`BASE_NETWORK` / `rewarddb`; originally `UPGRADE_REWARD_LEDGER` in `v2.2.0.0`)
 - **Created**: 2026-12-01
-- **Updated by**: [KTIP-0016](./KTIP-0016_Role_Separation_Simplification.md) (`v2.3.1.0`, `PROTOCOL_VERSION = 71009`), [KTIP-0013](./KTIP-0013_Trustless_Shared_Masternodes.md) (`v2.4.0.0`, `PROTOCOL_VERSION = 71010`)
+- **Updated by**: [KTIP-0016](./KTIP-0016_Role_Separation_Simplification.md) (`v2.3.1.0`, `PROTOCOL_VERSION = 71009`), [KTIP-0013](./KTIP-0013_Trustless_Shared_Masternodes.md) (`v2.4.0.0`, `PROTOCOL_VERSION = 71011`, `MIN_PEER_PROTO_VERSION = 71010`)
 
 > [!NOTE]
-> **Updated in `v2.3.1.0` (`71009`, [KTIP-0016](./KTIP-0016_Role_Separation_Simplification.md)) & `v2.4.0.0` (`71010`, [KTIP-0013](./KTIP-0013_Trustless_Shared_Masternodes.md)):** During the `15 -> 3` `Consensus::UpgradeIndex` consolidation, the standalone `UPGRADE_REWARD_LEDGER` enum flag was folded into permanent Block-1 **`BASE_NETWORK`** (`IsRewardLedgerActive(nHeight) = (nHeight >= 1)` on Mainnet, Testnet, and Regtest). Post-Block-200 (`UPGRADE_MODELD`) Model D accrued routing follows the steady-state (`M >= 25`) **`45 / 35 / 20` split**: **`10%`** Passive MN, up to **`35%`** Signer-Only LLMQ (`"KTLQ"` signers; scales linearly as `35% * max(1, M) / 25` when `M < 25` with zero-inflation surplus shifted 1:1 to ADAM miners), **`35%+`** `10`-seat ADAM miners (`5` Coin-Lock + `5` Free Entry), plus **`3%`** PoS Coordinator (and `50%` of unclaimed slots to Accrued Treasury). In `v2.4.0.0`, shared Masternodes (`CProRegTx` v3) accrue their `1..5` immutable `vPayees` shares directly inside `rewarddb` via deterministic 128-bit integer splitting (`L-1` conservation exact to the satoshi, zero per-block UTXO bloat).
+> **Updated in `v2.3.1.0` (`71009`, [KTIP-0016](./KTIP-0016_Role_Separation_Simplification.md)) & `v2.4.0.0` (`71011`, [KTIP-0013](./KTIP-0013_Trustless_Shared_Masternodes.md)):** During the `15 -> 3` `Consensus::UpgradeIndex` consolidation, the standalone `UPGRADE_REWARD_LEDGER` enum flag was folded into permanent Block-1 **`BASE_NETWORK`** (`IsRewardLedgerActive(nHeight) = (nHeight >= 1)` on Mainnet, Testnet, and Regtest). Post-Block-200 (`UPGRADE_MODELD`) Model D accrued routing follows the steady-state (`M >= 25`) **`45 / 35 / 20` split**: **`10%`** Passive MN, up to **`35%`** Signer-Only LLMQ (`"KTLQ"` signers; scales linearly as `35% * max(1, M) / 25` when `M < 25` with zero-inflation surplus shifted 1:1 to ADAM miners), **`35%+`** `10`-seat ADAM miners (`5` Coin-Lock + `5` Free Entry), plus **`3%`** PoS Coordinator (and `50%` of unclaimed slots to Accrued Treasury). In `v2.4.0.0`, shared Masternodes (`CProRegTx` v3) accrue their `1..5` immutable `vPayees` shares directly inside `rewarddb` via deterministic 128-bit integer splitting (`L-1` conservation exact to the satoshi, zero per-block UTXO bloat).
 
 ---
 
@@ -136,7 +136,7 @@ $$\text{nMoneySupply}(H) + \text{TotalAccrued}(H) + \text{PendingEpochTreasury}(
 
 - **Blockchain / Ledger RPCs ([src/rpc/blockchain.cpp](../../src/rpc/blockchain.cpp)):**
   - `getrewardledgerinfo`: active flag, activation height, `rewarddb` tip height/hash, current emission-scaled `flushThreshold`, `flushFloor`, inactivity/prune windows, `accountCount`, `totalAccrued`, `pendingThresholdQueue`, `pendingInactivityQueue`.
-  - `getaccruedreward "address"`: per-address live balance, `flushThreshold`, `progressPct`, `firstCreditHeight`, `lastCreditHeight`, `blocksSinceLastCredit`, `blocksUntilInactivityFlush`, `eligibleForNextFlush`.
+  - `getaccruedreward "address"`: returns `address`, `hasEntry`, `balance`, `flushThreshold`, `progressPct`, `firstCreditHeight`, `lastCreditHeight`, `blocksSinceLastCredit`, `blocksUntilInactivityFlush`, `eligibleForNextFlush`, and optional `breakdown` (`passiveMn`, `llmq`, `adam`, `coordPos`, `treasury`).
   - `getblock` (`verbosity >= 1`): includes `rewardLedger` object (`flushThreshold`, `creditedTotal`, `credits[]`, `flushedOutputs`, `flushedOutputsTotal`).
 - **Wallet RPCs ([src/wallet/rpcwallet.cpp](../../src/wallet/rpcwallet.cpp)):**
   - `getwalletaccruedrewards ( includeWatchOnly )`: all accrued entries owned by the wallet with progress percentages.

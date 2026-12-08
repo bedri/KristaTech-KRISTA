@@ -8735,8 +8735,8 @@ Each participant must click 'Verify Vault Independently' locally before advancin
         <translation>Operator VPS and BLS details needed to register the Masternode on-chain (protx register_shared)</translation>
     </message>
     <message>
-        <source>VPS IP:Port (ör. 185.x.x.x:29999)</source>
-        <translation>VPS IP:Port (e.g. 185.x.x.x:29999)</translation>
+        <source>VPS IP:Port (ör. 185.x.x.x:27999)</source>
+        <translation>VPS IP:Port (e.g. 185.x.x.x:27999)</translation>
     </message>
     <message>
         <source>48-byte (96 hex) operatör BLS genel anahtarı</source>

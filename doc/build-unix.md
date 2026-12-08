@@ -31,11 +31,11 @@ These dependencies are required:
 
  Library     | Purpose            | Description
  ------------|--------------------|----------------------
- libssl      | Crypto             | Random Number Generation, Elliptic Curve Cryptography (`3.0.15` in `depends`)
- libboost    | Utility            | Library for threading, data structures, etc (`1.71.0` in `depends`)
+ libssl      | Crypto             | Random Number Generation, Elliptic Curve Cryptography (`3.5.10` in `depends`)
+ libboost    | Utility            | Library for threading, data structures, etc (`1.92.0` in `depends`)
  libevent    | Networking         | OS independent asynchronous networking
  libgmp      | Bignum Arithmetic  | Precision arithmetic
- blst        | BLS12-381 Crypto   | BLS12-381 signatures and pairing verification for PoBLS / KTDIP3 / LLMQ (`depends/packages/blst.mk`, mandatory `-lblst`)
+ blst        | BLS12-381 Crypto   | BLS12-381 signatures and pairing verification for PoBLS / KTDIP3 / LLMQ (`depends/packages/blst.mk`, `0.3.17` in `depends`, mandatory `-lblst`)
 
 Optional dependencies:
 
@@ -43,8 +43,7 @@ Optional dependencies:
  ------------|------------------|----------------------
  miniupnpc   | UPnP Support     | Firewall-jumping support
  libdb4.8    | Berkeley DB      | Wallet storage (only needed when wallet enabled)
- qt          | GUI              | GUI toolkit (only needed when GUI enabled)
- protobuf    | Payments in GUI  | Data interchange format used for payment protocol (only needed when GUI enabled)
+ qt          | GUI              | GUI toolkit (Qt 6 >= 6.2.0 + `cmake`, only needed when GUI enabled)
  univalue    | Utility          | JSON parsing and encoding (bundled version will be used unless --with-system-univalue passed to configure)
  libzmq3     | ZMQ notification | Optional, allows generating ZMQ notifications (requires ZMQ version >= 4.0.0)
 
@@ -71,7 +70,7 @@ Build requirements:
 
     sudo apt-get install build-essential libtool bsdmainutils autotools-dev autoconf pkg-config automake python3
 
-Now, you can either build from self-compiled [depends](/depends/README.md) (which automatically compiles `blst` 0.3.13, Boost 1.71.0, OpenSSL 3.0.15, Berkeley DB 4.8, and Qt 5.15.16) or install the system dependencies:
+Now, you can either build from self-compiled [depends](/depends/README.md) (which automatically compiles `blst` 0.3.17, Boost 1.92.0, OpenSSL 3.5.10, Berkeley DB 4.8, and Qt 6.10.3) or install the system dependencies:
 
     sudo apt-get install libssl-dev libgmp-dev libevent-dev libboost-all-dev
 
@@ -103,15 +102,13 @@ ZMQ dependencies (provides ZMQ API):
 
 GUI dependencies:
 
-If you want to build kristatech-qt, make sure that the required packages for Qt development
-are installed. Qt 5 is necessary to build the GUI.
+If you want to build kristatech-qt, make sure that the required packages for Qt 6 development and `cmake`
+are installed. Qt 6 (`>= 6.2.0`) is required to build the GUI.
 To build without GUI pass `--without-gui`.
 
-To build with Qt 5 you need the following:
+To build with Qt 6 on Ubuntu/Debian you need the following:
 
-    sudo apt-get install libqt5gui5 libqt5core5a libqt5dbus5 libqt5svg5-dev libqt5charts5-dev qttools5-dev qttools5-dev-tools libprotobuf-dev protobuf-compiler libqrencode-dev
-
-**Note:** Ubuntu versions prior to Bionic (18.04), and Debian version prior to Buster, do not have the `libqt5charts5-dev` package. If you are compiling on one of these older versions, you will need to omit `libqt5charts5-dev` from the above command.
+    sudo apt-get install cmake qt6-base-dev qt6-base-dev-tools qt6-tools-dev qt6-tools-dev-tools qt6-l10n-tools libqt6svg6-dev libqt6charts6-dev libqrencode-dev
 
 Once these are installed, they will be found by configure and a kristatech-qt executable will be
 built by default.
@@ -123,15 +120,15 @@ built by default.
 
 Build requirements:
 
-    sudo dnf install which gcc-c++ libtool make autoconf automake openssl-devel libevent-devel boost-devel libdb4-devel libdb4-cxx-devel gmp-devel python3
+    sudo dnf install which gcc-c++ libtool make cmake autoconf automake openssl-devel libevent-devel boost-devel libdb4-devel libdb4-cxx-devel gmp-devel python3
 
 Optional:
 
     sudo dnf install miniupnpc-devel zeromq-devel
 
-To build with Qt 5 you need the following:
+To build with Qt 6 you need the following:
 
-    sudo dnf install qt5-qttools-devel qt5-qtbase-devel qt5-qtsvg-devel qt5-qtcharts-devel protobuf-devel qrencode-devel
+    sudo dnf install qt6-qttools-devel qt6-qtbase-devel qt6-qtsvg-devel qt6-qtcharts-devel qrencode-devel
 
 Notes
 -----

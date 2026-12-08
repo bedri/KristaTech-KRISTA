@@ -1,6 +1,6 @@
 # MESCAL: A Bounded, Stateless Declarative Smart Contract Language and Taproot Commitment Architecture for UTXO Blockchains
 
-**Protocol Target:** KristaTech Core `v2.3.1.0` (`PROTOCOL_VERSION = 71009`, `MIN_PEER_PROTO_VERSION = 71009`; consolidated 3-epoch `UpgradeIndex`: `BASE_NETWORK = 0`, `UPGRADE_MODELD = 200`, `UPGRADE_TESTDUMMY = -1`; KTIP-0008, KTIP-0015, KTIP-0016)  
+**Protocol Target:** KristaTech Core `v2.4.0.0` (`PROTOCOL_VERSION = 71011`, `MIN_PEER_PROTO_VERSION = 71010`, `SHMN_OFFER_PROTO_VERSION = 71011`; consolidated 3-epoch `UpgradeIndex`: `BASE_NETWORK = 0`, `UPGRADE_MODELD = 200`, `UPGRADE_TESTDUMMY = -1`; KTIP-0008, KTIP-0013, KTIP-0015, KTIP-0016)  
 **Implementation Modules:** `src/script/mescal.h`, `src/script/mescal.cpp`, `src/script/interpreter.cpp`, `src/script/sigcache.cpp`, `src/script/standard.cpp`, `src/script/ismine.cpp`, `src/rpc/rawtransaction.cpp`, `src/consensus/params.h`, `src/consensus/upgrades.cpp`, `src/consensus/tx_verify.cpp`, `src/adam/adam_election.cpp`, `src/evo/deterministicmns.cpp`, `src/evo/rewardledger.cpp`, `src/masternode-payments.cpp`  
 **Document Classification:** Formal Programming Languages & Cryptographic Systems Specification
 
@@ -8,7 +8,7 @@
 
 **Abstract**
 
-Expressive smart contract platforms commonly sacrifice static predictability for Turing completeness, exposing consensus nodes to reentrancy, unbounded state growth, gas-estimation failures, and complex static analysis barriers. Conversely, raw stack-based UTXO scripting languages achieve deterministic validation at the expense of brittle developer ergonomics and manual stack-frame engineering. We present **MESCAL** (*Minimalistically Envisioned Smart Contract Assembling Language*), the declarative **stateless UTXO spending policy language** and **Native SegWit Taproot** commitment layer (BIP-141/143/144/173 witness segregation with `NODE_WITNESS` and `wtxid` compact blocks, BIP-340/341/342 script, and BIP-350 Bech32m output encoding, carrying key-path and script-path witnesses natively in `scriptWitness` with empty `scriptSig`) operating permanently from Block `1` (`BASE_NETWORK`, `ALWAYS_ACTIVE = 0`) in **KristaTech Core `v2.3.1.0`** (`PROTOCOL_VERSION = 71009`, `MIN_PEER_PROTO_VERSION = 71009`, with zero chain reset—genesis hash, `pszTimestamp`, `pchMessageStart`, and `strTreasuryPubKey` strictly preserved). MESCAL adopts a human-auditable JSON abstract syntax tree (AST) compiled into strictly stateless, forward-branching Bitcoin-style opcodes (`CMescal::Compile`), paired with a prioritized pattern-matching decompiler (`CMescal::Decompile`) and native BIP-341/342/350 Taproot-MAST encapsulation (`compilemescaltotaproot`). Rather than relying solely on AST nesting depth—which remains vulnerable to exponential Directed Acyclic Graph (DAG) blowup via shared condition aliases—MESCAL enforces a global monotonic step budget (`nSteps <= 2048`) alongside a depth ceiling (`MAX_MESCAL_CONDITION_DEPTH = 32`), a `1 MB` JSON limit, a `520`-byte push cap, and a `10,000`-byte output script bound. Concurrently, KristaTech's consensus interpreter explicitly disables legacy stateful VM opcodes (`OP_MLOAD` through `OP_UPDATE_STATUS`) and unbounded arithmetic/string primitives (`OP_MUL`, `OP_DIV`, `OP_MOD`, `OP_LSHIFT`, `OP_RSHIFT`, `OP_CAT`, etc.), while wallet custody isolation (`SEC-13`) restricts arbitrary `TX_MESCAL_CONTRACT` and `TX_WITNESS_V1_TAPROOT` outputs to `ISMINE_WATCH_ONLY` to preserve Proof-of-Stake (PoS) and live self-renewing Proof-of-Lock (`1x–3x` PoL) integrity. We further formalize KristaTech `v2.3.1.0`'s consolidated **3-epoch `Consensus::UpgradeIndex` state machine** (`BASE_NETWORK = 0`, `UPGRADE_MODELD = 200`, `UPGRADE_TESTDUMMY = -1`) and **KTIP-0016 strict 3-tier role separation (`0 -> 250 -> 4,200 KRISTA`)**, under which KTDIP3 Masternodes (`4,200 KRISTA`) are excluded from the `10`-seat ADAM miner committee (`6` `250 KRISTA` `coin-lock-miner` + `4` `0 KRISTA` Free Entry `pow-miner`), legacy `10 KRISTA PoW-Lock` outputs are unconditionally rejected (`bad-txns-powlock-deprecated`), and `93%` net Model D rewards split **`45 / 35 / 20`** through KTIP-0015's deterministic `rewarddb` (`4.20000000 KRISTA` Period 0 threshold) alongside `-5 / +5 / 0` on-chain PoSe scoring. We formalize MESCAL's Extended BNF grammar and operational semantics across all `16` primitive roles and conditional combinators, prove **seven formal theorems** establishing polynomial compilation bounds, partial round-trip invertibility, halting determinism, Taproot preimage binding, validation-weight soundness, `SEC-13` custody separation, and `45/35/20` role-disjoint economic/PoSe equilibrium, and illustrate four worked contract constructions.
+Expressive smart contract platforms commonly sacrifice static predictability for Turing completeness, exposing consensus nodes to reentrancy, unbounded state growth, gas-estimation failures, and complex static analysis barriers. Conversely, raw stack-based UTXO scripting languages achieve deterministic validation at the expense of brittle developer ergonomics and manual stack-frame engineering. We present **MESCAL** (*Minimalistically Envisioned Smart Contract Assembling Language*), the declarative **stateless UTXO spending policy language** and **Native SegWit Taproot** commitment layer (BIP-141/143/144/173 witness segregation with `NODE_WITNESS` and `wtxid` compact blocks, BIP-340/341/342 script, and BIP-350 Bech32m output encoding, carrying key-path and script-path witnesses natively in `scriptWitness` with empty `scriptSig`) operating permanently from Block `1` (`BASE_NETWORK`, `ALWAYS_ACTIVE = 0`) in **KristaTech Core `v2.4.0.0`** (`PROTOCOL_VERSION = 71011`, `MIN_PEER_PROTO_VERSION = 71010`, `SHMN_OFFER_PROTO_VERSION = 71011`, with zero chain reset—genesis hash, `pszTimestamp`, `pchMessageStart`, and `strTreasuryPubKey` strictly preserved). MESCAL adopts a human-auditable JSON abstract syntax tree (AST) compiled into strictly stateless, forward-branching Bitcoin-style opcodes (`CMescal::Compile`), paired with a prioritized pattern-matching decompiler (`CMescal::Decompile`) and native BIP-341/342/350 Taproot-MAST encapsulation (`compilemescaltotaproot`, requiring `1..520`-byte leaf scripts). Rather than relying solely on AST nesting depth—which remains vulnerable to exponential Directed Acyclic Graph (DAG) blowup via shared condition aliases—MESCAL enforces a global monotonic step budget (`nSteps <= 2048`) alongside a depth ceiling (`MAX_MESCAL_CONDITION_DEPTH = 32`), a `1 MB` JSON limit, a `520`-byte push cap, a `10,000`-byte output script bound, and standard bare `TX_MESCAL_CONTRACT` limits (`MAX_STANDARD_BARE_MESCAL_SIZE = 1,650`, `MAX_STANDARD_BARE_MESCAL_SIGOPS = 15`). Concurrently, KristaTech's consensus interpreter explicitly disables legacy stateful VM opcodes (`OP_MLOAD` through `OP_UPDATE_STATUS`) and unbounded arithmetic/string primitives (`OP_MUL`, `OP_DIV`, `OP_MOD`, `OP_LSHIFT`, `OP_RSHIFT`, `OP_CAT`, etc.) while enforcing `OP_CHECKTEMPLATEVERIFY` (`0xb3`) and `NULLDUMMY` under `MANDATORY_SCRIPT_VERIFY_FLAGS`, and wallet custody isolation (`SEC-13`) restricts arbitrary `TX_MESCAL_CONTRACT` and `TX_WITNESS_V1_TAPROOT` outputs to `ISMINE_WATCH_ONLY` to preserve Proof-of-Stake (PoS) and live self-renewing Proof-of-Lock (`1x–3x` PoL) integrity. We further formalize KristaTech `v2.4.0.0`'s consolidated **3-epoch `Consensus::UpgradeIndex` state machine** (`BASE_NETWORK = 0`, `UPGRADE_MODELD = 200`, `UPGRADE_TESTDUMMY = -1`) and **KTIP-0016 strict 3-tier role separation (`0 -> 250 -> 4,200 KRISTA`)**, under which KTDIP3 Masternodes (`4,200 KRISTA`) are excluded from the `10`-seat ADAM miner committee (`5` `250 KRISTA` `coin-lock-miner` + `5` `0 KRISTA` Free Entry `pow-miner`, pool cap `150`, mempool queue `16`, consensus `1`/block), legacy `10 KRISTA PoW-Lock` outputs are unconditionally rejected (`bad-txns-powlock-deprecated`), and `93%` net Model D rewards split **`45 / 35 / 20`** (with `M < 25` early-MN LLMQ ramp-in) through KTIP-0015's deterministic `rewarddb` (`4.20000000 KRISTA` Period 0 threshold) alongside `-5 / +5 / 0` on-chain PoSe scoring. We formalize MESCAL's Extended BNF grammar and operational semantics across all `16` primitive roles and conditional combinators, prove **seven formal theorems** establishing polynomial compilation bounds, partial round-trip invertibility, halting determinism, Taproot preimage binding, validation-weight soundness, `SEC-13` custody separation, and `45/35/20` role-disjoint economic/PoSe equilibrium, and illustrate four worked contract constructions verified against `compilemescal`.
 
 ---
 
@@ -18,16 +18,16 @@ Distributed ledgers face a fundamental design tension between *contractual expre
 
 Unspent Transaction Output (UTXO) blockchains, pioneered by Bitcoin [1], take an orthogonal stance: every transaction output encodes a stateless spending predicate whose satisfaction depends solely on the spending transaction context, locktime constraints, and witness data supplied at redemption time. Yet writing non-trivial covenants, multi-party escrows, time-locked recovery paths, or hash time-locked contracts (HTLCs) directly in raw stack opcodes remains error-prone, unreadable to auditors, and tightly coupled to low-level stack manipulation [2, 3].
 
-**MESCAL** (*Minimalistically Envisioned Smart Contract Assembling Language*) resolves this trade-off in KristaTech (`v2.3.1.0`, `PROTOCOL_VERSION = 71009`, specified in KTIP-0008 [14] and aligned with KTIP-0015 [15] and KTIP-0016 [16]) under the *KISS* (*Keep It Simple, Stupid*) engineering principle. Instead of introducing mutable global state or stateful virtual machine extensions, MESCAL elevates structured predicate composition into a declarative JSON specification compiled deterministically to stateless KristaTech Script and, optionally, into privacy-preserving BIP-341 Taproot Merkle Abstract Syntax Trees (MAST) [8].
+**MESCAL** (*Minimalistically Envisioned Smart Contract Assembling Language*) resolves this trade-off in KristaTech (`v2.4.0.0`, `PROTOCOL_VERSION = 71011`, `MIN_PEER_PROTO_VERSION = 71010`, `SHMN_OFFER_PROTO_VERSION = 71011`, specified in KTIP-0008 [14] and aligned with KTIP-0013, KTIP-0015 [15], and KTIP-0016 [16]) under the *KISS* (*Keep It Simple, Stupid*) engineering principle. Instead of introducing mutable global state or stateful virtual machine extensions, MESCAL elevates structured predicate composition into a declarative JSON specification compiled deterministically to stateless KristaTech Script and, optionally, into privacy-preserving BIP-341 Taproot Merkle Abstract Syntax Trees (MAST) [8].
 
-Specifically, this paper makes six technical contributions rooted directly in the `CMescal` compiler (`src/script/mescal.h`, `src/script/mescal.cpp`), consensus interpreter (`src/script/interpreter.cpp`), upgrade state machine (`src/consensus/params.h`, `src/consensus/upgrades.cpp`), wallet custody rules (`src/script/standard.cpp`, `src/script/ismine.cpp`), and KTIP-0015/0016 economic/consensus layers of KristaTech `v2.3.1.0`:
+Specifically, this paper makes six technical contributions rooted directly in the `CMescal` compiler (`src/script/mescal.h`, `src/script/mescal.cpp`), consensus interpreter (`src/script/interpreter.cpp`), upgrade state machine (`src/consensus/params.h`, `src/consensus/upgrades.cpp`), wallet custody rules (`src/script/standard.cpp`, `src/script/ismine.cpp`), and KTIP-0013/0015/0016 economic/consensus layers of KristaTech `v2.4.0.0`:
 
 1. **Formal Language Definition:** We present the complete Extended Backus–Naur Form (EBNF) grammar and typing constraints for MESCAL's four-section declarative schema (`basic`, `condition`, `contract`, `active_contract`), covering all `16` primitive `basic` roles and nested `if-condition` branching.
 2. **Bounded DAG-Safe Compilation & Structural Decompilation:** We formalize KristaTech's compiler (`Algorithm 1`) and structural pattern-matching decompiler (`Algorithm 2`), proving that coupling depth ceilings (`MAX_MESCAL_CONDITION_DEPTH = 32`) with a global monotonic step counter (`++nSteps <= 2048`) prevents exponential DAG-bomb compilation attacks (**Theorem 1**), and characterizing exact vs. normalized decompilation round-trips (**Theorem 2**).
 3. **Stateless Execution & Deprecation of Stateful Opcodes:** We document how KristaTech permanently disables legacy SWMP/DECENOMY stateful VM opcodes (`OP_MLOAD` through `OP_UPDATE_STATUS`) and unbounded arithmetic/string opcodes via `SCRIPT_ERR_DISABLED_OPCODE`, guaranteeing finite execution (**Theorem 3**).
 4. **Taproot MAST Binding, Dual-Scheme Tapscript Validation & 3-Epoch State Machine:** We formalize `compilemescaltotaproot` (**Algorithm 3**), lexicographical `ComputeTapBranchHash` commitments (**Theorem 4**), `SIGVERSION_TAPSCRIPT` dual-scheme validation (`32`-byte BIP-340 Schnorr with domain-`'S'` SigCache + `33/65`-byte ECDSA, linear validation-weight accounting, **Theorem 5**), and the consolidated **3-epoch `Consensus::UpgradeIndex` state machine** (`BASE_NETWORK = 0`, `UPGRADE_MODELD = 200`, `UPGRADE_TESTDUMMY = -1`), which absorbs 15/19 historical legacy flags with zero chain reset.
 5. **Custody Separation (`SEC-13`) & KTIP-0016 3-Tier Role Bindings:** We analyze `SEC-13` wallet isolation (`ISMINE_WATCH_ONLY` for `TX_WITNESS_V1_TAPROOT` and general `TX_MESCAL_CONTRACT` scripts vs. canonical `TX_CLTV_TIMELOCK` PoS/PoL staking, **Theorem 6**), along with MESCAL's protocol-level registration templates (`coin-lock-miner` for `250 KRISTA` and `pow-miner` / `MatchPoWLockRegistration` restricted solely to `0 KRISTA` Free Entry with `<blsPubKey(48B)> <blsPoP(96B)> OP_2DROP` prefixes under `BASE_NETWORK`, while `10 KRISTA PoW-Lock` is unconditionally rejected with `"bad-txns-powlock-deprecated"`).
-6. **`45 / 35 / 20` Incentive Equilibrium, `rewarddb` Deferred Settlement & PoSe Soundness:** We formalize KTIP-0016's strict non-MN `10`-seat ADAM committee (`5` Coin-Lock + `5` Free Entry, threshold `5 -> 3`), Masternode exclusivity (`LLMQ` `5 -> 9 -> 11 -> 15`, Passive MN, PoBLS Coordinator), `45 / 35 / 20` Model D net payout equations (`17.00 KRISTA` gross / `15.81 KRISTA` net after `7%` stateless `240`-block epoch Base Treasury), KTIP-0015 `rewarddb` deferred settlement (`4.20000000 KRISTA` flush threshold), and `-5 / +5 / 0` on-chain PoSe scoring (**Theorem 7**), followed by four worked contract specifications.
+6. **`45 / 35 / 20` Incentive Equilibrium, `rewarddb` Deferred Settlement & PoSe Soundness:** We formalize KTIP-0016's strict non-MN `10`-seat ADAM committee (`5` Coin-Lock + `5` Free Entry, quorum enforcement & lag-1 `"KTLQ"` at `202+` Mainnet / `201+` Testnet & Regtest), Masternode exclusivity (`LLMQ` `5 -> 9 -> 11 -> 15`, Passive MN, PoBLS Coordinator, KTIP-0013 `0xfffffffd` payout parity), `45 / 35 / 20` Model D net payout equations (`17.00 KRISTA` gross / `15.81 KRISTA` net after `7%` stateless `240`-block epoch Base Treasury, with `M < 25` early-MN LLMQ ramp-in), KTIP-0015 `rewarddb` deferred settlement (`4.20000000 KRISTA` flush threshold), and `-5 / +5 / 0` on-chain PoSe scoring (**Theorem 7**), followed by four worked contract specifications.
 
 ---
 
@@ -61,17 +61,20 @@ All referenced actions resolve statically at compile time via name lookup within
 Let $\mathbb{Z}_{64}$ denote signed 64-bit integers (`int64_t`), $\mathbb{U}_{32} = [0, 4294967295]$ (`0xFFFFFFFF`) denote valid unsigned 32-bit locktimes, $\mathcal{H}_{k}$ denote an even-length lowercase/uppercase hexadecimal string representing exactly $k$ raw bytes, and $\mathcal{H}_{1..520}$ denote hexadecimal strings decoding to $1 \le |\text{bytes}| \le 520$. The concrete syntax accepted by MESCAL is captured by the EBNF grammar below:
 
 ```ebnf
-MescalDoc     ::= "{" [ BasicSection "," ] [ CondSection "," ]
+MescalDoc     ::= "{" [ TargetSection "," ] [ BasicSection "," ] [ CondSection "," ]
                       [ ContractSection "," ] [ ActiveSection ] "}"
+TargetSection ::= '"target"' ":" ( '"legacy"' | '"tapscript"' )
 BasicSection  ::= '"basic"' ":" "{" [ BasicBinding { "," BasicBinding } ] "}"
 BasicBinding  ::= Ident ":" BasicObj
 CondSection   ::= '"condition"' ":" "{" [ CondBinding { "," CondBinding } ] "}"
 CondBinding   ::= Ident ":" CondObj
-ContractSection ::= '"contract"' ":" "{" [ PolicyBind { "," PolicyBind } ] "}"
-PolicyBind    ::= Ident ":" "[" ActionRef { "," ActionRef } "]"
+ContractSection ::= '"contract"' ":" "{" [ ContractBind { "," ContractBind } ] "}"
+ContractBind  ::= Ident ":" "{" [ '"description"' ":" String "," ]
+                      '"actions"' ":" "[" ActionRef { "," ActionRef } "]" "}"
 ActiveSection ::= '"active_contract"' ":" Ident
 
-ActionRef     ::= Ident | BasicObj | CondObj
+ActionRef     ::= "{" '"type"' ":" '"basic"' "," '"name"' ":" Ident [ "," InlineBasicBody ] "}"
+                | "{" '"type"' ":" '"condition"' "," '"name"' ":" Ident [ "," InlineCondBody ] "}"
 
 CondObj       ::= "{" '"role"' ":" '"if-condition"' ","
                       '"expressions"' ":" "[" ExprItem { "," ExprItem } "]" ","
@@ -79,47 +82,44 @@ CondObj       ::= "{" '"role"' ":" '"if-condition"' ","
                       [ "," '"false"' ":" "[" [ ActionRef { "," ActionRef } ] "]" ] "}"
                   (* Semantic constraint: at least one of "true" or "false" must be non-empty *)
 
-ExprItem      ::= Ident | BasicObj
-                  (* Contextual constraint: forbids pow-miner; allows stack-input;
-                     restricts hash160 exclusively to "mode": "htlc-equal" *)
+ExprItem      ::= "{" '"type"' ":" '"basic"' "," '"name"' ":" Ident [ "," InlineBasicBody ] "}"
+                  (* Contextual constraint: forbids nested conditions, lock-time, drop,
+                     coin-lock-miner, pow-miner, and verify=true; allows stack-input;
+                     restricts hash160 to "mode": "htlc-equal" or input name/type "hash160" *)
 
 BasicObj      ::= Hash160Obj | CheckSigObj | EqualVerifySigObj | NumberObj
                 | MultiSigObj | LockTimeObj | BinaryArithLogicObj | DropObj
                 | CoinLockMinerObj | PowMinerObj | StackInputObj
 
-Hash160Obj    ::= "{" '"role"' ":" '"hash160"' ","
-                      ( '"data"' ":" String
-                      | '"mode"' ":" ( '"htlc-equal"' | '"hash-equalverify"' ) ","
-                        '"hash"' ":" Hex20 ) "}"
+Hash160Obj    ::= "{" '"role"' ":" '"hash160"'
+                      [ "," '"mode"' ":" ( '"htlc-equal"' | '"hash-equalverify"' ) ] ","
+                      '"inputs"' ":" "[" HashInputObj "]" "}"
 CheckSigObj   ::= "{" '"role"' ":" '"check-signature-verification"' ","
-                      '"pubkey"' ":" ( Hex33 | Hex65 )
-                      [ "," '"verify"' ":" Boolean ] "}"
+                      [ '"verify"' ":" Boolean "," ]
+                      '"inputs"' ":" "[" PubkeyInputObj "]" "}"
 EqualVerifySigObj ::= "{" '"role"' ":" '"equalverify-checksig"' ","
-                          '"pubkeyhash"' ":" Hex20 "}"
-NumberObj     ::= "{" '"role"' ":" '"number"' "," '"value"' ":" Int64 "}"
+                          '"inputs"' ":" "[" Hash20InputObj "]" "}"
+NumberObj     ::= "{" '"role"' ":" '"number"' ","
+                      '"inputs"' ":" "[" Int32CScriptNumInputObj "]" "}"
 MultiSigObj   ::= "{" '"role"' ":" '"multi-signature"' ","
-                      '"required"' ":" Integer ","
-                      '"pubkeys"' ":" "[" ( Hex33 | Hex65 ) { "," ( Hex33 | Hex65 ) } "]" "}"
-LockTimeObj   ::= "{" '"role"' ":" '"lock-time"' "," '"locktime"' ":" Uint32 "}"
+                      '"inputs"' ":" "[" MInputObj "," NInputObj "," SigsInputObj "]" "}"
+                  (* MInputObj: name="m", NInputObj: name="n", SigsInputObj: name="Signatures"; 1 <= m <= n <= 20 *)
+LockTimeObj   ::= "{" '"role"' ":" '"lock-time"' ","
+                      '"inputs"' ":" "[" Uint32InputObj "]" "}"
 BinaryArithLogicObj ::= "{" '"role"' ":" ( '"add"' | '"sub"' | '"bool-and"' | '"bool-or"'
                                          | '"num-equal"' | '"greater-than"' ) "}"
 DropObj       ::= "{" '"role"' ":" '"drop"' "}"
 CoinLockMinerObj ::= "{" '"role"' ":" '"coin-lock-miner"' ","
-                         '"pubkey"' ":" Hex33 ","
-                         '"locktime"' ":" Uint32 ","
-                         '"pubkeyhash"' ":" Hex20 "}"
+                         '"inputs"' ":" "[" Hex33Input "," Uint32Input "," Hex20Input "]" "}"
 PowMinerObj   ::= "{" '"role"' ":" '"pow-miner"' ","
-                      '"nonce"' ":" Hex1To520 ","
-                      '"challenge"' ":" Hex32 ","
-                      '"pubkey"' ":" Hex33 ","
-                      '"locktime"' ":" Uint32 ","
-                      '"pubkeyhash"' ":" Hex20 "}"
+                      '"inputs"' ":" "[" Hex1To520Input "," Hex32Input "," Hex33Input ","
+                      Uint32Input "," Hex20Input "]" "}"
 StackInputObj ::= "{" '"role"' ":" '"stack-input"' "}"
 ```
 
 **Table 1.** *Architectural Comparison across Stateful VM Scripting, Raw Stack Scripting, and MESCAL.*
 
-| Architectural Dimension | Account-Based Stateful VMs (e.g., EVM) | Raw Bitcoin-Style Stack Script | MESCAL (`v2.3.1.0` / KTIP-0008, KTIP-0016) |
+| Architectural Dimension | Account-Based Stateful VMs (e.g., EVM) | Raw Bitcoin-Style Stack Script | MESCAL (`v2.4.0.0` / KTIP-0008, KTIP-0016) |
 | :--- | :--- | :--- | :--- |
 | **State Paradigm** | Global persistent mutable storage (`SLOAD`/`SSTORE`) | Stateless UTXO spending predicate | Stateless UTXO spending predicate (stateful opcodes disabled; Block `1+` under `BASE_NETWORK`) |
 | **Control Flow** | Dynamic jumps, loops, cross-contract calls | Forward `OP_IF`/`OP_ELSE`/`OP_ENDIF` | Structured `if-condition` AST over forward `OP_IF`/`OP_ELSE`/`OP_ENDIF` |
@@ -137,16 +137,16 @@ StackInputObj ::= "{" '"role"' ":" '"stack-input"' "}"
 
 The MESCAL compiler translates each `basic` role $\rho \in \mathcal{R}_{\text{basic}}$ deterministically into canonical stack operations while enforcing domain checks (byte widths, compressed vs. uncompressed vs. x-only public key sizes, 32-bit locktime bounds, and context flags `inConditionExpr`). Let $\langle x \rangle$ denote minimal pushdata encoding in `CScript`, $\mathbb{B}_{k}$ the set of $k$-byte sequences, and $\mathbb{U}_{32} = [0, 2^{32}-1]$. Every primitive emits a self-contained opcode fragment whose stack transition and contextual legality are fixed as cataloged in Table 2.
 
-**Table 2.** *Complete MESCAL Primitive-to-Opcode Semantics and Contextual Constraints (`src/script/mescal.cpp`).*
+**Table 2.** *Complete MESCAL Primitive-to-Opcode Semantics and Contextual Constraints (`src/script/mescal.cpp`). Every parameterized role reads its typed `"value"` operand(s) from the JSON `"inputs"` array.*
 
-| # | Role Identifier | Required / Optional Fields | Emitted `CScript` Bytecode Sequence | Contextual & Domain Constraints |
+| # | Role Identifier | `"inputs"` Entries & Optional Fields | Emitted `CScript` Bytecode Sequence | Contextual & Domain Constraints |
 | :-: | :--- | :--- | :--- | :--- |
-| **1** | `hash160` | `"data"` (default) OR `"mode"` + `"hash"` | Default: `<data> OP_HASH160`<br>`htlc-equal`: `OP_HASH160 <h20> OP_EQUAL`<br>`hash-equalverify`: `OP_HASH160 <h20> OP_EQUALVERIFY` | `rawData.size() <= 520` B; `h20` $\in \mathbb{B}_{20}$; **inside `expressions`, ONLY `"mode": "htlc-equal"` is permitted** |
-| **2** | `check-signature-verification` | `"pubkey"`, optional `"verify"` (bool, default `true`) | `verify=true`: `<pk> OP_CHECKSIGVERIFY`<br>`verify=false`: `<pk> OP_CHECKSIG` | `pk` $\in \mathbb{B}_{33} \cup \mathbb{B}_{65}$ (`legacy`), plus $\mathbb{B}_{32}$ x-only Schnorr under `"target": "tapscript"`; `verify=true` forbidden inside `expressions` |
-| **3** | `equalverify-checksig` | `"pubkeyhash"` | `OP_DUP OP_HASH160 <h20> OP_EQUALVERIFY OP_CHECKSIG` | `h20` $\in \mathbb{B}_{20}$; canonical P2PKH spending suffix |
-| **4** | `number` | `"value"` | `<int64_t>` (`CScriptNum`) | Signed 4-byte `CScriptNum` range `[-2147483647, 2147483647]` pushed with minimal script encoding |
-| **5** | `multi-signature` | `"m"` ($m$), `"n"` ($n$), `"Signatures"` ($[pk_1,\dots,pk_n]$) | `legacy`: `<m> <pk_1> ... <pk_n> <n> OP_CHECKMULTISIG`<br>`tapscript`: `<pk_1> OP_CHECKSIG [<pk_2> OP_CHECKSIGADD ...] <m> OP_NUMEQUAL` | $1 \le m \le n \le 20$; `legacy`: $\mathbb{B}_{33} \cup \mathbb{B}_{65}$; `tapscript` / `compilemescaltotaproot`: $\mathbb{B}_{32} \cup \mathbb{B}_{33} \cup \mathbb{B}_{65}$ |
-| **6** | `lock-time` | `"locktime"` ($\tau$) | `<tau> OP_CHECKLOCKTIMEVERIFY OP_DROP` | $0 \le \tau \le 4294967295$ (`0xFFFFFFFF`); block height if $\tau < 500{,}000{,}000$, UNIX timestamp otherwise (`BIP65` under `UPGRADE_MODELD = 200`); forbidden inside `expressions` |
+| **1** | `hash160` | `inputs[0].value` (`raw` or `h20`), optional `"mode"` (`"htlc-equal"` / `"hash-equalverify"`) or `inputs[0].name/type == "hash160"` | Default: `<data> OP_HASH160`<br>`htlc-equal`: `OP_HASH160 <h20> OP_EQUAL`<br>`hash-equalverify`: `OP_HASH160 <h20> OP_EQUALVERIFY` | `rawData.size() <= 520` B; `h20` $\in \mathbb{B}_{20}$; **inside `expressions`, `htlc-equal` (`OP_EQUAL`) is required** |
+| **2** | `check-signature-verification` | `inputs[0].value` (`pk`), optional `"verify"` (bool, default `!inConditionExpr`) | `verify=true`: `<pk> OP_CHECKSIGVERIFY`<br>`verify=false`: `<pk> OP_CHECKSIG` | `pk` $\in \mathbb{B}_{33} \cup \mathbb{B}_{65}$ (`legacy`), plus $\mathbb{B}_{32}$ x-only Schnorr under `"target": "tapscript"`; `verify=true` forbidden inside `expressions` |
+| **3** | `equalverify-checksig` | `inputs[0].value` (`h20`) | `OP_DUP OP_HASH160 <h20> OP_EQUALVERIFY OP_CHECKSIG` | `h20` $\in \mathbb{B}_{20}$; canonical P2PKH spending suffix |
+| **4** | `number` | `inputs[0].value` (integer) | `<val>` (`CScriptNum`) | Signed 4-byte `CScriptNum` range `[-2147483647, 2147483647]` pushed with minimal script encoding |
+| **5** | `multi-signature` | `inputs`: `"m"` ($m$), `"n"` ($n$), `"Signatures"` ($[pk_1,\dots,pk_n]$) | `legacy`: `<m> <pk_1> ... <pk_n> <n> OP_CHECKMULTISIG`<br>`tapscript`: `<pk_1> OP_CHECKSIG [<pk_2> OP_CHECKSIGADD ...] <m> OP_NUMEQUAL` | $1 \le m \le n \le 20$; `legacy`: $\mathbb{B}_{33} \cup \mathbb{B}_{65}$; `tapscript` / `compilemescaltotaproot`: $\mathbb{B}_{32} \cup \mathbb{B}_{33} \cup \mathbb{B}_{65}$ |
+| **6** | `lock-time` | `inputs[0].value` ($\tau$) | `<tau> OP_CHECKLOCKTIMEVERIFY OP_DROP` | $0 \le \tau \le 4294967295$ (`0xFFFFFFFF`); block height if $\tau < 500{,}000{,}000$, UNIX timestamp otherwise (`BIP65` under `UPGRADE_MODELD = 200`); forbidden inside `expressions` |
 | **7** | `add` | None | `OP_ADD` | Pops two script numbers $a, b$; pushes $a + b$ |
 | **8** | `sub` | None | `OP_SUB` | Pops two script numbers $a, b$; pushes $a - b$ |
 | **9** | `bool-and` | None | `OP_BOOLAND` | Pops $a, b$; pushes `1` iff $a \ne 0 \land b \ne 0$, else `0` |
@@ -154,8 +154,8 @@ The MESCAL compiler translates each `basic` role $\rho \in \mathcal{R}_{\text{ba
 | **11** | `num-equal` | None | `OP_NUMEQUAL` | Pops $a, b$; pushes `1` iff $a = b$, else `0` |
 | **12** | `greater-than` | None | `OP_GREATERTHAN` | Pops $a, b$; pushes `1` iff $a > b$, else `0` |
 | **13** | `drop` | None | `OP_DROP` | Discards top stack item; forbidden inside `expressions` |
-| **14** | `coin-lock-miner` | `"pubkey"`, `"locktime"`, `"pubkeyhash"` | `<pk> OP_DROP <tau> OP_CHECKLOCKTIMEVERIFY OP_DROP OP_DUP OP_HASH160 <h20> OP_EQUALVERIFY OP_CHECKSIG` | `pk` $\in \mathbb{B}_{33}$ (strictly compressed); $\tau \in \mathbb{U}_{32}$; `h20` $\in \mathbb{B}_{20}$; forbidden inside `expressions`; `BASE_NETWORK` prepends `<blsPubKey(48B)> <blsPoP(96B)> OP_2DROP` on-chain (`250 KRISTA` Tier 2, `6` ADAM seats / `17.5%` net pool) |
-| **15** | `pow-miner` | `"nonce"`, `"challenge"`, `"pubkey"`, `"locktime"`, `"pubkeyhash"` | `<nonce> <challenge> <pk> OP_DROP OP_DROP OP_DROP <tau> OP_CHECKLOCKTIMEVERIFY OP_DROP OP_DUP OP_HASH160 <h20> OP_EQUALVERIFY OP_CHECKSIG` | `nonce` even hex $1..520$ B (`4` B in consensus); `challenge` $\in \mathbb{B}_{32}$; `pk` $\in \mathbb{B}_{33}$; **forbidden inside `expressions`**; under KTIP-0016, `MatchPoWLockRegistration` + `<blsPubKey(48B)> <blsPoP(96B)> OP_2DROP` is **restricted solely to `0 KRISTA` Free Entry** (`0x01:0` sentinel, `4` seats / `17.5%` net pool); non-zero (`10 KRISTA`) outputs rejected (`bad-txns-powlock-deprecated`) |
+| **14** | `coin-lock-miner` | `inputs[0..2].value`: `[pk, tau, h20]` | `<pk> OP_DROP <tau> OP_CHECKLOCKTIMEVERIFY OP_DROP OP_DUP OP_HASH160 <h20> OP_EQUALVERIFY OP_CHECKSIG` | `pk` $\in \mathbb{B}_{33}$ (strictly compressed); $\tau \in \mathbb{U}_{32}$; `h20` $\in \mathbb{B}_{20}$; forbidden inside `expressions`; `BASE_NETWORK` prepends `<blsPubKey(48B)> <blsPoP(96B)> OP_2DROP` on-chain (`250 KRISTA` Tier 2, `5` ADAM seats / `17.5%` base net pool) |
+| **15** | `pow-miner` | `inputs[0..4].value`: `[nonce, challenge, pk, tau, h20]` | `<nonce> <challenge> <pk> OP_DROP OP_DROP OP_DROP <tau> OP_CHECKLOCKTIMEVERIFY OP_DROP OP_DUP OP_HASH160 <h20> OP_EQUALVERIFY OP_CHECKSIG` | `nonce` even hex $1..520$ B (`4` B in consensus); `challenge` $\in \mathbb{B}_{32}$; `pk` $\in \mathbb{B}_{33}$; **forbidden inside `expressions`**; under KTIP-0016, `MatchPoWLockRegistration` + `<blsPubKey(48B)> <blsPoP(96B)> OP_2DROP` is **restricted solely to `0 KRISTA` Free Entry** (`0x01:0` sentinel, `5` seats / `17.5%` base net pool, cap `150`, mempool queue `16`, consensus `1`/blk); non-zero (`10 KRISTA`) outputs rejected (`bad-txns-powlock-deprecated`) |
 | **16** | `stack-input` | None | *(No opcode emitted)* | **Permitted ONLY when `inConditionExpr == true`**; declares consumption of a witness-supplied Boolean before `OP_IF` |
 | **17** | `if-condition` (`condition`) | `"expressions"`, `"true"`, optional `"false"` | `<expr_1> [<expr_2> OP_BOOLAND ...] OP_IF <true> [OP_ELSE <false>] OP_ENDIF` | Non-empty `"expressions"`; at least one non-empty branch (`"true"` or `"false"`); depth $\le 32$ |
 
@@ -277,11 +277,11 @@ Output: UniValue JSON contract representation or errorStr
 
 ### 4.1 Mandatory Consensus Flags and Stateful Opcode Deprecation
 
-During block validation and mempool acceptance under `Consensus::BASE_NETWORK` (`ALWAYS_ACTIVE = 0`, active permanently from `nHeight >= 1`), KristaTech `v2.3.1.0` (`PROTOCOL_VERSION = 71009`, `MIN_PEER_PROTO_VERSION = 71009`, `src/script/interpreter.cpp`, `src/policy/policy.h`) enforces strict mandatory script verification flags:
+During block validation and mempool acceptance under `Consensus::BASE_NETWORK` (`ALWAYS_ACTIVE = 0`, active permanently from `nHeight >= 1`), KristaTech `v2.4.0.0` (`PROTOCOL_VERSION = 71011`, `MIN_PEER_PROTO_VERSION = 71010`, `SHMN_OFFER_PROTO_VERSION = 71011`, `src/script/interpreter.cpp`, `src/script/standard.h`, `src/policy/policy.h`) enforces strict mandatory script verification flags:
 
-$$\texttt{MANDATORY\_SCRIPT\_VERIFY\_FLAGS} = \texttt{P2SH} \;\|\; \texttt{DERSIG} \;\|\; \texttt{WITNESS} \;\|\; \texttt{TAPROOT} \;\|\; \texttt{TAPROOT\_BIP341}$$
+$$\texttt{MANDATORY\_SCRIPT\_VERIFY\_FLAGS} = \texttt{P2SH} \;\|\; \texttt{DERSIG} \;\|\; \texttt{WITNESS} \;\|\; \texttt{NULLDUMMY} \;\|\; \texttt{TAPROOT} \;\|\; \texttt{TAPROOT\_BIP341} \;\|\; \texttt{CHECKTEMPLATEVERIFY}$$
 
-Earlier experimental forks (SWMP/DECENOMY lineage) defined stateful virtual-machine opcodes intended for on-chain contract memory and storage mutation: `OP_MLOAD`, `OP_MSTORE`, `OP_SLOAD`, `OP_SSTORE`, `OP_PUBLISH`, `OP_RUN`, and `OP_UPDATE_STATUS`. KristaTech `v2.3.1.0` explicitly isolates and disables all seven stateful opcodes alongside arithmetic and string instructions historically disabled in Bitcoin (`OP_CAT`, `OP_SUBSTR`, `OP_LEFT`, `OP_RIGHT`, `OP_INVERT`, `OP_AND`, `OP_OR`, `OP_XOR`, `OP_2MUL`, `OP_2DIV`, `OP_MUL`, `OP_DIV`, `OP_MOD`, `OP_LSHIFT`, `OP_RSHIFT`) inside `EvalScript`, returning `SCRIPT_ERR_DISABLED_OPCODE` immediately upon opcode decode—even within unexecuted `OP_IF` branches where consensus requires disabled-opcode sanitization.
+Earlier experimental forks (SWMP/DECENOMY lineage) defined stateful virtual-machine opcodes intended for on-chain contract memory and storage mutation: `OP_MLOAD`, `OP_MSTORE`, `OP_SLOAD`, `OP_SSTORE`, `OP_PUBLISH`, `OP_RUN`, and `OP_UPDATE_STATUS`. KristaTech `v2.4.0.0` explicitly isolates and disables all seven stateful opcodes alongside arithmetic and string instructions historically disabled in Bitcoin (`OP_CAT`, `OP_SUBSTR`, `OP_LEFT`, `OP_RIGHT`, `OP_INVERT`, `OP_AND`, `OP_OR`, `OP_XOR`, `OP_2MUL`, `OP_2DIV`, `OP_MUL`, `OP_DIV`, `OP_MOD`, `OP_LSHIFT`, `OP_RSHIFT`) inside `EvalScript`, returning `SCRIPT_ERR_DISABLED_OPCODE` immediately upon opcode decode—even within unexecuted `OP_IF` branches where consensus requires disabled-opcode sanitization—while enforcing `OP_CHECKTEMPLATEVERIFY` (`0xb3`, KTIP-0013 / BIP-119) for trustless shared masternode payout covenants.
 
 **Theorem 3 (Guaranteed Halting and Bounded Execution Complexity in `EvalScript`).** *Every `CScript` accepted as valid under `MANDATORY_SCRIPT_VERIFY_FLAGS` (whether compiled by MESCAL or constructed directly) halts in finite deterministic steps bounded linearly in bytecode length ($O(\lvert\text{script}\rvert)$ opcodes with $\le 201$ non-push opcodes per script under `MAX_OPS_PER_SCRIPT` in non-Tapscript evaluation, or linear witness-byte weight under `SIGVERSION_TAPSCRIPT`) and never mutates persistent state beyond spending the UTXO itself.*
 
@@ -289,21 +289,21 @@ Earlier experimental forks (SWMP/DECENOMY lineage) defined stateful virtual-mach
 
 ### 4.2 BIP-341 MAST Commitments, BIP-350 Bech32m, and `compilemescaltotaproot`
 
-Exposing complex multi-clause contracts directly on-chain degrades both privacy and blockspace efficiency: unused fallback clauses (e.g., timelocked inheritance paths or mediator overrides) are unnecessarily broadcast even during cooperative execution. To overcome this, KristaTech enforces **Native SegWit Taproot** permanently from Block `1` (`nHeight >= 1`) under **`Consensus::BASE_NETWORK`** (`ALWAYS_ACTIVE = 0` in `v2.3.1.0`, `PROTOCOL_VERSION = 71009`; historically introduced in `v2.1.0.0` / `71002` under the legacy `UPGRADE_SEGWIT` gate)—combining BIP-141/143/144/173 witness segregation (`NODE_WITNESS`, `wtxid` compact blocks), BIP-341 key tweaking, and BIP-350 Bech32m `OP_1 <Q_x>` output encoding (`TX_WITNESS_V1_TAPROOT`, with empty `scriptSig` and key-path/script-path proofs transported natively in `scriptWitness`)—via the `compilemescaltotaproot` primitive (`src/rpc/rawtransaction.cpp`, `doc/ktips/KTIP-0008_MESCAL.md`).
+Exposing complex multi-clause contracts directly on-chain degrades both privacy and blockspace efficiency: unused fallback clauses (e.g., timelocked inheritance paths or mediator overrides) are unnecessarily broadcast even during cooperative execution. To overcome this, KristaTech enforces **Native SegWit Taproot** permanently from Block `1` (`nHeight >= 1`) under **`Consensus::BASE_NETWORK`** (`ALWAYS_ACTIVE = 0` in `v2.4.0.0`, `PROTOCOL_VERSION = 71011`, `MIN_PEER_PROTO_VERSION = 71010`; historically introduced in `v2.1.0.0` / `71002` under the legacy `UPGRADE_SEGWIT` gate)—combining BIP-141/143/144/173 witness segregation (`NODE_WITNESS`, `wtxid` compact blocks), BIP-341 key tweaking, and BIP-350 Bech32m `OP_1 <Q_x>` output encoding (`TX_WITNESS_V1_TAPROOT`, with empty `scriptSig` and key-path/script-path proofs transported natively in `scriptWitness`)—via the `compilemescaltotaproot` RPC primitive (`src/rpc/rawtransaction.cpp`, `doc/ktips/KTIP-0008_MESCAL.md`).
 
-Given a compiled MESCAL leaf script (or policy tree) $S$ and an internal x-only public key $P \in \mathbb{B}_{32}$ (defaulting to a NUMS (*Nothing Up My Sleeve*) unspendable point or cooperative MuSig/Schnorr aggregate key), BIP-341 domain-separated tagged hashes `TaggedHash(tag, m) = SHA256(SHA256(tag) || SHA256(tag) || m)` construct the Taproot commitment as formalized in Algorithm 3:
+Given a compiled MESCAL leaf script $S$ (`1 <= |S| <= MAX_SCRIPT_ELEMENT_SIZE (520)` bytes in `compilemescaltotaproot`, with `OP_CHECKMULTISIG`/`OP_CHECKMULTISIGVERIFY` disallowed in Tapscript) and a 32-byte x-only internal public key $P \in \mathbb{B}_{32}$ (defaulting to a NUMS (*Nothing Up My Sleeve*) unspendable point or cooperative MuSig/Schnorr aggregate key), BIP-341 domain-separated tagged hashes `TaggedHash(tag, m) = SHA256(SHA256(tag) || SHA256(tag) || m)` construct the single-leaf RPC commitment (and generalize recursively to multi-leaf MAST trees via lexicographical `ComputeTapBranchHash`) as formalized in Algorithm 3:
 
-```
+```text
 Algorithm 3: MESCAL-to-Taproot MAST Compilation (compilemescaltotaproot)
-Input : MESCAL specification JSON string jsonStr (or array of policy leaves L_1..L_k),
+Input : MESCAL specification JSON string jsonStr (single-leaf RPC; generalized recursively for policy leaves L_1..L_k),
         32-byte x-only internal public key hex internalPubKey
-Output: { taprootAddress (Bech32m), witnessProgram (OP_1 <32B>), outputPubKey Q_x,
-          merkleRoot, controlBlockPrefix, compiledLeafScripts[] }
+Output: { address (Bech32m), scriptPubKey (OP_1 <Q_x>), leafScript, controlBlock }
 
-1.  For each policy leaf j ∈ {1..k}:
+1.  For single-leaf RPC compilemescaltotaproot (or each leaf j ∈ {1..k}):
       S_j ← CMescal::Compile(jsonStr_j, err, TAPSCRIPT)   // BIP-342 OP_CHECKSIGADD + Algorithm 1 bounds
+      Assert 1 <= |S_j| <= MAX_SCRIPT_ELEMENT_SIZE (520) and no OP_CHECKMULTISIG{,VERIFY}
       h_j ← TaggedHash("TapLeaf", 0xc0 || CompactSize(|S_j|) || S_j)
-2.  Build binary Merkle tree recursively over leaves {h_1..h_k}:
+2.  Compute leaf/Merkle root M (for k = 1 in compilemescaltotaproot, M = h_1; for k > 1, binary Merkle tree):
       For sibling node pair (a, b):
         (x, y) ← LexicographicalSort(a, b)      // Ensures ComputeTapBranchHash(a,b) == (b,a)
         h_{ab} ← TaggedHash("TapBranch", x || y)
@@ -318,8 +318,8 @@ Output: { taprootAddress (Bech32m), witnessProgram (OP_1 <32B>), outputPubKey Q_
       Mainnet HRP "kt"   -> kt1p...
       Testnet HRP "tk"   -> tk1p...
       Regtest HRP "ktrt" -> ktrt1p...
-7.  Return Bech32m address, control block header (0xc0 | parityBit) || P_x || MerklePath,
-    and compiled Tapscript leaves S_1..S_k.
+7.  Return Bech32m address, scriptPubKey hex, compiled leafScript S_1 hex,
+    and 33-byte controlBlock (0xc0 | parityBit) || P_x (plus any Merkle path siblings when k > 1).
 ```
 
 ### 4.3 `SIGVERSION_TAPSCRIPT` Validation, Dual Signatures, and Validation Weight Budget
@@ -333,18 +333,18 @@ KristaTech's `SIGVERSION_TAPSCRIPT` implementation (`src/script/interpreter.cpp`
 3. **Witness-Proportional Validation Weight Budget:** Inside `SIGVERSION_TAPSCRIPT`, legacy `MAX_OPS_PER_SCRIPT` and global sigop limits yield to BIP-342's witness-scaled validation weight budget initialized at `nValidationWeightBudget = 50 + (int64_t)::GetSerializeSize(witness.stack, SER_NETWORK, PROTOCOL_VERSION)` (in `VerifyWitnessProgram`), deducting `50` weight units per non-empty signature evaluated across `OP_CHECKSIG`, `OP_CHECKSIGVERIFY`, and `OP_CHECKSIGADD`. Exceeding the budget (`nValidationWeightBudget < 0`) immediately fails script validation (`SCRIPT_ERR_TAPSCRIPT_VALIDATION_WEIGHT`).
 4. **Mandatory `NULLFAIL` Non-Malleability:** Any non-empty signature failing verification immediately aborts script evaluation (`SCRIPT_ERR_SIG_NULLFAIL`) rather than returning `false`, thwarting third-party signature bit-flipping malleability inside failed multi-branch attempts.
 
-**Table 3.** *Taproot, Tapscript, and Consensus Verification Parameters in KristaTech `v2.3.1.0` (`PROTOCOL_VERSION = 71009`, `MIN_PEER_PROTO_VERSION = 71009`).*
+**Table 3.** *Taproot, Tapscript, and Consensus Verification Parameters in KristaTech `v2.4.0.0` (`PROTOCOL_VERSION = 71011`, `MIN_PEER_PROTO_VERSION = 71010`, `SHMN_OFFER_PROTO_VERSION = 71011`).*
 
 | Consensus Parameter / Mechanism | Exact Constant / Behavior | Source Location / Standard | Security Role |
 | :--- | :--- | :--- | :--- |
-| **Mandatory Script Flags** | `P2SH \| DERSIG \| WITNESS \| TAPROOT \| TAPROOT_BIP341` | `src/script/standard.h`, `src/script/interpreter.cpp` | Enforces Native SegWit (BIP-141/341) Taproot, `SIGVERSION_TAPSCRIPT` & strict DER from Block `1` (`BASE_NETWORK`) |
+| **Mandatory Script Flags** | `P2SH \| DERSIG \| WITNESS \| NULLDUMMY \| TAPROOT \| TAPROOT_BIP341 \| CHECKTEMPLATEVERIFY` | `src/script/standard.h`, `src/script/interpreter.cpp` | Enforces Native SegWit (BIP-141/341) Taproot, `SIGVERSION_TAPSCRIPT`, `NULLDUMMY`, `OP_CHECKTEMPLATEVERIFY` (`0xb3`), & strict DER from Block `1` (`BASE_NETWORK`) |
 | **Disabled VM Opcodes** | `OP_MLOAD`..`OP_UPDATE_STATUS`, `OP_MUL`, `OP_DIV`, `OP_MOD`, `OP_LSHIFT`, `OP_RSHIFT`, `OP_CAT`..`OP_2DIV` | `src/script/interpreter.cpp` | `SCRIPT_ERR_DISABLED_OPCODE`; guarantees stateless UTXO determinism |
 | **Bech32 / Bech32m Encoding** | `BECH32` (`1`) / `BECH32M` (`0x2bc830a3`); HRPs `kt` / `tk` / `ktrt` | `src/bech32.cpp`, BIP-173, BIP-350 | Encodes SegWit v0 (`kt1q...`) & Taproot v1 (`kt1p...`), detecting up to 4 substitution errors |
 | **Tapscript Leaf Version** | `0xc0` (`TAPROOT_LEAF_TAPSCRIPT`) | `src/script/interpreter.cpp`, BIP-341 | Domain separation of TapLeaf hash (`TaggedHash("TapLeaf", ...)`) |
 | **SigCache Schnorr Isolation** | Explicit domain tag `'S'` in cache tuple | `src/script/sigcache.cpp` | Prevents ECDSA vs. BIP-340 Schnorr cache entry collision |
 | **Tapscript Validation Budget** | `nValidationWeightBudget = 50 + ::GetSerializeSize(witness.stack, SER_NETWORK, PROTOCOL_VERSION)`, cost `50` / non-empty sig | `src/script/interpreter.cpp`, BIP-342 | Caps signature verification CPU cost strictly linearly in serialized witness bytes |
 | **Tapscript Multisig Primitive** | `OP_CHECKSIGADD = 0xba` (`OP_CHECKMULTISIG` yields `SCRIPT_ERR_TAPSCRIPT_CHECKMULTISIG`) | `src/script/script.h`, `src/script/interpreter.cpp`, BIP-342 | Enables batch-verifiable threshold signing without dummy elements |
-| **Transaction / Script Bounds** | `MAX_SCRIPT_SIZE = 10,000`, `MAX_OPS_PER_SCRIPT = 201`, `MAX_SCRIPT_ELEMENT_SIZE = 520`, `MAX_P2SH_SIGOPS = 15`, `MAX_STANDARD_TX_WEIGHT = 600,000` | `src/script/script.h`, `src/policy/policy.h` | Prevents parser, stack, witness-weight, and legacy sigop resource exhaustion |
+| **Transaction / Script Bounds** | `MAX_SCRIPT_SIZE = 10,000`, `MAX_OPS_PER_SCRIPT = 201`, `MAX_SCRIPT_ELEMENT_SIZE = 520`, `MAX_STANDARD_BARE_MESCAL_SIZE = 1,650`, `MAX_STANDARD_BARE_MESCAL_SIGOPS = 15`, `MAX_P2SH_SIGOPS = 15`, `MAX_STANDARD_TX_WEIGHT = 600,000` | `src/script/script.h`, `src/script/standard.h`, `src/policy/policy.h` | Prevents parser, stack, witness-weight, bare-script, and legacy sigop resource exhaustion |
 
 **Theorem 4 (Preimage Resistance of Lexicographical MAST Commitments and Witness Binding Soundness).** *Assume SHA-256 is collision-resistant and discrete logarithm is hard in `secp256k1` of prime order $n$. For a Bech32m output `OP_1 <Q_x>` derived via Algorithm 3 from internal key $P$ and MAST root $M$: (i) the adversary cannot construct two distinct valid MESCAL leaf scripts $S \ne S'$ or distinct control blocks validating against the same $(P, M)$ commitment without violating SHA-256 collision resistance; and (ii) ordering sibling branch hashes via `ComputeTapBranchHash(a, b) = TaggedHash("TapBranch", min(a, b) || max(a, b))` eliminates left/right sibling-swap ambiguity across distributed verifiers.*
 
@@ -354,9 +354,9 @@ KristaTech's `SIGVERSION_TAPSCRIPT` implementation (`src/script/interpreter.cpp`
 
 *Proof Sketch.* By construction in `VerifyWitnessProgram`, `nValidationWeightBudget` starts at $50 + \lvert\text{witness}\rvert_{\text{ser}}$ (`GetSerializeSize(witness.stack, SER_NETWORK, PROTOCOL_VERSION)`) and decrements by exactly $50$ whenever a non-empty signature argument reaches signature verification in `OP_CHECKSIG`, `OP_CHECKSIGVERIFY`, or `OP_CHECKSIGADD`; if `nValidationWeightBudget < 0`, `EvalScript` fails immediately (`SCRIPT_ERR_TAPSCRIPT_VALIDATION_WEIGHT`). Hence $50 \cdot N_{\text{sig}} \le 50 + \lvert\text{witness}\rvert_{\text{ser}}$, bounding costly elliptic-curve verifications strictly linearly in supplied witness payload bytes. Moreover, because `NULLFAIL` is unconditionally active in `SIGVERSION_TAPSCRIPT`, passing a non-empty invalid signature aborts the entire script execution (rather than pushing `OP_FALSE` onto the stack), precluding third-party witness mutation inside conditional branches that inspect signature validity booleans. $\blacksquare$
 
-### 4.4 Consolidated 3-Epoch `Consensus::UpgradeIndex` State Machine (`v2.3.1.0`)
+### 4.4 Consolidated 3-Epoch `Consensus::UpgradeIndex` State Machine (`v2.4.0.0`)
 
-Because MESCAL locktimes (`BIP65` CLTV), Taproot validation, miner registration scripts (`coin-lock-miner`, `pow-miner`), and PoS coinstake separation depend directly on network-upgrade gating, KristaTech `v2.3.1.0` (`PROTOCOL_VERSION = 71009`, `MIN_PEER_PROTO_VERSION = 71009`, KTIP-0016 [16]) replaces fragmented legacy upgrade gates with a deterministic **3-epoch `Consensus::UpgradeIndex` state machine** (`src/consensus/params.h`, `src/consensus/upgrades.cpp`, `src/chainparams.cpp`) while maintaining **zero chain reset** (Genesis hash, `pszTimestamp`, `pchMessageStart`, and `strTreasuryPubKey` strictly unchanged).
+Because MESCAL locktimes (`BIP65` CLTV), Taproot validation, miner registration scripts (`coin-lock-miner`, `pow-miner`), and PoS coinstake separation depend directly on network-upgrade gating, KristaTech `v2.4.0.0` (`PROTOCOL_VERSION = 71011`, `MIN_PEER_PROTO_VERSION = 71010`, `SHMN_OFFER_PROTO_VERSION = 71011`, KTIP-0016 [16]) replaces fragmented legacy upgrade gates with a deterministic **3-epoch `Consensus::UpgradeIndex` state machine** (`src/consensus/params.h`, `src/consensus/upgrades.cpp`, `src/chainparams.cpp`) while maintaining **zero chain reset** (Genesis hash, `pszTimestamp`, `pchMessageStart`, and `strTreasuryPubKey` strictly unchanged).
 
 For any upgrade index $\iota \in \mathcal{I} = \{\texttt{BASE\_NETWORK}, \texttt{UPGRADE\_MODELD}, \texttt{UPGRADE\_TESTDUMMY}\}$ with configured activation height $h_\iota \in \mathbb{Z}_{\ge 0} \cup \{-1\}$ (`ALWAYS_ACTIVE = 0`, `NO_ACTIVATION_HEIGHT = -1`) and block height $H \ge 0$, `NetworkUpgradeState` defines the deterministic transition map:
 
@@ -366,17 +366,17 @@ Additionally, lag-1 `"KTLQ"` LLMQ quorum receipts bind block $H$ to the block-$H
 
 $$\text{Active}_{\text{KTLQ}}(H) \iff \text{IsModelDActive}(H - 1) \land \big(|\mathcal{M}_{H-2}| \ge 5\big) \land \big(\text{RegTest} \lor (H - 1) > h_{\text{enforce}}\big)$$
 
-under which `IsModelDActive(nHeight - 1)` becomes active at **`UPGRADE_MODELD + 1` (Block `201`)** (enforcing lag-1 `"KTLQ"` receipts immediately at `201` on Testnet/Regtest where $h_{\text{enforce}} = 0$, and immediately following the first quorum-enforced block `201` on Mainnet where $h_{\text{enforce}} = \texttt{nAdamQuorumEnforcementHeight} = 200$), while `nTreasuryGovernanceStartHeight = 200` (`100` on Regtest). Table 4 summarizes the complete 3-epoch layout.
+under which `IsLlmqReceiptRequired` triggers via `IsModelDActive(nHeight - 1)` when $|\mathcal{M}_{H-2}| \ge 5$—activating lag-1 `"KTLQ"` receipts at **`201+`** on Testnet/Regtest (where $h_{\text{enforce}} = 0$) and at **`202+`** on Mainnet (where `nPrevHeight >` $h_{\text{enforce}} = \texttt{nAdamQuorumEnforcementHeight} = 200$), while `nTreasuryGovernanceStartHeight = 200` (`100` on Regtest). Table 4 summarizes the complete 3-epoch layout.
 
-**Table 4.** *Consolidated 3-Epoch `Consensus::UpgradeIndex` State Machine in KristaTech `v2.3.1.0` (`PROTOCOL_VERSION = 71009`).*
+**Table 4.** *Consolidated 3-Epoch `Consensus::UpgradeIndex` State Machine in KristaTech `v2.4.0.0` (`PROTOCOL_VERSION = 71011`).*
 
 | `UpgradeIndex` Enum | `"strName"` | Activation Height (`MN` / `TN` / `RT`) | Consolidated Consensus & Scripting Rules |
 | :--- | :--- | :--- | :--- |
-| **`BASE_NETWORK`** | `"Base"` | `ALWAYS_ACTIVE = 0` (`nHeight >= 1` rules) | Base network + permanent Block-1 rules: Native SegWit/Taproot (BIP-141/143/144/173/341/350, `NODE_WITNESS`, `wtxid` compact blocks), UTXO Hygiene (`OP_RETURN <"KTBRN">` zero-UTXO burn, `240`-block epoch Base Treasury), Adaptive Registration PoW (`HashX11KVS` `15–19` bit Mainnet / `12–16` Testnet / `8–12` Regtest, `20`-block freshness, `240`-block lease, cap 150), `<blsPubKey(48B)> <blsPoP(96B)> OP_2DROP` registration pinning, KTDIP3 Deterministic Masternodes (`protx`, BLS12-381), and KTIP-0015 `rewarddb` (`4.20000000 KRISTA` Period 0 threshold). |
-| **`UPGRADE_MODELD`** | `"ModelD"` | `200` (`MN` / `TN` / `RT`) | Unified Block-200 Hybrid Transition Epoch (`nVersion = 12`): PoS/PoL `v12`, `BIP65` CLTV, Time Protocol v2 (`15s` slots), P2PKH block signatures, Stake Min Depth v2 (`600` confs Mainnet $\to$ PoS live at `#601+`; `30` Testnet; `2` Regtest), `10`-seat non-MN ADAM/PoMBL cooperative mining, PoBLS coordinator handover (`45s -> 60s -> 120s`), and KTIP-0016 Model D (`45/35/20`) economics (`nAdamQuorumEnforcementHeight = 200`, `nTreasuryGovernanceStartHeight = 200`). Lag-1 `"KTLQ"` receipts auto-activate at `201` via `IsModelDActive(nHeight - 1)`. |
+| **`BASE_NETWORK`** | `"Base"` | `ALWAYS_ACTIVE = 0` (`nHeight >= 1` rules) | Base network + permanent Block-1 rules: Native SegWit/Taproot (BIP-141/143/144/173/341/350, `NODE_WITNESS`, `wtxid` compact blocks), `OP_CHECKTEMPLATEVERIFY` (`0xb3`) & `NULLDUMMY` in `MANDATORY_SCRIPT_VERIFY_FLAGS`, bare MESCAL limits (`1,650 B / 15 sigops`), UTXO Hygiene (`OP_RETURN <"KTBRN">` zero-UTXO burn, `240`-block epoch Base Treasury), Adaptive Registration PoW (`HashX11KVS` `15–19` bit Mainnet / `12–16` Testnet / `8–12` Regtest, `20`-block freshness, `240`-block lease, cap `150`, mempool queue `16`, consensus `1`/blk), `<blsPubKey(48B)> <blsPoP(96B)> OP_2DROP` registration pinning, KTDIP3 Deterministic Masternodes (`protx`, BLS12-381), and KTIP-0015 `rewarddb` (`4.20000000 KRISTA` Period 0 threshold). |
+| **`UPGRADE_MODELD`** | `"ModelD"` | `200` (`MN` / `TN` / `RT`) | Unified Block-200 Hybrid Transition Epoch (`nVersion = 12`): PoS/PoL `v12`, `BIP65` CLTV, Time Protocol v2 (`15s` slots), P2PKH block signatures, Stake Min Depth v2 (`600` confs Mainnet $\to$ PoS live at `#602+`; `30` Testnet; `2` Regtest), `10`-seat non-MN ADAM/PoMBL cooperative mining, PoBLS coordinator handover (`45s -> 60s -> 120s`), Best-Kernel block selection (`800 ms` grace / `2500 ms` solution auction), and KTIP-0016 Model D (`45/35/20` with `M < 25` early-MN LLMQ ramp-in) economics (`nAdamQuorumEnforcementHeight = 200`, `nTreasuryGovernanceStartHeight = 200`). Lag-1 `"KTLQ"` receipts auto-activate at `202+` Mainnet (`201+` Testnet/Regtest). |
 | **`UPGRADE_TESTDUMMY`** | `"Test_dummy"` | `NO_ACTIVATION_HEIGHT = -1` | Standard test/upgrade harness placeholder (`UPGRADE_DISABLED` on live chains). |
 
-> *Historical Evolution Note:* Pre-`v2.3.1.0` releases partitioned these rules across `22` `UpgradeIndex` entries (`7` historically always-active gates `UPGRADE_HARDENING_V1..V4`, `UPGRADE_ADAM_V2`, `UPGRADE_DIP3`, `UPGRADE_FAIRNESS`, plus `15` intermediate upgrade epochs including `UPGRADE_SEGWIT`, `UPGRADE_UTXO_HYGIENE`, `UPGRADE_ADAPTIVE_POW`, `UPGRADE_REWARD_LEDGER`, `UPGRADE_LLMQ_RECEIPT`, `UPGRADE_POS`, `UPGRADE_BIP65`, `UPGRADE_TIME_PROTOCOL_V2`, `UPGRADE_P2PKH_BLOCK_SIGNATURES`, `UPGRADE_STAKE_MIN_DEPTH_V2`, `UPGRADE_ADAM`, and `UPGRADE_POMBL`). All `19` removed legacy flags are absent from `Consensus::UpgradeIndex` in `v2.3.1.0`, having been consolidated cleanly into `BASE_NETWORK` and `UPGRADE_MODELD` with zero Mainnet/Testnet consensus drift.
+> *Historical Evolution Note:* Pre-`v2.3.1.0` releases partitioned these rules across `22` `UpgradeIndex` entries (`7` historically always-active gates `UPGRADE_HARDENING_V1..V4`, `UPGRADE_ADAM_V2`, `UPGRADE_DIP3`, `UPGRADE_FAIRNESS`, plus `15` intermediate upgrade epochs including `UPGRADE_SEGWIT`, `UPGRADE_UTXO_HYGIENE`, `UPGRADE_ADAPTIVE_POW`, `UPGRADE_REWARD_LEDGER`, `UPGRADE_LLMQ_RECEIPT`, `UPGRADE_POS`, `UPGRADE_BIP65`, `UPGRADE_TIME_PROTOCOL_V2`, `UPGRADE_P2PKH_BLOCK_SIGNATURES`, `UPGRADE_STAKE_MIN_DEPTH_V2`, `UPGRADE_ADAM`, and `UPGRADE_POMBL`). All `19` removed legacy flags remain absent from `Consensus::UpgradeIndex` in `v2.4.0.0`, consolidated cleanly into `BASE_NETWORK` and `UPGRADE_MODELD` with zero chain reset.
 
 ---
 
@@ -389,7 +389,7 @@ Unlike standard single-key Pay-to-Public-Key-Hash (`TX_PUBKEYHASH`) or determini
 KristaTech prevents this via rule **`SEC-13`** in `src/script/standard.cpp` and `src/script/ismine.cpp`:
 - `ExtractDestinations` explicitly declines destination extraction (`false`) for custom `TX_MESCAL_CONTRACT` scripts (and `TX_NULL_DATA` / legacy `TX_CONTRACT_*` types) when evaluating automatic wallet ownership heuristics, while `ExtractDestination` decodes `TX_WITNESS_V1_TAPROOT` solely for Bech32m display (`WitnessV1Taproot`).
 - `IsMine` maps `TX_WITNESS_V1_TAPROOT` outputs unconditionally to **`ISMINE_WATCH_ONLY`** (whether matched via candidate compressed x-only key lookup or `HaveCScript(tapScriptID)`), and maps registered general `TX_MESCAL_CONTRACT` scripts (`HaveCScript(mescalScriptID)`) strictly to **`ISMINE_WATCH_ONLY`** (granting `ISMINE_SPENDABLE` solely to trivial single-key `<pk(33/65B)> OP_CHECKSIGVERIFY OP_1` outputs owned by the keystore).
-- Automated Proof-of-Stake coinstake selection (`Staker` / `CreateCoinStake`, active on Mainnet post-`UPGRADE_MODELD` once `nStakeMinDepthV2 = 600` confirmations mature at block `#601+`; `30` Testnet; `2` Regtest) accepts standard spendable `ISMINE_SPENDABLE` key-owned UTXOs and canonical **`TX_CLTV_TIMELOCK`** outputs satisfying canonical locktime bounds ($0 < \texttt{lockTime} < 500{,}000{,}000$ block-height lock) via live self-renewing Proof-of-Lock (**PoL `1x–3x`**)—explicitly excluding watch-only MESCAL/Taproot covenants from unassisted automated block production, while preserving `IsValidPoLSelfRenewal` CLTV invariance alongside KTIP-0015 `rewarddb` auto-flushes in coinstake `tx[1]`.
+- Automated Proof-of-Stake coinstake selection (`Staker` / `CreateCoinStake`, active on Mainnet post-`UPGRADE_MODELD` once `nStakeMinDepthV2 = 600` confirmations and prevout depth mature at block `#602+`; `30` Testnet; `2` Regtest, governed by Best-Kernel block selection with an `800 ms` grace window inside the `2500 ms` solution auction) accepts standard spendable `ISMINE_SPENDABLE` key-owned UTXOs and canonical **`TX_CLTV_TIMELOCK`** outputs satisfying canonical locktime bounds ($0 < \texttt{lockTime} < 500{,}000{,}000$ block-height lock) via live self-renewing Proof-of-Lock (**PoL `1x–3x`**)—explicitly excluding watch-only MESCAL/Taproot covenants from unassisted automated block production, while preserving `IsValidPoLSelfRenewal` CLTV invariance alongside KTIP-0015 `rewarddb` auto-flushes in coinstake `tx[1]`.
 
 **Theorem 6 (Custody Non-Conflation and PoS Stake-Hijack Immunity under `SEC-13`).** *Under KristaTech `SEC-13` wallet rules, no third-party transaction targeting a custom `TX_MESCAL_CONTRACT` or `TX_WITNESS_V1_TAPROOT` script can inflate a node's `ISMINE_SPENDABLE` balance or trick the PoS coinstake engine into assembling an unspendable/invalid block coinstake, while canonical `TX_CLTV_TIMELOCK` stakes (`0 < lockTime < 500,000,000`) retain uninterrupted `1x–3x` PoL self-renewal eligibility.*
 
@@ -397,59 +397,59 @@ KristaTech prevents this via rule **`SEC-13`** in `src/script/standard.cpp` and 
 
 ### 5.2 KTIP-0016 3-Tier Role Separation (`0 -> 250 -> 4,200 KRISTA`) and MESCAL Registration Primitives
 
-In `v2.3.1.0`, KTIP-0016 [16] restructures network participation into **three strictly disjoint tiers (`0 -> 250 -> 4,200 KRISTA`)** enforced across `SelectAdamNodes` (`src/adam/adam_election.cpp`), `CheckTransaction` (`src/consensus/tx_verify.cpp`), `src/main.cpp`, and `CMescal` (`src/script/mescal.cpp`):
+In `v2.4.0.0`, KTIP-0016 [16] restructures network participation into **three strictly disjoint tiers (`0 -> 250 -> 4,200 KRISTA`)** enforced across `SelectAdamNodes` (`src/adam/adam_election.cpp`), `CheckTransaction` (`src/consensus/tx_verify.cpp`), `src/main.cpp`, and `CMescal` (`src/script/mescal.cpp`):
 
 1. **Tier 1 — KTDIP3 Deterministic Masternodes (`4,200 KRISTA`, Excluded from `vAdamMiners`):** Active Masternodes (`masternodeKeys` from `CDeterministicMNManager` in `evodb`) are **strictly excluded** from `minerPool` inside `SelectAdamNodes` and never occupy ADAM miner committee (`block.vAdamMiners`) or standby miner seats. Instead, Masternodes exclusively execute:
-   - Dynamic `5 -> 9 -> 11 -> 15` BFT BLS12-381 LLMQ signing ($\lfloor 2N_Q/3 \rfloor + 1$: `4-of-5`, `7-of-9`, `8-of-11`, `11-of-15`), emitting lag-1 `"KTLQ"` receipts at `201+` (`35%` signer-only net pool);
-   - Deterministic Passive Masternode selection (`10%` net pool via `GetModelDPassiveMasternodePayee`); and
+   - Dynamic `5 -> 9 -> 11 -> 15` BFT BLS12-381 LLMQ signing ($\lfloor 2N_Q/3 \rfloor + 1$: `4-of-5`, `7-of-9`, `8-of-11`, `11-of-15`), emitting lag-1 `"KTLQ"` receipts (`202+` Mainnet / `201+` Testnet & Regtest; `35%` base signer-only net pool scaled linearly by $\max(1, \min(M, 25)) / 25$ during `M < 25` ramp-in);
+   - Deterministic Passive Masternode selection (`10%` net pool via `GetModelDPassiveMasternodePayee`, supporting KTIP-0013 trustless shared masternode `0xfffffffd` payout parity via `OP_CHECKTEMPLATEVERIFY`); and
    - PoBLS Coordinator leadership: Primary Coordinator is drawn uniformly over matured Active MNs (`ADAM_VRF_KEY_MATURITY = 100`) via $\text{SHA256D}(\text{adamSeed} \parallel \texttt{"ADAM\_MN\_COORD\_V6"})$, with `45s` (`ADAM_FALLBACK_COORDINATOR_TIMEOUT_SECS`) XOR-ranked fallback `GetAdamFallbackCoordinatorCandidates` over Active MNs whenever $\ge 2$ Active MNs exist (sharing `3%` PoS Coordinator rewards; falling back to non-MN miners only during cold start when $0$ or $< 2$ Active MNs exist). If `< 5` MNs exist during bootstrap, `ElectQuorumMembers` (`src/llmq.cpp`) prioritizes all MNs first and caps fallback Coin-Lock quorum seats at `LLMQ_FALLBACK_COIN_LOCK_CAP = 2`.
-2. **Tier 2 — `coin-lock-miner` (`250 KRISTA` CLTV, `6` Dedicated Committee Seats):** Models collateralized non-MN miner commitments (`MINER_REGISTRATION_LOCK_AMOUNT = 250 * COIN`), subject to `ADAM_COIN_LOCK_MIN_INPUT_DEPTH = 100` confirmation inputs, at most `1` output per transaction and `ADAM_MAX_COIN_LOCK_TX_PER_BLOCK = 1` transaction per block, `2,880+` block lock (`100` post-Model D Testnet/Regtest), and `ADAM_MODELD_COIN_LOCK_TRACK_QUOTA = 5` dedicated seats (`17.5%` net pool) via the exact 9-token MESCAL template:
+2. **Tier 2 — `coin-lock-miner` (`250 KRISTA` CLTV, `5` Dedicated Committee Seats):** Models collateralized non-MN miner commitments (`MINER_REGISTRATION_LOCK_AMOUNT = 250 * COIN`), subject to `ADAM_COIN_LOCK_MIN_INPUT_DEPTH = 100` confirmation inputs, at most `1` output per transaction and `ADAM_MAX_COIN_LOCK_TX_PER_BLOCK = 1` transaction per block, `2,880+` block lock (`100` post-Model D Testnet/Regtest), and `ADAM_MODELD_COIN_LOCK_TRACK_QUOTA = 5` dedicated seats (`17.5%` base net pool + ramp-in half) via the exact 9-token MESCAL template:
    $$\langle pk_{33} \rangle \;\texttt{OP\_DROP}\; \langle \tau \rangle \;\texttt{OP\_CHECKLOCKTIMEVERIFY}\; \texttt{OP\_DROP}\; \texttt{OP\_DUP}\; \texttt{OP\_HASH160}\; \langle h_{20} \rangle \;\texttt{OP\_EQUALVERIFY}\; \texttt{OP\_CHECKSIG}$$
-3. **Tier 3 — `pow-miner` Free Entry (`0 KRISTA` Adaptive `HashX11KVS`, `5` Permanent Permissionless Seats):** Models zero-capital permissionless entry via `IsZeroCoinPoWTransaction` (single `0x01:0` sentinel input, `nValue = 0`, `4`-byte consensus nonce), adaptive `HashX11KVS` difficulty (`15–19` bits Mainnet / `12–16` bits Testnet / `8–12` bits Regtest), `20`-block challenge freshness (`ADAM_ZEROCOIN_CHALLENGE_WINDOW_V3 = 20`), `240`-block lease (`50` Testnet/Regtest post-Model D), active pool cap 150, always open from Block `1`, and `ADAM_MODELD_FREE_TRACK_QUOTA = 5` seats (`17.5%` net pool) via the 12-token MESCAL template:
+3. **Tier 3 — `pow-miner` Free Entry (`0 KRISTA` Adaptive `HashX11KVS`, `5` Permanent Permissionless Seats):** Models zero-capital permissionless entry via `IsZeroCoinPoWTransaction` (single `0x01:0` sentinel input, `nValue = 0`, `4`-byte consensus nonce), adaptive `HashX11KVS` difficulty (`15–19` bits Mainnet / `12–16` bits Testnet / `8–12` bits Regtest), `20`-block challenge freshness (`ADAM_ZEROCOIN_CHALLENGE_WINDOW_V3 = 20`), `240`-block lease (`50` Testnet/Regtest post-Model D), active pool cap `150` (`MAX_MEMPOOL_ZEROCOIN_REGS = 16` mempool queue, `1`/block consensus limit `"bad-blk-too-many-zerocoin-pow"`), always open from Block `1`, and `ADAM_MODELD_FREE_TRACK_QUOTA = 5` seats (`17.5%` base net pool + ramp-in half) via the 12-token MESCAL template:
    $$\langle \text{nonce}_{1..520} \rangle \;\langle \text{challenge}_{32} \rangle \;\langle pk_{33} \rangle \;\texttt{OP\_DROP}\; \texttt{OP\_DROP}\; \texttt{OP\_DROP}\; \langle \tau \rangle \;\texttt{OP\_CHECKLOCKTIMEVERIFY}\; \texttt{OP\_DROP}\; \texttt{OP\_DUP}\; \texttt{OP\_HASH160}\; \langle h_{20} \rangle \;\texttt{OP\_EQUALVERIFY}\; \texttt{OP\_CHECKSIG}$$
 
 Under permanent **`BASE_NETWORK`** rules (`nHeight >= 1`; historically introduced in `v2.0.0.1` / `71001` under legacy V4 hardening), every on-chain `coin-lock-miner` and `pow-miner` registration output MUST prepend the validator's BLS identity and Proof-of-Possession:
 $$\langle \text{blsPubKey}_{48} \rangle \;\langle \text{blsPoP}_{96} \rangle \;\texttt{OP\_2DROP} \;\parallel\; \text{Script}_{\text{MESCAL\_Miner}}$$
 enforced by `CheckRegistrationBlsBinding` (`bad-txns-minerreg-missing-bls`, `bad-txns-minerreg-bls-pop`, `bad-txns-minerreg-dup-bls`) and `VerifyAdamOrDip3Signature`, while `CMescal::Compile` forbids `pow-miner` inside `if-condition` `expressions` to block unexecuted registration stuffing. The **`10`-seat ADAM miner committee** (`ADAM_MODELD_MINERS_COUNT = 10`) allocates `5` Coin-Lock + `5` Free Entry seats with **bidirectional spillover** up to `10` seats (`ElectDualTrackValidators`), enforcing committee threshold `nAdamThresholdModelD = 5` on Mainnet/Regtest (`3` on Testnet), relaxing by `1` every `60s` after `120s` down to `ADAM_MODELD_MIN_RELAXED_THRESHOLD = 3`, solving `17`-algorithm `3`-permutation (`4,080` V12 permutations) ADAM puzzles.
 
-**Deprecation and Unconditional Rejection of `10 KRISTA` Funded `PoW-Lock`:** Under KTIP-0016 (`v2.3.1.0`), the intermediate `10 KRISTA` Funded `PoW-Lock` track is permanently removed. `MatchPoWLockRegistration` is retained **exclusively** for `0 KRISTA` Free Entry (`IsZeroCoinPoWTransaction`) outputs; any non-zero `MatchPoWLockRegistration` output (`!IsZeroCoinPoWTransaction(tx) || txout.nValue > 0`) is unconditionally rejected with **`"bad-txns-powlock-deprecated"`** across `CheckTransaction` (`src/consensus/tx_verify.cpp`), `AcceptToMemoryPoolWorker`, `CheckBlock`, and `ConnectBlock` (`src/main.cpp`), ignored by `ExtractBlockMinerRegEntries`, and excised from `CreateNewBlock`, `AutoRegisterMiner`, RPC, and Qt UI.
+**Deprecation and Unconditional Rejection of `10 KRISTA` Funded `PoW-Lock`:** Under KTIP-0016 (`v2.4.0.0`), the intermediate `10 KRISTA` Funded `PoW-Lock` track remains permanently removed. `MatchPoWLockRegistration` is retained **exclusively** for `0 KRISTA` Free Entry (`IsZeroCoinPoWTransaction`) outputs; any non-zero `MatchPoWLockRegistration` output (`!IsZeroCoinPoWTransaction(tx) || txout.nValue > 0`) is unconditionally rejected with **`"bad-txns-powlock-deprecated"`** across `CheckTransaction` (`src/consensus/tx_verify.cpp`), `AcceptToMemoryPoolWorker`, `CheckBlock`, and `ConnectBlock` (`src/main.cpp`), ignored by `ExtractBlockMinerRegEntries`, and excised from `CreateNewBlock`, `AutoRegisterMiner`, RPC, and Qt UI.
 
-### 5.3 KTIP-0016 Model D (`45 / 35 / 20`) Incentive Equations, `rewarddb` Settlement, and PoSe Proofs
+### 5.3 KTIP-0016 Model D (`45 / 35 / 20`), Early-MN Ramp-In, KTIP-0015 `rewarddb`, and PoSe Proofs
 
 At every Model D block (`UPGRADE_MODELD`, height $H \ge 200$), gross block subsidy $R_{\text{gross}}(H)$ first yields a fixed $7\%$ stateless `240`-block epoch Base Developer Treasury (`GetBlockBaseTreasurySplit` / `GetEpochBaseTreasuryPayout`), leaving the $93\%$ Net Pool:
 
 $$R_{\text{net}}(H) = R_{\text{gross}}(H) - \left\lfloor \frac{7 \cdot R_{\text{gross}}(H)}{100} \right\rfloor$$
 
-In Period 0 ($R_{\text{gross}} = 17.00\text{ KRISTA}$, $R_{\text{net}} = 15.81\text{ KRISTA}$, $2{,}880\text{ blocks/day}$, $-2.15\%$ decay every $259{,}200$ blocks), `R_net` partitions strictly as **`45 / 35 / 20`** (Masternodes / ADAM Miners / Block Producer), settled deterministically through KTIP-0015's **`rewarddb`** (`src/evo/rewardledger.cpp`, active from Block `1` under `BASE_NETWORK`):
+In Period 0 ($R_{\text{gross}} = 17.00\text{ KRISTA}$, $R_{\text{net}} = 15.81\text{ KRISTA}$, $2{,}880\text{ blocks/day}$, $-2.15\%$ decay every $259{,}200$ blocks), steady-state `R_net` ($M \ge 25$ active MNs) partitions strictly as **`45 / 35 / 20`** (Masternodes / ADAM Miners / Block Producer), settled deterministically through KTIP-0015's **`rewarddb`** (`src/evo/rewardledger.cpp`, active from Block `1` under `BASE_NETWORK`), with early-MN LLMQ ramp-in (`MODEL_D_LLMQ_RAMP_MNS = 25`, `ComputeModelDNetSplits` in `src/masternode-payments.cpp`) scaling the LLMQ pool linearly as $\lfloor 0.35 R_{\text{net}} \cdot \max(1, \min(M, 25)) / 25 \rfloor$ and shifting any unused LLMQ share to the $10$ ADAM seats:
 
-$$R_{\text{net}} = \underbrace{\left(0.10\,R_{\text{net}} + 0.35 R_{\text{net}}\right)}_{\text{50\% Masternodes (Passive + LLMQ)}} + \underbrace{\left(0.18\,R_{\text{net}} + 0.12\,R_{\text{net}}\right)}_{\text{30\% ADAM 10-Seat Miners (5 CL + 5 Free)}} + \underbrace{0.20\,R_{\text{net}}}_{\text{20\% Block Producer (+ 100\% Fees)}}$$
+$$R_{\text{net}} = \underbrace{\left(0.10\,R_{\text{net}} + 0.35\,R_{\text{net}}\right)}_{\text{45\% Masternodes (Passive + LLMQ, } M \ge 25\text{)}} + \underbrace{\left(0.175\,R_{\text{net}} + 0.175\,R_{\text{net}}\right)}_{\text{35\% ADAM 10-Seat Miners (5 CL + 5 Free)}} + \underbrace{0.20\,R_{\text{net}}}_{\text{20\% Block Producer (+ 100\% Fees)}}$$
 
 Specifically, for each verified `"KTLQ"` signer in an $N_Q$-member quorum ($S_Q \subseteq \mathcal{Q}$, $|S_Q| \ge \lfloor 2N_Q/3 \rfloor + 1$) and each solved ADAM miner seat ($S_A \subseteq [0..9]$ with `!vAdamSolutions[i].empty()`):
-- **Signer-Only LLMQ Payout:** Each $u \in S_Q$ accrues $\lfloor 0.35 R_{\text{net}} / N_Q \rfloor$ in `rewarddb`; each non-signing member ($N_Q - |S_Q|$) forfeits its slot.
-- **ADAM Miner Seat Payout:** Each solved seat $i \in S_A$ accrues $\lfloor 0.35 R_{\text{net}} / 10 \rfloor = 0.035\,R_{\text{net}}$ (`0.55335000 KRISTA` in Period 0) in `rewarddb`; each unsolved seat ($10 - |S_A|$) forfeits its slot.
+- **Signer-Only LLMQ Payout:** Given ramp-adjusted pool $R_{\text{LLMQ}}(M) = \lfloor 0.35 R_{\text{net}} \cdot \max(1, \min(M, 25)) / 25 \rfloor$, each $u \in S_Q$ accrues $\lfloor R_{\text{LLMQ}}(M) / N_Q \rfloor$ in `rewarddb` (`0.35 R_net / N_Q` when $M \ge 25$); each non-signing member ($N_Q - |S_Q|$) forfeits its slot.
+- **ADAM Miner Seat Payout:** Given effective miner pool $R_{\text{part}}(M) = \lfloor 0.35 R_{\text{net}} \rfloor + (0.35 R_{\text{net}} - R_{\text{LLMQ}}(M))$, each solved seat $i \in S_A$ accrues $\lfloor R_{\text{part}}(M) / 10 \rfloor$ (`0.035 R_net = 0.55335000 KRISTA` in Period 0 steady state) in `rewarddb`; each unsolved seat ($10 - |S_A|$) forfeits its slot.
 - **Unclaimed Slot Conservation:** Total forfeited reward $\Delta_{\text{unclaimed}}$ splits symmetrically: $50\%$ immediate zero-UTXO `OP_RETURN <"KTBRN">` burn and $50\%$ Accrued Treasury credit inside `rewarddb`.
 - **PoW vs. PoS Producer Split:** A PoW block producer receives $0.20\,R_{\text{net}} + \text{Fees}$ (`3.16200000 KRISTA` + fees in Period 0) immediately in `tx[0].vout[0]` (folding any matching `rewarddb` flush directly into `vout[0]`); a PoS block producer splits $20\%$ into $17.00\%$ immediate Staker coinstake (`2.68770000 KRISTA` + fees in `tx[1]`) plus $3.00\%$ PoS Coordinator (`0.47430000 KRISTA`) accrued in `rewarddb`.
 
-**Table 5.** *KTIP-0016 Model D (`45 / 35 / 20`) Block Reward Allocation and KTIP-0015 `rewarddb` Parameters (`v2.3.1.0`).*
+**Table 5.** *KTIP-0016 Model D (`45 / 35 / 20`, with `M < 25` Ramp-In) Block Reward Allocation and KTIP-0015 `rewarddb` Parameters (`v2.4.0.0`).*
 
-| Allocation / Ledger Parameter | Net Pool Share | Period 0 / Block (`15.81 KRISTA` Net) | Period 0 / Day (`2,880` blks) | Settlement / Consensus Mechanism |
+| Allocation / Ledger Parameter | Steady Net Pool Share ($M \ge 25$) | Period 0 / Block (`15.81 KRISTA` Net) | Period 0 / Day (`2,880` blks) | Settlement / Consensus Mechanism |
 | :--- | :--- | :--- | :--- | :--- |
-| **Passive Masternode (`4,200 KRISTA`)** | **`10.00%`** | `1.58100000 KRISTA` | `4,553.28 KRISTA` | Accrued in `rewarddb` (`GetModelDPassiveMasternodePayee`) |
-| **Signer-Only LLMQ (`5 -> 9 -> 11 -> 15`)** | **`35.00%`** | `5.53350000 KRISTA` (`35% / N_Q`) | `15,936.48 KRISTA` | Accrued in `rewarddb` (`"KTLQ"` lag-1 signers only at `201+`) |
-| **ADAM `10`-Seat Miners (`5 CL + 5 Free`)** | **`35.00%`** (`17.5% + 17.5%`) | `5.53350000 KRISTA` (`0.55335000` / seat) | `15,936.48 KRISTA` | Accrued in `rewarddb` (`!vAdamSolutions[i].empty()`) |
+| **Passive Masternode (`4,200 KRISTA`)** | **`10.00%`** | `1.58100000 KRISTA` | `4,553.28 KRISTA` | Accrued in `rewarddb` (`GetModelDPassiveMasternodePayee`; supports `0xfffffffd` KTIP-0013 splits) |
+| **Signer-Only LLMQ (`5 -> 9 -> 11 -> 15`)** | **`35.00%`** ($M < 25$: $35\% \cdot M/25$) | `5.53350000 KRISTA` (`35% / N_Q`) | `15,936.48 KRISTA` | Accrued in `rewarddb` (`"KTLQ"` lag-1 signers only at `202+` Mainnet / `201+` TN-RT) |
+| **ADAM `10`-Seat Miners (`5 CL + 5 Free`)** | **`35.00%`** (`17.5% + 17.5%`, + ramp shift) | `5.53350000 KRISTA` (`0.55335000` / seat) | `15,936.48 KRISTA` | Accrued in `rewarddb` (`!vAdamSolutions[i].empty()`) |
 | **Block Producer (`PoW` / `PoS`)** | **`20.00%` + `100%` Fees** | `3.16200000 KRISTA` (PoS: `17%` `2.6877` + `3%` Coord `0.4743`) | `9,106.56 KRISTA` | PoW `20%` (`vout[0]` fold) & PoS `17%` immediate; PoS Coord `3%` `rewarddb` |
 | **Unclaimed LLMQ / Miner Slots** | `50%` Burn / `50%` Treasury | Dynamic | Dynamic | Immediate `OP_RETURN <"KTBRN">` Burn + `rewarddb` Accrued Treasury |
 | **KTIP-0015 `rewarddb` Thresholds** | Active Block `1+` (`BASE_NETWORK`) | Flush: **`4.20000000 KRISTA`** (`max(0.01, Val * 21 / 85)`) | `2,880`-blk (`24h`) inactivity (`>= 0.0001`) | `259,200`-blk (`90d`) sub-dust burn prune; max `16` flushes/blk; 1-blk-lag FIFO |
 
 **On-Chain PoSe Scoring Rules (`src/evo/deterministicmns.cpp`):** Because Masternodes no longer mine in `vAdamMiners`, ADAM committee displacement causes zero MN PoSe penalties. At each block, `CDeterministicMNManager` updates `nPoSePenalty` strictly via:
 
-$$\Delta_{\text{PoSe}}(v) = \begin{cases} -5 \text{ (clamped at } 0\text{)}, & \text{if } v \in \texttt{vVerifiedLlmqSigners} \cup \{\texttt{signingCoordKey}\}, \\ +5, & \text{if } v = \texttt{missedPrimaryCoordKey} \text{ (replaced on-chain by fallback)}, \\ 0, & \text{if } v \in \mathcal{Q} \setminus S_Q \text{ (LLMQ non-signer; } \frac{40\%}{N_Q}\text{ share forfeited only)}, \end{cases}$$
+$$\Delta_{\text{PoSe}}(v) = \begin{cases} -5 \text{ (clamped at } 0\text{)}, & \text{if } v \in \texttt{vVerifiedLlmqSigners} \cup \{\texttt{signingCoordKey}\}, \\ +5, & \text{if } v = \texttt{missedPrimaryCoordKey} \text{ (replaced on-chain by fallback)}, \\ 0, & \text{if } v \in \mathcal{Q} \setminus S_Q \text{ (LLMQ non-signer; } \frac{R_{\text{LLMQ}}(M)}{N_Q}\text{ share forfeited only)}, \end{cases}$$
 
 paired with `nPoseReviveCooldownBlocks = 120` on Mainnet (`12` on Testnet/Regtest).
 
-**Theorem 7 (Consolidated Epoch Soundness, 3-Tier Role-Disjointness, `45/35/20` Conservation, and PoSe Equilibrium).** *Under KristaTech `v2.3.1.0` (`PROTOCOL_VERSION = 71009`): (i) the 3-epoch `UpgradeIndex` state machine partitions block heights uniquely into Pre-Model D (`1 <= H < 200`, `BASE_NETWORK` rules active), Model D Transition (`H = 200`), and Lag-1 `"KTLQ"` Steady State (`H >= 201`) with exact zero-reset chain preservation; (ii) active Masternodes ($\mathcal{M}_H$), Coin-Lock miners ($\mathcal{C}_H$), and Free Entry miners ($\mathcal{F}_H$) satisfy $\mathcal{M}_H \cap \text{vAdamMiners}_H = \emptyset$, and no non-zero `MatchPoWLockRegistration` output (`10 KRISTA`) can enter mempool or chainstate (`bad-txns-powlock-deprecated`); (iii) per-block emission plus `rewarddb` state changes strictly conserve $R_{\text{gross}}(H)$ under `GetExpectedBlockMintLimit` without unbacked inflation; and (iv) honest Masternodes experience non-positive expected PoSe drift ($\mathbb{E}[\Delta_{\text{PoSe}}] \le 0$) while missed primary Coordinator liveness faults remain deterministically bounded.*
+**Theorem 7 (Consolidated Epoch Soundness, 3-Tier Role-Disjointness, `45/35/20` Conservation, and PoSe Equilibrium).** *Under KristaTech `v2.4.0.0` (`PROTOCOL_VERSION = 71011`): (i) the 3-epoch `UpgradeIndex` state machine partitions block heights uniquely into Pre-Model D (`1 <= H < 200`, `BASE_NETWORK` rules active), Model D Transition (`H = 200`), and Steady-State Lag-1 `"KTLQ"` Enforcement (`H >= 202` Mainnet / `H >= 201` Testnet & Regtest) with exact zero-reset chain preservation; (ii) active Masternodes ($\mathcal{M}_H$), Coin-Lock miners ($\mathcal{C}_H$), and Free Entry miners ($\mathcal{F}_H$) satisfy $\mathcal{M}_H \cap \text{vAdamMiners}_H = \emptyset$, and no non-zero `MatchPoWLockRegistration` output (`10 KRISTA`) can enter mempool or chainstate (`bad-txns-powlock-deprecated`); (iii) per-block emission plus `rewarddb` state changes strictly conserve $R_{\text{gross}}(H)$ under `GetExpectedBlockMintLimit` without unbacked inflation; and (iv) honest Masternodes experience non-positive expected PoSe drift ($\mathbb{E}[\Delta_{\text{PoSe}}] \le 0$) while missed primary Coordinator liveness faults remain deterministically bounded.*
 
-*Proof Sketch.* (i) By `NetworkUpgradeState` (`src/consensus/upgrades.cpp`), `BASE_NETWORK` (`h = 0`) is `UPGRADE_ACTIVE` for all $H \ge 0$ (enforcing SegWit/Taproot, `rewarddb`, Adaptive PoW, and BLS pinning from Block `1`), `UPGRADE_MODELD` activates monotonically at $H = 200$, and `IsLlmqReceiptRequired` triggers via `IsModelDActive(H - 1)` starting at `UPGRADE_MODELD + 1` ($H = 201$ on Testnet/Regtest, and immediately following the `H > nAdamQuorumEnforcementHeight = 200` boundary on Mainnet) whenever $|\mathcal{M}_{H-2}| \ge 5$, while `UPGRADE_TESTDUMMY` (`h = -1`) remains permanently `UPGRADE_DISABLED`. (ii) In `SelectAdamNodes`, `minerPool` explicitly filters out every key $k \in \texttt{masternodeKeys}$ before `ElectDualTrackValidators` fills the `10` seats (`5` Coin-Lock + `5` Free Entry with bidirectional spillover); in `CheckTransaction` (`src/consensus/tx_verify.cpp`), any transaction with a `MatchPoWLockRegistration` output that violates `!IsZeroCoinPoWTransaction(tx) || txout.nValue > 0` fails statelessly with `bad-txns-powlock-deprecated`. (iii) Every credit $c_i$ written into `rewarddb` at height $H$ (for Passive MN $10\%$, verified `"KTLQ"` signers $40\%/N_Q$, solved ADAM seats $3\%$, PoS Coordinator $3\%$, and $50\%$ unclaimed Treasury) is deducted one-for-one from `GetExpectedBlockMintLimit` (`limit128 -= nTotalDeferredCredits`) and re-added only when dequeued by 1-block-lag FIFO flush (`limit128 += nTotalFlushed + nTotalDustBurned`), guaranteeing exact 128-bit integer conservation across arbitrary flush thresholds (`4.20000000 KRISTA`) and `2,880`-block inactivity sweeps. (iv) Honest active Masternodes sign `"KTLQ"` receipts and Coordinator duties when elected, accruing $-5$ recovery per event, whereas transient network omission in LLMQ signing incurs $0$ PoSe penalty (only forfeiting the $40\%/N_Q$ reward into $50\%$ burn / $50\%$ treasury); only missed primary Coordinator slots replaced on-chain via `GetAdamFallbackCoordinatorCandidates` incur $+5$ penalty, bounding persistent non-responsive leaders via `nPoseReviveCooldownBlocks = 120`. $\blacksquare$
+*Proof Sketch.* (i) By `NetworkUpgradeState` (`src/consensus/upgrades.cpp`), `BASE_NETWORK` (`h = 0`) is `UPGRADE_ACTIVE` for all $H \ge 0$ (enforcing SegWit/Taproot, `OP_CHECKTEMPLATEVERIFY`, `rewarddb`, Adaptive PoW, and BLS pinning from Block `1`), `UPGRADE_MODELD` activates monotonically at $H = 200$, and `IsLlmqReceiptRequired` triggers via `IsModelDActive(H - 1)` starting at `201` on Testnet/Regtest and at **`202+`** on Mainnet (`H - 1 > nAdamQuorumEnforcementHeight = 200`) whenever $|\mathcal{M}_{H-2}| \ge 5$, while `UPGRADE_TESTDUMMY` (`h = -1`) remains permanently `UPGRADE_DISABLED`. (ii) In `SelectAdamNodes`, `minerPool` explicitly filters out every key $k \in \texttt{masternodeKeys}$ before `ElectDualTrackValidators` fills the `10` seats (`5` Coin-Lock + `5` Free Entry with bidirectional spillover); in `CheckTransaction` (`src/consensus/tx_verify.cpp`), any transaction with a `MatchPoWLockRegistration` output that violates `!IsZeroCoinPoWTransaction(tx) || txout.nValue > 0` fails statelessly with `bad-txns-powlock-deprecated`. (iii) Under `ComputeModelDNetSplits`, $R_{\text{MN}} + R_{\text{LLMQ}}(M) + R_{\text{part}}(M) = 0.80\,R_{\text{net}}$ for every $M \ge 0$, and every credit $c_i$ written into `rewarddb` at height $H$ (for Passive MN $10\%$, verified `"KTLQ"` signers $\lfloor R_{\text{LLMQ}}(M)/N_Q \rfloor$, solved ADAM seats $\lfloor R_{\text{part}}(M)/10 \rfloor$, PoS Coordinator $3\%$, and $50\%$ unclaimed Treasury, routing `0xfffffffd` MNs through KTIP-0013 splits) is deducted one-for-one from `GetExpectedBlockMintLimit` (`limit128 -= nTotalDeferredCredits`) and re-added only when dequeued by 1-block-lag FIFO flush (`limit128 += nTotalFlushed + nTotalDustBurned`), guaranteeing exact 128-bit integer conservation across arbitrary flush thresholds (`4.20000000 KRISTA`) and `2,880`-block inactivity sweeps. (iv) Honest active Masternodes sign `"KTLQ"` receipts and Coordinator duties when elected, accruing $-5$ recovery per event, whereas transient network omission in LLMQ signing incurs $0$ PoSe penalty (only forfeiting the $\frac{R_{\text{LLMQ}}(M)}{N_Q}$ reward into $50\%$ burn / $50\%$ treasury); only missed primary Coordinator slots replaced on-chain via `GetAdamFallbackCoordinatorCandidates` incur $+5$ penalty, bounding persistent non-responsive leaders via `nPoseReviveCooldownBlocks = 120`. $\blacksquare$
 
 ---
 
@@ -466,20 +466,54 @@ To demonstrate MESCAL's end-to-end rigor from declarative JSON through compiled 
 ```json
 {
   "basic": {
-    "verify-secret": { "role": "hash160", "mode": "htlc-equal", "hash": "89abcdef0123456789abcdef0123456789abcdef" },
-    "bob-sig":       { "role": "equalverify-checksig", "pubkeyhash": "1111111111111111111111111111111111111111" },
-    "refund-time":   { "role": "lock-time", "locktime": 900000 },
-    "alice-sig":     { "role": "equalverify-checksig", "pubkeyhash": "2222222222222222222222222222222222222222" }
+    "verify-secret": {
+      "role": "hash160",
+      "mode": "htlc-equal",
+      "inputs": [
+        { "name": "Hash160", "type": "string-or-number", "value": "89abcdef0123456789abcdef0123456789abcdef" }
+      ]
+    },
+    "bob-sig": {
+      "role": "equalverify-checksig",
+      "inputs": [
+        { "name": "PubkeyHash", "type": "pubkeyhash", "value": "1111111111111111111111111111111111111111" }
+      ]
+    },
+    "refund-time": {
+      "role": "lock-time",
+      "inputs": [
+        { "name": "Lock-Until", "type": "timestamp-or-block-height", "value": 900000 }
+      ]
+    },
+    "alice-sig": {
+      "role": "equalverify-checksig",
+      "inputs": [
+        { "name": "PubkeyHash", "type": "pubkeyhash", "value": "2222222222222222222222222222222222222222" }
+      ]
+    }
   },
   "condition": {
     "htlc-branch": {
       "role": "if-condition",
-      "expressions": ["verify-secret"],
-      "true":  ["bob-sig"],
-      "false": ["refund-time", "alice-sig"]
+      "expressions": [
+        { "type": "basic", "name": "verify-secret" }
+      ],
+      "true": [
+        { "type": "basic", "name": "bob-sig" }
+      ],
+      "false": [
+        { "type": "basic", "name": "refund-time" },
+        { "type": "basic", "name": "alice-sig" }
+      ]
     }
   },
-  "contract": { "atomic-swap": ["htlc-branch"] },
+  "contract": {
+    "atomic-swap": {
+      "actions": [
+        { "type": "condition", "name": "htlc-branch" }
+      ]
+    }
+  },
   "active_contract": "atomic-swap"
 }
 ```
@@ -493,26 +527,63 @@ To demonstrate MESCAL's end-to-end rigor from declarative JSON through compiled 
 
 #### Contract II: Mediated 2-of-3 Escrow with Deterministic Timelock Fallback
 
-**Policy:** Buyer, Seller, and Mediator share a 2-of-3 cooperative multisig custody path (`required: 2` over `[pk_Buyer, pk_Seller, pk_Mediator]`), augmented by an outer `if-condition` using `stack-input` enabling unilateral Buyer refund after block $\tau = 950{,}000$ if both counterparty and mediator vanish.
+**Policy:** Buyer, Seller, and Mediator share a 2-of-3 cooperative multisig custody path (`"m": 2`, `"n": 3` over `[pk_Buyer, pk_Seller, pk_Mediator]`), augmented by an outer `if-condition` using `stack-input` enabling unilateral Buyer refund after block $\tau = 950{,}000$ if both counterparty and mediator vanish.
 
 ```json
 {
   "basic": {
     "escrow-guard": { "role": "stack-input" },
-    "coop-2of3":    { "role": "multi-signature", "required": 2,
-                      "pubkeys": ["02aaaa...33B", "02bbbb...33B", "03cccc...33B"] },
-    "expiry":       { "role": "lock-time", "locktime": 950000 },
-    "buyer-refund": { "role": "equalverify-checksig", "pubkeyhash": "3333333333333333333333333333333333333333" }
+    "coop-2of3": {
+      "role": "multi-signature",
+      "inputs": [
+        { "name": "m", "type": "number", "value": 2 },
+        { "name": "n", "type": "number", "value": 3 },
+        {
+          "name": "Signatures",
+          "type": "array",
+          "value": [
+            "02ee1fb80068f574b0d110009f110f703161cd358889a7bc48c613aa898136660f",
+            "03ee1fb80068f574b0d110009f110f703161cd358889a7bc48c613aa898136660a",
+            "02cd98ef1234a567bcde0123ef5678cd12345678ab12345678cd12345678ef1234"
+          ]
+        }
+      ]
+    },
+    "expiry": {
+      "role": "lock-time",
+      "inputs": [
+        { "name": "Lock-Until", "type": "timestamp-or-block-height", "value": 950000 }
+      ]
+    },
+    "buyer-refund": {
+      "role": "equalverify-checksig",
+      "inputs": [
+        { "name": "PubkeyHash", "type": "pubkeyhash", "value": "3333333333333333333333333333333333333333" }
+      ]
+    }
   },
   "condition": {
     "escrow-policy": {
       "role": "if-condition",
-      "expressions": ["escrow-guard"],
-      "true":  ["coop-2of3"],
-      "false": ["expiry", "buyer-refund"]
+      "expressions": [
+        { "type": "basic", "name": "escrow-guard" }
+      ],
+      "true": [
+        { "type": "basic", "name": "coop-2of3" }
+      ],
+      "false": [
+        { "type": "basic", "name": "expiry" },
+        { "type": "basic", "name": "buyer-refund" }
+      ]
     }
   },
-  "contract": { "mediated-escrow": ["escrow-policy"] },
+  "contract": {
+    "mediated-escrow": {
+      "actions": [
+        { "type": "condition", "name": "escrow-policy" }
+      ]
+    }
+  },
   "active_contract": "mediated-escrow"
 }
 ```
@@ -526,19 +597,35 @@ To demonstrate MESCAL's end-to-end rigor from declarative JSON through compiled 
 
 #### Contract III: Protocol-Bound `coin-lock-miner` Registration (`250 KRISTA`) with `BASE_NETWORK` BLS Prefix
 
-**Policy:** Under KTIP-0016's 3-tier role separation (`0 -> 250 -> 4,200 KRISTA`), a Tier 2 miner locks **`250 KRISTA`** (`MINER_REGISTRATION_LOCK_AMOUNT`) from `100+`-confirmation inputs (max `1` tx/block, `1` output/tx) under a protocol-tracked registration commitment binding identity key `pk_33`, expiration locktime $\tau = 1{,}050{,}000$, and payout hash `h20`, augmented at transaction-construction time under `BASE_NETWORK` (`nHeight >= 1`) by its 48-byte BLS public key and 96-byte BLS Proof-of-Possession to compete for **`5` dedicated seats** (`17.5%` net pool = `0.55335000 KRISTA` per solved seat in Period 0 settled in `rewarddb`). Conversely, Tier 3 Free Entry miners (`0 KRISTA`, `4` seats / `17.5%` net pool) employ `pow-miner` (`MatchPoWLockRegistration`, `0x01:0` sentinel, adaptive `HashX11KVS` `15–19` bit Mainnet, cap 150), whereas legacy `10 KRISTA` non-zero `MatchPoWLockRegistration` outputs are unconditionally rejected (`bad-txns-powlock-deprecated`).
+**Policy:** Under KTIP-0016's 3-tier role separation (`0 -> 250 -> 4,200 KRISTA`), a Tier 2 miner locks **`250 KRISTA`** (`MINER_REGISTRATION_LOCK_AMOUNT`) from `100+`-confirmation inputs (max `1` tx/block, `1` output/tx) under a protocol-tracked registration commitment binding identity key `pk_33`, expiration locktime $\tau = 1{,}050{,}000$, and payout hash `h20`, augmented at transaction-construction time under `BASE_NETWORK` (`nHeight >= 1`) by its 48-byte BLS public key and 96-byte BLS Proof-of-Possession to compete for **`5` dedicated seats** (`17.5%` base net pool = `0.55335000 KRISTA` per solved seat in Period 0 steady state settled in `rewarddb`). Conversely, Tier 3 Free Entry miners (`0 KRISTA`, `5` seats / `17.5%` base net pool) employ `pow-miner` (`MatchPoWLockRegistration`, `0x01:0` sentinel, adaptive `HashX11KVS` `15–19` bit Mainnet, cap `150`, mempool queue `16`, consensus `1`/block), whereas legacy `10 KRISTA` non-zero `MatchPoWLockRegistration` outputs are unconditionally rejected (`bad-txns-powlock-deprecated`).
 
 ```json
 {
   "basic": {
     "tier2-reg": {
       "role": "coin-lock-miner",
-      "pubkey": "02deadbeef...33B",
-      "locktime": 1050000,
-      "pubkeyhash": "4444444444444444444444444444444444444444"
+      "inputs": [
+        {
+          "name": "Pubkey",
+          "type": "pubkey",
+          "value": "03ab89ef1234a567bcde0123ef5678cd12345678ab12345678cd12345678ef1235"
+        },
+        { "name": "Lock-Until", "type": "timestamp-or-block-height", "value": 1050000 },
+        {
+          "name": "PubkeyHash",
+          "type": "pubkeyhash",
+          "value": "4444444444444444444444444444444444444444"
+        }
+      ]
     }
   },
-  "contract": { "miner-reg": ["tier2-reg"] },
+  "contract": {
+    "miner-reg": {
+      "actions": [
+        { "type": "basic", "name": "tier2-reg" }
+      ]
+    }
+  },
   "active_contract": "miner-reg"
 }
 ```
@@ -555,11 +642,34 @@ To demonstrate MESCAL's end-to-end rigor from declarative JSON through compiled 
 
 ```json
 {
+  "target": "tapscript",
   "basic": {
-    "inactivity-delay": { "role": "lock-time", "locktime": 1200000 },
-    "heir-auth":        { "role": "check-signature-verification", "pubkey": "03998877...33B", "verify": false }
+    "inactivity-delay": {
+      "role": "lock-time",
+      "inputs": [
+        { "name": "Lock-Until", "type": "timestamp-or-block-height", "value": 1200000 }
+      ]
+    },
+    "heir-auth": {
+      "role": "check-signature-verification",
+      "verify": false,
+      "inputs": [
+        {
+          "name": "Pubkey",
+          "type": "pubkey",
+          "value": "02cd98ef1234a567bcde0123ef5678cd12345678ab12345678cd12345678ef1236"
+        }
+      ]
+    }
   },
-  "contract": { "inheritance-leaf": ["inactivity-delay", "heir-auth"] },
+  "contract": {
+    "inheritance-leaf": {
+      "actions": [
+        { "type": "basic", "name": "inactivity-delay" },
+        { "type": "basic", "name": "heir-auth" }
+      ]
+    }
+  },
   "active_contract": "inheritance-leaf"
 }
 ```
@@ -591,7 +701,7 @@ MESCAL integrates across KristaTech's RPC layer (`src/rpc/rawtransaction.cpp`, `
 
 ## 7. Design Trade-Offs, Formal Verification Roadmap, and Conclusion
 
-**Intentional Design Trade-Offs and Tapscript Migration Path.** Rigorous academic transparency requires stating three architectural boundaries inherent in KristaTech `v2.3.1.0`'s implementation:
+**Intentional Design Trade-Offs and Tapscript Migration Path.** Rigorous academic transparency requires stating three architectural boundaries inherent in KristaTech `v2.4.0.0`'s implementation:
 
 1. **Dual-Target `multi-signature` Emission (`legacy` vs. `tapscript` `OP_CHECKSIGADD`):** Because `SIGVERSION_TAPSCRIPT` disables `OP_CHECKMULTISIG` under BIP-342 (`SCRIPT_ERR_TAPSCRIPT_CHECKMULTISIG`), `CMescal::Compile` supports `MescalCompileTarget` (root JSON `"target": "legacy" | "tapscript"`, defaulting to `LEGACY` for P2SH compatibility and automatically selecting `TAPSCRIPT` in `compilemescaltotaproot`): in `TAPSCRIPT` mode `multi-signature` emits canonical BIP-342 `<pk_1> OP_CHECKSIG [<pk_2> OP_CHECKSIGADD ...] <m> OP_NUMEQUAL` chains accepting both `32`-byte x-only Schnorr and `33/65`-byte ECDSA keys, and `CMescal::Decompile` reconstructs `"target": "tapscript"` for exact round-trip invertibility.
 2. **Canonical Normalization vs. Bit-Exact Round-Tripping in `Decompile`:** Because distinct named `"basic"` labels and redundant stack markers (`drop`, trivial numeric expressions) can collapse or normalize into prioritized templates during compilation, `CMescal::Decompile` guarantees semantic equivalence ($\equiv_{\text{sem}}$) and canonical AST structure rather than bit-for-bit preservation of original identifier strings or dead `contract` dictionary labels not active in `active_contract`.
@@ -599,7 +709,7 @@ MESCAL integrates across KristaTech's RPC layer (`src/rpc/rawtransaction.cpp`, `
 
 **Formal Verification Roadmap.** The explicit EBNF grammar (§2.3), finite `16`-role primitive set (Table 2), 3-epoch `UpgradeIndex` state machine (§4.4), and absence of backwards jumps make MESCAL an ideal target for machine-checked verification: (i) translating `CMescal::Compile` and `CMescal::Decompile` semantics into Coq or Lean 4 to machine-check **Theorems 1–2** across every role boundary condition; (ii) connecting SMT-backed symbolic execution over compiled `CScript` outputs in `VisualDesignerDialog` to verify witness non-deadlock (proving every contract possesses at least one satisfiable branch prior to funding); and (iii) extending machine-checked proofs to `rewarddb` 128-bit flush conservation and PoSe boundedness (**Theorem 7**). Native `"target": "tapscript"` (`OP_CHECKSIGADD`) compilation and round-trip decompilation are already realized directly in `CMescal` (`src/script/mescal.{h,cpp}`).
 
-**Conclusion.** MESCAL demonstrates that UTXO blockchains need not choose between the auditability hazards of Turing-complete mutable VMs and the fragility of hand-crafted raw stack assembly. Through a compact declarative JSON AST bounded by global DAG step accounting (`nSteps <= 2048`), pattern-prioritized decompilation, deprecation of legacy stateful VM opcodes, BIP-141/144/341/342/350 Native SegWit Taproot-MAST encapsulation with `SIGVERSION_TAPSCRIPT` validation-weight bounds, and `SEC-13` wallet custody isolation, **KristaTech Core `v2.3.1.0` (`PROTOCOL_VERSION = 71009`, `MIN_PEER_PROTO_VERSION = 71009`)** embeds verifiable smart contracts directly within its consolidated 3-epoch architecture (`BASE_NETWORK = 0`, `UPGRADE_MODELD = 200`, `UPGRADE_TESTDUMMY = -1`) and KTIP-0016 strict 3-tier role separation (`0 -> 250 -> 4,200 KRISTA`)—while preserving `17`-algorithm `3`-permutation (`4,080`-permutation) ADAM puzzles, `PoS + live self-renewing PoL (1x–3x)` staking, `45s -> 60s -> 120s` PoBLS coordinator/standby/relaxation timers, `2/3` BFT LLMQs (`5 -> 9 -> 11 -> 15`), BIP-324 v2 transport, Sentry relay topology, and KTIP-0015 `rewarddb` deferred settlement (`4.20000000 KRISTA`) with zero chain reset.
+**Conclusion.** MESCAL demonstrates that UTXO blockchains need not choose between the auditability hazards of Turing-complete mutable VMs and the fragility of hand-crafted raw stack assembly. Through a compact declarative JSON AST bounded by global DAG step accounting (`nSteps <= 2048`), pattern-prioritized decompilation, deprecation of legacy stateful VM opcodes, BIP-141/144/341/342/350 Native SegWit Taproot-MAST encapsulation with `SIGVERSION_TAPSCRIPT` validation-weight bounds, bare `TX_MESCAL_CONTRACT` policy limits (`1,650 B / 15 sigops`), `OP_CHECKTEMPLATEVERIFY` (`0xb3`) & `NULLDUMMY` mandatory script rules, and `SEC-13` wallet custody isolation, **KristaTech Core `v2.4.0.0` (`PROTOCOL_VERSION = 71011`, `MIN_PEER_PROTO_VERSION = 71010`, `SHMN_OFFER_PROTO_VERSION = 71011`)** embeds verifiable smart contracts directly within its consolidated 3-epoch architecture (`BASE_NETWORK = 0`, `UPGRADE_MODELD = 200`, `UPGRADE_TESTDUMMY = -1`) and KTIP-0016 strict 3-tier role separation (`0 -> 250 -> 4,200 KRISTA`, `5 + 5` seats, `45/35/20` with `M < 25` ramp-in)—while preserving `17`-algorithm `3`-permutation (`4,080`-permutation) ADAM puzzles, `PoS + live self-renewing PoL (1x–3x)` Best-Kernel staking (`#602+`), `45s -> 60s -> 120s` PoBLS coordinator/standby/relaxation timers, `2/3` BFT LLMQs (`5 -> 9 -> 11 -> 15`, `"KTLQ"` `202+` MN / `201+` TN-RT), KTIP-0013 trustless shared masternodes (`0xfffffffd`), BIP-324 v2 transport, Sentry relay topology, and KTIP-0015 `rewarddb` deferred settlement (`4.20000000 KRISTA`) with zero chain reset.
 
 ---
 
@@ -618,8 +728,8 @@ MESCAL integrates across KristaTech's RPC layer (`src/rpc/rawtransaction.cpp`, `
 [11] R. O'Connor, "Simplicity: A New Language for Blockchains," *Proc. ACM SIGPLAN Workshop on Programming Languages and Analysis for Security (PLAS)*, pp. 107–120, 2017.  
 [12] A. Poelstra, P. Wuille, and S. Sanket, "Miniscript: Structured Bitcoin Script Composition & Static Analysis," *Blockstream Research Specification*, 2019.  
 [13] M. Bartoletti and R. Zunino, "BitML: A Calculus for Bitcoin Smart Contracts," *Proc. ACM SIGSAC Conference on Computer and Communications Security (CCS)*, pp. 83–100, 2018.  
-[14] KristaTech Core Contributors, *KTIP-0008: MESCAL Declarative Smart Contracts & Taproot Integration (`doc/ktips/KTIP-0008_MESCAL.md`)*, *MESCAL Architecture Reference (`doc/MESCAL.md`)*, *MESCAL Usecases (`doc/MESCAL_Usecases.md`)*, and `src/script/mescal.{h,cpp}` (`v2.3.1.0`, `PROTOCOL_VERSION = 71009`), 2026.  
+[14] KristaTech Core Contributors, *KTIP-0008: MESCAL Declarative Smart Contracts & Taproot Integration (`doc/ktips/KTIP-0008_MESCAL.md`)*, *MESCAL Architecture Reference (`doc/MESCAL.md`)*, *MESCAL Usecases (`doc/MESCAL_Usecases.md`)*, and `src/script/mescal.{h,cpp}` (`v2.4.0.0`, `PROTOCOL_VERSION = 71011`), 2026.  
 [15] KristaTech Core Contributors, *KTIP-0015: Deterministic Accrued Reward Ledger & Auto-Flush (`doc/ktips/KTIP-0015_Reward_Ledger.md`)* and `src/evo/rewardledger.{h,cpp}`, 2026.  
-[16] KristaTech Core Contributors, *KTIP-0016: Architectural Simplification & 3-Tier Role Separation (`doc/ktips/KTIP-0016_Role_Separation_Simplification.md`)*, `src/consensus/params.h`, `src/consensus/upgrades.cpp`, `src/adam/adam_election.cpp`, and `src/masternode-payments.cpp` (`v2.3.1.0`, `PROTOCOL_VERSION = 71009`), 2026.  
+[16] KristaTech Core Contributors, *KTIP-0016: Architectural Simplification & 3-Tier Role Separation (`doc/ktips/KTIP-0016_Role_Separation_Simplification.md`)*, `src/consensus/params.h`, `src/consensus/upgrades.cpp`, `src/adam/adam_election.cpp`, and `src/masternode-payments.cpp` (`v2.4.0.0`, `PROTOCOL_VERSION = 71011`), 2026.  
 [17] KristaTech Core Contributors, *KTIP-0009: Non-Masternode Miner Registration (`doc/ktips/KTIP-0009_Miner_Registration_Dual_Track.md`, `doc/Miner_Registration.md`)* and *KTIP-0006: Model D Cooperative Economics (`doc/ktips/KTIP-0006_Model_D.md`)*, 2026.  
 [18] KristaTech Core Contributors, *KTIP-0014: Deterministic Masternodes (`doc/ktips/KTIP-0014_Deterministic_Masternodes.md`)* and `src/evo/deterministicmns.{h,cpp}`, 2026.

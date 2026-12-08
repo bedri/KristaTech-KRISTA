@@ -2,12 +2,12 @@
 
 ## Supported Versions
 
-Only the latest release on the active Mainnet protocol branch (`develop` / `v2.3.1.0`, Protocol `71009`) receives security updates.
+Only the latest release on the active Mainnet protocol branch (`develop` / `v2.4.0.0`, Protocol `71011`, `MIN_PEER_PROTO_VERSION = 71010`) receives security updates.
 
 | Version | Protocol Version | Supported |
 | --- | --- | --- |
-| `v2.3.1.x` | `71009` | Yes |
-| `< v2.3.1.0` | `<= 71008` | No |
+| `v2.4.0.x` | `71011` (`min 71010`) | Yes |
+| `< v2.4.0.0` | `<= 71009` | No |
 
 ## Reporting a Vulnerability
 
@@ -32,7 +32,7 @@ When reporting, please include:
 ## Scope
 
 This policy covers:
-- **KristaTech Core (`kristatechd`, `kristatech-cli`, `kristatech-tx`, `kristatech-qt`):** Consensus (ADAM, PoS + PoL, KTDIP3, Model D, KTIP-0015/0016, MESCAL v2), P2P (`BIP324` v2 transport), RPC, and wallet cryptography.
+- **KristaTech Core (`kristatechd`, `kristatech-cli`, `kristatech-tx`, `kristatech-qt`):** Consensus (ADAM, PoS + PoL, KTDIP3, Model D, KTIP-0013 Shared Masternodes / `OP_CTV` / `MuSig2` / `BIP-371/373` PSBT / Instant Coop Exit, KTIP-0015/0016, MESCAL v2), P2P (`BIP324` v2 transport, `shmnoffer` `71011`), RPC, and wallet cryptography.
 - **Official Ecosystem Repositories:** Electrum SPV Server, Wallet SDK, Light/Browser/Mobile Wallets, Explorer, Website, MESCAL Web, Treasury Portal, Faucet, Masternode Setup, and Miner Manager.
 
 ## Critical Reminders

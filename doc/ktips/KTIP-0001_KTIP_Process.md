@@ -55,7 +55,7 @@ Every KTIP must begin with a metadata header block (enclosed in a text block) an
 | **KTIP-0003** | PoMPA Weight & Dual Mining | Standard Track (Consensus) | Active | [EN](KTIP-0003_PoMPA_Dual_Mining.md) / [TR](KTIP-0003_PoMPA_Dual_Mining_TR.md) |
 | **KTIP-0004** | PoMBL Dual-Signature Validation | Standard Track (Consensus) | Active | [EN](KTIP-0004_PoMBL.md) / [TR](KTIP-0004_PoMBL_TR.md) |
 | **KTIP-0005** | PoBLS Hybrid ECDSA/BLS12-381 Signature Consensus | Standard Track (Consensus) | Active | [EN](KTIP-0005_PoBLS.md) / [TR](KTIP-0005_PoBLS_TR.md) |
-| **KTIP-0006** | Model D Network Upgrade (LLMQ, DKG & Reward Splits) | Standard Track (Consensus) | Active | [EN](KTIP-0006_Model_D.md) / [TR](KTIP-0006_Model_D_TR.md) |
+| **KTIP-0006** | Model D Network Upgrade (LLMQ, Deterministic Quorums & Reward Splits) | Standard Track (Consensus) | Active (Updated by KTIP-0015/0016) | [EN](KTIP-0006_Model_D.md) / [TR](KTIP-0006_Model_D_TR.md) |
 | **KTIP-0007** | Protocol Scaling Upgrade (8 MB Blocks, 30s Spacing, BIP152) | Standard Track (Consensus) | Active | [EN](KTIP-0007_Scaling_Upgrade.md) / [TR](KTIP-0007_Scaling_Upgrade_TR.md) |
 | **KTIP-0008** | MESCAL Declarative Smart Contracts & Taproot (P2TR / BIP-350) | Standard Track (Consensus / Script) | Active | [EN](KTIP-0008_MESCAL.md) / [TR](KTIP-0008_MESCAL_TR.md) |
 | **KTIP-0009** | Dual-Path Miner Registration & Quotas (5 Coin-Lock + 5 Free Entry) | Standard Track (Consensus) | Active (Updated by KTIP-0016) | [EN](KTIP-0009_Miner_Registration_Dual_Track.md) / [TR](KTIP-0009_Miner_Registration_Dual_Track_TR.md) |

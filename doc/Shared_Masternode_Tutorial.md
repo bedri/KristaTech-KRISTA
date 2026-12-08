@@ -136,10 +136,10 @@ Low-level cryptographic hashes (Tweaked Owner PubKey, Tapscript Merkle Root, CTV
 #### On the VPS Operator Server
 Run on the VPS:
 ```bash
-kristatech-cli bls generate
+kristatech-cli protx bls_generate
 ```
-- Put `secret` into the VPS `kristatech.conf` (`masternodeblsprivkey=...`) — **never share `secret` or enter it into the wizard**.
-- Give the Coordinator only: **`IP:Port`**, **`public`** (96 hex chars), and **`proof_of_possession`** (192 hex chars).
+- Put `secret` into `~/.kristatech/activemasternode.conf` (`chmod 600`) as `<alias> <activemasternodeprivkey> <bls_secret>` (keeping only `masternode=1` in `kristatech.conf`) — **never share `secret` or enter it into the wizard**.
+- Give the Coordinator only: **`IP:Port`**, **`public`** (96 hex chars), and **`pop`** (192 hex chars).
 
 #### Registration Flow
 1. **Alice (Coordinator prepares draft):**
@@ -165,14 +165,14 @@ Click **`Query Chain Status`** to confirm your Shared Masternode is live on-chai
 Leave Step 5 untouched while your Masternode is active. Whenever you want to exit or swap operators:
 - **A) Instant Cooperative Exit (all partners online):** No need to wait for the CSV timelock — Coordinator clicks **`Prepare Instant Exit`**, run **`Round 1: Generate Security Code`** → **`Round 2: Approve Exit (Sign)`** → **`Aggregate & Broadcast Coop Exit`**.
 - **B) Emergency Unilateral CTV Exit (if a partner disappears):** Once the `csvLock` countdown matures (`43,200` blocks ≈ 15 days on Mainnet), **any single partner** can click **`Build & Broadcast Emergency CTV Exit`** unilaterally — consensus guarantees all `4,200 KRISTA` (minus exit fee) returns proportionally to **every co-owner's payout address**.
-- **C) Rotate Operator (`M-of-N Tapscript` tab in Step 4):** Coordinator enters new VPS BLS PubKey/PoP and clicks **`Prepare Operator Change`**; at least `adminM` co-owners click **`Add Admin Approval`** and share `KTSM1`; Coordinator broadcasts **`Threshold Met — Broadcast`**. *Rotation cannot alter payouts or collateral split.*
+- **C) Rotate Operator (`Rotate Operator (3-of-5 Tapscript)` tab in Step 4):** Coordinator enters new VPS BLS PubKey/PoP and clicks **`Prepare Operator Change`**; at least `adminM` co-owners click **`Add Admin Approval`** and share `KTSM1`; Coordinator broadcasts **`Threshold Met — Broadcast`**. *Rotation cannot alter payouts or collateral split.*
 
 ---
 
 ## 5. Scenario B: Finding Co-Owners via Open Offers (`KTSMOFFER1 / P2P`)
 
-- **Coordinator:** Check and expand **`4. Optional: Publish Open Offer to Network (Find Partners)`** in Step 1, select a Proof-of-Funds UTXO (`≥ 15` confirmations), enter your Telegram/Matrix handle, and click **`Sign & Publish Offer`**. Check **`Participants complete`** once all slots are filled.
-- **Co-Owner:** Open **`Masternodes → Shared`**, browse **Open Shared MN Offers**, and click **`Join`** (or paste a `KTSMOFFER1:...` string via **`Paste Offer`** / **`Paste Code`**). Click **`Create My Identity`**, then send your `KTSM1` to the coordinator via their contact note.
+- **Coordinator:** Check and expand **`4. Optional: Publish Open Offer to Network (Find Partners)`** in Step 1, select a Proof-of-Funds UTXO (`≥ 15` confirmations), enter your Telegram/Matrix handle, and click **`Sign & Publish Offer`**. Check **`Participants complete (mark offer filled)`** once all slots are filled.
+- **Co-Owner:** Open **`Masternodes → Shared`**, browse **Open Shared MN Offers (Available to Join)**, and click **`Join`** (or paste a `KTSMOFFER1:...` string via **`Paste Offer (KTSMOFFER1)`** / **`Paste Code`**). Click **`Create My Identity`**, then send your `KTSM1` to the coordinator via their contact note.
   *(Watch for the orange `⚠ Long Lock Risk` badge if `csvLock` exceeds `7` days.)*
 
 ---

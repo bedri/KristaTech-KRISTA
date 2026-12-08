@@ -1113,7 +1113,7 @@ QWidget* SharedMNWizardDialog::buildStep3Page(QWidget* parent)
     pGrid->setVerticalSpacing(10);
     pGrid->setColumnStretch(1, 1);
 
-    m_editProtxService = MakeMonoEdit(cfgCard, tr("VPS IP:Port (ör. 185.x.x.x:29999)"));
+    m_editProtxService = MakeMonoEdit(cfgCard, tr("VPS IP:Port (ör. 185.x.x.x:27999)"));
     m_editProtxOpBlsPub = MakeMonoEdit(cfgCard, tr("48-byte (96 hex) operatör BLS genel anahtarı"));
     m_editProtxOpBlsPoP = MakeMonoEdit(cfgCard, tr("96-byte (192 hex) BLS Proof-of-Possession (gizli anahtar istenmez)"));
     m_editProtxVoteAddr = MakeMonoEdit(cfgCard, tr("P2PKH (legacy) oylama adresi"));

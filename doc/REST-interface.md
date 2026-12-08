@@ -58,7 +58,7 @@ $ curl localhost:27979/rest/getutxos/checkmempool/b2cdfd7b89def827ff8af7cd9bff76
       {
          "scriptPubKey" : {
             "addresses" : [
-               "mi7as51dvLJsizWnTMurtRmrP8hG2m1XvD"
+               "KTexampleAddress1234567890abcdefg"
             ],
             "type" : "pubkeyhash",
             "hex" : "76a9141c7cebb529b86a04c683dfa87be49de35bcf589e88ac",
@@ -66,8 +66,7 @@ $ curl localhost:27979/rest/getutxos/checkmempool/b2cdfd7b89def827ff8af7cd9bff76
             "asm" : "OP_DUP OP_HASH160 1c7cebb529b86a04c683dfa87be49de35bcf589e OP_EQUALVERIFY OP_CHECKSIG"
          },
          "value" : 8.8687,
-         "height" : 2147483647,
-         "txvers" : 1
+         "height" : 2147483647
       }
    ],
    "bitmap" : "1"

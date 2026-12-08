@@ -127,9 +127,9 @@ Bu belge; Kişisel Güvenlik, Merkeziyetsiz Finans (DeFi), E-Ticaret, Kurumsal Y
           "value": [
             "03ab89ef1234a567bcde0123ef5678cd12345678ab12345678cd12345678ef1235",
             "02cd98ef1234a567bcde0123ef5678cd12345678ab12345678cd12345678ef1236",
-            "03de76ef1234a567bcde0123ef5678cd12345678ab12345678cd12345678ef1237",
-            "02ef54ef1234a567bcde0123ef5678cd12345678ab12345678cd12345678ef1238",
-            "03fa32ef1234a567bcde0123ef5678cd12345678ab12345678cd12345678ef1239"
+            "03de76ef1234a567bcde0123ef5678cd12345678ab12345678cd12345678ef1238",
+            "02ef54ef1234a567bcde0123ef5678cd12345678ab12345678cd12345678ef123a",
+            "03fa32ef1234a567bcde0123ef5678cd12345678ab12345678cd12345678ef123b"
           ]
         }
       ]
@@ -843,7 +843,7 @@ Bu belge; Kişisel Güvenlik, Merkeziyetsiz Finans (DeFi), E-Ticaret, Kurumsal Y
         {
           "name": "Pubkey",
           "type": "pubkey",
-          "value": "03fa32ef1234a567bcde0123ef5678cd12345678ab12345678cd12345678ef1239"
+          "value": "03fa32ef1234a567bcde0123ef5678cd12345678ab12345678cd12345678ef123b"
         }
       ]
     },
@@ -957,9 +957,9 @@ Bu belge; Kişisel Güvenlik, Merkeziyetsiz Finans (DeFi), E-Ticaret, Kurumsal Y
           "value": [
             "03ab89ef1234a567bcde0123ef5678cd12345678ab12345678cd12345678ef1235",
             "02cd98ef1234a567bcde0123ef5678cd12345678ab12345678cd12345678ef1236",
-            "03de76ef1234a567bcde0123ef5678cd12345678ab12345678cd12345678ef1237",
-            "02ef54ef1234a567bcde0123ef5678cd12345678ab12345678cd12345678ef1238",
-            "03fa32ef1234a567bcde0123ef5678cd12345678ab12345678cd12345678ef1239"
+            "03de76ef1234a567bcde0123ef5678cd12345678ab12345678cd12345678ef1238",
+            "02ef54ef1234a567bcde0123ef5678cd12345678ab12345678cd12345678ef123a",
+            "03fa32ef1234a567bcde0123ef5678cd12345678ab12345678cd12345678ef123b"
           ]
         }
       ]
@@ -1012,8 +1012,8 @@ Bu belge; Kişisel Güvenlik, Merkeziyetsiz Finans (DeFi), E-Ticaret, Kurumsal Y
           "type": "array",
           "value": [
             "02ee1fb80068f574b0d110009f110f703161cd358889a7bc48c613aa898136660f",
-            "03de76ef1234a567bcde0123ef5678cd12345678ab12345678cd12345678ef1237",
-            "03fa32ef1234a567bcde0123ef5678cd12345678ab12345678cd12345678ef1239"
+            "03de76ef1234a567bcde0123ef5678cd12345678ab12345678cd12345678ef1238",
+            "03fa32ef1234a567bcde0123ef5678cd12345678ab12345678cd12345678ef123b"
           ]
         }
       ]
@@ -1087,9 +1087,9 @@ Bu belge; Kişisel Güvenlik, Merkeziyetsiz Finans (DeFi), E-Ticaret, Kurumsal Y
           "value": [
             "03ab89ef1234a567bcde0123ef5678cd12345678ab12345678cd12345678ef1235",
             "02cd98ef1234a567bcde0123ef5678cd12345678ab12345678cd12345678ef1236",
-            "03de76ef1234a567bcde0123ef5678cd12345678ab12345678cd12345678ef1237",
-            "02ef54ef1234a567bcde0123ef5678cd12345678ab12345678cd12345678ef1238",
-            "03fa32ef1234a567bcde0123ef5678cd12345678ab12345678cd12345678ef1239"
+            "03de76ef1234a567bcde0123ef5678cd12345678ab12345678cd12345678ef1238",
+            "02ef54ef1234a567bcde0123ef5678cd12345678ab12345678cd12345678ef123a",
+            "03fa32ef1234a567bcde0123ef5678cd12345678ab12345678cd12345678ef123b"
           ]
         }
       ]
@@ -1357,8 +1357,8 @@ Bu belge; Kişisel Güvenlik, Merkeziyetsiz Finans (DeFi), E-Ticaret, Kurumsal Y
           "value": [
             "03ab89ef1234a567bcde0123ef5678cd12345678ab12345678cd12345678ef1235",
             "02cd98ef1234a567bcde0123ef5678cd12345678ab12345678cd12345678ef1236",
-            "03de76ef1234a567bcde0123ef5678cd12345678ab12345678cd12345678ef1237",
-            "02ef54ef1234a567bcde0123ef5678cd12345678ab12345678cd12345678ef1238"
+            "03de76ef1234a567bcde0123ef5678cd12345678ab12345678cd12345678ef1238",
+            "02ef54ef1234a567bcde0123ef5678cd12345678ab12345678cd12345678ef123a"
           ]
         }
       ]

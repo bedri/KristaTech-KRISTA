@@ -3,10 +3,10 @@
 - **KTIP**: 0013
 - **Title**: Trustless Shared Masternodes via Taproot, `OP_CTV` (BIP-119), `MuSig2` (BIP-327), BIP-371 PSBT & KTDIP3 Multi-Payee Consensus (Rev 3)
 - **Author**: KristaTech Core Developers
-- **Status**: Implemented & Active (`v2.4.0.0` / `BASE_NETWORK`, `PROTOCOL_VERSION = 71010`)
+- **Status**: Implemented & Active (`v2.4.0.0` / `BASE_NETWORK`, `PROTOCOL_VERSION = 71011`, `MIN_PEER_PROTO_VERSION = 71010`)
 - **Type**: Standard Track (Consensus / Script / KTDIP3 / Reward Ledger / Wallet)
 - **Created**: 2026-11-17
-- **Updated**: 2026-12-05
+- **Updated**: 2026-12-08
 - **Live Demo & CLI Guide**: [Trustless_Shared_Masternode_Demo.md](../Trustless_Shared_Masternode_Demo.md) ([5-Node Regtest Script](../../contrib/demos/trustless_shared_mn_demo.py))
 - **Requires**: [KTIP-0005](./KTIP-0005_PoBLS.md), [KTIP-0006](./KTIP-0006_Model_D.md), [KTIP-0008](./KTIP-0008_MESCAL.md), [KTIP-0012](./KTIP-0012_Security_BIP324_HeadersSync_PSBT.md), [KTIP-0014](./KTIP-0014_Deterministic_Masternodes.md), [KTIP-0015](./KTIP-0015_Reward_Ledger.md), [KTIP-0016](./KTIP-0016_Role_Separation_Simplification.md)
 
@@ -25,7 +25,7 @@ This specification defines KristaTech's **Stage B Fully Trustless Shared Mastern
 > **Alignment with `v2.3.1.0` / `v2.4.0.0` Economics & `UpgradeIndex` Consolidation:**
 > - **3-Tier Role Separation & `45 / 35 / 20` Model D Split ([KTIP-0016](./KTIP-0016_Role_Separation_Simplification.md)):** The legacy `10 KRISTA` `PoW-Lock` tier (`Track 2A` in earlier drafts) has been removed (`bad-txns-powlock-deprecated`), leaving the clean `0 -> 250 -> 4,200 KRISTA` participation ladder (`PoS/PoL`, `5` Coin-Lock `250 KRISTA` + `5` Free Entry `0 KRISTA` ADAM seats, and `4,200 KRISTA` MNs). Masternodes hold `0%` ADAM committee seats and command **`10%` Passive MN + up to `35%` Signer-Only LLMQ = `45%` of the `93%` net pool** (`35% * max(1, M) / 25` linear ramp when `M < 25`), plus the `3%` PoS Coordinator share on PoS blocks.
 > - **Zero Per-Block UTXO Bloat via `rewarddb` ([KTIP-0015](./KTIP-0015_Reward_Ledger.md)):** Active permanently from Block `1`, `rewarddb` accumulates `scriptPubKey` accruals off-`chainstate` and flushes cleanly at `4.20000000 KRISTA` (Period 0) or `2,880`-block inactivity, capped at `16` flushes/block.
-> - **Permanent `BASE_NETWORK` Activation (`ALWAYS_ACTIVE = 0`, Block `1+`):** Preserving the consolidated 3-epoch `Consensus::UpgradeIndex` (`BASE_NETWORK`, `UPGRADE_MODELD`, `UPGRADE_TESTDUMMY` in [src/consensus/params.h](../../src/consensus/params.h)), KTIP-0013 Rev 3 activates from Block `1` under **`BASE_NETWORK`** in a clean-chain / new-genesis `v2.4.0.0` release (`PROTOCOL_VERSION = 71010`), strictly preserving the genesis `pszTimestamp`.
+> - **Permanent `BASE_NETWORK` Activation (`ALWAYS_ACTIVE = 0`, Block `1+`):** Preserving the consolidated 3-epoch `Consensus::UpgradeIndex` (`BASE_NETWORK`, `UPGRADE_MODELD`, `UPGRADE_TESTDUMMY` in [src/consensus/params.h](../../src/consensus/params.h)), KTIP-0013 Rev 3 activates from Block `1` under **`BASE_NETWORK`** in `v2.4.0.0` (`PROTOCOL_VERSION = 71011`, `MIN_PEER_PROTO_VERSION = 71010`), strictly preserving the genesis `pszTimestamp`.
 
 ---
 
@@ -92,20 +92,20 @@ Using a single `CSHA256` hash (`CHashWriter` equivalent without double-SHA256) m
 
 1. **Vendored `src/secp256k1` Upgrade:** Upgrade `src/secp256k1` from `0.4.0` to audited upstream **`0.7.0+`** and configure the build (`configure.ac` / `Makefile.am`) with **`--enable-module-musig`** alongside existing `ecdh`, `ellswift`, `extrakeys`, `recovery`, and `schnorrsig`. Never implement custom elliptic-curve or nonce arithmetic outside `libsecp256k1`.
 2. **C++ Wrapper (`src/crypto/musig2.h/.cpp`):** Expose a clean, memory-safe wrapper around `secp256k1_musig_*`:
-   - `MuSig2KeyAgg(const std::vector<CPubKey>& pubkeys, ...)`: Sorts `33`-byte compressed participant pubkeys lexicographically (`KeySort`), executes `secp256k1_musig_pubkey_agg`, and returns the `32`-byte x-only aggregate key `P` plus opaque `secp256k1_musig_keyagg_cache`.
-   - `MuSig2ApplyTapTweak(keyagg_cache, merkle_root, ...)`: Applies BIP-341 TapTweak (`secp256k1_musig_pubkey_xonly_tweak_add`) to bind the internal key `P` to the Tapscript Merkle root `m` and produce tweaked output key `Q`.
-   - `MuSig2NonceGen(...)`: Generates `(secnonce, pubnonce)` using `256`-bit OS CSPRNG entropy (`GetStrongRandBytes`), `session_id32`, participant `pubkey`, `agg_pk`, and optional `msg32`/`extra_input32`.
-   - `MuSig2NonceAgg(...)`, `MuSig2SessionInit(...)`, `MuSig2PartialSign(...)`, `MuSig2PartialSigVerify(...)`, `MuSig2PartialSigAgg(...)`.
+   - `musig2::KeyAgg(const std::vector<CPubKey>& pubkeys, ...)`: Sorts `33`-byte compressed participant pubkeys lexicographically (`KeySort`), executes `secp256k1_musig_pubkey_agg`, and returns the `32`-byte x-only aggregate key `P` plus opaque `secp256k1_musig_keyagg_cache`.
+   - `musig2::ApplyTapTweak(keyagg_cache, merkle_root, ...)`: Applies BIP-341 TapTweak (`secp256k1_musig_pubkey_xonly_tweak_add`) to bind the internal key `P` to the Tapscript Merkle root `m` and produce tweaked output key `Q`.
+   - `musig2::NonceGen(...)`: Generates `(secnonce, pubnonce)` using `256`-bit OS CSPRNG entropy (`GetStrongRandBytes`), `session_id32`, participant `pubkey`, `agg_pk`, and optional `msg32`/`extra_input32`.
+   - `musig2::NonceAgg(...)`, `musig2::SessionInit(...)`, `musig2::PartialSign(...)`, `musig2::PartialSigVerify(...)`, `musig2::PartialSigAgg(...)`.
 3. **Nonce Safety Invariant (Critical):**
    - `secnonce` **MUST NEVER** be serialized to disk, reused across sessions, or copied out of memory.
-   - `MuSig2PartialSign(...)` **MUST** invoke `secp256k1_musig_partial_sign` (which zeros `secnonce` inside `libsecp256k1`) and immediately scrub caller buffers with `memory_cleanse()`, preventing partial signing from ever running twice with the same nonce (`secnonce` reuse leaks the private key).
+   - `musig2::PartialSign(...)` **MUST** invoke `secp256k1_musig_partial_sign` (which zeros `secnonce` inside `libsecp256k1`) and immediately scrub caller buffers with `memory_cleanse()`, preventing partial signing from ever running twice with the same nonce (`secnonce` reuse leaks the private key).
 4. **Strict Separation from Consensus:** `MuSig2` operates exclusively in wallet/RPC/PSBT off-chain signing flows. On-chain consensus (`VerifySchnorr` and `CheckProTx`) sees only standard `64`-byte BIP-340 Schnorr signatures against `Q`.
 
 ---
 
 ## Specification — Part 3: Canonical Shared Masternode Taproot Vault Topology
 
-A Shared Masternode locks `4,200 KRISTA` (`MASTERNODE_COLLATERAL * COIN`) to a `WitnessV1Taproot` output `OP_1 <32B Q>` where `N` satisfies `1 <= N <= 5`, every co-owner share satisfies `nShareBps >= 2,000`, and $\sum \text{nShareBps}_i = 10{,}000$. Co-owners are sorted deterministically by `32`-byte x-only pubkey (`pk_1 < pk_2 < ... < pk_N`; duplicates forbidden).
+A Shared Masternode locks `4,200 KRISTA` (`CMasternode::GetMasternodeNodeCollateral(nHeight)`) to a `WitnessV1Taproot` output `OP_1 <32B Q>` where `N` satisfies `1 <= N <= 5`, every co-owner share satisfies `nShareBps >= 2,000`, and $\sum \text{nShareBps}_i = 10{,}000$. Co-owners are sorted deterministically by `32`-byte x-only pubkey (`pk_1 < pk_2 < ... < pk_N`; duplicates forbidden).
 
 ### 3.1 Taproot Structure by Vault Mode
 
@@ -246,7 +246,7 @@ For `nVersion == 3`, `scriptPayout` is **not serialized** on the wire (replaced 
 class CProRegTx {
 public:
     // Existing v1/v2 fields:
-    uint16_t nVersion{2};
+    uint16_t nVersion{1}; // v2 single-owner / v3 shared at construction
     COutPoint collateralOutpoint;
     CService addr;
     CPubKey pubKeyOwner;
@@ -304,7 +304,7 @@ For `nVersion == 3`, **`vPayees` and `scriptPayout` are strictly omitted** so ow
 ```cpp
 class CProUpRegTx {
 public:
-    uint16_t nVersion{2};
+    uint16_t nVersion{1}; // v2 single-owner / v3 shared at construction
     uint256 proTxHash;
     CBLSPubKey blsPubKeyOperator;
     CBLSSignature blsPoP;
@@ -528,7 +528,7 @@ Unknown proprietary/future fields continue preserving round-trip compatibility t
 | `sharedmn create_vault` | `<mode> <csv_lock> <admin_m> <participants_json> (<collateral_amount>) (<refund_fee_sat>)` $\rightarrow$ returns `taprootAddress`, `internalPubKey`, `outputPubKey`, `merkleRoot`, `ctvRefundHash`, `refundTxTemplateHex`, and Tapleaves + control blocks. |
 | `sharedmn verify_vault` | `<mode> <csv_lock> <admin_m> <participants_json> <expected_taproot_address> (<collateral_amount>) (<refund_fee_sat>)` $\rightarrow$ independently verifies `Q` and checks caller's exact `payout` & share inside `H_ctv_refund`. |
 | `sharedmn sign_protx_leaf` | `<sign_hash_hex> <leaf_script_hex> <control_block_hex> (<signer_pubkey_or_addr>) (<existing_sigs_json>)` $\rightarrow$ signs `TaggedHash("KTProTxTapscript", leaf_hash \|\| signHash)` with wallet key for positional insertion into `tapscriptAuth.vchSigs`. |
-| `sharedmn build_ctv_exit` | `<col_txid> <col_vout> <csv_lock> <admin_m> <participants_json> (<refund_fee_sat>) (<sign_with_wallet=true>) (<collateral_amount>) (<mode>)` $\rightarrow$ reconstructs deterministic `refundTx` and produces ready-to-broadcast Leaf 0 witness. |
+| `sharedmn build_ctv_exit` | `<col_txid> <col_vout> <csv_lock> [<admin_m>] <participants_json> (<refund_fee_sat>) (<sign_with_wallet=true>) (<collateral_amount>) (<mode>)` $\rightarrow$ reconstructs deterministic `refundTx` and produces ready-to-broadcast Leaf 0 witness. |
 | `sharedmn build_coop_exit` | `<col_txid> <col_vout> <csv_lock> <admin_m> <participants_json> (<refund_fee_sat>) (<collateral_amount>)` $\rightarrow$ builds the unsigned instant N-of-N `MuSig2` key-path cooperative exit transaction and `keyPathMsgHash`. |
 | `sharedmn finalize_coop_exit` | `<tx_hex> <signature64_hex>` $\rightarrow$ attaches and Schnorr-verifies the `64B` aggregated `MuSig2` signature on the cooperative exit transaction. |
 | `sharedmn publishoffer` / `importoffer` / `listoffers` / `getoffer` | Signed `KTSMOFFER1:` open-offer discovery (`P2P` relay via `shmnoffer` / `MSG_SHMN_OFFER` in `PROTOCOL_VERSION = 71011`, plus paste / `.ktsm` import), anchored to a spendable `P2PKH`/`P2WPKH` proof-of-funds UTXO (`>= 15` confs, auto-evicted once spent or expired). |
@@ -558,7 +558,7 @@ Unknown proprietary/future fields continue preserving round-trip compatibility t
 | **Post-Registration Reward Diversion / v2 Downgrade** | **`vPayees` is immutable.** `CProUpRegTx` v3 omits `vPayees`/`scriptPayout`, and `CProUpRegTx` v2 is rejected (`bad-proupreg-version`) for v3 Masternodes. |
 | **Minority Hostage / Key-Loss Deadlock** | After `csvLock` (`15`/`21`/`30` days), any single surviving co-owner unilaterally executes Leaf 0 (`OP_CTV` + `CSV` + `1-of-N`) and recovers proportional principal. |
 | **Outsider Premature / Post-Timeout Dissolve Griefing** | Before `csvLock`: `OP_CSV` fails. After `csvLock`: Leaf 0 requires `1-of-N` co-owner Schnorr signature, blocking external griefers. |
-| **MuSig2 Nonce Reuse (`secnonce` Attack)** | Strict single-use `secnonce` generated from CSPRNG, never serialized to disk, and zeroed inside `MuSig2PartialSign` immediately via `memory_cleanse()`. |
+| **MuSig2 Nonce Reuse (`secnonce` Attack)** | Strict single-use `secnonce` generated from CSPRNG, never serialized to disk, and zeroed inside `musig2::PartialSign` immediately via `memory_cleanse()`. |
 | **Cross-Leaf / Cross-Protocol Signature Replay** | Separate BIP-340 tagged hashes (`"KTProTxKeyPath"` and `"KTProTxTapscript"` committing `leaf_hash || GetSignHash()`), plus distinct `SIGVERSION_TAPROOT`/`SIGVERSION_TAPSCRIPT` sighashes on UTXO spends. |
 | **Fee Starvation / Pinning on Unilateral Exit** | Built-in `DEFAULT_CTV_REFUND_FEE` (`0.001 KRISTA`) plus `>= 839.999 KRISTA` spendable co-owner outputs allowing unilateral **CPFP** fee bumping by any co-owner. |
 | **`chainstate` UTXO Bloat from `5`-Way Splits** | **KTIP-0015 `rewarddb`** accrues every co-owner share off-`chainstate` and flushes only at `>= 4.20 KRISTA` (Period 0) or `2,880`-block inactivity, capped at `16` flushes/block. |

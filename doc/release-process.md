@@ -7,11 +7,11 @@ Release Process
 
 * Update translations (ping bedri on Discord) see [translation_process.md](https://github.com/bedri/KristaTech-KRISTA/blob/master/doc/translation_process.md#synchronising-translations).
 * Update manpages, see [gen-manpages.sh](https://github.com/bedri/KristaTech-KRISTA/blob/master/contrib/devtools/README.md#gen-manpagessh).
-* Update release candidate version in `configure.ac` (`CLIENT_VERSION_RC`)
+* Update release candidate version in `configure.ac` (`_CLIENT_VERSION_RC`)
 
 ### Before every major and minor release
 
-* Update version in `configure.ac` (don't forget to set `CLIENT_VERSION_IS_RELEASE` to `true`) (don't forget to set `CLIENT_VERSION_RC` to `0`)
+* Update version in `configure.ac` (don't forget to set `_CLIENT_VERSION_IS_RELEASE` to `true`) (don't forget to set `_CLIENT_VERSION_RC` to `0`)
 * Write release notes (see below)
 
 ### Before every major release
@@ -20,10 +20,10 @@ Release Process
 * Update [`BLOCK_CHAIN_SIZE`](/src/qt/intro.cpp) to the current size plus some overhead.
 * Update `src/chainparams.cpp` with statistics about the transaction count and rate.
 * On both the master branch and the new release branch:
-  - update `CLIENT_VERSION_MINOR` in [`configure.ac`](../configure.ac)
+  - update `_CLIENT_VERSION_MINOR` in [`configure.ac`](../configure.ac)
 * On the new release branch in [`configure.ac`](../configure.ac):
-  - set `CLIENT_VERSION_REVISION` to `0`
-  - set `CLIENT_VERSION_IS_RELEASE` to `true`
+  - set `_CLIENT_VERSION_REVISION` to `0`
+  - set `_CLIENT_VERSION_IS_RELEASE` to `true`
 
 
 #### After branch-off (on master)
@@ -75,9 +75,9 @@ If you're using the automated script (found in [contrib/gitian-build.py](/contri
 
 Setup Gitian descriptors:
 
-    pushd ./kristatech
+    pushd ./KristaTech-KRISTA
     export SIGNER=(your Gitian key, ie bluematt, sipa, etc)
-    export VERSION=(new version, e.g. 0.8.0)
+    export VERSION=(new version, e.g. 2.4.0.0)
     git fetch
     git checkout v${VERSION}
     popd
@@ -108,10 +108,10 @@ Create the macOS SDK tarball, see the [macOS build instructions](build-osx.md#de
 
 NOTE: Gitian is sometimes unable to download files. If you have errors, try the step below.
 
-By default, Gitian will fetch source files as needed. To cache them ahead of time, make sure you have checked out the tag you want to build in kristatech, then:
+By default, Gitian will fetch source files as needed. To cache them ahead of time, make sure you have checked out the tag you want to build in `KristaTech-KRISTA`, then:
 
     pushd ./gitian-builder
-    make -C ../kristatech/depends download SOURCES_PATH=`pwd`/cache/common
+    make -C ../KristaTech-KRISTA/depends download SOURCES_PATH=`pwd`/cache/common
     popd
 
 Only missing files will be fetched, so this is safe to re-run for each build.
@@ -119,7 +119,7 @@ Only missing files will be fetched, so this is safe to re-run for each build.
 NOTE: Offline builds must use the --url flag to ensure Gitian fetches only from local URLs. For example:
 
     pushd ./gitian-builder
-    ./bin/gbuild --url kristatech=/path/to/kristatech,signature=/path/to/sigs {rest of arguments}
+    ./bin/gbuild --url kristatech=/path/to/KristaTech-KRISTA,signature=/path/to/sigs {rest of arguments}
     popd
 
 The gbuild invocations below <b>DO NOT DO THIS</b> by default.
@@ -127,17 +127,17 @@ The gbuild invocations below <b>DO NOT DO THIS</b> by default.
 ### Build and sign KristaTech Core for Linux, Windows, and macOS:
 
     pushd ./gitian-builder
-    ./bin/gbuild --num-make 2 --memory 3000 --commit kristatech=v${VERSION} ../kristatech/contrib/gitian-descriptors/gitian-linux.yml
-    ./bin/gsign --signer "$SIGNER" --release ${VERSION}-linux --destination ../gitian.sigs/ ../kristatech/contrib/gitian-descriptors/gitian-linux.yml
+    ./bin/gbuild --num-make 2 --memory 3000 --commit kristatech=v${VERSION} ../KristaTech-KRISTA/contrib/gitian-descriptors/gitian-linux.yml
+    ./bin/gsign --signer "$SIGNER" --release ${VERSION}-linux --destination ../gitian.sigs/ ../KristaTech-KRISTA/contrib/gitian-descriptors/gitian-linux.yml
     mv build/out/kristatech-*.tar.gz build/out/src/kristatech-*.tar.gz ../
 
-    ./bin/gbuild --num-make 2 --memory 3000 --commit kristatech=v${VERSION} ../kristatech/contrib/gitian-descriptors/gitian-win.yml
-    ./bin/gsign --signer "$SIGNER" --release ${VERSION}-win-unsigned --destination ../gitian.sigs/ ../kristatech/contrib/gitian-descriptors/gitian-win.yml
+    ./bin/gbuild --num-make 2 --memory 3000 --commit kristatech=v${VERSION} ../KristaTech-KRISTA/contrib/gitian-descriptors/gitian-win.yml
+    ./bin/gsign --signer "$SIGNER" --release ${VERSION}-win-unsigned --destination ../gitian.sigs/ ../KristaTech-KRISTA/contrib/gitian-descriptors/gitian-win.yml
     mv build/out/kristatech-*-win-unsigned.tar.gz inputs/kristatech-win-unsigned.tar.gz
     mv build/out/kristatech-*.zip build/out/kristatech-*.exe ../
 
-    ./bin/gbuild --num-make 2 --memory 3000 --commit kristatech=v${VERSION} ../kristatech/contrib/gitian-descriptors/gitian-osx.yml
-    ./bin/gsign --signer "$SIGNER" --release ${VERSION}-osx-unsigned --destination ../gitian.sigs/ ../kristatech/contrib/gitian-descriptors/gitian-osx.yml
+    ./bin/gbuild --num-make 2 --memory 3000 --commit kristatech=v${VERSION} ../KristaTech-KRISTA/contrib/gitian-descriptors/gitian-osx.yml
+    ./bin/gsign --signer "$SIGNER" --release ${VERSION}-osx-unsigned --destination ../gitian.sigs/ ../KristaTech-KRISTA/contrib/gitian-descriptors/gitian-osx.yml
     mv build/out/kristatech-*-osx-unsigned.tar.gz inputs/kristatech-osx-unsigned.tar.gz
     mv build/out/kristatech-*.tar.gz build/out/kristatech-*.dmg ../
     popd
@@ -154,15 +154,15 @@ Build output expected:
 
 Add other gitian builders keys to your gpg keyring, and/or refresh keys.
 
-    gpg --import kristatech/contrib/gitian-keys/*.pgp
+    gpg --import KristaTech-KRISTA/contrib/gitian-keys/*.pgp
     gpg --refresh-keys
 
 Verify the signatures
 
     pushd ./gitian-builder
-    ./bin/gverify -v -d ../gitian.sigs/ -r ${VERSION}-linux ../kristatech/contrib/gitian-descriptors/gitian-linux.yml
-    ./bin/gverify -v -d ../gitian.sigs/ -r ${VERSION}-win-unsigned ../kristatech/contrib/gitian-descriptors/gitian-win.yml
-    ./bin/gverify -v -d ../gitian.sigs/ -r ${VERSION}-osx-unsigned ../kristatech/contrib/gitian-descriptors/gitian-osx.yml
+    ./bin/gverify -v -d ../gitian.sigs/ -r ${VERSION}-linux ../KristaTech-KRISTA/contrib/gitian-descriptors/gitian-linux.yml
+    ./bin/gverify -v -d ../gitian.sigs/ -r ${VERSION}-win-unsigned ../KristaTech-KRISTA/contrib/gitian-descriptors/gitian-win.yml
+    ./bin/gverify -v -d ../gitian.sigs/ -r ${VERSION}-osx-unsigned ../KristaTech-KRISTA/contrib/gitian-descriptors/gitian-osx.yml
     popd
 
 ### Next steps:
@@ -211,23 +211,23 @@ Codesigner only: Commit the detached codesign payloads:
 Non-codesigners: wait for Windows/macOS detached signatures:
 
 - Once the Windows/macOS builds each have 3 matching signatures, they will be signed with their respective release keys.
-- Detached signatures will then be committed to the [kristatech-detached-sigs](https://github.com/kristatech-Project/kristatech-detached-sigs) repository, which can be combined with the unsigned apps to create signed binaries.
+- Detached signatures will then be committed to the [KristaTech-KRISTA-detached-sigs](https://github.com/bedri/KristaTech-KRISTA-detached-sigs) repository, which can be combined with the unsigned apps to create signed binaries.
 
 Create (and optionally verify) the signed macOS binary:
 
     pushd ./gitian-builder
-    ./bin/gbuild -i --commit signature=v${VERSION} ../kristatech/contrib/gitian-descriptors/gitian-osx-signer.yml
-    ./bin/gsign --signer "$SIGNER" --release ${VERSION}-osx-signed --destination ../gitian.sigs/ ../kristatech/contrib/gitian-descriptors/gitian-osx-signer.yml
-    ./bin/gverify -v -d ../gitian.sigs/ -r ${VERSION}-osx-signed ../kristatech/contrib/gitian-descriptors/gitian-osx-signer.yml
+    ./bin/gbuild -i --commit signature=v${VERSION} ../KristaTech-KRISTA/contrib/gitian-descriptors/gitian-osx-signer.yml
+    ./bin/gsign --signer "$SIGNER" --release ${VERSION}-osx-signed --destination ../gitian.sigs/ ../KristaTech-KRISTA/contrib/gitian-descriptors/gitian-osx-signer.yml
+    ./bin/gverify -v -d ../gitian.sigs/ -r ${VERSION}-osx-signed ../KristaTech-KRISTA/contrib/gitian-descriptors/gitian-osx-signer.yml
     mv build/out/kristatech-osx-signed.dmg ../kristatech-${VERSION}-osx.dmg
     popd
 
 Create (and optionally verify) the signed Windows binaries:
 
     pushd ./gitian-builder
-    ./bin/gbuild -i --commit signature=v${VERSION} ../kristatech/contrib/gitian-descriptors/gitian-win-signer.yml
-    ./bin/gsign --signer "$SIGNER" --release ${VERSION}-win-signed --destination ../gitian.sigs/ ../kristatech/contrib/gitian-descriptors/gitian-win-signer.yml
-    ./bin/gverify -v -d ../gitian.sigs/ -r ${VERSION}-win-signed ../kristatech/contrib/gitian-descriptors/gitian-win-signer.yml
+    ./bin/gbuild -i --commit signature=v${VERSION} ../KristaTech-KRISTA/contrib/gitian-descriptors/gitian-win-signer.yml
+    ./bin/gsign --signer "$SIGNER" --release ${VERSION}-win-signed --destination ../gitian.sigs/ ../KristaTech-KRISTA/contrib/gitian-descriptors/gitian-win-signer.yml
+    ./bin/gverify -v -d ../gitian.sigs/ -r ${VERSION}-win-signed ../KristaTech-KRISTA/contrib/gitian-descriptors/gitian-win-signer.yml
     mv build/out/kristatech-*win64-setup.exe ../kristatech-${VERSION}-win64-setup.exe
     popd
 

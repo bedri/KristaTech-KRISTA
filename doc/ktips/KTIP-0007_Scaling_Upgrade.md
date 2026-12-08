@@ -8,7 +8,7 @@ Created: 2026-06-19
 ```
 
 > [!NOTE]
-> **Updated by [KTIP-0015](./KTIP-0015_Reward_Ledger.md) & [KTIP-0016](./KTIP-0016_Role_Separation_Simplification.md) (`v2.3.1.0`, `PROTOCOL_VERSION = 71009`):** The historical `UPGRADE_SEGWIT` flag referenced below was absorbed into **`BASE_NETWORK`** (`"Base"`, `ALWAYS_ACTIVE = 0`, permanent `nHeight >= 1` rules) within the consolidated 3-enum `Consensus::UpgradeIndex` (`BASE_NETWORK`, `UPGRADE_MODELD`, `UPGRADE_TESTDUMMY`). The 8 MB block weight (`MAX_BLOCK_WEIGHT = 8,000,000`, `NODE_WITNESS`), 30s spacing, 15s PoS slot length (enforced via Time Protocol v2 starting at `UPGRADE_MODELD = 200`, with PoS live at `#601+` Mainnet after `600`-conf Stake Min Depth v2), and BIP152 `wtxid` compact blocks (`MSG_CMPCT_BLOCK = 20`) remain fully intact, while `KTIP-0015` `rewarddb` (`BASE_NETWORK`) and `KTIP-0016` **`45 / 35 / 20` 3-tier role separation** (`UPGRADE_MODELD = 200`, `10`-seat ADAM committee) further curb per-block coinbase/coinstake UTXO growth.
+> **Updated by [KTIP-0015](./KTIP-0015_Reward_Ledger.md) & [KTIP-0016](./KTIP-0016_Role_Separation_Simplification.md) (`v2.4.0.0`, `PROTOCOL_VERSION = 71011`, `MIN_PEER_PROTO_VERSION = 71010`):** The historical `UPGRADE_SEGWIT` flag referenced below was absorbed into **`BASE_NETWORK`** (`"Base"`, `ALWAYS_ACTIVE = 0`, permanent `nHeight >= 1` rules) within the consolidated 3-enum `Consensus::UpgradeIndex` (`BASE_NETWORK`, `UPGRADE_MODELD`, `UPGRADE_TESTDUMMY`). The 8 MB block weight (`MAX_BLOCK_WEIGHT = 8,000,000`, `NODE_WITNESS`), 30s spacing, 15s PoS slot length (enforced via Time Protocol v2 starting at `UPGRADE_MODELD = 200`, with PoS live at `#602+` Mainnet after `600`-conf Stake Min Depth v2), and BIP152 `wtxid` compact blocks (`MSG_CMPCT_BLOCK = 20`) remain fully intact, while `KTIP-0015` `rewarddb` (`BASE_NETWORK`) and `KTIP-0016` **`45 / 35 / 20` 3-tier role separation** (`UPGRADE_MODELD = 200`, `10`-seat ADAM committee, `M < 25` early-MN LLMQ ramp-in) further curb per-block coinbase/coinstake UTXO growth.
 
 ## Abstract
 This proposal specifies the **Protocol Scaling Upgrade**, which scales the transaction throughput and block propagation efficiency of the KRISTA network. The upgrade increases the maximum block size limit to 8 MB, sets the target block spacing to 30 seconds, reduces the PoS time slot length to 15 seconds, and integrates the BIP152 Compact Blocks protocol (with custom mapped inventory type `MSG_CMPCT_BLOCK = 20`) to minimize network bandwidth usage and block propagation latency.
@@ -30,7 +30,7 @@ To resolve these issues, we implement a balanced approach:
 ### 1. Block Size, Weight & Message Limits
 * **Maximum Block Size & Weight (`MAX_BLOCK_SIZE_CURRENT`, `MAX_BLOCK_WEIGHT`)**: Increased serialized block cap from 2 MB (`2,000,000` bytes) to **8 MB** (`MAX_BLOCK_SIZE_CURRENT = 8,000,000`, `MAX_BLOCK_SERIALIZED_SIZE = 8,000,000`), and under `UPGRADE_SEGWIT = 1` (`v2.1.0.0`, `71002`), enforced BIP-141 block weight accounting with **`MAX_BLOCK_WEIGHT = 8,000,000`**, **`WITNESS_SCALE_FACTOR = 4`**, and **`MAX_BLOCK_SIGOPS_COST = 160,000`** in `src/consensus/consensus.h`.
 * **Maximum Protocol Message Length (`MAX_PROTOCOL_MESSAGE_LENGTH`)**: Increased from 2 MB to **10 MB** (`10 * 1024 * 1024` bytes) in `src/net.h` to permit transmission of full blocks (when reconstruction fails) without triggering peer size limit disconnects.
-* **Default Maximum Block Creation Size (`DEFAULT_BLOCK_MAX_SIZE`)**: Increased from 750 KB to **6 MB** (`6,000,000` bytes) in `src/policy/policy.h` (`DEFAULT_BLOCK_MAX_WEIGHT`, `MAX_STANDARD_TX_WEIGHT = 600,000`).
+* **Default Maximum Block Creation Size (`DEFAULT_BLOCK_MAX_SIZE`)**: Configured at **`500,000` bytes (`500 KB`)** default miner block creation policy in `src/policy/policy.h` (alongside `MAX_STANDARD_TX_WEIGHT = 600,000`, while protocol consensus permits up to `MAX_BLOCK_SIZE_CURRENT = 8,000,000` bytes (`8 MB`) in `src/consensus/consensus.h` and miners can adjust via `-blockmaxsize=<n>`).
 
 ### 2. Spacing & Time Slots
 * **Target Block Spacing (`nTargetSpacing`)**: Configured to **30 seconds** in `src/chainparams.cpp` for both Mainnet and Testnet (**10 seconds** on Regtest).
@@ -44,7 +44,7 @@ To optimize bandwidth, the network implements BIP152 "Compact Blocks" (Short ID 
 * **Inventory Message Type**: Map `MSG_CMPCT_BLOCK` to **`20`** in `src/protocol.h` to avoid collision with legacy Dash-specific commands (such as InstantSend `MSG_TXLOCK_REQUEST = 4`).
 * **Message Commands**:
   - `sendcmpct`: Negotiates compact block capability and high/low-bandwidth modes between peers.
-  - `cmpctblock`: Transmits a serialized `CBlockHeaderAndShortTxIDs` containing the block header, a 32-bit nonce, differential indexes for prefilled transactions, short transaction IDs, and the PoS block signature (if PoS).
+  - `cmpctblock`: Transmits a serialized `CBlockHeaderAndShortTxIDs` containing the block header, a 64-bit nonce (`uint64_t`), differential indexes for prefilled transactions, short transaction IDs, and the PoS block signature (if PoS).
   - `getblocktxn`: Requests missing transactions by their block index.
   - `blocktxn`: Serves requested transactions.
 
@@ -70,5 +70,5 @@ Upon receiving a `cmpctblock` message:
 ## Reference Implementation
 * Consensus parameter adjustments: `src/consensus/consensus.h`, `src/net.h`, `src/policy/policy.h`, `src/chainparams.cpp`.
 * Compact Block structures: `src/blockencodings.h`, `src/blockencodings.cpp`.
-* P2P processing logic: `ProcessMessage` and `SendMessages` in `src/main.cpp`.
+* P2P processing logic: `ProcessMessage` and `SendMessages` in `src/net_processing.cpp`.
 * Unit tests: `src/test/blockencodings_tests.cpp`.

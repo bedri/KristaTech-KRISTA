@@ -59,11 +59,11 @@ the command line or in the configuration file.
 Currently, the following notifications are supported:
 
     -zmqpubhashtx=address
-    -zmqpubhashtxlock=address
+    -zmqpubhashtxlock=address   (legacy compatibility topic; not emitted in v2.4.0.0)
     -zmqpubhashblock=address
     -zmqpubrawblock=address
     -zmqpubrawtx=address
-    -zmqpubrawtxlock=address
+    -zmqpubrawtxlock=address    (legacy compatibility topic; not emitted in v2.4.0.0)
 
 The socket type is PUB and the address must be a valid ZeroMQ socket
 address. The same address can be used in more than one notification.
@@ -76,8 +76,8 @@ For instance:
 Each PUB notification has a topic and body, where the header
 corresponds to the notification type. For instance, for the
 notification `-zmqpubhashtx` the topic is `hashtx` (no null
-terminator) and the body is the hexadecimal transaction hash (32
-bytes).
+terminator) and the body is the 32-byte raw binary transaction hash
+(big-endian byte order, matching display hex when hex-encoded).
 
 These options can also be provided in kristatech.conf.
 

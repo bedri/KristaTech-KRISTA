@@ -55,7 +55,7 @@ Her KTIP, bir üst bilgi bloğu ile başlamalı (bir metin bloğu içinde) ve a�
 | **KTIP-0003** | PoMPA Ağırlık Modeli ve Çift Madencilik | Standard Track (Consensus) | Active | [EN](KTIP-0003_PoMPA_Dual_Mining.md) / [TR](KTIP-0003_PoMPA_Dual_Mining_TR.md) |
 | **KTIP-0004** | PoMBL Çift İmza Doğrulama Kuralları | Standard Track (Consensus) | Active | [EN](KTIP-0004_PoMBL.md) / [TR](KTIP-0004_PoMBL_TR.md) |
 | **KTIP-0005** | PoBLS Hibrit ECDSA/BLS12-381 İmza Konsensüsü | Standard Track (Consensus) | Active | [EN](KTIP-0005_PoBLS.md) / [TR](KTIP-0005_PoBLS_TR.md) |
-| **KTIP-0006** | Model D Ağ Güncellemesi (LLMQ, DKG ve Ödül Dağılımları) | Standard Track (Consensus) | Active | [EN](KTIP-0006_Model_D.md) / [TR](KTIP-0006_Model_D_TR.md) |
+| **KTIP-0006** | Model D Ağ Güncellemesi (LLMQ, Deterministik Kurullar ve Ödül Dağılımları) | Standard Track (Consensus) | Active (KTIP-0015/0016 ile Güncellendi) | [EN](KTIP-0006_Model_D.md) / [TR](KTIP-0006_Model_D_TR.md) |
 | **KTIP-0007** | Protokol Ölçeklendirme Güncellemesi (8 MB Blok, 30sn Süre, BIP152) | Standard Track (Consensus) | Active | [EN](KTIP-0007_Scaling_Upgrade.md) / [TR](KTIP-0007_Scaling_Upgrade_TR.md) |
 | **KTIP-0008** | MESCAL Bildirimsel Akıllı Sözleşmeleri ve Taproot (P2TR / BIP-350) | Standard Track (Consensus / Script) | Active | [EN](KTIP-0008_MESCAL.md) / [TR](KTIP-0008_MESCAL_TR.md) |
 | **KTIP-0009** | Çift Yöntemli Madenci Kaydı ve Kotalar (5 Coin-Lock + 5 Free Entry) | Standard Track (Consensus) | Active (KTIP-0016 ile Güncellendi) | [EN](KTIP-0009_Miner_Registration_Dual_Track.md) / [TR](KTIP-0009_Miner_Registration_Dual_Track_TR.md) |

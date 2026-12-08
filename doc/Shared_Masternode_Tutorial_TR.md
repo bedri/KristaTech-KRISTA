@@ -28,7 +28,7 @@ koyarak tek bir Masternode çalıştırabilirsiniz.
 |---|---|---|
 | **Güncel `KristaTech-Qt` cüzdanı** | Tüm ortaklar | Zincir tam senkronize olmalı (sağ üstte `Synced`). |
 | **Kendi payınız kadar harcanabilir bakiye** | Tüm ortaklar | Örn. 2 ortak için **en az `2.100,01 KRISTA`** (`2.100` pay + `0,01` ağ ücreti) tek parça (UTXO) halinde olmalı; ≥ 1 blok onay yeterlidir. *(İpucu: Bakiye küçük parçalara bölünmüşse önce kendi adresinize tek seferde `2.101 KRISTA` göndererek tek parça haline getirin.)* |
-| **1 adet Masternode VPS sunucusu** | Koordinatör (veya operatör) | Sunucunun **`IP:Port`** adresi (ör. `185.10.20.30:29999`), **`96` hex BLS PubKey** ve **`192` hex BLS PoP** değeri gerekir. *(VPS'in gizli anahtarı sihirbaza ASLA girilmez.)* |
+| **1 adet Masternode VPS sunucusu** | Koordinatör (veya operatör) | Sunucunun **`IP:Port`** adresi (ör. `185.10.20.30:27999`), **`96` hex BLS PubKey** ve **`192` hex BLS PoP** değeri gerekir. *(VPS'in gizli anahtarı sihirbaza ASLA girilmez.)* |
 | **Mesajlaşma kanalı** | Tüm ortaklar | Telegram, Matrix, WhatsApp veya e-posta (yalnızca `KTSM1:...` metni ya da `.ktsm` dosyası paslaşmak için). |
 
 ---
@@ -140,10 +140,10 @@ Bu adım, her ortağın kendi cüzdanından payını tek bir ortak işleme koyup
 #### Önce VPS sunucusundan 2 bilgi alın (özel anahtar paylaşılmaz)
 Masternode sunucusunda operatör terminalde şunu çalıştırır:
 ```bash
-kristatech-cli bls generate
+kristatech-cli protx bls_generate
 ```
-- Çıktıdaki `secret` sadece VPS üzerindeki `kristatech.conf` dosyasına (`masternodeblsprivkey=...`) yazılır — **kimseye verilmez ve sihirbaza girilmez**.
-- Sihirbaza sadece VPS **`IP:Port`**, **`public`** (96 hex karakter) ve **`proof_of_possession`** (192 hex karakter) girilir.
+- Çıktıdaki `secret` değeri yalnızca VPS üzerindeki `~/.kristatech/activemasternode.conf` dosyasına (`chmod 600`) `<takma_ad> <activemasternodeprivkey> <bls_secret>` satırı olarak eklenir (`kristatech.conf` içinde yalnızca `masternode=1` bulunur) — **kimseye verilmez ve sihirbaza girilmez**.
+- Sihirbaza sadece VPS **`IP:Port`**, **`public`** (96 hex karakter) ve **`pop`** (192 hex karakter) girilir.
 
 #### Kayıt Sırası
 1. **Ali (Koordinatör taslağı hazırlar):**
@@ -184,7 +184,7 @@ Gerekmediği sürece bu adıma dokunmanıza gerek yoktur. İleride ortaklığı 
 Çevrenizde 5 kişi tamamlanmıyorsa ağ üzerinden ilan açabilir veya açık ilanlara katılabilirsiniz:
 
 - **İlan Açacak Koordinatör:** Adım 1'in en altındaki **`4. İsteğe Bağlı: Açık Teklif Olarak Ağa Yayınla (Ortak Bul)`** kutusunu işaretleyip genişletir, `≥ 15` onaylı fon kanıtı UTXO seçer, Telegram/Matrix iletişim notunu yazar ve **`Teklifi İmzala & Ağa Yayınla`** düğmesine basar. Kendi cüzdanınızdaki katılım dolunca **`Katılımcılar tamamlandı (teklifi dolu işaretle)`** kutucuğunu işaretleyin.
-- **İlana Katılacak Ortak:** **`Masternodes → Shared`** ekranındaki **Açık Paylaşımlı MN Teklifleri** tablosunda ilanın yanındaki **`Katıl`** düğmesine basar *(veya Koordinatörün `KTSMOFFER1:...` kodunu `Teklif Yapıştır` / `Kod Yapıştır` ile ekler)*. Sihirbaz kuralları salt okunur olarak otomatik yükler; ortak **`Kimliğim Oluştur`** deyip oluşan `KTSM1` kodunu ilandaki iletişim adresinden Koordinatöre iletir.
+- **İlana Katılacak Ortak:** **`Masternodes → Shared`** ekranındaki **Açık Paylaşımlı MN Teklifleri (Katılınabilir)** tablosunda ilanın yanındaki **`Katıl`** düğmesine basar *(veya Koordinatörün `KTSMOFFER1:...` kodunu `Teklif Yapıştır (KTSMOFFER1)` / `Kod Yapıştır` ile ekler)*. Sihirbaz kuralları salt okunur olarak otomatik yükler; ortak **`Kimliğim Oluştur`** deyip oluşan `KTSM1` kodunu ilandaki iletişim adresinden Koordinatöre iletir.
   *(Not: `CSV Kilidi` sütununda `⚠ Uzun Kilit Riski` rozeti görüyorsanız kilit süresi `7` günden uzundur — ortaklardan biri yanıt vermezse acil çıkış için o kadar gün beklemeniz gerekir.)*
 
 ---

@@ -442,11 +442,11 @@ void SettingsFaqWidget::buildFaqContent()
             const QString tbl = buildStyledTable(t,
                 {tr("Address Prefix"), tr("Script Type"), tr("Intended Use")},
                 {
-                    {QStringLiteral("<code>KT...</code> / <code>k...</code>"), tr("Standard P2PKH"),
+                    {QStringLiteral("<code>KT...</code> / <code>kt...</code>"), tr("Standard P2PKH"),
                      tr("Everyday transfers, exchanges, PoS staking, Miner Hub seats, and Masternode collateral/payouts.")},
                     {QString("<code>%1" "1q...</code>").arg(hrp), tr("Native SegWit (Bech32)"),
                      tr("Low-weight segregated witness transfers with non-malleable txid and P2WSH scripts.")},
-                    {QStringLiteral("<code>7...</code> / <code>S...</code>"), tr("Script Hash P2SH"),
+                    {QStringLiteral("<code>7...</code> / <code>8...</code> (<code>9...</code>)"), tr("Script Hash P2SH"),
                      tr("Multi-signature and P2SH-wrapped SegWit script outputs.")},
                     {QString("<code>%1" "1p...</code>").arg(hrp), tr("MESCAL v2 Taproot (Bech32m)"),
                      tr("Compact on-chain Time-Locks, M-of-N Multi-Sig Vaults, Hash-Lock swaps, and programmable rules.")}
@@ -571,7 +571,7 @@ void SettingsFaqWidget::buildFaqContent()
                 "<li><b>Clock Tolerance:</b> Consensus uses <code>TimeProtocolV2</code> 15-second slots — large local clock drift causes peers to reject connections/blocks.</li>"
                 "<li><b>Network Port:</b> Ensure outbound (and optional inbound) TCP port <code>%1</code> is reachable; check live peers under <b>Settings &rarr; Node Information</b>.</li>"
                 "<li><b>Maturity Requirements:</b> Miner Hub funded locks need <b>%2+ confirmations</b>; PoS staking requires <b>%3+ confirmations</b> and <b>%4 min</b> coin age.</li>"
-                "<li><b>CLI Equivalents:</b> <code>-rescan</code> scans blocks for missing wallet txos; <code>-reindex</code> rebuilds <code>blocks/</code>, <code>chainstate/</code>, <code>evodb/</code>, <code>rewarddb/</code>, and <code>scripts/</code>.</li>"
+                "<li><b>CLI Equivalents:</b> <code>-rescan</code> scans blocks for missing wallet txos; <code>-reindex</code> rebuilds <code>blocks/</code>, <code>chainstate/</code>, <code>evodb/</code>, and <code>rewarddb/</code>.</li>"
                 "</ul>"
             ).arg(p2pPort).arg(coinbaseMat).arg(loc.toString(stakeConfs)).arg(stakeAgeMins);
             return wrapFaqHtml(t, tech);
@@ -613,7 +613,7 @@ void SettingsFaqWidget::buildFaqContent()
             const QString tbl = buildStyledTable(t,
                 {tr("Consensus Tier"), tr("Lock Required"), tr("Model D Role & Quota"), tr("Coordinator Role")},
                 {
-                    {tr("<b>Free Entry Zero-Coin</b>"), QStringLiteral("<b>0 KRISTA</b><br/><small>15-bit HashX11KVS</small>"),
+                    {tr("<b>Free Entry Zero-Coin</b>"), QStringLiteral("<b>0 KRISTA</b><br/><small>15–19 bit adaptive HashX11KVS</small>"),
                      tr("<b>5 permanent seats / block</b> (3.50%+ net / seat; always open, cap 150)"),
                      QStringLiteral("—")},
                     {tr("<b>Coin-Lock Miner</b>"), QStringLiteral("<b>250 KRISTA</b> (24h CLTV)"),
@@ -844,7 +844,7 @@ void SettingsFaqWidget::buildFaqContent()
                 "<ul>"
                 "<li><b>Strict 3-Tier Role Isolation (5 Coin-Lock + 5 Free Entry Model D):</b> Masternodes focus on LLMQ/Passive/Coordinator duties only, and Zero-Coin competes strictly for its 5 Free Entry seats (cap 150).</li>"
                 "<li><b>Maturity &amp; Burst Caps:</b> Coin-Lock (250 KRISTA) inputs require <b>%1+ confirmations</b>, and at most 1 Coin-Lock and 1 Zero-Coin registration enter per block (<code>0x01:0</code> sentinel).</li>"
-                "<li><b>Masternode-Only PoBLS Coordinator (XOR-Ranked Fallback):</b> Active KTDIP3 Masternodes rotate coordinator duties with deterministic 45s/60s/120s BLS fallback.</li>"
+                "<li><b>Masternode-Only PoBLS Coordinator (XOR-Ranked Fallback):</b> Active KTDIP3 Masternodes rotate coordinator duties with deterministic 45s coordinator fallback, 60s standby committee fallback, and 120s threshold relaxation.</li>"
                 "<li><b>BFT LLMQ Finality + 50/50 Withholding Burn:</b> Finality signatures require active Masternodes, and unsolved miner shares split <b>50% Burn / 50% Dev Treasury</b>.</li>"
                 "</ul>"
             ).arg(coinbaseMat);
@@ -866,7 +866,7 @@ void SettingsFaqWidget::buildFaqContent()
                 "<p align=\"justify\">For most users, <b>Start 1-Click Mining</b> in the Miner Hub is all you need. If you run multiple rigs or prefer external CPU/GPU miners like <code>cpuminer-opt</code> or <code>ccminer</code>, your node acts as their local coordinator:</p>"
                 "<ol>"
                 "<li>Add local RPC credentials in <code>kristatech.conf</code> and restart the wallet.</li>"
-                "<li>Register a Miner Hub seat (or Masternode) and keep the wallet synced &amp; unlocked.</li>"
+                "<li>Register a Miner Hub seat and keep the wallet synced &amp; unlocked.</li>"
                 "<li>Point your miner software at your local RPC address using your registered miner address — <b>MINER HUB</b> will display the <b>&bull; EXT MINER</b> badge automatically.</li>"
                 "</ol>"
             );

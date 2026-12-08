@@ -2,7 +2,7 @@
 
 > **Durum: ARŞİVLENDİ / KALDIRILDI.** Spekülatif `mapFutureBlocks` kuyruğu (`CFutureBlock`, `IsFutureBlockPreVerified`, `ProcessFutureBlocks`) `v2.0.0.1` (`PROTOCOL_VERSION = 71001`) ile kaldırılmıştır. Düğümler standart `MaxFutureBlockTime()` saat sapması sınırını korur; geçici olarak `time-too-new` alan başlıklar `AddInventoryKnown` kaydını atlayarak yerel saat ilerlediğinde eşler tarafından doğal biçimde yeniden duyurulur.
 >
-> **Güncel `v2.3.1.0` Hizalaması (`PROTOCOL_VERSION = 71009` / `MIN_PEER_PROTO_VERSION = 71009`):** Spekülatif kuyruklama `v2.3.1.0` sürümünde de kalıcı olarak devre dışıdır. Time Protocol v2 (`15` saniyelik slotlar, `FutureBlockTimeDrift = 14 sn`) Mainnet, Testnet ve Regtest üzerinde yükseklik `200`'de `Consensus::UPGRADE_MODELD` altında birleştirilmiş olup kalıcı Blok-1 kuralları `Consensus::BASE_NETWORK` (`ALWAYS_ACTIVE = 0`) içinde yer alır; geçici saat sapmaları doğal P2P yeniden duyurusu ve `45s -> 60s -> 120s` PoBLS yedek koordinatör devri (`4.200 KRISTA` Aktif Masternode'lar) ile aşılır.
+> **Güncel `v2.4.0.0` Hizalaması (`PROTOCOL_VERSION = 71011` / `MIN_PEER_PROTO_VERSION = 71010`):** Spekülatif kuyruklama `v2.4.0.0` (`SHMN_OFFER_PROTO_VERSION = 71011`) sürümünde de kalıcı olarak devre dışıdır. Time Protocol v2 (`15` saniyelik slotlar, `FutureBlockTimeDrift = 14 sn`) Mainnet, Testnet ve Regtest üzerinde yükseklik `200`'de `Consensus::UPGRADE_MODELD` altında birleştirilmiş olup kalıcı Blok-1 kuralları `Consensus::BASE_NETWORK` (`ALWAYS_ACTIVE = 0`) içinde yer alır; geçici saat sapmaları doğal P2P yeniden duyurusu ve `45s -> 60s -> 120s` PoBLS yedek koordinatör devri (`4.200 KRISTA` Aktif Masternode'lar) ile aşılır.
 
 ---
 
@@ -14,7 +14,7 @@ Bu doküman, KRISTA blockchain ağında saat sapmalarından (clock drift) kaynak
 
 ## 1. Arka Plan ve Problem Tanımı
 
-KRISTA, blok zamanlaması için **Time Protocol V2** standardını kullanmaktadır (`v2.3.1.0` / `PROTOCOL_VERSION = 71009` sürümünde Mainnet, Testnet ve Regtest'te yükseklik `200`'de `UPGRADE_MODELD` altında birleştirilmiştir). Bu protokolde:
+KRISTA, blok zamanlaması için **Time Protocol V2** standardını kullanmaktadır (`v2.4.0.0` / `PROTOCOL_VERSION = 71011` sürümünde Mainnet, Testnet ve Regtest'te yükseklik `200`'de `UPGRADE_MODELD` altında birleştirilmiştir). Bu protokolde:
 - Blok üretimi 15 saniyelik sabit zaman slotlarına yuvarlanır.
 - Bir bloğun ağdaki diğer düğümler tarafından kabul edilebilmesi için zaman damgasının (timestamp), doğrulayan düğümün kendi yerel saati + 14 saniyeden (`nTimeSlotLength - 1`) daha ileri bir tarihte olmaması gerekir.
 - Eğer bir blok veya blok başlığı bu sınırın üzerindeyse, doğrulama sırasında `time-too-new` hatasıyla reddedilir.

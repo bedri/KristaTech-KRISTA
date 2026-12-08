@@ -6,10 +6,10 @@
 - **Durum**: Uygulandı (`v2.2.0.0`, `PROTOCOL_VERSION = 71007`; `v2.3.1.0`, `PROTOCOL_VERSION = 71009` ile `BASE_NETWORK` içine birleştirildi)
 - **Tür**: Konsensüs ve Protokol Yükseltmesi (`BASE_NETWORK` / `rewarddb`; `v2.2.0.0` sürümünde başlangıçta `UPGRADE_REWARD_LEDGER`)
 - **Oluşturulma**: 2026-12-01
-- **Güncelleyen**: [KTIP-0016](./KTIP-0016_Role_Separation_Simplification_TR.md) (`v2.3.1.0`, `PROTOCOL_VERSION = 71009`), [KTIP-0013](./KTIP-0013_Trustless_Shared_Masternodes_TR.md) (`v2.4.0.0`, `PROTOCOL_VERSION = 71010`)
+- **Güncelleyen**: [KTIP-0016](./KTIP-0016_Role_Separation_Simplification_TR.md) (`v2.3.1.0`, `PROTOCOL_VERSION = 71009`), [KTIP-0013](./KTIP-0013_Trustless_Shared_Masternodes_TR.md) (`v2.4.0.0`, `PROTOCOL_VERSION = 71011`, `MIN_PEER_PROTO_VERSION = 71010`)
 
 > [!NOTE]
-> **`v2.3.1.0` (`71009`, [KTIP-0016](./KTIP-0016_Role_Separation_Simplification_TR.md)) ve `v2.4.0.0` (`71010`, [KTIP-0013](./KTIP-0013_Trustless_Shared_Masternodes_TR.md)) Güncellemesi:** `15 -> 3` `Consensus::UpgradeIndex` birleştirmesi kapsamında bağımsız `UPGRADE_REWARD_LEDGER` bayrağı kalıcı Blok-1 **`BASE_NETWORK`** kapsamına alınmıştır (`IsRewardLedgerActive(nHeight) = (nHeight >= 1)` — Mainnet, Testnet ve Regtest'te doğrudan aktif). Blok 200 (`UPGRADE_MODELD`) sonrası Model D birikimli yönlendirmesi kararlı durumda (`M >= 25`) **`45 / 35 / 20` dağılımını** izler: **`%10`** Pasif MN, en fazla **`%35`** İmzacı Odaklı LLMQ (`"KTLQ"` imzacıları; `M < 25` iken `%35 * max(1, M) / 25` ölçeğinde artar ve kalan pay sıfır enflasyonla 1:1 ADAM madencilerine aktarılır), **`%35+`** `10` koltuklu ADAM madencileri (`5` Coin-Lock + `5` Free Entry) ve **`%3`** PoS Koordinatörü (artı sahipsiz payların `%50`'si Birikimli Hazineye). `v2.4.0.0` itibarıyla paylaşımlı Masternode'ların (`CProRegTx` v3) `1..5` değiştirilemez `vPayees` payları da deterministik 128-bit tam sayı bölüşümüyle doğrudan `rewarddb` içinde birikir.
+> **`v2.3.1.0` (`71009`, [KTIP-0016](./KTIP-0016_Role_Separation_Simplification_TR.md)) ve `v2.4.0.0` (`71011`, [KTIP-0013](./KTIP-0013_Trustless_Shared_Masternodes_TR.md)) Güncellemesi:** `15 -> 3` `Consensus::UpgradeIndex` birleştirmesi kapsamında bağımsız `UPGRADE_REWARD_LEDGER` bayrağı kalıcı Blok-1 **`BASE_NETWORK`** kapsamına alınmıştır (`IsRewardLedgerActive(nHeight) = (nHeight >= 1)` — Mainnet, Testnet ve Regtest'te doğrudan aktif). Blok 200 (`UPGRADE_MODELD`) sonrası Model D birikimli yönlendirmesi kararlı durumda (`M >= 25`) **`45 / 35 / 20` dağılımını** izler: **`%10`** Pasif MN, en fazla **`%35`** İmzacı Odaklı LLMQ (`"KTLQ"` imzacıları; `M < 25` iken `%35 * max(1, M) / 25` ölçeğinde artar ve kalan pay sıfır enflasyonla 1:1 ADAM madencilerine aktarılır), **`%35+`** `10` koltuklu ADAM madencileri (`5` Coin-Lock + `5` Free Entry) ve **`%3`** PoS Koordinatörü (artı sahipsiz payların `%50`'si Birikimli Hazineye). `v2.4.0.0` itibarıyla paylaşımlı Masternode'ların (`CProRegTx` v3) `1..5` değiştirilemez `vPayees` payları da deterministik 128-bit tam sayı bölüşümüyle doğrudan `rewarddb` içinde birikir.
 
 ---
 
@@ -122,7 +122,7 @@ $$\text{nMoneySupply}(H) + \text{TotalAccrued}(H) + \text{PendingEpochTreasury}(
 ### 7. RPC ve Qt Masaüstü Cüzdan Arayüzü
 
 - **Blokzincir / Defter RPC'leri ([src/rpc/blockchain.cpp](../../src/rpc/blockchain.cpp)):**
-  - `getrewardledgerinfo`, `getaccruedreward "address"`, `getblock` (`rewardLedger` nesnesi).
+  - `getrewardledgerinfo`, `getaccruedreward "address"` (`address`, `hasEntry`, `balance`, `flushThreshold`, `progressPct`, `firstCreditHeight`, `lastCreditHeight`, `blocksSinceLastCredit`, `blocksUntilInactivityFlush`, `eligibleForNextFlush` ve isteğe bağlı `breakdown`), `getblock` (`rewardLedger` nesnesi).
 - **Cüzdan RPC'leri ([src/wallet/rpcwallet.cpp](../../src/wallet/rpcwallet.cpp)):**
   - `getwalletaccruedrewards ( includeWatchOnly )` ve `getwalletinfo.accrued_rewards`.
 - **Qt Cüzdan ([src/interface/wallet.cpp](../../src/interface/wallet.cpp), [src/qt/kristatech/topbar.cpp](../../src/qt/kristatech/topbar.cpp), [dashboardwidget.cpp](../../src/qt/kristatech/dashboardwidget.cpp), [statswidget.cpp](../../src/qt/kristatech/statswidget.cpp), [minerhubwidget.cpp](../../src/qt/kristatech/minerhubwidget.cpp)):**

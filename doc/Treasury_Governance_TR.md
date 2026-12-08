@@ -3,7 +3,7 @@
 ## 1. Amaç ve Temel İlke
 Bağımsız bir Layer-1 ağının uzun ömürlü olabilmesi için güvenlik denetimleri (audit), bug bounty programları, halka açık block explorer'lar, seed sunucuları ve borsa entegrasyonları sürdürülebilir bütçe gerektirir. Buna karşın topluluk, hesap vermeyen "kara kutu" geliştirici vergilerine haklı olarak karşı çıkar.
 
-KRISTA bu sorunu yalnızca sözlerle değil, **konsensüs katmanında** çözer: Blok `200`'den itibaren Geliştirici Hazinesi her tam düğüm tarafından doğrulanan **[KTIP-0011](./ktips/KTIP-0011_Sentry_FutureBlocks_Treasury.md) (`SEC-09`) Çift Kriptografik Vesayeti** altında çalışır (`src/validation_treasury.cpp`). Bu yapı şimdi operatörlerin doğrudan kullanabileceği **`treasury` LLMQ imzalama RPC paketi** ve onaylı bütçeleri kilitleyen **zaman-kilitli/çoklu-imzalı MESCAL kasaları** ile tamamlanmıştır.
+KRISTA bu sorunu yalnızca sözlerle değil, **konsensüs katmanında** çözer: Blok `200`'den itibaren Geliştirici Hazinesi her tam düğüm tarafından doğrulanan **[KTIP-0011](./ktips/KTIP-0011_Sentry_FutureBlocks_Treasury_TR.md) (`SEC-09`) Çift Kriptografik Vesayeti** altında çalışır (`src/validation_treasury.cpp`). Bu yapı şimdi operatörlerin doğrudan kullanabileceği **`treasury` LLMQ imzalama RPC paketi** ve onaylı bütçeleri kilitleyen **zaman-kilitli/çoklu-imzalı MESCAL kasaları** ile tamamlanmıştır.
 
 ---
 
@@ -23,10 +23,10 @@ KRISTA bu sorunu yalnızca sözlerle değil, **konsensüs katmanında** çözer:
    - Blok `2`'den itibaren ayrılır (Period 0'da blok başına `1.19000000 KRISTA`; brüt emisyonla birlikte her çeyrekte `-2,15%` azalır).
    - Mainnet'te durumsuz `240` blokluk epoch'lar halinde ödenir (Period 0'da tam epoch başına `285.60 KRISTA`; `[2..240]` = `284.41 KRISTA`) ve doğrudan `KTeRC2Kj8hXcuzRohxPp2LtYFRJm2BceRoP` adresine yazılır.
 2. **Sahipsiz Pay Birikimi (`rewarddb` üzerinden `%50`, Kalıcı Yakımla Eşit):**
-   - [KTIP-0015](./ktips/KTIP-0015_Reward_Ledger.md) ve [KTIP-0016](./ktips/KTIP-0016_Role_Separation_Simplification.md) (`src/masternode-payments.cpp`) gereğince bir blokta seçilen ADAM madenci koltuğu veya LLMQ imzacı payı sahipsiz kalırsa:
+   - [KTIP-0015](./ktips/KTIP-0015_Reward_Ledger_TR.md) ve [KTIP-0016](./ktips/KTIP-0016_Role_Separation_Simplification_TR.md) (`src/masternode-payments.cpp`) gereğince bir blokta seçilen ADAM madenci koltuğu veya LLMQ imzacı payı sahipsiz kalırsa:
      - **`%50`'si** `OP_RETURN <"KTBRN">` çıktısıyla UTXO üretmeden anında ve geri dönüşsüz yakılır (toplam arzdan düşer),
      - **`%50`'si** ise `DeveloperFundAddress()` hesabına `rewarddb` içinde birikir ve Period 0 eşiğine (`4.20000000 KRISTA`) veya `2.880` blok hareketsizlik sınırına ulaştığında sıfır işlem ücretiyle zincire aktarılır.
-   - Herkes canlı bakiyeleri ve `KTBRN` yakımını `getsupplyaudit`, `getaccruedreward KTeRC2Kj8hXcuzRohxPp2LtYFRJm2BceRoP` ve `treasury info` komutlarıyla anlık doğrulayabilir.
+   - Herkes canlı UTXO arzını ve hazine bakiyelerini `gettxoutsetinfo`, `getrewardledgerinfo`, `getaccruedreward KTeRC2Kj8hXcuzRohxPp2LtYFRJm2BceRoP` ve `treasury info` komutlarıyla anlık doğrulayabilir.
 
 ### 2.3 `KTIP-0011` (`SEC-09`) Çift Kriptografik Vesayet
 $H \ge nTreasuryGovernanceStartHeight$ yüksekliğinde `DeveloperFundAddress()` UTXO'su harcayan her işlem **`scriptSig` içinde tam 3 minimal push** taşımak zorundadır (`<ecdsaSig> <pubKey> <qsig>`):
@@ -60,7 +60,7 @@ Ağın ilk aşamasında (`aktif geçerli KTDIP3 Masternode sayısı M < 25`), ku
 
 ### 3.3 Aylık Zincir Üzeri Şeffaflık Raporu Formatı
 Her ayın 1'inde tek sayfalık raporda şunlar yayınlanır:
-1. Güncel `getsupplyaudit` ve `treasury info` çıktıları (Baz Hazine bakiyesi + `rewarddb` birikimi + yakılan toplam `KTBRN`).
+1. Güncel `gettxoutsetinfo`, `getrewardledgerinfo` ve `treasury info` çıktıları (UTXO arzı + Baz Hazine bakiyesi + `rewarddb` birikimi).
 2. Her harcama işleminin `txid`'si, okunabilir `OP_RETURN` etiketi (ör. `KT-TREASURY:AUDIT-2026-01`), kategori tahsisi ve onaylayan LLMQ `quorumHash` / üye indeksleri.
 3. Aktif MESCAL kasalarının Taproot adresleri, derlenen JSON tanımları ve `CLTV` kilit yükseklikleri.
 
@@ -71,12 +71,13 @@ Her ayın 1'inde tek sayfalık raporda şunlar yayınlanır:
 Mainnet'te LLMQ komitesi her **100 blokta bir (~50 dakika)** döner. İmza toplarken `treasury info` içindeki `blocksUntilNextRotation` değerini kontrol edin ve imza turunu yeni bir rotation sınırından hemen sonra başlatın.
 
 ### Adım 1: Teklif Sahibi (Soğuk Hazine Anahtarı Sahibi)
-`KTeRC2Kj8hXcuzRohxPp2LtYFRJm2BceRoP` UTXO'larını harcayan ve `OP_RETURN` teklif kimliği taşıyan ham işlemi oluşturup ECDSA katmanını imzalar:
+`KTeRC2Kj8hXcuzRohxPp2LtYFRJm2BceRoP` UTXO'larını harcayan (`createrawtransaction` yalnızca geçerli base58/bech32 adresleri kabul ettiği için `OP_RETURN` çıktısı `kristatech-tx outscript` ile eklenir) ham işlemi oluşturup ECDSA katmanını imzalar:
 ```bash
-# 1) Ham işlem oluştur ("KT-TREASURY:AUDIT-01" hex = 4b542d54524541535552593a41554449542d3031)
+# 1) Ham işlem oluştur ve OP_RETURN teklif etiketini ("KT-TREASURY:AUDIT-01") ekle
 RAWTX=$(kristatech-cli createrawtransaction \
   '[{"txid":"<TREASURY_UTXO_TXID>","vout":1}]' \
-  '{"<ALICI_VEYA_MESCAL_KASASI>":500.0,"KTeRC2Kj8hXcuzRohxPp2LtYFRJm2BceRoP":499.99,"data":"4b542d54524541535552593a41554449542d3031"}')
+  '{"<ALICI_VEYA_MESCAL_KASASI>":500.0,"KTeRC2Kj8hXcuzRohxPp2LtYFRJm2BceRoP":499.99}')
+RAWTX=$(kristatech-tx "$RAWTX" outscript="0:RETURN 'KT-TREASURY:AUDIT-01'")
 
 # 2) strTreasuryPubKey ile ECDSA imzala (2-push kanonik teklif oluşur)
 SIGNED=$(kristatech-cli treasury signproposal "$RAWTX")
@@ -103,10 +104,10 @@ Operatörler yalnızca dönen `"shares"` JSON nesnelerini (`{"txhash","outidx","
 ### Adım 3: Birleştirici / Yayınlayıcı (Herhangi Bir Senkronize Düğüm)
 En az $\text{threshold}$ geçerli pay toplandığında herkes birleştirip doğrulayabilir:
 ```bash
-# Payları doğrula, 99 baytlık CQuorumSignature içine sıkıştır ve son tx'i üret
+# Payları doğrula, 99 baytlık CQuorumSignature içine sıkıştır ve son tx'i üret (FINAL["hex"] çıkarılır)
 FINAL=$(kristatech-cli treasury combine "<TEKLIF_HEX>" '[{"txhash":"...","outidx":0,"sig":"..."}, ...]' <HEDEF_BLOK>)
 
-# Konsensüs ve policy doğrulamasını son kez kontrol et
+# Konsensüs ve policy doğrulamasını FINAL["hex"] üzerinde son kez kontrol et
 kristatech-cli treasury verify "<FINAL_HEX>" <HEDEF_BLOK>
 
 # Ağa yayınla

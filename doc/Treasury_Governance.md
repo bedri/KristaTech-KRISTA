@@ -26,7 +26,7 @@ KRISTA addresses this at **consensus level** rather than relying solely on promi
    - Under [KTIP-0015](./ktips/KTIP-0015_Reward_Ledger.md) and [KTIP-0016](./ktips/KTIP-0016_Role_Separation_Simplification.md) (`src/masternode-payments.cpp`), whenever an elected ADAM miner seat or an LLMQ signer slot is unclaimed in a block:
      - **`50%`** is permanently destroyed on-chain via zero-UTXO `OP_RETURN <"KTBRN">` (reducing `nMoneySupply` irreversibly), and
      - **`50%`** accrues to `DeveloperFundAddress()` inside `rewarddb`, flushing automatically at zero claim fee when reaching the Period 0 threshold (`4.20000000 KRISTA`) or `2,880`-block inactivity window.
-   - Anyone can verify both live treasury balances and `OP_RETURN <"KTBRN">` burns in real time with `getsupplyaudit`, `getaccruedreward KTeRC2Kj8hXcuzRohxPp2LtYFRJm2BceRoP`, and `treasury info`.
+   - Anyone can verify both live treasury balances and `OP_RETURN <"KTBRN">` burns in real time with `gettxoutsetinfo`, `getrewardledgerinfo`, `getaccruedreward KTeRC2Kj8hXcuzRohxPp2LtYFRJm2BceRoP`, and `treasury info`.
 
 ### 2.3 `KTIP-0011` (`SEC-09`) Dual Cryptographic Custody
 Spending any UTXO locked to `DeveloperFundAddress()` at height $H \ge nTreasuryGovernanceStartHeight$ requires **three minimal `scriptSig` pushes** (`<ecdsaSig> <pubKey> <qsig>`):
@@ -60,7 +60,7 @@ While the network is bootstrapping (`active valid KTDIP3 Masternodes M < 25`), c
 
 ### 3.3 Monthly On-Chain Transparency Report Standard
 On the 1st of each month, the maintainers publish a single-page report containing:
-1. Full `getsupplyaudit` and `treasury info` JSON snapshots (Base Treasury balance + `rewarddb` accrual + total `KTBRN` burned).
+1. Full `gettxoutsetinfo`, `getrewardledgerinfo`, and `treasury info` JSON snapshots (chain UTXO supply + Base Treasury balance + `rewarddb` accrual).
 2. Every treasury spend `txid`, canonical `OP_RETURN` memo tag (e.g. `KT-TREASURY:AUDIT-2026-01`), recipient category, and participating LLMQ `quorumHash` / signer indices.
 3. Any active MESCAL vault Taproot addresses (`kt1p...` Mainnet / `tk1p...` Testnet), compiled JSON definitions, and `nLockTime` maturity heights.
 
@@ -71,12 +71,13 @@ On the 1st of each month, the maintainers publish a single-page report containin
 Mainnet rotates the LLMQ committee every **100 blocks (~50 minutes)**. Always check `blocksUntilNextRotation` via `treasury info` and initiate multi-operator signing right after a rotation boundary so all shares validate against the same `quorumHash`.
 
 ### Step 1: Proposer (Cold Treasury Key Holder)
-Create a standard raw transaction spending `KTeRC2Kj8hXcuzRohxPp2LtYFRJm2BceRoP` UTXOs (including a human-readable `OP_RETURN` memo output via `"data"` hex), then sign with `treasury signproposal`:
+Create a standard raw transaction spending `KTeRC2Kj8hXcuzRohxPp2LtYFRJm2BceRoP` UTXOs (`createrawtransaction` requires valid base58/bech32 addresses, so append the `OP_RETURN` memo output using `kristatech-tx outscript`), then sign with `treasury signproposal`:
 ```bash
-# 1) Create unsigned raw tx spending treasury UTXO(s) + OP_RETURN proposal ID ("KT-TREASURY:AUDIT-01")
+# 1) Create unsigned raw tx spending treasury UTXO(s) and append OP_RETURN memo ("KT-TREASURY:AUDIT-01")
 RAWTX=$(kristatech-cli createrawtransaction \
   '[{"txid":"<TREASURY_UTXO_TXID>","vout":1}]' \
-  '{"<RECIPIENT_OR_MESCAL_VAULT>":500.0,"KTeRC2Kj8hXcuzRohxPp2LtYFRJm2BceRoP":499.99,"data":"4b542d54524541535552593a41554449542d3031"}')
+  '{"<RECIPIENT_OR_MESCAL_VAULT>":500.0,"KTeRC2Kj8hXcuzRohxPp2LtYFRJm2BceRoP":499.99}')
+RAWTX=$(kristatech-tx "$RAWTX" outscript="0:RETURN 'KT-TREASURY:AUDIT-01'")
 
 # 2) Sign ECDSA layer with strTreasuryPubKey (creates canonical 2-push proposal)
 SIGNED=$(kristatech-cli treasury signproposal "$RAWTX")
@@ -103,10 +104,10 @@ Operators only publish the returned `"shares"` objects (`{"txhash","outidx","sig
 ### Step 3: Aggregator / Broadcaster (Any Synced Node)
 Once $\ge \text{threshold}$ valid shares are collected, anyone can combine, verify against consensus, and broadcast:
 ```bash
-# Aggregate shares into compact CQuorumSignature and verify full script + quorum rules
+# Aggregate shares into compact CQuorumSignature and verify full script + quorum rules (extract FINAL["hex"])
 FINAL=$(kristatech-cli treasury combine "<PROPOSAL_HEX>" '[{"txhash":"...","outidx":0,"sig":"..."}, ...]' <TARGET_SPEND_HEIGHT>)
 
-# Independently verify finalized tx before relay
+# Independently verify finalized tx hex (FINAL["hex"]) before relay
 kristatech-cli treasury verify "<FINAL_HEX>" <TARGET_SPEND_HEIGHT>
 
 # Broadcast to network
