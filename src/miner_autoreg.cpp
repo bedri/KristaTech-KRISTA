@@ -101,12 +101,21 @@ void AutoRegisterMiner(CWallet* pwallet, const CPubKey& pubkey)
                         fWalletRenewingCoinLock = true;
                     }
                 } else {
-                    fKeyUnfundedInPool = true;
+                    if (info.track == "zerocoin_pow") {
+                        const int64_t nRemZero = (info.nUnlockHeight > nCurH) ? (info.nUnlockHeight - nCurH) : GetZeroCoinRegPeriod(nCurH);
+                        if (nRemZero > nZeroRenewWindow) {
+                            fKeyUnfundedInPool = true;
+                        }
+                    } else {
+                        fKeyUnfundedInPool = true;
+                    }
                 }
             }
             if (isMineKey) {
                 if (info.track == "masternode") {
-                    return;
+                    // KTIP-0016: Masternodes do not hold ADAM miner seats; owning MNs must not block
+                    // auto-registration/renewal of a separate non-MN ADAM miner key in this wallet.
+                    continue;
                 }
                 if (info.track == "coin_lock") {
                     const int64_t nRem = (info.nUnlockHeight > nCurH) ? (info.nUnlockHeight - nCurH) : 2880;

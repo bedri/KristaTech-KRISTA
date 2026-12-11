@@ -1,3 +1,17 @@
+# Release Notes - `v2.4.1.0` (`PROTOCOL_VERSION = 71012`, `MIN_PEER_PROTO_VERSION = 71012`: ADAM Emergency Stall Liveness & KTIP-0016 Auto-Registration Fixes)
+
+- **Protocol & Version Bump (`71011` -> `71012`, `v2.4.1.0`):**
+  - Bumps `PROTOCOL_VERSION` and `MIN_PEER_PROTO_VERSION` to `71012` in [src/version.h](../src/version.h) and sets `_CLIENT_VERSION_REVISION = 1` (`v2.4.1.0` / `2040100`) in [configure.ac](../configure.ac), strictly preserving the genesis block, `pszTimestamp`, `pchMessageStart`, and `strTreasuryPubKey` (zero chain reset).
+- **Height-Activated Emergency Stall Liveness (`nAdamEmergencyLivenessHeight = 12165` Mainnet; `1` Testnet/Regtest):**
+  - Preserves the exact normal and pre-`12165` ADAM quorum threshold schedule (`<120s: 5`, `120–179s: 4`, `180–299s: 3`), and adds deterministic time-based emergency liveness relaxation starting at `ADAM_EMERGENCY_LIVENESS_TIMEOUT_SECS = 300s` (`300–359s -> 2`, `360–419s -> 1`, `>=420s -> 0`) in [src/consensus/adam_state_machine.h](../src/consensus/adam_state_machine.h), [src/consensus/params.h](../src/consensus/params.h), [src/consensus/params.cpp](../src/consensus/params.cpp), [src/adam.h](../src/adam.h), and [src/chainparams.cpp](../src/chainparams.cpp) (100% compatible with headers-first IBD sync).
+  - Updates `SelectAdamNodes` ([src/adam/adam_election.cpp](../src/adam/adam_election.cpp)) and `GetAdamMinerPoolSnapshot` caching ([src/adam/adam_registration.cpp](../src/adam/adam_registration.cpp)) so committee election and caching succeed at `>= nAdamEmergencyLivenessHeight` even with `< 3` (`0`, `1`, or `2`) non-MN miners whenever valid active Masternodes (or at least 1 cold-start miner) exist, while retaining full KTDIP3 PoBLS Coordinator VRF + BLS signature, 2/3 BFT LLMQ quorum signature (`vQuorumSig`), LLMQ `5s` omission veto, and `50%` Burn / `50%` Treasury unclaimed split.
+  - Updates `ContextualCheckAdamBlockHeader` ([src/validation_adam.cpp](../src/validation_adam.cpp)) to validate `vAdamMiners.size()` directly against `GetAdamEffectiveThreshold` and removes stale `!vExpectedMiners.empty()` / `!vResolvedMiners.empty()` fallback coordinator rotation blockers in [src/miner.cpp](../src/miner.cpp).
+- **KTIP-0016 Wallet Auto-Registration & Pre-Expiry Renewal Fixes ([src/miner_autoreg.cpp](../src/miner_autoreg.cpp), [src/miner.cpp](../src/miner.cpp)):**
+  - Removes legacy pre-KTIP-0016 Masternode guards (`isMineKey && info.track == "masternode"` early return in `AutoRegisterMiner` and `!fHasActiveMasternodes` guard in `BitcoinMiner`) so wallets and hot/cold nodes with `gen=1` can still hold and auto-renew a separate non-MN ADAM miner key (explicitly avoiding MN pubkeys), and fixes `fKeyUnfundedInPool` so `zerocoin_pow` Free Entry miners proactively renew within the `24`-block `nZeroRenewWindow` before expiring out of the pool.
+- **Unit Tests:** Added and updated coverage across [src/test/adam_tests.cpp](../src/test/adam_tests.cpp), [src/test/mpa_tests.cpp](../src/test/mpa_tests.cpp), [src/test/consensus_chaos_tests.cpp](../src/test/consensus_chaos_tests.cpp), [src/test/segwit_tests.cpp](../src/test/segwit_tests.cpp), and [src/test/DoS_tests.cpp](../src/test/DoS_tests.cpp).
+
+---
+
 # Release Notes - `v2.4.0.0` (`PROTOCOL_VERSION = 71011`, `MIN_PEER_PROTO_VERSION = 71010`: KTIP-0013 Rev 3 Trustless Shared Masternodes, Open Offers, `OP_CTV`, `MuSig2` & BIP-371/373 PSBT)
 
 - **Protocol Version Bump (`71010` -> `71011`, Backward-Compatible `MIN_PEER_PROTO_VERSION = 71010`):**

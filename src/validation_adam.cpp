@@ -406,11 +406,10 @@ bool ContextualCheckAdamBlockHeader(
         const bool fDip3Header = (deterministicMNManager != nullptr);
         const bool fHasDip3HeaderList = fDip3Header &&
                                         (pindexPrev->nHeight == 0 || deterministicMNManager->HasListForBlock(pindexPrev->GetBlockHash()));
-        int baseThreshold = consensus.GetAdamThreshold(nHeight);
         int64_t nHeaderTimeDiff = std::max<int64_t>(0, block.GetBlockTime() - pindexPrev->GetBlockTime());
         int threshold = consensus.GetAdamEffectiveThreshold(nHeight, nHeaderTimeDiff);
         size_t expectedSols = block.vAdamMiners.size();
-        size_t minMiners = (size_t)baseThreshold;
+        size_t minMiners = (size_t)threshold;
         if (block.vAdamMiners.size() < minMiners ||
             block.vAdamSolutions.size() != expectedSols ||
             block.vAdamVRFProof.empty() ||

@@ -150,7 +150,7 @@ BOOST_AUTO_TEST_CASE(liveness_state_machine_invariants_test)
     const Consensus::Params& mainnet = Params().GetConsensus();
     const std::vector<int> heights = {200, 10000, 50000, 100000};
     const std::vector<int> activeMnCounts = {0, 5, 15, 50};
-    const std::vector<int64_t> elapsedSteps = {0, 44, 45, 59, 60, 119, 120, 180, 240, 300, 600};
+    const std::vector<int64_t> elapsedSteps = {0, 44, 45, 59, 60, 119, 120, 180, 240, 299, 300, 360, 420, 600};
 
     for (int h : heights) {
         for (int mns : activeMnCounts) {
@@ -158,18 +158,27 @@ BOOST_AUTO_TEST_CASE(liveness_state_machine_invariants_test)
             for (int64_t dt : elapsedSteps) {
                 const int eff = mainnet.GetAdamEffectiveThreshold(h, dt, mns);
                 BOOST_CHECK_LE(eff, prevEff);
-                BOOST_CHECK_GE(eff, Consensus::Params::ADAM_MODELD_MIN_RELAXED_THRESHOLD);
+                const int expectedFloor = (h >= mainnet.nAdamEmergencyLivenessHeight && dt >= Consensus::Params::ADAM_EMERGENCY_LIVENESS_TIMEOUT_SECS)
+                    ? 0
+                    : Consensus::Params::ADAM_MODELD_MIN_RELAXED_THRESHOLD;
+                BOOST_CHECK_GE(eff, expectedFloor);
                 prevEff = eff;
             }
         }
     }
 
-    // Model D (KTIP-0016): base threshold 5 relaxing by 1 at 120s and to floor 3 at >=180s.
+    // Model D (KTIP-0016): base threshold 5 relaxing by 1 at 120s and to floor 3 at >=180s (pre-12165).
     BOOST_CHECK_EQUAL(mainnet.GetAdamEffectiveThreshold(500, 0, 0), 5);
     BOOST_CHECK_EQUAL(mainnet.GetAdamEffectiveThreshold(500, 119, 0), 5);
     BOOST_CHECK_EQUAL(mainnet.GetAdamEffectiveThreshold(500, 120, 0), 4);
     BOOST_CHECK_EQUAL(mainnet.GetAdamEffectiveThreshold(500, 180, 0), 3);
     BOOST_CHECK_EQUAL(mainnet.GetAdamEffectiveThreshold(500, 600, 0), 3);
+
+    // Post-12165 emergency liveness: continues relaxing from 300s (2 -> 1 -> 0).
+    BOOST_CHECK_EQUAL(mainnet.GetAdamEffectiveThreshold(12165, 299, 0), 3);
+    BOOST_CHECK_EQUAL(mainnet.GetAdamEffectiveThreshold(12165, 300, 0), 2);
+    BOOST_CHECK_EQUAL(mainnet.GetAdamEffectiveThreshold(12165, 360, 0), 1);
+    BOOST_CHECK_EQUAL(mainnet.GetAdamEffectiveThreshold(12165, 420, 0), 0);
 }
 
 BOOST_AUTO_TEST_CASE(property_dualtrack_and_modeld_conservation_test)

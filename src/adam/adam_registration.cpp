@@ -1052,7 +1052,15 @@ CAdamMinerPoolSnapshotCPtr GetAdamMinerPoolSnapshot(int nHeight, const CCoinsVie
         ? (snap->vPool.size() - snap->setMasternodeKeys.size())
         : 0;
     CAdamMinerPoolSnapshotCPtr resultSnap(snap);
-    if (fCanPopulatePoolCache && !fIncompleteScan && nNonMnMiners >= (size_t)Params().GetConsensus().GetAdamThreshold(pindexTip->nHeight)) {
+    const Consensus::Params& consensus = Params().GetConsensus();
+    const int minPoolFloor = pindexTip
+        ? std::min(consensus.GetAdamThreshold(pindexTip->nHeight), Consensus::Params::ADAM_MODELD_MIN_RELAXED_THRESHOLD)
+        : Consensus::Params::ADAM_MODELD_MIN_RELAXED_THRESHOLD;
+    const int nNextHeight = pindexTip ? (pindexTip->nHeight + 1) : 0;
+    const bool fEmergencyLivenessCacheable =
+        (nNextHeight >= consensus.nAdamEmergencyLivenessHeight) &&
+        (!resultSnap->setMasternodeKeys.empty() || nNonMnMiners > 0);
+    if (fCanPopulatePoolCache && !fIncompleteScan && (nNonMnMiners >= (size_t)minPoolFloor || fEmergencyLivenessCacheable)) {
         TouchMinerPoolSnapshotLocked(pindexTip->GetBlockHash(), resultSnap);
     }
     return resultSnap;

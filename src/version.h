@@ -13,7 +13,7 @@
  * network protocol versioning
  */
 
-static const int PROTOCOL_VERSION = 71011;
+static const int PROTOCOL_VERSION = 71012;
 
 //! initial proto version, to be increased after version/verack negotiation
 static const int INIT_PROTO_VERSION = 209;
@@ -22,7 +22,7 @@ static const int INIT_PROTO_VERSION = 209;
 static const int GETHEADERS_VERSION = 70000;
 
 //! minimum peer protocol version accepted by ActiveProtocol()
-static const int MIN_PEER_PROTO_VERSION = 71010;
+static const int MIN_PEER_PROTO_VERSION = 71012;
 
 //! Shared Masternode open offer announcements (shmnoffer / MSG_SHMN_OFFER) start in this version
 static const int SHMN_OFFER_PROTO_VERSION = 71011;

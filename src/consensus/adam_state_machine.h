@@ -17,6 +17,7 @@ static constexpr int64_t COMMITTEE_FALLBACK_TIMEOUT_SECS = 60;
 static constexpr int64_t COMMITTEE_FALLBACK_SLOT_SECS = 30;
 static constexpr int64_t THRESHOLD_RELAXATION_TIMEOUT_SECS = 120;
 static constexpr int64_t THRESHOLD_RELAXATION_SLOT_SECS = 60;
+static constexpr int64_t EMERGENCY_LIVENESS_TIMEOUT_SECS = 300;
 
 // LLMQ anti-equivocation & slot-aligned view-change timing invariants.
 static constexpr int64_t QUORUM_EQUIVOCATION_GUARD_SECS = 25;
@@ -27,6 +28,8 @@ static_assert(FALLBACK_COORDINATOR_TIMEOUT_SECS < COMMITTEE_FALLBACK_TIMEOUT_SEC
               "Coordinator fallback timeout (45s) must trigger before committee standby fallback (60s)");
 static_assert(COMMITTEE_FALLBACK_TIMEOUT_SECS < THRESHOLD_RELAXATION_TIMEOUT_SECS,
               "Committee standby fallback (60s) must trigger before quorum threshold relaxation (120s)");
+static_assert(THRESHOLD_RELAXATION_TIMEOUT_SECS < EMERGENCY_LIVENESS_TIMEOUT_SECS,
+              "Quorum threshold relaxation (120s) must precede emergency liveness relaxation (300s)");
 static_assert(QUORUM_MIN_SLOT_SETTLE_SECS < QUORUM_EQUIVOCATION_GUARD_SECS,
               "Quorum slot settle time (15s) must be shorter than anti-equivocation guard (25s)");
 static_assert(QUORUM_EQUIVOCATION_GUARD_SECS < FALLBACK_COORDINATOR_SLOT_SECS,

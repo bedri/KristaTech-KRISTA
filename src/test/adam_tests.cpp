@@ -5969,4 +5969,324 @@ BOOST_AUTO_TEST_CASE(pos_best_kernel_score_and_coord_auction_test)
     }
 }
 
+BOOST_AUTO_TEST_CASE(adam_relaxed_pool_floor_liveness_recovery_test)
+{
+    ScopedChainParams mainParams(CBaseChainParams::MAIN);
+    LOCK(cs_main);
+
+    CBlockIndex* const pOrigTip = chainActive.Tip();
+    BOOST_REQUIRE(pOrigTip != nullptr);
+    const uint256 origBestBlock = pcoinsTip->GetBestBlock();
+
+    std::unique_ptr<dip3::CDeterministicMNManager> origMgr = std::move(deterministicMNManager);
+    const bool fOrigPingInit = g_fAdamStateInitialized;
+    std::vector<uint256> vHashes;
+    std::vector<CBlockIndex*> vIndices;
+    std::vector<COutPoint> vAddedCoins;
+
+    struct Cleanup {
+        CBlockIndex* origTip;
+        uint256 origBest;
+        std::unique_ptr<dip3::CDeterministicMNManager> origM;
+        bool origPingInit;
+        std::vector<uint256>& hashes;
+        std::vector<CBlockIndex*>& indices;
+        std::vector<COutPoint>& coins;
+        ~Cleanup() {
+            g_fAdamStateInitialized = origPingInit;
+            BumpAdamStateGen();
+            for (const COutPoint& outp : coins) {
+                if (pcoinsTip->HaveCoin(outp)) pcoinsTip->SpendCoin(outp);
+            }
+            pcoinsTip->SetBestBlock(origBest);
+            for (const uint256& h : hashes) {
+                mapBlockIndex.erase(h);
+            }
+            chainActive.SetTip(origTip);
+            for (CBlockIndex* p : indices) delete p;
+            deterministicMNManager = std::move(origM);
+            InitializeAdamMinerRegCache(true);
+            llmq::ClearQuorumCache();
+        }
+    } cleanup{pOrigTip, origBestBlock, std::move(origMgr), fOrigPingInit, vHashes, vIndices, vAddedCoins};
+
+    deterministicMNManager.reset(new dip3::CDeterministicMNManager(1 << 20, true, true));
+    BumpAdamStateGen();
+    InitializeAdamMinerRegCache(true);
+    llmq::ClearQuorumCache();
+    g_fAdamStateInitialized = true;
+
+    CBlockIndex* pPrev = pOrigTip;
+    auto appendBlock = [&](const std::vector<CTransaction>& extraTxs) -> CBlockIndex* {
+        const int h = pPrev->nHeight + 1;
+        CBlock blk;
+        blk.nVersion = 12;
+        blk.hashPrevBlock = pPrev->GetBlockHash();
+        blk.nTime = pPrev->nTime + 30;
+        blk.nNonce = static_cast<uint32_t>(h);
+        CMutableTransaction cb;
+        cb.vin.push_back(CTxIn(COutPoint(), CScript() << h << OP_0));
+        cb.vout.push_back(CTxOut(0, CScript()));
+        blk.vtx.push_back(cb);
+        for (const auto& tx : extraTxs) blk.vtx.push_back(tx);
+        blk.hashMerkleRoot = BlockMerkleRoot(blk);
+        const uint256 bh = blk.GetHash();
+        vHashes.push_back(bh);
+        CBlockIndex* pIdx = new CBlockIndex(blk);
+        pIdx->nHeight = h;
+        pIdx->pprev = pPrev;
+        auto ins = mapBlockIndex.insert(std::make_pair(vHashes.back(), pIdx));
+        pIdx->phashBlock = &(ins.first->first);
+        pIdx->BuildSkip();
+        vIndices.push_back(pIdx);
+        chainActive.SetTip(pIdx);
+        pcoinsTip->SetBestBlock(bh);
+        CValidationState stDip3;
+        BOOST_REQUIRE(deterministicMNManager->ProcessBlock(blk, pIdx, stDip3, *pcoinsTip, false));
+        RegisterBlockAdamActivity(blk, h, pcoinsTip);
+        pPrev = pIdx;
+        return pIdx;
+    };
+
+    while (pPrev->nHeight < 204) {
+        appendBlock({});
+    }
+
+    // Register 5 active DIP3 Masternodes at height 205 (coordinators only; excluded from miner committee).
+    std::set<CPubKey> mnKeysSet;
+    std::vector<CTransaction> vProRegTxs;
+    for (int i = 0; i < 5; ++i) {
+        CKey k;
+        k.MakeNewKey(true);
+        const CPubKey pk = k.GetPubKey();
+        const CScript spk = GetScriptForDestination(pk.GetID());
+        mnKeysSet.insert(pk);
+
+        COutPoint colOut(uint256S("9100000000000000000000000000000000000000000000000000000000000000"), static_cast<uint32_t>(i));
+        COutPoint feeOut(uint256S("9150000000000000000000000000000000000000000000000000000000000000"), static_cast<uint32_t>(i));
+        pcoinsTip->AddCoin(colOut, Coin(CTxOut(4200 * COIN, spk), 185, false, false), true);
+        pcoinsTip->AddCoin(feeOut, Coin(CTxOut(1 * COIN, spk), 185, false, false), true);
+        vAddedCoins.push_back(colOut);
+        vAddedCoins.push_back(feeOut);
+
+        CBLSSecretKey opSk;
+        opSk.MakeNewKey();
+        CMutableTransaction mtx;
+        mtx.vin.push_back(CTxIn(feeOut));
+        dip3::CProRegTx ptx;
+        ptx.nVersion = 2;
+        ptx.collateralOutpoint = colOut;
+        ptx.addr = LookupNumeric("198.51.100.61", 27900 + i);
+        ptx.pubKeyOwner = pk;
+        ptx.blsPubKeyOperator = CBLSPubKey(opSk);
+        BOOST_REQUIRE(ptx.blsPoP.SignPoP(opSk));
+        ptx.keyIDVoting = pk.GetID();
+        ptx.nOperatorReward = 0;
+        ptx.scriptPayout = spk;
+        ptx.inputsHash = dip3::CalcProTxInputsHash(CTransaction(mtx));
+        BOOST_REQUIRE(k.Sign(ptx.GetSignHash(), ptx.vchSig));
+        mtx.vout.push_back(CTxOut(0, dip3::BuildProTxScript(dip3::PROTX_REG, ptx)));
+        vProRegTxs.push_back(CTransaction(mtx));
+    }
+    appendBlock(vProRegTxs);
+
+    auto addCoinLockMiner = [&](int idx) -> CPubKey {
+        const int hCl = pPrev->nHeight + 1;
+        CKey k;
+        k.MakeNewKey(true);
+        const CPubKey pk = k.GetPubKey();
+        CMutableTransaction mtx;
+        mtx.vin.push_back(CTxIn(COutPoint(uint256S("9200000000000000000000000000000000000000000000000000000000000000"), static_cast<uint32_t>(idx))));
+        mtx.vout.push_back(CTxOut(MINER_REGISTRATION_LOCK_AMOUNT, BuildTestCoinLockScript(k, hCl + 2900)));
+        CTransaction ctx(mtx);
+        COutPoint outp(ctx.GetHash(), 0);
+        pcoinsTip->AddCoin(outp, Coin(ctx.vout[0], hCl, false, false), true);
+        vAddedCoins.push_back(outp);
+        appendBlock({ctx});
+        return pk;
+    };
+
+    const Consensus::Params& consensus = Params().GetConsensus();
+    BOOST_REQUIRE_EQUAL(consensus.nAdamThresholdModelD, 5);
+    BOOST_REQUIRE_EQUAL(Consensus::Params::ADAM_MODELD_MIN_RELAXED_THRESHOLD, 3);
+    BOOST_REQUIRE_EQUAL(consensus.nAdamEmergencyLivenessHeight, 12165);
+
+    // 0. With 0 non-MN miners and 5 active MNs: pre-12165 fails, >=12165 succeeds with MN coordinator.
+    {
+        std::vector<CPubKey> vSelected0;
+        CPubKey coord0;
+        BOOST_CHECK(!SelectAdamNodes(GetAdamSeed(pPrev), consensus, vSelected0, coord0, pPrev->nHeight + 1, pcoinsTip));
+        BOOST_CHECK(SelectAdamNodes(GetAdamSeed(pPrev), consensus, vSelected0, coord0, consensus.nAdamEmergencyLivenessHeight, pcoinsTip));
+        BOOST_CHECK(vSelected0.empty());
+        BOOST_CHECK(mnKeysSet.count(coord0) > 0);
+    }
+
+    // 1. With only 2 non-MN miners: pre-12165 (< relaxed floor 3) fails, >=12165 emergency liveness succeeds.
+    addCoinLockMiner(0);
+    addCoinLockMiner(1);
+    {
+        std::vector<CPubKey> vSelected;
+        CPubKey coord;
+        BOOST_CHECK(!SelectAdamNodes(GetAdamSeed(pPrev), consensus, vSelected, coord, pPrev->nHeight + 1, pcoinsTip));
+
+        std::vector<CPubKey> vSelected12165;
+        CPubKey coord12165;
+        BOOST_REQUIRE(SelectAdamNodes(GetAdamSeed(pPrev), consensus, vSelected12165, coord12165, consensus.nAdamEmergencyLivenessHeight, pcoinsTip));
+        BOOST_CHECK_EQUAL(vSelected12165.size(), 2U);
+        BOOST_CHECK(mnKeysSet.count(coord12165) > 0);
+    }
+
+    // 2. With 4 non-MN miners (>= relaxed floor 3, < base threshold 5), SelectAdamNodes and pool cache must succeed.
+    addCoinLockMiner(2);
+    addCoinLockMiner(3);
+    CAdamMinerPoolSnapshotCPtr snapA = GetAdamMinerPoolSnapshot(pPrev->nHeight, pcoinsTip);
+    CAdamMinerPoolSnapshotCPtr snapB = GetAdamMinerPoolSnapshot(pPrev->nHeight, pcoinsTip);
+    BOOST_REQUIRE(snapA != nullptr);
+    BOOST_CHECK(snapA.get() == snapB.get());
+
+    std::vector<CPubKey> vElected4;
+    CPubKey coord4;
+    BOOST_REQUIRE(SelectAdamNodes(GetAdamSeed(pPrev), consensus, vElected4, coord4, pPrev->nHeight + 1, pcoinsTip));
+    BOOST_CHECK_EQUAL(vElected4.size(), 4U);
+    BOOST_CHECK(mnKeysSet.count(coord4) > 0);
+    std::set<CPubKey> electedSet(vElected4.begin(), vElected4.end());
+    BOOST_CHECK_EQUAL(electedSet.size(), 4U);
+    BOOST_CHECK_EQUAL(electedSet.count(coord4), 0U);
+
+    // 3. Header validation enforces 5 miners before timeout, then relaxes to 3 after timeout.
+    const int nHdrHeight = pPrev->nHeight + 1;
+    CBlockHeader hdr4;
+    hdr4.nVersion = 12;
+    hdr4.hashPrevBlock = pPrev->GetBlockHash();
+    hdr4.nBits = 0x207fffff;
+    hdr4.nNonce = 0;
+    hdr4.vAdamMiners = vElected4;
+    hdr4.vAdamSolutions.assign(4, {});
+    hdr4.vAdamVRFProof = {0x01};
+    hdr4.vAdamCoordinatorSig = {0x01};
+
+    {
+        CBlockHeader normalHdr = hdr4;
+        normalHdr.nTime = pPrev->nTime + 30;
+        CValidationState stNormal;
+        BOOST_CHECK(!ContextualCheckAdamBlockHeader(normalHdr, stNormal, pPrev, false));
+        BOOST_CHECK_EQUAL(stNormal.GetRejectReason(), "bad-adam-header");
+    }
+    {
+        CBlockHeader relaxedHdr = hdr4;
+        relaxedHdr.nTime = pPrev->nTime + Consensus::Params::ADAM_THRESHOLD_RELAXATION_TIMEOUT_SECS + Consensus::Params::ADAM_THRESHOLD_RELAXATION_SLOT_SECS;
+        BOOST_REQUIRE_LE(consensus.GetAdamEffectiveThreshold(nHdrHeight, relaxedHdr.nTime - pPrev->nTime), 4);
+        CValidationState stRelax;
+        BOOST_CHECK(!ContextualCheckAdamBlockHeader(relaxedHdr, stRelax, pPrev, false));
+        BOOST_CHECK_NE(stRelax.GetRejectReason(), "bad-adam-header");
+        BOOST_CHECK_EQUAL(stRelax.GetRejectReason(), "bad-adam-header-sig");
+    }
+}
+
+BOOST_AUTO_TEST_CASE(adam_emergency_liveness_12165_test)
+{
+    BOOST_CHECK_EQUAL(Params(CBaseChainParams::MAIN).GetConsensus().nAdamEmergencyLivenessHeight, 12165);
+    BOOST_CHECK_EQUAL(Params(CBaseChainParams::TESTNET).GetConsensus().nAdamEmergencyLivenessHeight, 1);
+    BOOST_CHECK_EQUAL(Params(CBaseChainParams::REGTEST).GetConsensus().nAdamEmergencyLivenessHeight, 1);
+
+    const Consensus::Params& mainConsensus = Params(CBaseChainParams::MAIN).GetConsensus();
+
+    // Pre-12165 schedule stops relaxing at 3
+    BOOST_CHECK_EQUAL(mainConsensus.GetAdamEffectiveThreshold(12164, 0), 5);
+    BOOST_CHECK_EQUAL(mainConsensus.GetAdamEffectiveThreshold(12164, 119), 5);
+    BOOST_CHECK_EQUAL(mainConsensus.GetAdamEffectiveThreshold(12164, 120), 4);
+    BOOST_CHECK_EQUAL(mainConsensus.GetAdamEffectiveThreshold(12164, 180), 3);
+    BOOST_CHECK_EQUAL(mainConsensus.GetAdamEffectiveThreshold(12164, 300), 3);
+    BOOST_CHECK_EQUAL(mainConsensus.GetAdamEffectiveThreshold(12164, 360), 3);
+    BOOST_CHECK_EQUAL(mainConsensus.GetAdamEffectiveThreshold(12164, 420), 3);
+    BOOST_CHECK_EQUAL(mainConsensus.GetAdamEffectiveThreshold(12164, 600), 3);
+
+    // Post-12165 schedule adds 60s emergency liveness relaxation down to 0
+    BOOST_CHECK_EQUAL(mainConsensus.GetAdamEffectiveThreshold(12165, 0), 5);
+    BOOST_CHECK_EQUAL(mainConsensus.GetAdamEffectiveThreshold(12165, 119), 5);
+    BOOST_CHECK_EQUAL(mainConsensus.GetAdamEffectiveThreshold(12165, 120), 4);
+    BOOST_CHECK_EQUAL(mainConsensus.GetAdamEffectiveThreshold(12165, 179), 4);
+    BOOST_CHECK_EQUAL(mainConsensus.GetAdamEffectiveThreshold(12165, 180), 3);
+    BOOST_CHECK_EQUAL(mainConsensus.GetAdamEffectiveThreshold(12165, 299), 3);
+    BOOST_CHECK_EQUAL(mainConsensus.GetAdamEffectiveThreshold(12165, 300), 2);
+    BOOST_CHECK_EQUAL(mainConsensus.GetAdamEffectiveThreshold(12165, 359), 2);
+    BOOST_CHECK_EQUAL(mainConsensus.GetAdamEffectiveThreshold(12165, 360), 1);
+    BOOST_CHECK_EQUAL(mainConsensus.GetAdamEffectiveThreshold(12165, 419), 1);
+    BOOST_CHECK_EQUAL(mainConsensus.GetAdamEffectiveThreshold(12165, 420), 0);
+    BOOST_CHECK_EQUAL(mainConsensus.GetAdamEffectiveThreshold(12165, 1000), 0);
+
+    ScopedChainParams mainParams(CBaseChainParams::MAIN);
+    uint256 h12163 = uint256S("0000000000000000000000000000000000000000000000000000000000012163");
+    uint256 h12164 = uint256S("0000000000000000000000000000000000000000000000000000000000012164");
+    CBlockIndex idx12163;
+    idx12163.nHeight = 12163;
+    idx12163.nTime = 1796919495;
+    idx12163.phashBlock = &h12163;
+
+    CBlockIndex idx12164;
+    idx12164.nHeight = 12164;
+    idx12164.nTime = 1796919675;
+    idx12164.pprev = &idx12163;
+    idx12164.phashBlock = &h12164;
+
+    CBlockHeader hdr2;
+    hdr2.nVersion = 12;
+    hdr2.nBits = 0x207fffff;
+    hdr2.nNonce = 0;
+    hdr2.vAdamMiners = {GetAdamDeterministicKey(0).GetPubKey(), GetAdamDeterministicKey(1).GetPubKey()};
+    hdr2.vAdamSolutions.assign(2, {});
+    hdr2.vAdamVRFProof = {0x01};
+    hdr2.vAdamCoordinatorSig = {0x01};
+
+    // Height 12164 (< 12165) must reject 2 miners even after 420s
+    {
+        CBlockHeader preHdr = hdr2;
+        preHdr.hashPrevBlock = h12163;
+        preHdr.nTime = idx12163.nTime + 420;
+        CValidationState stPre;
+        BOOST_CHECK(!ContextualCheckAdamBlockHeader(preHdr, stPre, &idx12163, false));
+        BOOST_CHECK_EQUAL(stPre.GetRejectReason(), "bad-adam-header");
+    }
+
+    // Height 12165: 2 miners rejected at 180s (threshold 3), accepted past size gate at 300s (threshold 2)
+    {
+        CBlockHeader hEarly = hdr2;
+        hEarly.hashPrevBlock = h12164;
+        hEarly.nTime = idx12164.nTime + 180;
+        CValidationState stEarly;
+        BOOST_CHECK(!ContextualCheckAdamBlockHeader(hEarly, stEarly, &idx12164, false));
+        BOOST_CHECK_EQUAL(stEarly.GetRejectReason(), "bad-adam-header");
+
+        CBlockHeader hRecover = hdr2;
+        hRecover.hashPrevBlock = h12164;
+        hRecover.nTime = idx12164.nTime + 300;
+        CValidationState stRecover;
+        BOOST_CHECK(!ContextualCheckAdamBlockHeader(hRecover, stRecover, &idx12164, false));
+        BOOST_CHECK_NE(stRecover.GetRejectReason(), "bad-adam-header");
+        BOOST_CHECK_EQUAL(stRecover.GetRejectReason(), "bad-adam-header-sig");
+    }
+
+    // Height 12165: 0 miners rejected at 360s (threshold 1), accepted past size gate at 420s (threshold 0)
+    {
+        CBlockHeader hdr0;
+        hdr0.nVersion = 12;
+        hdr0.hashPrevBlock = h12164;
+        hdr0.nBits = 0x207fffff;
+        hdr0.nNonce = 0;
+        hdr0.vAdamVRFProof = {0x01};
+        hdr0.vAdamCoordinatorSig = {0x01};
+
+        hdr0.nTime = idx12164.nTime + 360;
+        CValidationState stZeroEarly;
+        BOOST_CHECK(!ContextualCheckAdamBlockHeader(hdr0, stZeroEarly, &idx12164, false));
+        BOOST_CHECK_EQUAL(stZeroEarly.GetRejectReason(), "bad-adam-header");
+
+        hdr0.nTime = idx12164.nTime + 420;
+        CValidationState stZeroRecover;
+        BOOST_CHECK(!ContextualCheckAdamBlockHeader(hdr0, stZeroRecover, &idx12164, false));
+        BOOST_CHECK_NE(stZeroRecover.GetRejectReason(), "bad-adam-header");
+        BOOST_CHECK_EQUAL(stZeroRecover.GetRejectReason(), "bad-adam-header-sig");
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()

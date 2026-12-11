@@ -614,16 +614,16 @@ BOOST_AUTO_TEST_CASE(DoS_shmnoffer_p2p_relay_version_gate_and_ratelimit)
     CNode oldPeer(id++, NODE_NETWORK, 0, INVALID_SOCKET, addrOld, 0, 0, "", true);
     oldPeer.fV2AutoDetect = false;
     oldPeer.fV2Transport = false;
-    oldPeer.SetSendVersion(MIN_PEER_PROTO_VERSION);
+    oldPeer.SetSendVersion(SHMN_OFFER_PROTO_VERSION - 1);
     GetNodeSignals().InitializeNode(&oldPeer, *connman);
-    oldPeer.nVersion = MIN_PEER_PROTO_VERSION;
+    oldPeer.nVersion = SHMN_OFFER_PROTO_VERSION - 1;
     PushV1WireMessage(oldPeer, NetMsgType::VERACK, "", *connman);
     BOOST_CHECK(oldPeer.vInventoryToSend.empty());
 
     // Even if a legacy peer receives an INV for MSG_SHMN_OFFER, it must not schedule AskFor or disconnect
     {
         std::vector<CInv> vInv = {CInv(MSG_SHMN_OFFER, InsecureRand256())};
-        CDataStream ssInv(SER_NETWORK, MIN_PEER_PROTO_VERSION);
+        CDataStream ssInv(SER_NETWORK, SHMN_OFFER_PROTO_VERSION - 1);
         ssInv << vInv;
         PushV1WireMessage(oldPeer, NetMsgType::INV, ssInv.str(), *connman);
         BOOST_CHECK(oldPeer.mapAskFor.empty());

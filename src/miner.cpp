@@ -875,7 +875,7 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
         CBLSSecretKey blsTest;
         bool fOpTest = false;
         bool ownsCoordinator = ResolveLocalSigningKey(expectedCoordinator, pwallet, nHeight, kTest, blsTest, fOpTest, pindexPrev);
-        if (fAllowCoordinatorRotation && (fFallbackWindow || !ownsCoordinator) && !vExpectedMiners.empty()) {
+        if (fAllowCoordinatorRotation && (fFallbackWindow || !ownsCoordinator)) {
             const std::vector<CPubKey>& vFbPool = !vPrimaryExpectedMiners.empty()
                 ? vPrimaryExpectedMiners : vExpectedMiners;
             const std::vector<CPubKey> vFbCands = GetAdamFallbackCoordinatorCandidates(nHeight, expectedCoordinator, vFbPool, pindexPrev);
@@ -2290,8 +2290,7 @@ void BitcoinMiner(CWallet* pwallet, bool fProofOfStake)
                         }
                     }
                 }
-                const bool fHasActiveMasternodes = !amnodeman.GetActiveMasternodesCopy().empty();
-                if (!gotKey && !fHasActiveMasternodes && pwallet) {
+                if (!gotKey && pwallet) {
                     LOCK2(cs_main, pwallet->cs_wallet);
                     std::set<CPubKey> mnKeys;
                     std::vector<CPubKey> pool = GetAdamMinerPool(pindexPrev->nHeight, nullptr, &mnKeys);
@@ -2302,10 +2301,14 @@ void BitcoinMiner(CWallet* pwallet, bool fProofOfStake)
                             break;
                         }
                     }
-                }
-                if (!gotKey && !fHasActiveMasternodes && opReservekey) {
-                    opReservekey->GetReservedKey(minerPubKey);
-                    gotKey = minerPubKey.IsValid() && minerPubKey.IsCompressed();
+                    if (!gotKey && opReservekey) {
+                        CPubKey candidateKey;
+                        if (opReservekey->GetReservedKey(candidateKey) && candidateKey.IsValid() &&
+                            candidateKey.IsCompressed() && !mnKeys.count(candidateKey)) {
+                            minerPubKey = candidateKey;
+                            gotKey = true;
+                        }
+                    }
                 }
 
                 if (gotKey && minerPubKey.IsValid() && minerPubKey.IsCompressed() && !ShutdownRequested() && fGenerateBitcoins) {
@@ -2737,7 +2740,7 @@ void BitcoinMiner(CWallet* pwallet, bool fProofOfStake)
                 isCoordinator = ResolveLocalSigningKey(expectedCoordinator, pwallet, pindexPrev->nHeight + 1, coordKey, coordBlsKey, fCoordOpOnly, pindexPrev);
                 const bool fWasPrimaryCoordinator = isCoordinator;
                 // Fallback coordinator election over time using PoBLS Ticket XOR Distance ranking
-                if (!vExpectedMiners.empty()) {
+                if (expectedCoordinator.IsValid() || !vExpectedMiners.empty()) {
                     CBlockHeader dummyHeader;
                     int nNextHeight = pindexPrev->nHeight + 1;
                     dummyHeader.nVersion = 12;
@@ -2885,7 +2888,7 @@ void BitcoinMiner(CWallet* pwallet, bool fProofOfStake)
                 bool fCoordOpOnly = false;
                 bool isCoordinator = ResolveLocalSigningKey(expectedCoordinator, pwallet, nHeight, coordKey, coordBlsKey, fCoordOpOnly, pindexPrev);
                 const bool fWasPrimaryCoordinator = isCoordinator;
-                if ((fFallbackWindow || !isCoordinator) && fAllowCoordinatorRotation && timeElapsed >= ADAM_FALLBACK_COORDINATOR_TIMEOUT_SECS && !vResolvedMiners.empty()) {
+                if ((fFallbackWindow || !isCoordinator) && fAllowCoordinatorRotation && timeElapsed >= ADAM_FALLBACK_COORDINATOR_TIMEOUT_SECS) {
                     const auto verifiedSols = BuildVerifiedSolutionsMap(vResolvedMiners, vResolvedSols);
                     CPubKey fallbackCoordinator;
                     bool ownsFallback = false;
@@ -3219,7 +3222,7 @@ void TryAssembleCoordinatorBlockAsync(const uint256& tipHash)
             CBLSSecretKey coordBlsKey;
             bool fCoordOpOnly = false;
             bool isCoordinator = ResolveLocalSigningKey(expectedCoordinator, pwalletMain, nNextHeight, coordKey, coordBlsKey, fCoordOpOnly, pindexPrev);
-            if ((fFallbackWindow || !isCoordinator) && timeElapsed >= ADAM_FALLBACK_COORDINATOR_TIMEOUT_SECS && !vResolvedMiners.empty()) {
+            if ((fFallbackWindow || !isCoordinator) && timeElapsed >= ADAM_FALLBACK_COORDINATOR_TIMEOUT_SECS) {
                 const auto verifiedSols = BuildVerifiedSolutionsMap(vResolvedMiners, vResolvedSols);
                 CPubKey fallbackCoordinator;
                 bool ownsFallback = false;

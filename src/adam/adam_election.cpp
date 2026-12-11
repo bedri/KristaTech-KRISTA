@@ -168,6 +168,7 @@ bool SelectAdamNodes(
     int nQuotaFree = ADAM_MODELD_FREE_TRACK_QUOTA;
     params.GetAdamTrackQuotas(effH, nQuotaCoinLock, nQuotaFree);
     const int threshold = params.GetAdamThreshold(nHeight >= 0 ? nHeight : (pindexTip ? pindexTip->nHeight : 0));
+    const int minPoolFloor = std::min(threshold, Consensus::Params::ADAM_MODELD_MIN_RELAXED_THRESHOLD);
 
     // Role separation: Masternodes participate in LLMQ/Passive/Coordinator ONLY; ADAM miner committee is strictly non-MN miners.
     size_t nMinerPoolCount = 0;
@@ -176,8 +177,18 @@ bool SelectAdamNodes(
             ++nMinerPoolCount;
         }
     }
-    if (nMinerPoolCount < (size_t)threshold) {
-        return false;
+    if (effH >= params.nAdamEmergencyLivenessHeight) {
+        // Emergency liveness: allow committee election with < 3 (even 0) non-MN miners whenever
+        // a valid Coordinator exists (active MNs or at least 1 cold-start miner). Normal blocks
+        // still require full threshold until time-based relaxation steps elapse.
+        if (masternodeKeys.empty() && nMinerPoolCount == 0) {
+            return false;
+        }
+    } else {
+        // Pre-activation rule: require at least minPoolFloor (3) non-MN miners.
+        if (nMinerPoolCount < (size_t)minPoolFloor) {
+            return false;
+        }
     }
 
     struct SelectAdamCacheKey {

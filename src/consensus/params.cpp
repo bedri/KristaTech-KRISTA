@@ -19,6 +19,7 @@ constexpr int64_t Params::ADAM_COMMITTEE_FALLBACK_SLOT_SECS;
 constexpr int64_t Params::ADAM_THRESHOLD_RELAXATION_TIMEOUT_SECS;
 constexpr int64_t Params::ADAM_THRESHOLD_RELAXATION_SLOT_SECS;
 constexpr int Params::ADAM_MODELD_MIN_RELAXED_THRESHOLD;
+constexpr int64_t Params::ADAM_EMERGENCY_LIVENESS_TIMEOUT_SECS;
 
 bool Params::NetworkUpgradeActive(int nHeight, Consensus::UpgradeIndex idx) const
 {

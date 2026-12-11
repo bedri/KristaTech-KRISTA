@@ -1567,9 +1567,13 @@ BOOST_AUTO_TEST_CASE(mpa_security_hardening_test)
             BOOST_CHECK(ValidateAdamCommitteeForTime(prevHash, seed, nPostBootstrapHeight, ADAM_COMMITTEE_FALLBACK_TIMEOUT_SECS + ADAM_COMMITTEE_FALLBACK_SLOT_SECS,
                 0x207fffff, 12, vSkippedStandbyMiners, vSkippedStandbySols, electedModelDTrack, standbyModelDTrack, &clSet));
 
-            const int nFloorPostBootstrap = Params(CBaseChainParams::MAIN).GetConsensus().GetAdamEffectiveThreshold(nPostBootstrapHeight, 600, 10);
+            const int nFloorPostBootstrap = Params(CBaseChainParams::MAIN).GetConsensus().GetAdamEffectiveThreshold(
+                nPostBootstrapHeight, Consensus::Params::ADAM_EMERGENCY_LIVENESS_TIMEOUT_SECS - 1, 10);
             BOOST_CHECK_EQUAL(nFloorPostBootstrap, Consensus::Params::ADAM_MODELD_MIN_RELAXED_THRESHOLD);
             BOOST_CHECK_EQUAL(nFloorPostBootstrap, 3);
+            BOOST_CHECK_EQUAL(Params(CBaseChainParams::MAIN).GetConsensus().GetAdamEffectiveThreshold(nPostBootstrapHeight, 300, 10), 2);
+            BOOST_CHECK_EQUAL(Params(CBaseChainParams::MAIN).GetConsensus().GetAdamEffectiveThreshold(nPostBootstrapHeight, 360, 10), 1);
+            BOOST_CHECK_EQUAL(Params(CBaseChainParams::MAIN).GetConsensus().GetAdamEffectiveThreshold(nPostBootstrapHeight, 600, 10), 0);
 
             BOOST_CHECK_EQUAL(Params(CBaseChainParams::MAIN).GetConsensus().GetAdamThreshold(10000, 8), 5);
             BOOST_CHECK_EQUAL(Params(CBaseChainParams::MAIN).GetConsensus().GetAdamEffectiveThreshold(10000, 600, 8), 3);

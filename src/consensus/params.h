@@ -92,12 +92,14 @@ struct Params {
     static constexpr int64_t ADAM_THRESHOLD_RELAXATION_TIMEOUT_SECS = Consensus::AdamStateMachine::THRESHOLD_RELAXATION_TIMEOUT_SECS;
     static constexpr int64_t ADAM_THRESHOLD_RELAXATION_SLOT_SECS = Consensus::AdamStateMachine::THRESHOLD_RELAXATION_SLOT_SECS;
     static constexpr int ADAM_MODELD_MIN_RELAXED_THRESHOLD = 3;
+    static constexpr int64_t ADAM_EMERGENCY_LIVENESS_TIMEOUT_SECS = Consensus::AdamStateMachine::EMERGENCY_LIVENESS_TIMEOUT_SECS;
 
     int nAdamThresholdModelD;
     int nAdamDifficultyShiftV2;
     int nAdamBootstrapLimit;
     int nAdamQuorumEnforcementHeight;
     int nZeroCoinOwnerAuthHeight{1};
+    int nAdamEmergencyLivenessHeight{1};
 
     int GetAdamMinersCount(int /*nHeight*/) const {
         return ADAM_MODELD_MINERS_COUNT;
@@ -121,6 +123,13 @@ struct Params {
         const int minThreshold = (baseThreshold < ADAM_MODELD_MIN_RELAXED_THRESHOLD)
             ? baseThreshold
             : ADAM_MODELD_MIN_RELAXED_THRESHOLD;
+        if (nHeight >= nAdamEmergencyLivenessHeight && nTimeElapsed >= ADAM_EMERGENCY_LIVENESS_TIMEOUT_SECS) {
+            const int64_t nEmergencySteps = 1 + ((nTimeElapsed - ADAM_EMERGENCY_LIVENESS_TIMEOUT_SECS) / ADAM_THRESHOLD_RELAXATION_SLOT_SECS);
+            if (nEmergencySteps >= (int64_t)minThreshold) {
+                return 0;
+            }
+            return minThreshold - (int)nEmergencySteps;
+        }
         if (nRelaxSteps >= (int64_t)(baseThreshold - minThreshold)) {
             return minThreshold;
         }
