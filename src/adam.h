@@ -30,6 +30,7 @@ struct CPoSKernelScore;
 extern RecursiveMutex cs_adam_seeds;
 extern std::map<uint256, uint256> mapAdamSeeds;
 extern std::map<uint256, uint256> mapSeedToBlockHash;
+void CacheAdamSeedLocked(const uint256& blockHash, const uint256& seed);
 
 extern RecursiveMutex cs_recent_vrf_proofs;
 extern std::map<uint256, std::vector<unsigned char>> mapRecentVRFProofs;

@@ -252,4 +252,38 @@ BOOST_AUTO_TEST_CASE(offer_manager_limits_replacement_and_cleanup)
     BOOST_CHECK_EQUAL(mgr.Size(), 0U);
 }
 
+BOOST_AUTO_TEST_CASE(offer_transient_vs_invalid_classification)
+{
+    CSharedMNOfferManager mgr;
+    std::string err;
+    const CKey key = NewKey();
+    const COutPoint funds = AddFunds(key, 2000 * COIN);
+
+    // Transient failures must classify as TRANSIENT so peers are not DoS-banned on clock/tip/UTXO races
+    BOOST_CHECK(mgr.AddOffer(MakeOffer(key, funds, NOW - 7200), OfferSource::P2P, view, TIP_HEIGHT, NOW, err) == OfferAddResult::TRANSIENT);
+    BOOST_CHECK(mgr.AddOffer(MakeOffer(key, funds, NOW + MAX_OFFER_CLOCK_SKEW_SECS + 60), OfferSource::P2P, view, TIP_HEIGHT, NOW, err) == OfferAddResult::TRANSIENT);
+    BOOST_CHECK(mgr.AddOffer(MakeOffer(key, COutPoint(GetRandHash(), 0)), OfferSource::P2P, view, TIP_HEIGHT, NOW, err) == OfferAddResult::TRANSIENT);
+    BOOST_CHECK(mgr.AddOffer(MakeOffer(key, AddFunds(key, 2000 * COIN, TIP_HEIGHT - OFFER_MIN_FUNDS_CONFS + 2)), OfferSource::P2P, view, TIP_HEIGHT, NOW, err) == OfferAddResult::TRANSIENT);
+
+    const COutPoint spent = AddFunds(key, 2000 * COIN);
+    view.SpendCoin(spent);
+    BOOST_CHECK(mgr.AddOffer(MakeOffer(key, spent), OfferSource::P2P, view, TIP_HEIGHT, NOW, err) == OfferAddResult::TRANSIENT);
+
+    // Permanent structural/ownership/amount failures must still classify as INVALID
+    const CKey thief = NewKey();
+    BOOST_CHECK(mgr.AddOffer(MakeOffer(thief, funds, NOW), OfferSource::P2P, view, TIP_HEIGHT, NOW, err) == OfferAddResult::INVALID);
+    BOOST_CHECK(mgr.AddOffer(MakeOffer(key, AddFunds(key, 1680 * COIN - 1)), OfferSource::P2P, view, TIP_HEIGHT, NOW, err) == OfferAddResult::INVALID);
+    {
+        CSharedMNOffer badCol = MakeOffer(key, funds, NOW);
+        badCol.nCollateral += COIN;
+        BOOST_REQUIRE(badCol.Sign(key));
+        BOOST_CHECK(mgr.AddOffer(badCol, OfferSource::P2P, view, TIP_HEIGHT, NOW, err) == OfferAddResult::INVALID);
+    }
+    {
+        CSharedMNOffer forged = MakeOffer(NewKey(), funds, NOW);
+        forged.nOpenSlots = 1;
+        BOOST_CHECK(mgr.AddOffer(forged, OfferSource::P2P, view, TIP_HEIGHT, NOW, err) == OfferAddResult::INVALID);
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()

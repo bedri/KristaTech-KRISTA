@@ -366,6 +366,9 @@ bool ResolveCoinOnBranch(const COutPoint& prevout, CTxOut& txoutOut, int& nHeigh
             setFromHeight(nHeightOut);
             return true;
         }
+        if (pindexPrev && pindexPrev->phashBlock && pView->GetBestBlock() == pindexPrev->GetBlockHash()) {
+            return false;
+        }
     }
 
     if ((pindexPrev == nullptr || pindexPrev == chainActive.Tip() || !pindexPrev->phashBlock) && pcoinsTip) {
@@ -375,6 +378,10 @@ bool ResolveCoinOnBranch(const COutPoint& prevout, CTxOut& txoutOut, int& nHeigh
             nHeightOut = (int)coin.nHeight;
             setFromHeight(nHeightOut);
             return true;
+        }
+        if (pindexPrev && pindexPrev == chainActive.Tip() && pindexPrev->phashBlock &&
+            pcoinsTip->GetBestBlock() == pindexPrev->GetBlockHash()) {
+            return false;
         }
     }
 

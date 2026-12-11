@@ -20,7 +20,9 @@
 #include "evo/sharedmnoffer.h"
 #include "hash.h"
 #include "keystore.h"
+#include "llmq.h"
 #include "main.h"
+#include "txmempool.h"
 #include "masternode.h"
 #include "net.h"
 #include "net_processing.h"
@@ -768,14 +770,29 @@ BOOST_AUTO_TEST_CASE(DoS_shmnoffer_p2p_relay_version_gate_and_ratelimit)
         BOOST_CHECK_GE(statsBad.nMisbehavior, 20);
     }
 
-    // Fake proof-of-funds (UTXO not in pcoinsTip) adds another Misbehaving(20)
+    // Missing proof-of-funds UTXO is transient (propagation/race) and must NOT penalize peer
     {
-        sharedmn::CSharedMNOffer fakeUtxoOffer = localOffer;
-        fakeUtxoOffer.fundsOutpoint = COutPoint(InsecureRand256(), 1);
-        BOOST_REQUIRE(fakeUtxoOffer.Sign(kLocal));
-        CDataStream ssFake(SER_NETWORK, PROTOCOL_VERSION);
-        ssFake << fakeUtxoOffer;
-        PushV1WireMessage(badPeer, NetMsgType::SHMNOFFER, ssFake.str(), *connman);
+        sharedmn::CSharedMNOffer missingUtxoOffer = localOffer;
+        missingUtxoOffer.fundsOutpoint = COutPoint(InsecureRand256(), 1);
+        BOOST_REQUIRE(missingUtxoOffer.Sign(kLocal));
+        CDataStream ssMissing(SER_NETWORK, PROTOCOL_VERSION);
+        ssMissing << missingUtxoOffer;
+        PushV1WireMessage(badPeer, NetMsgType::SHMNOFFER, ssMissing.str(), *connman);
+        CNodeStateStats statsBad;
+        BOOST_REQUIRE(GetNodeStateStats(badPeer.GetId(), statsBad));
+        BOOST_CHECK_LT(statsBad.nMisbehavior, 40);
+    }
+
+    // Wrong-owner proof-of-funds UTXO (exists in pcoinsTip for kLocal, claimed by kWrongOwner) adds Misbehaving(20)
+    {
+        CKey kWrongOwner;
+        kWrongOwner.MakeNewKey(true);
+        sharedmn::CSharedMNOffer wrongOwnerOffer = makeValidOffer(kWrongOwner);
+        wrongOwnerOffer.fundsOutpoint = localOffer.fundsOutpoint;
+        BOOST_REQUIRE(wrongOwnerOffer.Sign(kWrongOwner));
+        CDataStream ssWrong(SER_NETWORK, PROTOCOL_VERSION);
+        ssWrong << wrongOwnerOffer;
+        PushV1WireMessage(badPeer, NetMsgType::SHMNOFFER, ssWrong.str(), *connman);
         CNodeStateStats statsBad;
         BOOST_REQUIRE(GetNodeStateStats(badPeer.GetId(), statsBad));
         BOOST_CHECK_GE(statsBad.nMisbehavior, 40);
@@ -811,6 +828,83 @@ BOOST_AUTO_TEST_CASE(DoS_shmnoffer_p2p_relay_version_gate_and_ratelimit)
         delete pIdx;
     }
     SelectParams(prevNet);
+}
+
+BOOST_AUTO_TEST_CASE(dalga1_header_blackhole_and_mempool_minfee)
+{
+    // #1: Header-only mapBlockIndex entry (without BLOCK_HAVE_DATA) or BLOCK_FAILED_* entry must NOT lock LLMQ view-change
+    {
+        CKey k1, k2;
+        k1.MakeNewKey(true);
+        k2.MakeNewKey(true);
+        const int64_t t0 = GetTime();
+
+        auto testLockWithStatus = [&](uint32_t status) -> bool {
+            const uint256 prevHash = InsecureRand256();
+            const uint256 blk1 = InsecureRand256();
+            const uint256 blk2 = InsecureRand256();
+            CBlockIndex* pIdx = new CBlockIndex();
+            {
+                LOCK(cs_main);
+                auto it = mapBlockIndex.emplace(blk1, pIdx).first;
+                pIdx->phashBlock = &it->first;
+                pIdx->nStatus = status;
+            }
+            BOOST_REQUIRE(llmq::AllowQuorumSignature(prevHash, k1.GetPubKey(), blk1, 0, t0));
+            const bool fAllowed = llmq::AllowQuorumSignature(prevHash, k2.GetPubKey(), blk2, 1, t0 + 100);
+            {
+                LOCK(cs_main);
+                mapBlockIndex.erase(blk1);
+            }
+            delete pIdx;
+            return fAllowed;
+        };
+
+        BOOST_CHECK(testLockWithStatus(0));
+        BOOST_CHECK(!testLockWithStatus(BLOCK_HAVE_DATA));
+        BOOST_CHECK(testLockWithStatus(BLOCK_HAVE_DATA | BLOCK_FAILED_VALID));
+    }
+
+    // #11: AcceptToMemoryPool must reject low-fee tx early with "mempool min fee not met" when mempool.GetMinFee is elevated
+    {
+        LOCK2(cs_main, mempool.cs);
+        mempool.clear();
+
+        CMutableTransaction mtxFill;
+        mtxFill.vin.resize(1);
+        mtxFill.vin[0].prevout = COutPoint(InsecureRand256(), 0);
+        mtxFill.vout.resize(1);
+        mtxFill.vout[0].nValue = 0;
+        mtxFill.vout[0].scriptPubKey = CScript() << OP_RETURN << std::vector<unsigned char>(32, 0x11);
+        CTransaction txFill(mtxFill);
+        CTxMemPoolEntry fillEntry(txFill, 1 * COIN, GetTime(), 1.0, 0, true, 1 * COIN, false, 0);
+        mempool.addUnchecked(txFill.GetHash(), fillEntry);
+        mempool.TrimToSize(1);
+        BOOST_REQUIRE_GT(mempool.GetMinFee(GetArg("-maxmempool", 300) * 1000000).GetFeePerK(), 0);
+
+        CKey key;
+        key.MakeNewKey(true);
+        CBasicKeyStore keystore;
+        keystore.AddKey(key);
+        const CScript spk = GetScriptForDestination(key.GetPubKey().GetID());
+        const COutPoint spendOut(InsecureRand256(), 0);
+        const CAmount nCoinVal = 1 * COIN;
+        pcoinsTip->AddCoin(spendOut, Coin(CTxOut(nCoinVal, spk), 0, false, false), false);
+
+        CMutableTransaction mtxLow;
+        mtxLow.vin.push_back(CTxIn(spendOut));
+        mtxLow.vout.push_back(CTxOut(nCoinVal - 5000, spk)); // > minRelayTxFee, << elevated rolling min fee
+        BOOST_REQUIRE(SignSignature(keystore, spk, mtxLow, 0, nCoinVal, SIGHASH_ALL));
+
+        CValidationState stLow;
+        bool fMissing = false;
+        BOOST_CHECK(!AcceptToMemoryPool(mempool, stLow, CTransaction(mtxLow), false, &fMissing, false, false));
+        BOOST_CHECK(!fMissing);
+        BOOST_CHECK_EQUAL(stLow.GetRejectReason(), "mempool min fee not met");
+
+        mempool.clear();
+        pcoinsTip->SpendCoin(spendOut);
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

@@ -95,8 +95,11 @@ static bool IsPrintableContact(const std::string& s)
     return true;
 }
 
-bool CheckOfferContextFree(const CSharedMNOffer& offer, int64_t nNow, std::string& strErr)
+bool CheckOfferContextFree(const CSharedMNOffer& offer, int64_t nNow, std::string& strErr, bool* pfTransientOut)
 {
+    if (pfTransientOut) {
+        *pfTransientOut = false;
+    }
     if (offer.nVersion != SHMN_OFFER_VERSION) {
         strErr = "unsupported offer version";
         return false;
@@ -142,11 +145,17 @@ bool CheckOfferContextFree(const CSharedMNOffer& offer, int64_t nNow, std::strin
         strErr = "invalid collateral or refund fee";
         return false;
     }
-    if (offer.nCreatedTime <= 0 || offer.nCreatedTime > nNow + MAX_OFFER_CLOCK_SKEW_SECS) {
+    if (offer.nCreatedTime <= 0) {
+        strErr = "offer creation time is invalid";
+        return false;
+    }
+    if (offer.nCreatedTime > nNow + MAX_OFFER_CLOCK_SKEW_SECS) {
+        if (pfTransientOut) *pfTransientOut = true;
         strErr = "offer creation time is in the future";
         return false;
     }
     if (offer.nExpiresAt <= nNow) {
+        if (pfTransientOut) *pfTransientOut = true;
         strErr = "offer has expired";
         return false;
     }
@@ -173,14 +182,18 @@ bool CheckOfferContextFree(const CSharedMNOffer& offer, int64_t nNow, std::strin
     return true;
 }
 
-bool CheckOfferContextual(const CSharedMNOffer& offer, const CCoinsViewCache& view, int nTipHeight, std::string& strErr)
+bool CheckOfferContextual(const CSharedMNOffer& offer, const CCoinsViewCache& view, int nTipHeight, std::string& strErr, bool* pfTransientOut)
 {
+    if (pfTransientOut) {
+        *pfTransientOut = false;
+    }
     if (offer.nCollateral != CMasternode::GetMasternodeNodeCollateral(nTipHeight + 1)) {
         strErr = "offer collateral does not match the network Masternode collateral";
         return false;
     }
     Coin coin;
     if (!view.GetCoin(offer.fundsOutpoint, coin) || coin.IsSpent()) {
+        if (pfTransientOut) *pfTransientOut = true;
         strErr = "proof-of-funds UTXO is missing or spent";
         return false;
     }
@@ -198,6 +211,7 @@ bool CheckOfferContextual(const CSharedMNOffer& offer, const CCoinsViewCache& vi
         ? nTipHeight - static_cast<int>(coin.nHeight) + 1
         : 0;
     if (nConfs < OFFER_MIN_FUNDS_CONFS) {
+        if (pfTransientOut) *pfTransientOut = true;
         strErr = strprintf("proof-of-funds UTXO needs at least %d confirmations", OFFER_MIN_FUNDS_CONFS);
         return false;
     }
@@ -282,8 +296,12 @@ void CSharedMNOfferManager::EraseLocked(const uint256& id)
 OfferAddResult CSharedMNOfferManager::AddOffer(const CSharedMNOffer& offer, OfferSource source, const CCoinsViewCache& view,
                                                int nTipHeight, int64_t nNow, std::string& strErr)
 {
-    if (!CheckOfferContextFree(offer, nNow, strErr) || !CheckOfferContextual(offer, view, nTipHeight, strErr)) {
-        return OfferAddResult::INVALID;
+    bool fTransient = false;
+    if (!CheckOfferContextFree(offer, nNow, strErr, &fTransient)) {
+        return fTransient ? OfferAddResult::TRANSIENT : OfferAddResult::INVALID;
+    }
+    if (!CheckOfferContextual(offer, view, nTipHeight, strErr, &fTransient)) {
+        return fTransient ? OfferAddResult::TRANSIENT : OfferAddResult::INVALID;
     }
     const uint256 id = offer.GetId();
 

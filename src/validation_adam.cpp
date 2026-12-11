@@ -7,6 +7,7 @@
 #include "adam.h"
 #include "chain.h"
 #include "chainparams.h"
+#include "consensus/consensus.h"
 #include "consensus/params.h"
 #include "consensus/validation.h"
 #include "crypto/bls.h"
@@ -166,6 +167,16 @@ bool CheckAdamBlockConsensus(
             return state.DoS(100, error("CheckBlock() : rejected v12+ block version %d before UPGRADE_MODELD at height %d",
                                          block.nVersion, nAdamActualHeight),
                              REJECT_INVALID, "bad-version");
+        }
+        if (!fVerifyingBlocks && !fReindex && !fImporting && !Params().IsRegTestNet()) {
+            LOCK(cs_main);
+            const int nChainHeight = chainActive.Height();
+            const int nMaxReorgDepth = GetArg("-maxreorg", DEFAULT_MAX_REORG_DEPTH);
+            if (nMaxReorgDepth > 0 && nChainHeight - nAdamActualHeight >= nMaxReorgDepth) {
+                return state.DoS(1, error("CheckBlock() : forked ADAM block older than max reorganization depth (height %d, tip %d)",
+                                          nAdamActualHeight, nChainHeight),
+                                 REJECT_INVALID, "bad-adam-deep-fork");
+            }
         }
         
         uint256 adamSeed = GetAdamSeed(pindexPrev);

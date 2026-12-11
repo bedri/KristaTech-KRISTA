@@ -217,7 +217,9 @@ static void TryFinalizeProposedBlockIfReady(const uint256& blockHash, CConnman& 
         if (!pindexPrev || pindexPrev->GetBlockHash() != pProposed->hashPrevBlock) {
             return;
         }
-        if (mapBlockIndex.count(blockHash) > 0) {
+        auto itIdx = mapBlockIndex.find(blockHash);
+        if (itIdx != mapBlockIndex.end() && itIdx->second &&
+            (itIdx->second->nStatus & (BLOCK_HAVE_DATA | BLOCK_FAILED_MASK))) {
             return;
         }
         nHeight = pindexPrev->nHeight + 1;
@@ -993,8 +995,11 @@ bool static AlreadyHave(const CInv& inv) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
                pcoinsTip->HaveCoinInCache(COutPoint(inv.hash, 1));
     }
 
-    case MSG_BLOCK:
-        return mapBlockIndex.count(inv.hash);
+    case MSG_BLOCK: {
+        auto mi = mapBlockIndex.find(inv.hash);
+        return mi != mapBlockIndex.end() && mi->second &&
+               (mi->second->nStatus & (BLOCK_HAVE_DATA | BLOCK_FAILED_MASK));
+    }
 
     case MSG_SHMN_OFFER:
         return sharedmn::g_sharedMNOffers.HaveOffer(inv.hash);
@@ -1153,10 +1158,12 @@ void static ProcessGetData(CNode* pfrom, CConnman& connman, std::atomic<bool>& i
                         pushed = true;
                     }
                 } else if (inv.type == MSG_SHMN_OFFER) {
-                    if (pfrom->nVersion >= SHMN_OFFER_PROTO_VERSION) {
+                    if (pfrom->nVersion >= SHMN_OFFER_PROTO_VERSION && pcoinsTip) {
                         sharedmn::COfferEntry entry;
+                        std::string strUnusedErr;
                         if (sharedmn::g_sharedMNOffers.GetOffer(inv.hash, entry) &&
-                            entry.offer.nExpiresAt > GetAdjustedTime()) {
+                            entry.offer.nExpiresAt > GetAdjustedTime() &&
+                            sharedmn::CheckOfferContextual(entry.offer, *pcoinsTip, std::max(0, chainActive.Height()), strUnusedErr)) {
                             connman.PushMessage(pfrom, msgMaker.Make(NetMsgType::SHMNOFFER, entry.offer));
                             pfrom->AddInventoryKnown(inv);
                             pushed = true;
@@ -2065,7 +2072,9 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             if (!fHavePrev) {
                 locator = chainActive.GetLocator();
             } else {
-                fHaveBlock = (mapBlockIndex.count(hashBlock) > 0);
+                auto miBlock = mapBlockIndex.find(hashBlock);
+                fHaveBlock = (miBlock != mapBlockIndex.end() && miBlock->second &&
+                              (miBlock->second->nStatus & (BLOCK_HAVE_DATA | BLOCK_FAILED_MASK)));
             }
         }
 
@@ -2153,8 +2162,10 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             CBlockLocator missingParentLocator;
             {
                 LOCK(cs_main);
-                if (mapBlockIndex.count(hashBlock)) {
-                    // Already have block, ignore
+                auto miBlock = mapBlockIndex.find(hashBlock);
+                if (miBlock != mapBlockIndex.end() && miBlock->second &&
+                    (miBlock->second->nStatus & (BLOCK_HAVE_DATA | BLOCK_FAILED_MASK))) {
+                    // Already have block data or permanently failed block, ignore
                     return true;
                 }
 
@@ -3610,6 +3621,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         const bool fLocalTargetCoord = ResolveLocalSigningKey(msg.targetCoordinator, nullptr, nProposalHeight, coordKey, blsKey, fOpOnly, pindexPrev) && blsKey.IsValid();
 
         bool fDraftValid = false;
+        bool fPreConnectFailed = false;
         CPoSKernelScore candScore;
         bool fHaveCandScore = false;
         {
@@ -3619,29 +3631,32 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             }
 
             CValidationState state;
-            if (CheckBlock(msg.block, state, false, true, false, pcoinsTip) &&
-                ContextualCheckBlock(msg.block, state, pindexPrev)) {
-                if (!fLocalTargetCoord) {
+            if (!CheckBlock(msg.block, state, false, true, false, pcoinsTip) ||
+                !ContextualCheckBlock(msg.block, state, pindexPrev)) {
+                fPreConnectFailed = true;
+            } else if (pcoinsTip->HaveInputs(msg.block.vtx[1])) {
+                CCoinsViewCache viewNew(pcoinsTip);
+                const uint256 draftBlockHash = msg.block.GetHash();
+                CBlockIndex indexDummy(msg.block);
+                indexDummy.phashBlock = &draftBlockHash;
+                indexDummy.pprev = pindexPrev;
+                indexDummy.nHeight = nProposalHeight;
+                if (ConnectBlock(msg.block, state, &indexDummy, viewNew, true, true)) {
                     fDraftValid = true;
-                } else {
-                    CCoinsViewCache viewNew(pcoinsTip);
-                    const uint256 draftBlockHash = msg.block.GetHash();
-                    CBlockIndex indexDummy(msg.block);
-                    indexDummy.phashBlock = &draftBlockHash;
-                    indexDummy.pprev = pindexPrev;
-                    indexDummy.nHeight = nProposalHeight;
-                    if (ConnectBlock(msg.block, state, &indexDummy, viewNew, true, true)) {
-                        fDraftValid = true;
-                        if (GetPoSCoordAuctionWindowMs() > 0) {
-                            fHaveCandScore = ComputeBlockPoSKernelScore(msg.block, pindexPrev, pcoinsTip, candScore);
-                        }
+                    if (fLocalTargetCoord && GetPoSCoordAuctionWindowMs() > 0) {
+                        fHaveCandScore = ComputeBlockPoSKernelScore(msg.block, pindexPrev, pcoinsTip, candScore);
                     }
                 }
+            } else {
+                state.DoS(0, false, REJECT_INVALID, "bad-pos-missing-inputs");
             }
             if (!fDraftValid) {
                 int nDoS = 0;
-                if (state.GetRejectReason() != "time-too-new" && state.IsInvalid(nDoS) && nDoS > 0) {
-                    Misbehaving(pfrom->GetId(), nDoS);
+                if (fPreConnectFailed &&
+                    state.GetRejectReason() != "time-too-new" &&
+                    state.GetRejectReason() != "bad-cb-payee" &&
+                    state.IsInvalid(nDoS) && nDoS > 0) {
+                    Misbehaving(pfrom->GetId(), std::min(nDoS, 20));
                 }
                 LogPrintf("ProcessMessage: poscoordreq: Draft PoS block validation failed on height %d (%s)\n",
                     nProposalHeight, FormatStateMessage(state));
@@ -3886,10 +3901,13 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
 
         const int64_t nNow = GetAdjustedTime();
         std::string strErr;
-        if (!sharedmn::CheckOfferContextFree(offer, nNow, strErr)) {
+        bool fTransient = false;
+        if (!sharedmn::CheckOfferContextFree(offer, nNow, strErr, &fTransient)) {
             LogPrintf("ProcessMessage: shmnoffer: Invalid offer %s from peer=%d: %s\n", offerId.ToString(), pfrom->GetId(), strErr);
-            LOCK(cs_main);
-            Misbehaving(pfrom->GetId(), 20);
+            if (!fTransient) {
+                LOCK(cs_main);
+                Misbehaving(pfrom->GetId(), 20);
+            }
             return true;
         }
         if (IsInitialBlockDownload()) {
@@ -3904,6 +3922,11 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             }
             addRes = sharedmn::g_sharedMNOffers.AddOffer(offer, sharedmn::OfferSource::P2P, *pcoinsTip,
                                                          std::max(0, chainActive.Height()), nNow, strErr);
+        }
+        if (addRes == sharedmn::OfferAddResult::TRANSIENT) {
+            LogPrintf("ProcessMessage: shmnoffer: Transient check failed for offer %s from peer=%d: %s\n",
+                      offerId.ToString(), pfrom->GetId(), strErr);
+            return true;
         }
         if (addRes == sharedmn::OfferAddResult::INVALID) {
             LogPrintf("ProcessMessage: shmnoffer: Contextual check failed for offer %s from peer=%d: %s\n",
@@ -4254,7 +4277,10 @@ bool SendMessages(CNode* pto, CConnman& connman, std::atomic<bool>& interruptMsg
 
         // Periodically send BIP133 feefilter
         if (pto->nNextSendFeefilter < nNow && pto->fSuccessfullyConnected) {
-            CAmount currentMinFee = GetBoolArg("-blocksonly", false) ? Params().GetConsensus().nMaxMoneyOut : ::minRelayTxFee.GetFeePerK();
+            CAmount currentMinFee = GetBoolArg("-blocksonly", false)
+                ? Params().GetConsensus().nMaxMoneyOut
+                : std::max(::minRelayTxFee.GetFeePerK(),
+                           mempool.GetMinFee(std::max<int64_t>(0, GetArg("-maxmempool", DEFAULT_MAX_MEMPOOL_SIZE)) * 1000000).GetFeePerK());
             connman.PushMessage(pto, msgMaker.Make(NetMsgType::FEEFILTER, currentMinFee));
             pto->nNextSendFeefilter = nNow + 600LL * 1000000LL;
         }

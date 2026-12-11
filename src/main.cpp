@@ -585,6 +585,11 @@ std::string FormatStateMessage(const CValidationState &state)
         state.GetRejectCode());
 }
 
+static int GetRegistrationBlsDoS(const std::string& strBlsErr)
+{
+    return (strBlsErr == "bad-txns-minerreg-missing-bls" || strBlsErr == "bad-txns-minerreg-bls-pop") ? 100 : 0;
+}
+
 bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, const CTransaction &tx, bool fLimitFree,
                               bool* pfMissingInputs, bool fOverrideMempoolLimit, bool fRejectAbsurdFee, bool ignoreFees,
                               std::vector<COutPoint>& coins_to_uncache)
@@ -688,8 +693,11 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, const C
                 return state.DoS(20, false, REJECT_INVALID, "bad-txns-zerocoin-pow-invalid");
             }
             const int nMinZeroPeriod = GetZeroCoinRegPeriod(nNextHeight);
-            if (zLockTime >= LOCKTIME_THRESHOLD || zLockTime < nNextHeight + nMinZeroPeriod || zLockTime > nNextHeight + 5760) {
+            if (zLockTime >= LOCKTIME_THRESHOLD) {
                 return state.DoS(20, false, REJECT_INVALID, "bad-zerocoin-pow-locktime");
+            }
+            if (zLockTime < nNextHeight + nMinZeroPeriod || zLockTime > nNextHeight + 5760) {
+                return state.DoS(0, false, REJECT_INVALID, "bad-zerocoin-pow-locktime");
             }
             const int nMempoolChallengeWindow = std::max(1, GetZeroCoinChallengeWindow(nNextHeight) - 2);
             bool challengeValid = false;
@@ -705,19 +713,30 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, const C
                 }
             }
             if (!challengeValid) {
-                return state.DoS(20, false, REJECT_INVALID, "bad-zerocoin-pow-challenge");
+                return state.DoS(0, false, REJECT_INVALID, "bad-zerocoin-pow-challenge");
             }
             const uint32_t zNonceVal = (uint32_t)zNonce[0] | ((uint32_t)zNonce[1] << 8) |
                                        ((uint32_t)zNonce[2] << 16) | ((uint32_t)zNonce[3] << 24);
             const uint256 effectiveZeroTarget = GetAdaptiveZeroCoinPoWLimit(nNextHeight, pindexChallenge);
             if (ComputeZeroCoinRegistrationHash(zNonceVal, zChallenge, zPubKey, zBlsPk) > effectiveZeroTarget) {
-                return state.DoS(20, false, REJECT_INVALID, "bad-txns-zerocoin-pow-invalid");
+                return state.DoS(0, false, REJECT_INVALID, "bad-txns-zerocoin-pow-invalid");
             }
             {
-                const std::vector<CPubKey> activePool = GetAdamMinerPool(chainHeight, pcoinsTip, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, chainActive.Tip());
-                if (std::find(activePool.begin(), activePool.end(), zPubKey) != activePool.end()) {
-                    return state.Invalid(false, REJECT_NONSTANDARD, "bad-zerocoin-pow-already-active",
-                        "Public key is already active in the ADAM validator pool");
+                const int nZeroRenewWindow = ((Params().NetworkID() == CBaseChainParams::TESTNET || Params().NetworkID() == CBaseChainParams::REGTEST) &&
+                                              IsModelDActive(nNextHeight)) ? 8 : 24;
+                const std::vector<CAdamValidatorPoolInfo> detailedPool = GetAdamMinerPoolDetailed(chainHeight);
+                for (const auto& info : detailedPool) {
+                    if (ComparePubKeys(info.pubkey, zPubKey)) {
+                        const int64_t nRemZero = (info.nUnlockHeight > chainHeight) ? (info.nUnlockHeight - chainHeight) : 0;
+                        const bool fAllowZeroRenew = (info.track == "zerocoin_pow" &&
+                                                      nRemZero <= nZeroRenewWindow &&
+                                                      zLockTime > info.nUnlockHeight);
+                        if (!fAllowZeroRenew) {
+                            return state.Invalid(false, REJECT_NONSTANDARD, "bad-zerocoin-pow-already-active",
+                                "Public key is already active in the ADAM validator pool");
+                        }
+                        break;
+                    }
                 }
             }
             {
@@ -735,7 +754,7 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, const C
             }
             std::string strBlsErr;
             if (!CheckRegistrationBlsBinding(zPubKey, zBlsPk, zBlsPoP, nNextHeight, chainActive.Tip(), &view, true, strBlsErr)) {
-                return state.DoS(100, false, REJECT_INVALID, strBlsErr);
+                return state.DoS(GetRegistrationBlsDoS(strBlsErr), false, REJECT_INVALID, strBlsErr);
             }
         }
         for (const CTxIn& txin : tx.vin) {
@@ -808,8 +827,11 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, const C
                     if (nCoinLockOutputs > 1) {
                         return state.DoS(100, false, REJECT_INVALID, "bad-txns-too-many-coinlock");
                     }
-                    if (nRegLockTime >= LOCKTIME_THRESHOLD || nRegLockTime < nNextHeight + nRegPeriod || nRegLockTime > nNextHeight + nRegPeriod + 2880) {
+                    if (nRegLockTime >= LOCKTIME_THRESHOLD) {
                         return state.DoS(20, false, REJECT_INVALID, "bad-txns-minerlock-locktime");
+                    }
+                    if (nRegLockTime < nNextHeight + nRegPeriod || nRegLockTime > nNextHeight + nRegPeriod + 2880) {
+                        return state.DoS(0, false, REJECT_INVALID, "bad-txns-minerlock-locktime");
                     }
                     if (txout.nValue < MINER_REGISTRATION_LOCK_AMOUNT) {
                         return state.Invalid(false, REJECT_NONSTANDARD, "bad-txns-coinlock-amount-too-small",
@@ -884,6 +906,14 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, const C
             if (nFees < txMinFee)
                 return state.DoS(0, false, REJECT_INSUFFICIENTFEE, "insufficient fee", false,
                     strprintf("%d < %d", nFees, txMinFee));
+
+            if (!fOverrideMempoolLimit) {
+                CAmount mempoolRejectFee = pool.GetMinFee(std::max<int64_t>(0, GetArg("-maxmempool", DEFAULT_MAX_MEMPOOL_SIZE)) * 1000000).GetFee(nSize);
+                if (mempoolRejectFee > 0 && nFees < mempoolRejectFee) {
+                    return state.DoS(0, false, REJECT_INSUFFICIENTFEE, "mempool min fee not met", false,
+                        strprintf("%d < %d", nFees, mempoolRejectFee));
+                }
+            }
 
             // Require that free transactions have sufficient priority to be mined in the next block.
             if (GetBoolArg("-relaypriority", DEFAULT_RELAYPRIORITY) && nFees < ::minRelayTxFee.GetFee(nSize) && !AllowFree(entry.GetPriority(chainHeight + 1))) {
@@ -976,7 +1006,7 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, const C
             if (fHasPendingCoinLock) {
                 std::string strBlsErr;
                 if (!CheckRegistrationBlsBinding(pendingCoinLockPubKey, pendingCoinLockBlsPk, pendingCoinLockBlsPoP, chainHeight + 1, chainActive.Tip(), pcoinsTip, true, strBlsErr)) {
-                    return state.DoS(100, false, REJECT_INVALID, strBlsErr);
+                    return state.DoS(GetRegistrationBlsDoS(strBlsErr), false, REJECT_INVALID, strBlsErr);
                 }
                 const std::vector<unsigned char> regBlsBytes(pendingCoinLockBlsPk.begin(), pendingCoinLockBlsPk.end());
                 if (pool.mapMinerRegBls.count(regBlsBytes) > 0 || pool.mapProByOperator.count(regBlsBytes) > 0) {
@@ -985,7 +1015,17 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, const C
             }
             if (deterministicMNManager) {
                 view.SetBackend(viewMemPool);
-                if (!deterministicMNManager->CheckSpecialTx(tx, chainActive.Tip(), state, view)) {
+                CValidationState proTxState;
+                if (!deterministicMNManager->CheckSpecialTx(tx, chainActive.Tip(), proTxState, view)) {
+                    int nProDoS = 0;
+                    if (proTxState.IsInvalid(nProDoS)) {
+                        const std::string strReason = proTxState.GetRejectReason();
+                        const int nEffectiveDoS = (nProDoS >= 100 && strReason != "bad-protx-dup-hash") ? nProDoS : 0;
+                        return state.DoS(nEffectiveDoS, false, proTxState.GetRejectCode(), strReason);
+                    }
+                    if (proTxState.IsError()) {
+                        return state.Error(proTxState.GetRejectReason());
+                    }
                     return false;
                 }
                 std::vector<unsigned char> vchProPayload;
@@ -1059,6 +1099,11 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, const C
                             return state.DoS(0, error("%s: conflicting ProRegTx owner already in mempool", __func__),
                                              REJECT_DUPLICATE, "bad-protx-mempool-conflict");
                         }
+                        if (regPtx.blsPubKeyOperator.IsValid() && fHasPendingCoinLock &&
+                            regPtx.blsPubKeyOperator == pendingCoinLockBlsPk &&
+                            regPtx.pubKeyOwner != pendingCoinLockPubKey) {
+                            return state.DoS(100, false, REJECT_INVALID, "bad-txns-minerreg-dup-bls");
+                        }
                         const std::vector<unsigned char> opBytes(regPtx.blsPubKeyOperator.begin(), regPtx.blsPubKeyOperator.end());
                         if (pool.mapProByOperator.count(opBytes) > 0 || pool.mapMinerRegBls.count(opBytes) > 0) {
                             return state.DoS(0, error("%s: ProRegTx operator BLS conflicts with ProTx or miner registration in mempool", __func__),
@@ -1089,6 +1134,11 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, const C
                                              REJECT_DUPLICATE, "bad-protx-mempool-conflict");
                         }
                         if (proType == dip3::PROTX_UPREG) {
+                            if (incomingUpRegBls.IsValid() && fHasPendingCoinLock && pIncomingMn &&
+                                incomingUpRegBls == pendingCoinLockBlsPk &&
+                                pIncomingMn->state.pubKeyOwner != pendingCoinLockPubKey) {
+                                return state.DoS(100, false, REJECT_INVALID, "bad-txns-minerreg-dup-bls");
+                            }
                             const std::vector<unsigned char> opBytes(incomingUpRegBls.begin(), incomingUpRegBls.end());
                             if (pool.mapProByOperator.count(opBytes) > 0 || pool.mapMinerRegBls.count(opBytes) > 0) {
                                 return state.DoS(0, error("%s: ProUpRegTx operator BLS conflicts with ProTx or miner registration in mempool", __func__),
@@ -2763,7 +2813,7 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
         uint256 newSeed = ComputeNextAdamSeed(prevSeed, block.vAdamVRFProof);
         {
             LOCK(cs_adam_seeds);
-            mapAdamSeeds[pindex->GetBlockHash()] = newSeed;
+            CacheAdamSeedLocked(pindex->GetBlockHash(), newSeed);
         }
     }
 
@@ -3474,7 +3524,7 @@ bool ActivateBestChain(CValidationState& state, const CBlock* pblock, bool fAlre
             pindexFork = chainActive.FindFork(pindexOldTip);
             fInitialDownload = IsInitialBlockDownload();
 
-            if (pindexFork != pindexNewTip && pcoinsTip && pindexNewTip) {
+            if (pindexOldTip != pindexNewTip && pcoinsTip && pindexNewTip) {
                 sharedmn::g_sharedMNOffers.RemoveStale(*pcoinsTip, pindexNewTip->nHeight, GetAdjustedTime());
             }
 
@@ -3517,6 +3567,9 @@ bool ActivateBestChain(CValidationState& state, const CBlock* pblock, bool fAlre
                 }
                 // Notify external listeners about the new tip.
                 GetMainSignals().UpdatedBlockTip(pindexNewTip);
+                if (!fGenerateBitcoins) {
+                    TryAssembleCoordinatorBlockAsync(hashNewTip);
+                }
 
                 unsigned size = 0;
                 if (pblock)
@@ -3997,8 +4050,24 @@ bool CheckBlock(const CBlock& block, CValidationState& state, bool fCheckPOW, bo
         // The case also exists that the sending peer could not have enough data to see
         // that this block is invalid, so don't issue an outright ban.
         if (nHeight != 0 && !fBlockOfflineSync && (pView != nullptr || fParentIsActiveTip || Params().IsRegTestNet())) {
-            // check masternode payment
-            if (!IsBlockPayeeValid(block, nHeight, pView)) {
+            bool fSkipConcurrentPayeeCheck = false;
+            bool fPayeeValid = true;
+            {
+                LOCK(cs_main);
+                auto miSelf = mapBlockIndex.find(hashBlock);
+                if (miSelf != mapBlockIndex.end() && miSelf->second &&
+                    (miSelf->second->nStatus & BLOCK_HAVE_DATA) &&
+                    !(miSelf->second->nStatus & BLOCK_FAILED_MASK)) {
+                    fSkipConcurrentPayeeCheck = true;
+                } else if (rewardledger::IsRewardLedgerActive(nHeight) && rewardLedgerManager &&
+                           !rewardLedgerManager->IsTipAlignedForParent(nHeight, block.hashPrevBlock)) {
+                    fSkipConcurrentPayeeCheck = true;
+                }
+                if (!fSkipConcurrentPayeeCheck) {
+                    fPayeeValid = IsBlockPayeeValid(block, nHeight, pView);
+                }
+            }
+            if (!fSkipConcurrentPayeeCheck && !fPayeeValid) {
                 {
                     LOCK(cs_main);
                     if (mapRejectedBlocks.size() >= 512 && !mapRejectedBlocks.count(hashBlock)) {
@@ -5532,14 +5601,21 @@ void CheckBlockIndex()
 }
 
 
-bool ReplayAuxDatabasesForward(CBlockIndex* pindexTip)
+bool ReplayAuxDatabasesForward(CBlockIndex* pindexTip, bool fReplayEvo, bool fReplayReward)
 {
     LOCK(cs_main);
-    if (!pindexTip || pindexTip->nHeight <= 0) {
+    if (!pindexTip || pindexTip->nHeight <= 0 || (!fReplayEvo && !fReplayReward)) {
         return true;
     }
 
-    if (rewardLedgerManager && rewardledger::IsRewardLedgerActive(pindexTip->nHeight)) {
+    if (fReplayReward && rewardLedgerManager && rewardledger::IsRewardLedgerActive(pindexTip->nHeight) &&
+        !g_fAdamStateInitialized && !Params().IsRegTestNet()) {
+        LogPrintf("ReplayAuxDatabasesForward: Refusing to replay rewarddb before InitializeAdamState() at height %d\n",
+                  pindexTip->nHeight);
+        return false;
+    }
+
+    if (fReplayReward && rewardLedgerManager && rewardledger::IsRewardLedgerActive(pindexTip->nHeight)) {
         while (true) {
             const uint256 rewardTipHash = rewardLedgerManager->GetTipBlockHash();
             if (rewardTipHash.IsNull()) {
@@ -5567,15 +5643,18 @@ bool ReplayAuxDatabasesForward(CBlockIndex* pindexTip)
         }
     }
 
-    CBlockIndex* pEvoBase = pindexTip;
-    while (deterministicMNManager && pEvoBase && pEvoBase->nHeight > 0 &&
-           !deterministicMNManager->HasListForBlock(pEvoBase->GetBlockHash())) {
-        pEvoBase = pEvoBase->pprev;
+    int nEvoBase = pindexTip->nHeight;
+    if (fReplayEvo && deterministicMNManager) {
+        CBlockIndex* pEvoBase = pindexTip;
+        while (pEvoBase && pEvoBase->nHeight > 0 &&
+               !deterministicMNManager->HasListForBlock(pEvoBase->GetBlockHash())) {
+            pEvoBase = pEvoBase->pprev;
+        }
+        nEvoBase = pEvoBase ? pEvoBase->nHeight : 0;
     }
-    const int nEvoBase = pEvoBase ? pEvoBase->nHeight : 0;
 
     int nRewardBase = pindexTip->nHeight;
-    if (rewardLedgerManager && rewardledger::IsRewardLedgerActive(pindexTip->nHeight)) {
+    if (fReplayReward && rewardLedgerManager && rewardledger::IsRewardLedgerActive(pindexTip->nHeight)) {
         nRewardBase = rewardLedgerManager->GetTipBlockHash().IsNull() ? 0 : std::max(0, rewardLedgerManager->GetTipHeight());
     }
 
@@ -5639,13 +5718,13 @@ bool ReplayAuxDatabasesForward(CBlockIndex* pindexTip)
             }
             const uint256 blockHash = pwalk->GetBlockHash();
             const uint256 prevHash = (pwalk->pprev && pwalk->pprev->phashBlock) ? pwalk->pprev->GetBlockHash() : uint256();
-            if (deterministicMNManager && !deterministicMNManager->HasListForBlock(blockHash)) {
+            if (fReplayEvo && deterministicMNManager && !deterministicMNManager->HasListForBlock(blockHash)) {
                 CValidationState state;
                 if (!deterministicMNManager->ProcessBlock(block, pwalk, state, replayView, /*fJustCheck=*/false)) {
                     return false;
                 }
             }
-            if (rewardLedgerManager && rewardledger::IsRewardLedgerActive(h) &&
+            if (fReplayReward && rewardLedgerManager && rewardledger::IsRewardLedgerActive(h) &&
                 rewardLedgerManager->GetTipHeight() < h) {
                 CModelDBlockAccounting acct;
                 std::string strLedgerErr;
@@ -5669,20 +5748,20 @@ bool ReplayAuxDatabasesForward(CBlockIndex* pindexTip)
         }
     }
 
-    if (deterministicMNManager && deterministicMNManager->HasListForBlock(pindexTip->GetBlockHash())) {
+    if (fReplayEvo && deterministicMNManager && deterministicMNManager->HasListForBlock(pindexTip->GetBlockHash())) {
         if (deterministicMNManager->GetTipBlockHash() != pindexTip->GetBlockHash()) {
             deterministicMNManager->SetTipBlockHash(pindexTip->GetBlockHash());
         }
     }
-    if (deterministicMNManager && !deterministicMNManager->HasListForBlock(pindexTip->GetBlockHash())) {
+    if (fReplayEvo && deterministicMNManager && !deterministicMNManager->HasListForBlock(pindexTip->GetBlockHash())) {
         return false;
     }
-    if (rewardLedgerManager && rewardledger::IsRewardLedgerActive(pindexTip->nHeight) &&
+    if (fReplayReward && rewardLedgerManager && rewardledger::IsRewardLedgerActive(pindexTip->nHeight) &&
         rewardLedgerManager->GetTipBlockHash() != pindexTip->GetBlockHash()) {
         return false;
     }
-    LogPrintf("ReplayAuxDatabasesForward: Replayed aux databases from height %d to %d (%s)\n",
-        nReplayBase, pindexTip->nHeight, pindexTip->GetBlockHash().ToString());
+    LogPrintf("ReplayAuxDatabasesForward: Replayed aux databases (evo=%d, reward=%d) from height %d to %d (%s)\n",
+        (int)fReplayEvo, (int)fReplayReward, nReplayBase, pindexTip->nHeight, pindexTip->GetBlockHash().ToString());
     return true;
 }
 

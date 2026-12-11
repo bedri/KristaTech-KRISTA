@@ -19,6 +19,7 @@
 #include "arith_uint256.h"
 #include <algorithm>
 #include <limits>
+#include <list>
 #include <map>
 #include <set>
 #include "script/standard.h"
@@ -29,6 +30,71 @@
 RecursiveMutex cs_adam_seeds;
 std::map<uint256, uint256> mapAdamSeeds;
 std::map<uint256, uint256> mapSeedToBlockHash;
+
+static constexpr size_t MAX_ADAM_SEED_CACHE_ENTRIES = 8192;
+static std::list<uint256> listAdamSeedLru;
+static std::map<uint256, std::list<uint256>::iterator> mapAdamSeedLruIt;
+
+static void TouchAdamSeedLruLocked(const uint256& blockHash)
+{
+    AssertLockHeld(cs_adam_seeds);
+    auto itLru = mapAdamSeedLruIt.find(blockHash);
+    if (itLru != mapAdamSeedLruIt.end()) {
+        listAdamSeedLru.splice(listAdamSeedLru.begin(), listAdamSeedLru, itLru->second);
+    } else {
+        listAdamSeedLru.push_front(blockHash);
+        mapAdamSeedLruIt.emplace(blockHash, listAdamSeedLru.begin());
+    }
+}
+
+void CacheAdamSeedLocked(const uint256& blockHash, const uint256& seed)
+{
+    AssertLockHeld(cs_adam_seeds);
+    auto itExisting = mapAdamSeeds.find(blockHash);
+    if (itExisting != mapAdamSeeds.end()) {
+        if (itExisting->second != seed) {
+            auto itRev = mapSeedToBlockHash.find(itExisting->second);
+            if (itRev != mapSeedToBlockHash.end() && itRev->second == blockHash) {
+                mapSeedToBlockHash.erase(itRev);
+            }
+            itExisting->second = seed;
+        }
+        mapSeedToBlockHash[seed] = blockHash;
+        TouchAdamSeedLruLocked(blockHash);
+        return;
+    }
+
+    while (mapAdamSeeds.size() >= MAX_ADAM_SEED_CACHE_ENTRIES) {
+        if (!listAdamSeedLru.empty()) {
+            const uint256 victimHash = listAdamSeedLru.back();
+            listAdamSeedLru.pop_back();
+            mapAdamSeedLruIt.erase(victimHash);
+            auto itVictim = mapAdamSeeds.find(victimHash);
+            if (itVictim == mapAdamSeeds.end()) {
+                continue;
+            }
+            auto itRev = mapSeedToBlockHash.find(itVictim->second);
+            if (itRev != mapSeedToBlockHash.end() && itRev->second == victimHash) {
+                mapSeedToBlockHash.erase(itRev);
+            }
+            mapAdamSeeds.erase(itVictim);
+        } else {
+            auto itVictim = mapAdamSeeds.begin();
+            if (itVictim == mapAdamSeeds.end()) {
+                break;
+            }
+            auto itRev = mapSeedToBlockHash.find(itVictim->second);
+            if (itRev != mapSeedToBlockHash.end() && itRev->second == itVictim->first) {
+                mapSeedToBlockHash.erase(itRev);
+            }
+            mapAdamSeeds.erase(itVictim);
+        }
+    }
+
+    mapAdamSeeds[blockHash] = seed;
+    mapSeedToBlockHash[seed] = blockHash;
+    TouchAdamSeedLruLocked(blockHash);
+}
 
 RecursiveMutex cs_recent_vrf_proofs;
 std::map<uint256, std::vector<unsigned char>> mapRecentVRFProofs;
@@ -433,6 +499,7 @@ uint256 GetAdamSeed(const CBlockIndex* pindex) {
             auto it = mapAdamSeeds.find(curr->GetBlockHash());
             if (it != mapAdamSeeds.end()) {
                 seed = it->second;
+                TouchAdamSeedLruLocked(curr->GetBlockHash());
                 foundCached = true;
                 break;
             }
@@ -470,12 +537,7 @@ uint256 GetAdamSeed(const CBlockIndex* pindex) {
         
         {
             LOCK(cs_adam_seeds);
-            if (mapAdamSeeds.size() >= 8192 && !mapAdamSeeds.count(pindexCurr->GetBlockHash())) {
-                mapAdamSeeds.clear();
-                mapSeedToBlockHash.clear();
-            }
-            mapAdamSeeds[pindexCurr->GetBlockHash()] = seed;
-            mapSeedToBlockHash[seed] = pindexCurr->GetBlockHash();
+            CacheAdamSeedLocked(pindexCurr->GetBlockHash(), seed);
         }
     }
     

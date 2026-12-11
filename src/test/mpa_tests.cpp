@@ -3593,6 +3593,7 @@ BOOST_AUTO_TEST_CASE(llmq_livelock_recovery_and_slot_sync_test)
         BOOST_CHECK(llmq::AllowQuorumSignature(parentMined, k0.GetPubKey(), blkMined, 1, parentTime + 45));
         CBlock dummyMined;
         CBlockIndex dummyIdx(dummyMined);
+        dummyIdx.nStatus = BLOCK_HAVE_DATA;
         {
             LOCK(cs_main);
             mapBlockIndex.emplace(blkMined, &dummyIdx);

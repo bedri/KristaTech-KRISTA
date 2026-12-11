@@ -185,6 +185,7 @@ struct CRewardLedgerDiff {
 
     // Non-consensus reward breakdown updates applied alongside consensus diff
     bool fHasBreakdownUpdates{false};
+    bool fAdvanceAttrTip{false};
     std::vector<CRewardBreakdownChange> vBreakdownChanges;
     std::vector<std::pair<CScript, CRewardBreakdown>> vFlushedBreakdowns;
     CRewardBreakdownUndo breakdownUndo;

@@ -1775,4 +1775,43 @@ BOOST_AUTO_TEST_CASE(shared_mn_v3_rewarddb_split_conservation_and_breakdown)
     BOOST_CHECK_EQUAL(rewardLedgerManager->GetTotalAccrued(), 0);
 }
 
+BOOST_AUTO_TEST_CASE(reward_ledger_attr_tip_requires_aligned_breakdown)
+{
+    ScopedRewardChainParams chainScope(CBaseChainParams::REGTEST);
+    rewardledger::CRewardLedgerManager mgr(1 << 20, true, true);
+
+    const CScript scrMn = MakeKeyScript(910);
+    const uint256 h1 = MakeSyntheticHash(101, 1);
+    const uint256 h2 = MakeSyntheticHash(102, 2);
+    const uint256 h3 = MakeSyntheticHash(103, 3);
+
+    // Block 1 (empty credits) advances attr_tip to h1
+    CommitLedgerStep(mgr, h1, uint256(), 1, {}, rewardledger::CRewardFlushSelection());
+    BOOST_CHECK(mgr.GetAttrTipBlockHash() == h1);
+
+    // Block 2 (non-empty credits with nullptr breakdown) must NOT advance attr_tip beyond h1
+    CommitLedgerStep(mgr, h2, h1, 2, {{scrMn, 50000000LL}}, rewardledger::CRewardFlushSelection());
+    BOOST_CHECK(mgr.GetTipBlockHash() == h2);
+    BOOST_CHECK(mgr.GetAttrTipBlockHash() == h1);
+
+    // Block 3 with valid breakdown while attr_tip != h2 must still NOT mask BackfillRewardBreakdownHistory
+    std::map<CScript, rewardledger::CRewardBreakdown> bdMap3;
+    bdMap3[scrMn].nPassiveMn = 50000000LL;
+    rewardledger::CRewardLedgerDiff diff3;
+    std::string strErr;
+    BOOST_REQUIRE_MESSAGE(
+        mgr.PrepareBlock(h3, h2, 3, {{scrMn, 50000000LL}}, rewardledger::CRewardFlushSelection(), diff3, &strErr, &bdMap3),
+        strErr);
+    BOOST_CHECK(!diff3.fAdvanceAttrTip);
+    BOOST_REQUIRE(mgr.CommitBlock(diff3, false, false));
+    BOOST_CHECK(mgr.GetTipBlockHash() == h3);
+    BOOST_CHECK(mgr.GetAttrTipBlockHash() == h1);
+
+    // Full backfill advances attr_tip to h3
+    rewardledger::CRewardBreakdown fullBd;
+    fullBd.nPassiveMn = 100000000LL;
+    BOOST_REQUIRE(mgr.ApplyBackfill(h3, {{scrMn, fullBd}}, {}));
+    BOOST_CHECK(mgr.GetAttrTipBlockHash() == h3);
+}
+
 BOOST_AUTO_TEST_SUITE_END()

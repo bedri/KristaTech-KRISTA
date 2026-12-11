@@ -6289,4 +6289,60 @@ BOOST_AUTO_TEST_CASE(adam_emergency_liveness_12165_test)
     }
 }
 
+BOOST_AUTO_TEST_CASE(dalga1_adam_seed_lru_and_resolve_coin_authoritative)
+{
+    // #7: CacheAdamSeedLocked evicts LRU entries at 8192 instead of wiping the whole cache
+    {
+        LOCK(cs_adam_seeds);
+        const auto savedSeeds = mapAdamSeeds;
+        const auto savedRev = mapSeedToBlockHash;
+        mapAdamSeeds.clear();
+        mapSeedToBlockHash.clear();
+
+        std::vector<uint256> vHashes;
+        vHashes.reserve(8200);
+        for (int i = 0; i < 8200; ++i) {
+            const uint256 bh = ArithToUint256(arith_uint256(i + 1));
+            const uint256 seed = ArithToUint256(arith_uint256(1000000 + i));
+            vHashes.push_back(bh);
+            CacheAdamSeedLocked(bh, seed);
+        }
+        BOOST_CHECK_EQUAL(mapAdamSeeds.size(), 8192U);
+        // Oldest 8 evicted, newest 8192 retained
+        BOOST_CHECK_EQUAL(mapAdamSeeds.count(vHashes[0]), 0U);
+        BOOST_CHECK_EQUAL(mapAdamSeeds.count(vHashes[7]), 0U);
+        BOOST_CHECK_EQUAL(mapAdamSeeds.count(vHashes[8]), 1U);
+        BOOST_CHECK_EQUAL(mapAdamSeeds.count(vHashes[8199]), 1U);
+
+        mapAdamSeeds = savedSeeds;
+        mapSeedToBlockHash = savedRev;
+    }
+
+    // #4: ResolveCoinOnBranch must return false immediately when authoritative pView reports coin spent
+    {
+        CCoinsView dummy;
+        CCoinsViewCache view(&dummy);
+        const uint256 hPrev = InsecureRand256();
+        view.SetBestBlock(hPrev);
+
+        CBlockIndex idxPrev;
+        idxPrev.phashBlock = &hPrev;
+        idxPrev.nHeight = 100;
+
+        CKey key;
+        key.MakeNewKey(true);
+        const COutPoint out(InsecureRand256(), 0);
+        const CScript spk = GetScriptForDestination(key.GetPubKey().GetID());
+        view.AddCoin(out, Coin(CTxOut(50 * COIN, spk), 50, false, false), false);
+
+        CTxOut resolvedOut;
+        int nOutHeight = 0;
+        BOOST_CHECK(ResolveCoinOnBranch(out, resolvedOut, nOutHeight, nullptr, &idxPrev, &view));
+        BOOST_CHECK_EQUAL(nOutHeight, 50);
+
+        view.SpendCoin(out);
+        BOOST_CHECK(!ResolveCoinOnBranch(out, resolvedOut, nOutHeight, nullptr, &idxPrev, &view));
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()

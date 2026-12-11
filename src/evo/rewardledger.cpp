@@ -540,6 +540,8 @@ bool CRewardLedgerManager::PrepareBlock(const uint256& blockHash,
     diffOut.undo.vEntries.reserve(setTouched.size());
 
     diffOut.fHasBreakdownUpdates = true;
+    diffOut.fAdvanceAttrTip = (nHeight == 1 || (!prevBlockHash.IsNull() && attrTipBlockHash == prevBlockHash)) &&
+                              (pCreditBreakdowns != nullptr || vCredits.empty());
     diffOut.breakdownUndo.prevAttrTipBlockHash = attrTipBlockHash;
     diffOut.breakdownUndo.vEntries.reserve(setTouched.size());
     for (const auto& fl : flushes.vFlushes) {
@@ -672,7 +674,9 @@ void CRewardLedgerManager::ApplyChangesInMemory(const CRewardLedgerDiff& diff)
                 mapBreakdowns.erase(bdChg.scriptPubKey);
             }
         }
-        attrTipBlockHash = diff.blockHash;
+        if (diff.fAdvanceAttrTip) {
+            attrTipBlockHash = diff.blockHash;
+        }
     }
 }
 
@@ -760,7 +764,9 @@ bool CRewardLedgerManager::CommitBlock(const CRewardLedgerDiff& diff, bool fSync
                 batch.Write(std::make_pair('F', std::make_pair(diff.blockHash, fb.first)), fb.second);
             }
             batch.Write(std::make_pair('V', diff.blockHash), diff.breakdownUndo);
-            batch.Write(std::make_pair('A', std::string("attr_tip")), diff.blockHash);
+            if (diff.fAdvanceAttrTip) {
+                batch.Write(std::make_pair('A', std::string("attr_tip")), diff.blockHash);
+            }
         }
 
         if (!db->WriteBatch(batch, fSync)) {

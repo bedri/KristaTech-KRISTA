@@ -133,11 +133,11 @@ public:
 uint32_t GetActiveNetworkMagic();
 
 /** Context-free checks: version, network, slots, shares, csv, admin_m, fee, times relative to nNow, contact, size, signature. */
-bool CheckOfferContextFree(const CSharedMNOffer& offer, int64_t nNow, std::string& strErr);
+bool CheckOfferContextFree(const CSharedMNOffer& offer, int64_t nNow, std::string& strErr, bool* pfTransientOut = nullptr);
 
 /** Contextual checks: collateral amount for nNextHeight, and proof-of-funds UTXO (unspent, owned by coordinator via
  *  P2PKH/P2WPKH, >= coordinator share, >= OFFER_MIN_FUNDS_CONFS confirmations at nTipHeight). */
-bool CheckOfferContextual(const CSharedMNOffer& offer, const CCoinsViewCache& view, int nTipHeight, std::string& strErr);
+bool CheckOfferContextual(const CSharedMNOffer& offer, const CCoinsViewCache& view, int nTipHeight, std::string& strErr, bool* pfTransientOut = nullptr);
 
 std::string EncodeOfferPackage(const CSharedMNOffer& offer);
 bool DecodeOfferPackage(const std::string& strPackage, CSharedMNOffer& offerOut, std::string& strErr);
@@ -154,6 +154,7 @@ enum class OfferAddResult {
     DUPLICATE,    //!< Already known
     STALE,        //!< Older than the offer already held for this coordinator / funds UTXO
     POOL_FULL,    //!< Valid but the pool is full (drop without penalty)
+    TRANSIENT,    //!< Expired, clock-skewed, or tip/UTXO-race failure (drop without penalty)
     INVALID,      //!< Fails validation (peer may be penalised)
 };
 

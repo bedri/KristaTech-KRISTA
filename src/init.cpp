@@ -1677,16 +1677,12 @@ bool AppInit2()
                                              "Only rebuild the block database if you are sure that your computer's date and time are correct");
                             break;
                         }
-                        if (tip && tip->nHeight > 0) {
-                            const bool fMissingEvo = deterministicMNManager && !deterministicMNManager->HasListForBlock(tip->GetBlockHash());
-                            const bool fRewardMismatch = rewardledger::IsRewardLedgerActive(tip->nHeight) && rewardLedgerManager &&
-                                                       rewardLedgerManager->GetTipBlockHash() != tip->GetBlockHash();
-                            if ((fMissingEvo || fRewardMismatch) && !ReplayAuxDatabasesForward(tip)) {
-                                LogPrintf("AppInit2: ReplayAuxDatabasesForward failed at tip height %d (%s)\n",
+                        if (tip && tip->nHeight > 0 && deterministicMNManager) {
+                            if (!deterministicMNManager->HasListForBlock(tip->GetBlockHash()) &&
+                                !ReplayAuxDatabasesForward(tip, /*fReplayEvo=*/true, /*fReplayReward=*/false)) {
+                                LogPrintf("AppInit2: ReplayAuxDatabasesForward (evodb) failed at tip height %d (%s)\n",
                                     tip->nHeight, tip->GetBlockHash().ToString());
                             }
-                        }
-                        if (tip && tip->nHeight > 0 && deterministicMNManager) {
                             if (deterministicMNManager->HasListForBlock(tip->GetBlockHash())) {
                                 if (deterministicMNManager->GetTipBlockHash() != tip->GetBlockHash()) {
                                     deterministicMNManager->SetTipBlockHash(tip->GetBlockHash());
@@ -1697,6 +1693,13 @@ bool AppInit2()
                                 break;
                             }
                         }
+                    }
+
+                    InitializeAdamState();
+
+                    {
+                        LOCK(cs_main);
+                        CBlockIndex *tip = chainActive.Tip();
                         if (tip && tip->nHeight > 0 && rewardledger::IsRewardLedgerActive(tip->nHeight) && rewardLedgerManager) {
                             const uint256 rewardTipHash = rewardLedgerManager->GetTipBlockHash();
                             if (rewardTipHash != tip->GetBlockHash()) {
@@ -1724,6 +1727,11 @@ bool AppInit2()
                                             nRewound, tip->nHeight, tip->GetBlockHash().ToString());
                                     }
                                 }
+                                if (rewardLedgerManager->GetTipBlockHash() != tip->GetBlockHash() &&
+                                    !ReplayAuxDatabasesForward(tip, /*fReplayEvo=*/false, /*fReplayReward=*/true)) {
+                                    LogPrintf("AppInit2: ReplayAuxDatabasesForward (rewarddb) failed at tip height %d (%s)\n",
+                                        tip->nHeight, tip->GetBlockHash().ToString());
+                                }
                             }
                             if (rewardLedgerManager->GetTipBlockHash() != tip->GetBlockHash()) {
                                 strLoadError = _("Reward ledger database (rewarddb) is out of sync with chainstate. Please rebuild with -reindex.");
@@ -1731,10 +1739,6 @@ bool AppInit2()
                                 break;
                             }
                         }
-                    }
-
-                    if (!fReindex) {
-                        InitializeAdamState();
                     }
 
                     if (!CVerifyDB().VerifyDB(pcoinsdbview, 4, GetArg("-checkblocks", DEFAULT_CHECKBLOCKS))) {

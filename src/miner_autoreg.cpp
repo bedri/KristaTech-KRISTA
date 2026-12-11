@@ -48,6 +48,36 @@ void ReleaseMinerRegistrationSlot()
     g_fSharedMinerRegInProgress.store(false, std::memory_order_release);
 }
 
+static std::vector<CPubKey> CollectMempoolCoinLockKeys()
+{
+    std::vector<CPubKey> vKeys;
+    LOCK(mempool.cs);
+    for (const auto& entry : mempool.mapTx) {
+        const CTransaction& tx = entry.GetTx();
+        for (const auto& vout : tx.vout) {
+            CPubKey pkey;
+            int64_t lockTime = 0;
+            CKeyID pubkeyHash;
+            if (vout.nValue >= MINER_REGISTRATION_LOCK_AMOUNT &&
+                MatchCoinLockRegistration(vout.scriptPubKey, pkey, lockTime, pubkeyHash)) {
+                vKeys.push_back(pkey);
+            }
+        }
+    }
+    return vKeys;
+}
+
+static bool IsCoinLockStaggerTurn(int nHeight, const CPubKey& pubkey)
+{
+    if (Params().IsRegTestNet()) {
+        return true;
+    }
+    CHashWriter hw(SER_GETHASH, 0);
+    hw << std::string("KRISTA_AUTOREG_COINLOCK_STAGGER") << pubkey;
+    const int nSlotOffset = static_cast<int>(hw.GetHash().GetCheapHash() % 16);
+    return (nHeight % 16) == nSlotOffset;
+}
+
 void AutoRegisterMiner(CWallet* pwallet, const CPubKey& pubkey)
 {
     if (!pwallet || !pubkey.IsValid() || !pubkey.IsCompressed() || ShutdownRequested() || !fGenerateBitcoins) return;
@@ -80,6 +110,9 @@ void AutoRegisterMiner(CWallet* pwallet, const CPubKey& pubkey)
     bool fKeyUnfundedInPool = false;
     bool fWalletHasActiveZeroCoinSeat = false;
     bool fWalletRenewingCoinLock = false;
+    int64_t nInitialUnlockHeight = 0;
+    std::string strInitialTrack;
+    const std::vector<CPubKey> vInitMempoolCoinLocks = CollectMempoolCoinLockKeys();
     {
         LOCK2(cs_main, pwallet->cs_wallet);
         const int nCurH = chainActive.Height();
@@ -88,10 +121,16 @@ void AutoRegisterMiner(CWallet* pwallet, const CPubKey& pubkey)
         const int nZeroRenewWindow = ((Params().NetworkID() == CBaseChainParams::TESTNET || Params().NetworkID() == CBaseChainParams::REGTEST) &&
                                       IsModelDActive(nCurH + 1)) ? 8 : 24;
         std::vector<CAdamValidatorPoolInfo> detailedPool = GetAdamMinerPoolDetailed(nCurH);
+        std::set<CPubKey> setOtherCoinLockKeys;
         for (const auto& info : detailedPool) {
             const bool isMineKey = pwallet->HaveKey(info.pubkey.GetID());
             const bool isFundedKey = (info.track == "masternode" || info.track == "coin_lock");
+            if (!isMineKey && info.track == "coin_lock") {
+                setOtherCoinLockKeys.insert(info.pubkey);
+            }
             if (ComparePubKeys(info.pubkey, pubkey)) {
+                strInitialTrack = info.track;
+                nInitialUnlockHeight = info.nUnlockHeight;
                 if (isFundedKey) {
                     const int64_t nRem = (info.nUnlockHeight > nCurH) ? (info.nUnlockHeight - nCurH) : 2880;
                     if (info.track == "masternode" || nRem > nFundedRenewWindow) {
@@ -131,7 +170,19 @@ void AutoRegisterMiner(CWallet* pwallet, const CPubKey& pubkey)
                 }
             }
         }
+        for (const CPubKey& pkey : vInitMempoolCoinLocks) {
+            if (!pwallet->HaveKey(pkey.GetID())) {
+                setOtherCoinLockKeys.insert(pkey);
+            }
+        }
         if (fKeyUnfundedInPool || fWalletHasActiveZeroCoinSeat) {
+            int nCoinLockQuota = Consensus::Params::ADAM_MODELD_COIN_LOCK_TRACK_QUOTA;
+            int nFreeQuota = Consensus::Params::ADAM_MODELD_FREE_TRACK_QUOTA;
+            Params().GetConsensus().GetAdamTrackQuotas(nCurH, nCoinLockQuota, nFreeQuota);
+            (void)nFreeQuota;
+            if (setOtherCoinLockKeys.size() >= (size_t)nCoinLockQuota || !IsCoinLockStaggerTurn(nCurH, pubkey)) {
+                return;
+            }
             // Only proceed if the wallet now holds matured funds (>= 100 confs) to upgrade to a 250 KRISTA Coin-Lock seat!
             CAmount nMatureCoinLockAvail = 0;
             std::vector<COutput> vCoins;
@@ -273,7 +324,8 @@ void AutoRegisterMiner(CWallet* pwallet, const CPubKey& pubkey)
         if (ShutdownRequested() || !fGenerateBitcoins) return;
         CAmount nMatureCoinLockBal = 0;
         int nCurrentHeight = 0;
-        size_t nOtherActiveCoinLocks = 0;
+        std::set<CPubKey> setOtherCoinLockKeys;
+        const std::vector<CPubKey> vPendingMempoolCoinLocks = CollectMempoolCoinLockKeys();
         {
             LOCK2(cs_main, pwallet->cs_wallet);
             nCurrentHeight = chainActive.Height();
@@ -288,23 +340,12 @@ void AutoRegisterMiner(CWallet* pwallet, const CPubKey& pubkey)
             for (const auto& info : curPool) {
                 if (pwallet->HaveKey(info.pubkey.GetID())) continue;
                 if (info.track == "coin_lock") {
-                    ++nOtherActiveCoinLocks;
+                    setOtherCoinLockKeys.insert(info.pubkey);
                 }
             }
-        }
-        size_t nPendingOtherCoinLocks = 0;
-        {
-            LOCK(mempool.cs);
-            for (const auto& entry : mempool.mapTx) {
-                const CTransaction& tx = entry.GetTx();
-                for (const auto& vout : tx.vout) {
-                    CPubKey pkey;
-                    int64_t lockTime = 0;
-                    CKeyID pubkeyHash;
-                    if (vout.nValue >= MINER_REGISTRATION_LOCK_AMOUNT &&
-                        MatchCoinLockRegistration(vout.scriptPubKey, pkey, lockTime, pubkeyHash)) {
-                        ++nPendingOtherCoinLocks;
-                    }
+            for (const CPubKey& pkey : vPendingMempoolCoinLocks) {
+                if (!pwallet->HaveKey(pkey.GetID())) {
+                    setOtherCoinLockKeys.insert(pkey);
                 }
             }
         }
@@ -312,9 +353,9 @@ void AutoRegisterMiner(CWallet* pwallet, const CPubKey& pubkey)
         int nFreeQuota = Consensus::Params::ADAM_MODELD_FREE_TRACK_QUOTA;
         Params().GetConsensus().GetAdamTrackQuotas(nCurrentHeight, nCoinLockQuota, nFreeQuota);
         (void)nFreeQuota;
-        const bool fShouldAutoSelectCoinLock =
-            fWalletRenewingCoinLock ||
-            ((nOtherActiveCoinLocks + nPendingOtherCoinLocks) < (size_t)nCoinLockQuota);
+        const bool fHasCoinLockQuotaRoom = (setOtherCoinLockKeys.size() < (size_t)nCoinLockQuota);
+        const bool fCoinLockStaggerTurn = fWalletRenewingCoinLock || IsCoinLockStaggerTurn(nCurrentHeight, pubkey);
+        const bool fShouldAutoSelectCoinLock = fHasCoinLockQuotaRoom && fCoinLockStaggerTurn;
 
         if (IsModelDActive(nCurrentHeight) && fShouldAutoSelectCoinLock && pubkey.IsCompressed() && nMatureCoinLockBal >= MINER_REGISTRATION_LOCK_AMOUNT + 1 * CENT) {
             // Renew our existing Coin-Lock seat or fill a vacant 250 KRISTA Coin-Lock quota slot!
@@ -413,12 +454,19 @@ void AutoRegisterMiner(CWallet* pwallet, const CPubKey& pubkey)
                     }
                     {
                         LOCK(cs_main);
-                        std::vector<CPubKey> pool = GetAdamMinerPool(chainActive.Height());
-                        for (const auto& key : pool) {
-                            if (key == pubkey) {
-                                LogPrintf("AutoRegisterMiner: Key %s is now registered in the pool. Aborting PoW search.\n", pubkey.GetID().ToString());
-                                fAbortExit = true;
-                                return true;
+                        std::vector<CAdamValidatorPoolInfo> poolNow = GetAdamMinerPoolDetailed(chainActive.Height());
+                        for (const auto& info : poolNow) {
+                            if (ComparePubKeys(info.pubkey, pubkey)) {
+                                const bool fUpgradedOrRenewed = strInitialTrack.empty() ||
+                                                                info.track != strInitialTrack ||
+                                                                info.nUnlockHeight > nInitialUnlockHeight;
+                                if (fUpgradedOrRenewed) {
+                                    LogPrintf("AutoRegisterMiner: Key %s is now registered in the pool (track=%s, unlock=%lld). Aborting PoW search.\n",
+                                              pubkey.GetID().ToString(), info.track, (long long)info.nUnlockHeight);
+                                    fAbortExit = true;
+                                    return true;
+                                }
+                                break;
                             }
                         }
                     }

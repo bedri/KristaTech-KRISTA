@@ -1334,6 +1334,14 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
             }
 
             dip3::ProTxType proType = dip3::PROTX_NONE;
+            std::vector<std::pair<CBLSPubKey, CPubKey>> vTxProBlsKeys;
+            bool fHasPendingProReg = false;
+            COutPoint pendingProRegCol;
+            CPubKey pendingProRegOwner;
+            CBLSPubKey pendingProRegOp;
+            bool fHasPendingProUpdate = false;
+            uint256 pendingProUpdateTarget;
+
             if (fTrackBlockMNList) {
                 std::vector<unsigned char> vchProPayload;
                 bool fProMalformed = false;
@@ -1348,6 +1356,29 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
                         continue;
                     }
                     bool proConflict = false;
+                    auto conflictsWithBlockBls = [&](const CBLSPubKey& blsPk, const CPubKey& ownerPk) -> bool {
+                        if (!blsPk.IsValid()) {
+                            return false;
+                        }
+                        if (seenProRegOperators.count(blsPk) > 0) {
+                            return true;
+                        }
+                        auto itSeen = seenBlockRegBls.find(blsPk);
+                        if (itSeen != seenBlockRegBls.end() && itSeen->second != ownerPk) {
+                            return true;
+                        }
+                        for (const auto& txPair : vTxRegBlsKeys) {
+                            if (txPair.first == blsPk && txPair.second != ownerPk) {
+                                return true;
+                            }
+                        }
+                        for (const auto& proPair : vTxProBlsKeys) {
+                            if (proPair.first == blsPk && proPair.second != ownerPk) {
+                                return true;
+                            }
+                        }
+                        return false;
+                    };
                     try {
                         CDataStream ds(vchProPayload, SER_NETWORK, PROTOCOL_VERSION);
                         if (proType == dip3::PROTX_REG) {
@@ -1355,21 +1386,43 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
                             ds >> ptx;
                             if (seenProRegCollaterals.count(ptx.collateralOutpoint) ||
                                 seenProRegOwners.count(ptx.pubKeyOwner) ||
-                                seenProRegOperators.count(ptx.blsPubKeyOperator)) {
+                                conflictsWithBlockBls(ptx.blsPubKeyOperator, ptx.pubKeyOwner)) {
                                 proConflict = true;
                             } else {
-                                seenProRegCollaterals.insert(ptx.collateralOutpoint);
-                                seenProRegOwners.insert(ptx.pubKeyOwner);
-                                seenProRegOperators.insert(ptx.blsPubKeyOperator);
+                                fHasPendingProReg = true;
+                                pendingProRegCol = ptx.collateralOutpoint;
+                                pendingProRegOwner = ptx.pubKeyOwner;
+                                pendingProRegOp = ptx.blsPubKeyOperator;
+                                if (ptx.blsPubKeyOperator.IsValid()) {
+                                    vTxProBlsKeys.emplace_back(ptx.blsPubKeyOperator, ptx.pubKeyOwner);
+                                }
                             }
-                        } else if (proType == dip3::PROTX_UPSERV || proType == dip3::PROTX_UPREG || proType == dip3::PROTX_UPREV) {
+                        } else if (proType == dip3::PROTX_UPREG) {
+                            dip3::CProUpRegTx upRegPtx;
+                            ds >> upRegPtx;
+                            const dip3::CDeterministicMN* pMn = pCurBlockMNList ? pCurBlockMNList->GetMN(upRegPtx.proTxHash) : nullptr;
+                            if (!pMn || seenProTxUpdates.count(upRegPtx.proTxHash)) {
+                                proConflict = true;
+                            } else if (upRegPtx.blsPubKeyOperator != pMn->state.blsPubKeyOperator &&
+                                       conflictsWithBlockBls(upRegPtx.blsPubKeyOperator, pMn->state.pubKeyOwner)) {
+                                proConflict = true;
+                            } else {
+                                fHasPendingProUpdate = true;
+                                pendingProUpdateTarget = upRegPtx.proTxHash;
+                                if (upRegPtx.blsPubKeyOperator != pMn->state.blsPubKeyOperator &&
+                                    upRegPtx.blsPubKeyOperator.IsValid()) {
+                                    vTxProBlsKeys.emplace_back(upRegPtx.blsPubKeyOperator, pMn->state.pubKeyOwner);
+                                }
+                            }
+                        } else if (proType == dip3::PROTX_UPSERV || proType == dip3::PROTX_UPREV) {
                             uint256 targetProTxHash;
                             uint16_t nVer = 0;
                             ds >> nVer >> targetProTxHash;
                             if (seenProTxUpdates.count(targetProTxHash)) {
                                 proConflict = true;
                             } else {
-                                seenProTxUpdates.insert(targetProTxHash);
+                                fHasPendingProUpdate = true;
+                                pendingProUpdateTarget = targetProTxHash;
                             }
                         }
                     } catch (...) {
@@ -1381,35 +1434,46 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
                 }
             }
 
-            UpdateCoins(tx, view, nHeight);
             if (fTrackBlockMNList) {
                 bool fMayMutateMNList = (proType != dip3::PROTX_NONE);
-                if (!fMayMutateMNList && !tx.IsCoinBase()) {
-                    const dip3::CDeterministicMNList* pCurBlockMNList = mutableBlockMNList ? mutableBlockMNList.get() : baseBlockMNList.get();
-                    if (pCurBlockMNList) {
-                        for (const CTxIn& txin : tx.vin) {
-                            if (pCurBlockMNList->HasCollateral(txin.prevout)) {
-                                fMayMutateMNList = true;
-                                break;
-                            }
+                const dip3::CDeterministicMNList* pCurBlockMNList = mutableBlockMNList ? mutableBlockMNList.get() : baseBlockMNList.get();
+                if (!fMayMutateMNList && !tx.IsCoinBase() && pCurBlockMNList) {
+                    for (const CTxIn& txin : tx.vin) {
+                        if (pCurBlockMNList->HasCollateral(txin.prevout)) {
+                            fMayMutateMNList = true;
+                            break;
                         }
                     }
                 }
-                if (fMayMutateMNList) {
-                    if (!mutableBlockMNList && baseBlockMNList) {
-                        mutableBlockMNList.reset(new dip3::CDeterministicMNList(*baseBlockMNList));
+                if (fMayMutateMNList && pCurBlockMNList) {
+                    dip3::CDeterministicMNList nextMNList(*pCurBlockMNList);
+                    std::set<COutPoint> nextProtected = protectedNewProTxCollaterals;
+                    if (!deterministicMNManager->ApplySpecialTxToList(tx, nHeight, nextMNList, &nextProtected)) {
+                        continue;
                     }
-                    if (mutableBlockMNList) {
-                        deterministicMNManager->ApplySpecialTxToList(tx, nHeight, *mutableBlockMNList, &protectedNewProTxCollaterals);
-                    }
+                    mutableBlockMNList.reset(new dip3::CDeterministicMNList(std::move(nextMNList)));
+                    protectedNewProTxCollaterals = std::move(nextProtected);
                 }
             }
+
+            UpdateCoins(tx, view, nHeight);
             if (fZeroCoinPoW)
                 nZeroCoinTxInBlock++;
             if (fHasCoinLockOutput)
                 nCoinLockTxInBlock++;
             for (const auto& blsPair : vTxRegBlsKeys) {
                 seenBlockRegBls.emplace(blsPair.first, blsPair.second);
+            }
+            for (const auto& proPair : vTxProBlsKeys) {
+                seenBlockRegBls.emplace(proPair.first, proPair.second);
+            }
+            if (fHasPendingProReg) {
+                seenProRegCollaterals.insert(pendingProRegCol);
+                seenProRegOwners.insert(pendingProRegOwner);
+                seenProRegOperators.insert(pendingProRegOp);
+            }
+            if (fHasPendingProUpdate) {
+                seenProTxUpdates.insert(pendingProUpdateTarget);
             }
 
             // Added
@@ -3071,12 +3135,22 @@ static std::thread asyncCoordAssembleThread;
 static std::atomic<bool> fAsyncCoordRunning{false};
 static uint256 hashAsyncCoordTargetTip;
 
-static bool SleepAsyncCoordMs(int64_t nTotalMs)
+static bool SleepAsyncCoordMs(int64_t nTotalMs, const uint256& watchTip = uint256())
 {
     int64_t nRemaining = nTotalMs;
     while (nRemaining > 0) {
         if (ShutdownRequested() || fGenerateBitcoins || fStopAsyncCoord.load(std::memory_order_acquire) || !pwalletMain) {
             return false;
+        }
+        if (!watchTip.IsNull()) {
+            CBlockIndex* pTipNow = GetChainTip();
+            if (!pTipNow || pTipNow->GetBlockHash() != watchTip) {
+                return false;
+            }
+            std::lock_guard<std::mutex> lock(cs_async_coord_thread);
+            if (hashAsyncCoordTargetTip != watchTip) {
+                return false;
+            }
         }
         const int64_t nStep = std::min<int64_t>(25, nRemaining);
         MilliSleep(nStep);
@@ -3132,135 +3206,157 @@ void TryAssembleCoordinatorBlockAsync(const uint256& tipHash)
     if (fGenerateBitcoins || ShutdownRequested() || !pwalletMain) {
         return;
     }
-    if (fAsyncCoordRunning.load() && hashAsyncCoordTargetTip == tipHash) {
+    hashAsyncCoordTargetTip = tipHash;
+    if (fAsyncCoordRunning.load()) {
         return;
     }
     if (asyncCoordAssembleThread.joinable()) {
-        if (fAsyncCoordRunning.load()) {
-            return;
-        }
         asyncCoordAssembleThread.join();
     }
 
     fStopAsyncCoord.store(false, std::memory_order_release);
-    hashAsyncCoordTargetTip = tipHash;
     fAsyncCoordRunning.store(true);
-    asyncCoordAssembleThread = std::thread([tipHash]() {
-        struct AsyncGuard {
-            ~AsyncGuard() { fAsyncCoordRunning.store(false); }
-        } guard;
+    asyncCoordAssembleThread = std::thread([]() {
         util::ThreadRename("kristatech-coord-asm");
         SetThreadPriority(THREAD_PRIORITY_LOWEST);
         const Consensus::Params& consensus = Params().GetConsensus();
 
-        while (!ShutdownRequested() && !fGenerateBitcoins && !fStopAsyncCoord.load(std::memory_order_acquire) && pwalletMain) {
-            CBlockIndex* pindexPrev = GetChainTip();
-            if (!pindexPrev || pindexPrev->GetBlockHash() != tipHash) {
-                return;
-            }
-            const int nNextHeight = pindexPrev->nHeight + 1;
-            if (consensus.IsTimeProtocolV2(nNextHeight) &&
-                (pindexPrev->MinPastBlockTime() >= GetCurrentTimeSlot() ||
-                 (!Params().IsRegTestNet() && GetCurrentTimeSlot() < pindexPrev->GetBlockTime() + consensus.nTargetSpacing))) {
-                const int64_t nSlotRem = consensus.nTimeSlotLength - (GetAdjustedTime() % consensus.nTimeSlotLength);
-                if (!SleepAsyncCoordMs(nSlotRem <= 2 ? 50 : 250)) {
+        while (true) {
+            uint256 currentTipHash;
+            {
+                std::lock_guard<std::mutex> lock(cs_async_coord_thread);
+                if (ShutdownRequested() || fGenerateBitcoins || fStopAsyncCoord.load(std::memory_order_acquire) || !pwalletMain) {
+                    fAsyncCoordRunning.store(false);
                     return;
                 }
-                continue;
+                currentTipHash = hashAsyncCoordTargetTip;
             }
-            if (!Params().IsRegTestNet() &&
-                consensus.IsTimeProtocolV2(nNextHeight) &&
-                consensus.NetworkUpgradeActive(nNextHeight, Consensus::UPGRADE_MODELD)) {
-                const int64_t curSlot = GetCurrentTimeSlot();
-                const int64_t slotOpenedMs = GetObservedSlotOpeningMs(pindexPrev->GetBlockHash(), curSlot);
-                if (!pindexPrev->IsProofOfStake() && GetTimeMillis() - slotOpenedMs < ADAM_SLOT_PRIORITY_WINDOW_MS) {
-                    if (!SleepAsyncCoordMs(50)) {
-                        return;
+
+            while (!ShutdownRequested() && !fGenerateBitcoins && !fStopAsyncCoord.load(std::memory_order_acquire) && pwalletMain) {
+                {
+                    std::lock_guard<std::mutex> lock(cs_async_coord_thread);
+                    if (hashAsyncCoordTargetTip != currentTipHash) {
+                        break;
+                    }
+                }
+                CBlockIndex* pindexPrev = GetChainTip();
+                if (!pindexPrev || pindexPrev->GetBlockHash() != currentTipHash) {
+                    break;
+                }
+                const int nNextHeight = pindexPrev->nHeight + 1;
+                if (consensus.IsTimeProtocolV2(nNextHeight) &&
+                    (pindexPrev->MinPastBlockTime() >= GetCurrentTimeSlot() ||
+                     (!Params().IsRegTestNet() && GetCurrentTimeSlot() < pindexPrev->GetBlockTime() + consensus.nTargetSpacing))) {
+                    const int64_t nSlotRem = consensus.nTimeSlotLength - (GetAdjustedTime() % consensus.nTimeSlotLength);
+                    if (!SleepAsyncCoordMs(nSlotRem <= 2 ? 50 : 250, currentTipHash)) {
+                        break;
                     }
                     continue;
                 }
+                if (!Params().IsRegTestNet() &&
+                    consensus.IsTimeProtocolV2(nNextHeight) &&
+                    consensus.NetworkUpgradeActive(nNextHeight, Consensus::UPGRADE_MODELD)) {
+                    const int64_t curSlot = GetCurrentTimeSlot();
+                    const int64_t slotOpenedMs = GetObservedSlotOpeningMs(pindexPrev->GetBlockHash(), curSlot);
+                    if (!pindexPrev->IsProofOfStake() && GetTimeMillis() - slotOpenedMs < ADAM_SLOT_PRIORITY_WINDOW_MS) {
+                        if (!SleepAsyncCoordMs(50, currentTipHash)) {
+                            break;
+                        }
+                        continue;
+                    }
+                }
+
+                uint256 adamSeed = GetAdamSeed(pindexPrev);
+                std::vector<CPubKey> vExpectedMiners;
+                std::vector<CPubKey> vStandbyMiners;
+                CPubKey expectedCoordinator;
+                if (!SelectAdamNodes(adamSeed, consensus, vExpectedMiners, expectedCoordinator, nNextHeight, nullptr, &vStandbyMiners)) {
+                    break;
+                }
+
+                CBlockHeader dummyHeader;
+                dummyHeader.nVersion = 12;
+                UpdateTime(&dummyHeader, pindexPrev);
+                int64_t timeElapsed = std::max<int64_t>(0, dummyHeader.GetBlockTime() - pindexPrev->GetBlockTime());
+                int threshold = consensus.GetAdamEffectiveThreshold(nNextHeight, timeElapsed);
+
+                std::map<CPubKey, std::vector<unsigned char>> currentSols;
+                {
+                    LOCK(cs_adam_solutions);
+                    auto itSol = mapAdamSolutionsCache.find(currentTipHash);
+                    if (itSol != mapAdamSolutionsCache.end()) {
+                        currentSols = itSol->second;
+                    }
+                }
+                unsigned int nBits = GetNextWorkRequired(pindexPrev, &dummyHeader);
+                std::vector<CPubKey> vResolvedMiners;
+                std::vector<std::vector<unsigned char>> vResolvedSols;
+                int nAvailSols = 0;
+                ResolveAdamCommitteeForTime(
+                    currentTipHash, adamSeed, nNextHeight, timeElapsed,
+                    nBits, dummyHeader.nVersion, vExpectedMiners, vStandbyMiners,
+                    currentSols, vResolvedMiners, vResolvedSols, nAvailSols,
+                    nullptr, nullptr);
+
+                if (!Params().IsRegTestNet() && nNextHeight > consensus.nAdamQuorumEnforcementHeight && nAvailSols < threshold) {
+                    if (!SleepAsyncCoordMs(500, currentTipHash)) {
+                        break;
+                    }
+                    continue;
+                }
+
+                const bool fFallbackWindow = !Params().IsRegTestNet() && (timeElapsed >= ADAM_FALLBACK_COORDINATOR_TIMEOUT_SECS);
+                CKey coordKey;
+                CBLSSecretKey coordBlsKey;
+                bool fCoordOpOnly = false;
+                bool isCoordinator = ResolveLocalSigningKey(expectedCoordinator, pwalletMain, nNextHeight, coordKey, coordBlsKey, fCoordOpOnly, pindexPrev);
+                if ((fFallbackWindow || !isCoordinator) && timeElapsed >= ADAM_FALLBACK_COORDINATOR_TIMEOUT_SECS) {
+                    const auto verifiedSols = BuildVerifiedSolutionsMap(vResolvedMiners, vResolvedSols);
+                    CPubKey fallbackCoordinator;
+                    bool ownsFallback = false;
+                    int rotationIndex = 0;
+                    const std::vector<CPubKey>& vFbPool = !vExpectedMiners.empty()
+                        ? vExpectedMiners : vResolvedMiners;
+                    const std::vector<CPubKey> vFbCands = GetAdamFallbackCoordinatorCandidates(
+                        nNextHeight, expectedCoordinator, vFbPool, pindexPrev);
+                    if (TrySelectFallbackSlotCoordinator(adamSeed, nNextHeight, timeElapsed, vFbCands, verifiedSols, pindexPrev, pwalletMain, fallbackCoordinator, ownsFallback, rotationIndex)) {
+                        expectedCoordinator = fallbackCoordinator;
+                        isCoordinator = ownsFallback;
+                    }
+                }
+
+                if (!isCoordinator) {
+                    if (!SleepAsyncCoordMs(500, currentTipHash)) {
+                        break;
+                    }
+                    continue;
+                }
+                if (IsParentBlockProducedOrInFlight(currentTipHash, expectedCoordinator)) {
+                    break;
+                }
+                if (ShutdownRequested() || fGenerateBitcoins || fStopAsyncCoord.load(std::memory_order_acquire) || !pwalletMain) {
+                    break;
+                }
+
+                Optional<CReserveKey> opReservekey{CReserveKey(pwalletMain)};
+                std::unique_ptr<CBlockTemplate> pblocktemplate(CreateNewBlockWithKey(*opReservekey, pwalletMain));
+                if (pblocktemplate && !pblocktemplate->block.vAdamCoordinatorSig.empty()) {
+                    LogPrintf("TryAssembleCoordinatorBlockAsync: Assembled coordinator block %s in -gen=0 mode\n",
+                        pblocktemplate->block.GetHash().ToString());
+                    ProcessBlockFound(&pblocktemplate->block, *pwalletMain, opReservekey);
+                }
+                break;
             }
 
-            uint256 adamSeed = GetAdamSeed(pindexPrev);
-            std::vector<CPubKey> vExpectedMiners;
-            std::vector<CPubKey> vStandbyMiners;
-            CPubKey expectedCoordinator;
-            if (!SelectAdamNodes(adamSeed, consensus, vExpectedMiners, expectedCoordinator, nNextHeight, nullptr, &vStandbyMiners)) {
-                return;
-            }
-
-            CBlockHeader dummyHeader;
-            dummyHeader.nVersion = 12;
-            UpdateTime(&dummyHeader, pindexPrev);
-            int64_t timeElapsed = std::max<int64_t>(0, dummyHeader.GetBlockTime() - pindexPrev->GetBlockTime());
-            int threshold = consensus.GetAdamEffectiveThreshold(nNextHeight, timeElapsed);
-
-            std::map<CPubKey, std::vector<unsigned char>> currentSols;
             {
-                LOCK(cs_adam_solutions);
-                auto itSol = mapAdamSolutionsCache.find(tipHash);
-                if (itSol != mapAdamSolutionsCache.end()) {
-                    currentSols = itSol->second;
-                }
-            }
-            unsigned int nBits = GetNextWorkRequired(pindexPrev, &dummyHeader);
-            std::vector<CPubKey> vResolvedMiners;
-            std::vector<std::vector<unsigned char>> vResolvedSols;
-            int nAvailSols = 0;
-            ResolveAdamCommitteeForTime(
-                tipHash, adamSeed, nNextHeight, timeElapsed,
-                nBits, dummyHeader.nVersion, vExpectedMiners, vStandbyMiners,
-                currentSols, vResolvedMiners, vResolvedSols, nAvailSols,
-                nullptr, nullptr);
-
-            if (!Params().IsRegTestNet() && nNextHeight > consensus.nAdamQuorumEnforcementHeight && nAvailSols < threshold) {
-                return;
-            }
-
-            const bool fFallbackWindow = !Params().IsRegTestNet() && (timeElapsed >= ADAM_FALLBACK_COORDINATOR_TIMEOUT_SECS);
-            CKey coordKey;
-            CBLSSecretKey coordBlsKey;
-            bool fCoordOpOnly = false;
-            bool isCoordinator = ResolveLocalSigningKey(expectedCoordinator, pwalletMain, nNextHeight, coordKey, coordBlsKey, fCoordOpOnly, pindexPrev);
-            if ((fFallbackWindow || !isCoordinator) && timeElapsed >= ADAM_FALLBACK_COORDINATOR_TIMEOUT_SECS) {
-                const auto verifiedSols = BuildVerifiedSolutionsMap(vResolvedMiners, vResolvedSols);
-                CPubKey fallbackCoordinator;
-                bool ownsFallback = false;
-                int rotationIndex = 0;
-                const std::vector<CPubKey>& vFbPool = !vExpectedMiners.empty()
-                    ? vExpectedMiners : vResolvedMiners;
-                const std::vector<CPubKey> vFbCands = GetAdamFallbackCoordinatorCandidates(
-                    nNextHeight, expectedCoordinator, vFbPool, pindexPrev);
-                if (TrySelectFallbackSlotCoordinator(adamSeed, nNextHeight, timeElapsed, vFbCands, verifiedSols, pindexPrev, pwalletMain, fallbackCoordinator, ownsFallback, rotationIndex)) {
-                    expectedCoordinator = fallbackCoordinator;
-                    isCoordinator = ownsFallback;
-                }
-            }
-
-            if (!isCoordinator) {
-                if (timeElapsed < ADAM_FALLBACK_COORDINATOR_TIMEOUT_SECS) {
-                    if (!SleepAsyncCoordMs(500)) {
-                        return;
-                    }
+                std::lock_guard<std::mutex> lock(cs_async_coord_thread);
+                if (!ShutdownRequested() && !fGenerateBitcoins && !fStopAsyncCoord.load(std::memory_order_acquire) && pwalletMain &&
+                    hashAsyncCoordTargetTip != currentTipHash) {
                     continue;
                 }
+                fAsyncCoordRunning.store(false);
                 return;
             }
-            if (IsParentBlockProducedOrInFlight(tipHash, expectedCoordinator)) {
-                return;
-            }
-            if (ShutdownRequested() || fGenerateBitcoins || fStopAsyncCoord.load(std::memory_order_acquire) || !pwalletMain) {
-                return;
-            }
-
-            Optional<CReserveKey> opReservekey{CReserveKey(pwalletMain)};
-            std::unique_ptr<CBlockTemplate> pblocktemplate(CreateNewBlockWithKey(*opReservekey, pwalletMain));
-            if (pblocktemplate && !pblocktemplate->block.vAdamCoordinatorSig.empty()) {
-                LogPrintf("TryAssembleCoordinatorBlockAsync: Assembled coordinator block %s in -gen=0 mode\n",
-                    pblocktemplate->block.GetHash().ToString());
-                ProcessBlockFound(&pblocktemplate->block, *pwalletMain, opReservekey);
-            }
-            return;
         }
     });
 }

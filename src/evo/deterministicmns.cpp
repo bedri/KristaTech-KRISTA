@@ -968,6 +968,18 @@ static bool VerifyProTxAuth(bool fIsReg,
     return state.DoS(100, false, REJECT_INVALID, "bad-protx-auth-mode");
 }
 
+static bool SpendsOutpoint(const CTransaction& tx, const COutPoint& out) {
+    if (out.hash.IsNull()) {
+        return false;
+    }
+    for (const auto& txin : tx.vin) {
+        if (txin.prevout == out) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool CheckProRegTx(const CTransaction& tx,
                           const std::vector<unsigned char>& vchPayload,
                           const CBlockIndex* pindexPrev,
@@ -1050,6 +1062,9 @@ static bool CheckProRegTx(const CTransaction& tx,
     }
     const CAmount nExpectedCollateral = CMasternode::GetMasternodeNodeCollateral(nColHeight);
     resolvedCollateralOut = ptxOut.collateralOutpoint;
+    if (SpendsOutpoint(tx, resolvedCollateralOut)) {
+        return state.DoS(100, false, REJECT_INVALID, "bad-protx-collateral-spent-in-tx");
+    }
 
     Coin coin;
     if (!view.GetCoin(resolvedCollateralOut, coin) || coin.IsSpent()) {
@@ -1176,6 +1191,9 @@ static bool CheckProUpServTx(const CTransaction& tx,
     if (!pmn) {
         return state.DoS(10, false, REJECT_INVALID, "bad-proupserv-missing-mn");
     }
+    if (SpendsOutpoint(tx, pmn->collateralOutpoint)) {
+        return state.DoS(100, false, REJECT_INVALID, "bad-protx-collateral-spent-in-tx");
+    }
     if (!pmn->state.blsPubKeyOperator.IsValid()) {
         return state.DoS(10, false, REJECT_INVALID, "bad-proupserv-revoked-mn");
     }
@@ -1238,6 +1256,9 @@ static bool CheckProUpRegTx(const CTransaction& tx,
     const CDeterministicMN* pmn = prevList.GetMN(ptxOut.proTxHash);
     if (!pmn) {
         return state.DoS(10, false, REJECT_INVALID, "bad-proupreg-missing-mn");
+    }
+    if (SpendsOutpoint(tx, pmn->collateralOutpoint)) {
+        return state.DoS(100, false, REJECT_INVALID, "bad-protx-collateral-spent-in-tx");
     }
     const bool fIsSharedOrTaproot = pmn->state.IsSharedOrTaproot();
     if ((fIsSharedOrTaproot && ptxOut.nVersion != 3) || (!fIsSharedOrTaproot && ptxOut.nVersion != 2)) {
@@ -1306,6 +1327,9 @@ static bool CheckProUpRevTx(const CTransaction& tx,
     const CDeterministicMN* pmn = prevList.GetMN(ptxOut.proTxHash);
     if (!pmn) {
         return state.DoS(10, false, REJECT_INVALID, "bad-prouprev-missing-mn");
+    }
+    if (SpendsOutpoint(tx, pmn->collateralOutpoint)) {
+        return state.DoS(100, false, REJECT_INVALID, "bad-protx-collateral-spent-in-tx");
     }
     if (!pmn->state.blsPubKeyOperator.IsValid()) {
         return state.DoS(10, false, REJECT_INVALID, "bad-prouprev-already-revoked");
@@ -1573,22 +1597,24 @@ bool CDeterministicMNManager::ProcessBlock(const CBlock& block,
             }
         }
     }
-    LOCK(cs);
     CDeterministicMNList newList;
     uint256 parentHash;
     uint16_t nextDiffLen = 0;
-    if (pindex->pprev && pindex->pprev->phashBlock) {
-        const bool fParentHadDip3 = (pindex->pprev->nHeight > 0);
-        parentHash = pindex->pprev->GetBlockHash();
-        CDeterministicMNListCPtr parentPtr = ReadListPtrFromDB(parentHash);
-        if (!parentPtr) {
-            if (fParentHadDip3) {
-                return state.Error(strprintf("evodb missing deterministic MN list for parent block %s (height %d); restart with -reindex",
-                    parentHash.ToString(), pindex->pprev->nHeight));
+    {
+        LOCK(cs);
+        if (pindex->pprev && pindex->pprev->phashBlock) {
+            const bool fParentHadDip3 = (pindex->pprev->nHeight > 0);
+            parentHash = pindex->pprev->GetBlockHash();
+            CDeterministicMNListCPtr parentPtr = ReadListPtrFromDB(parentHash);
+            if (!parentPtr) {
+                if (fParentHadDip3) {
+                    return state.Error(strprintf("evodb missing deterministic MN list for parent block %s (height %d); restart with -reindex",
+                        parentHash.ToString(), pindex->pprev->nHeight));
+                }
+            } else {
+                newList = *parentPtr;
+                nextDiffLen = static_cast<uint16_t>(parentPtr->nDiffChainLen + 1);
             }
-        } else {
-            newList = *parentPtr;
-            nextDiffLen = static_cast<uint16_t>(parentPtr->nDiffChainLen + 1);
         }
     }
     const uint256 blockHash = pindex->phashBlock ? pindex->GetBlockHash() : block.GetHash();
@@ -1711,6 +1737,7 @@ bool CDeterministicMNManager::ProcessBlock(const CBlock& block,
         return true;
     }
     if (!fJustCheck) {
+        LOCK(cs);
         std::vector<uint256> vEpochPruneHashes;
         if (pindex->nHeight > 2000) {
             const int nPruneAnchorH = pindex->nHeight - 2000;

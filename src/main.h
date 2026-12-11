@@ -399,7 +399,7 @@ void ReprocessBlocks(int nBlocks);
 bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pindex, CCoinsViewCache& coins, bool fJustCheck, bool fAlreadyChecked = false);
 
 /** Replay evodb and rewarddb forward/backward to match chainstate tip on startup recovery */
-bool ReplayAuxDatabasesForward(CBlockIndex* pindexTip);
+bool ReplayAuxDatabasesForward(CBlockIndex* pindexTip, bool fReplayEvo = true, bool fReplayReward = true);
 
 /** Context-independent validity checks */
 bool CheckBlockHeader(const CBlockHeader& block, CValidationState& state, bool fCheckPOW = true);

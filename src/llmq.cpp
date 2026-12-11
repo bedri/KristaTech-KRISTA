@@ -1139,8 +1139,13 @@ bool IsAnyProposalLocked(const uint256& prevHash, const std::vector<uint256>& vC
     {
         LOCK(cs_main);
         for (const uint256& candHash : vCandidates) {
-            if (!candHash.IsNull() && mapBlockIndex.count(candHash) > 0) {
-                return true;
+            if (!candHash.IsNull()) {
+                auto miCand = mapBlockIndex.find(candHash);
+                if (miCand != mapBlockIndex.end() && miCand->second &&
+                    (miCand->second->nStatus & BLOCK_HAVE_DATA) &&
+                    !(miCand->second->nStatus & BLOCK_FAILED_MASK)) {
+                    return true;
+                }
             }
         }
         auto miPrev = mapBlockIndex.find(prevHash);

@@ -1317,6 +1317,7 @@ const char* OfferAddResultToString(sharedmn::OfferAddResult res)
     case sharedmn::OfferAddResult::DUPLICATE: return "duplicate";
     case sharedmn::OfferAddResult::STALE: return "stale";
     case sharedmn::OfferAddResult::POOL_FULL: return "pool_full";
+    case sharedmn::OfferAddResult::TRANSIENT: return "transient";
     case sharedmn::OfferAddResult::INVALID: return "invalid";
     }
     return "unknown";
@@ -1484,8 +1485,8 @@ UniValue HandleSharedMnPublishOffer(const JSONRPCRequest& request)
         res = sharedmn::g_sharedMNOffers.AddOffer(offer, sharedmn::OfferSource::LOCAL, *pcoinsTip,
                                                   std::max(0, chainActive.Height()), GetAdjustedTime(), strErr);
     }
-    if (res == sharedmn::OfferAddResult::INVALID || res == sharedmn::OfferAddResult::STALE ||
-        res == sharedmn::OfferAddResult::POOL_FULL) {
+    if (res == sharedmn::OfferAddResult::INVALID || res == sharedmn::OfferAddResult::TRANSIENT ||
+        res == sharedmn::OfferAddResult::STALE || res == sharedmn::OfferAddResult::POOL_FULL) {
         throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Offer rejected (%s): %s", OfferAddResultToString(res), strErr));
     }
     if ((res == sharedmn::OfferAddResult::ADDED || res == sharedmn::OfferAddResult::REPLACED) && g_connman) {
@@ -1524,7 +1525,7 @@ UniValue HandleSharedMnImportOffer(const JSONRPCRequest& request)
         res = sharedmn::g_sharedMNOffers.AddOffer(offer, sharedmn::OfferSource::IMPORTED, *pcoinsTip,
                                                   std::max(0, chainActive.Height()), GetAdjustedTime(), strErr);
     }
-    if (res == sharedmn::OfferAddResult::INVALID) {
+    if (res == sharedmn::OfferAddResult::INVALID || res == sharedmn::OfferAddResult::TRANSIENT) {
         throw JSONRPCError(RPC_VERIFY_ERROR, "Offer rejected: " + strErr);
     }
     if ((res == sharedmn::OfferAddResult::ADDED || res == sharedmn::OfferAddResult::REPLACED) && g_connman) {

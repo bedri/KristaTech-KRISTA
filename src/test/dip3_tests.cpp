@@ -3196,4 +3196,106 @@ BOOST_AUTO_TEST_CASE(proreg_v3_validation_bounds_consortium_and_p2pkh_multi_paye
     }
 }
 
+BOOST_AUTO_TEST_CASE(dip3_self_collateral_spend_rejected_in_checkspecialtx)
+{
+    dip3::CDeterministicMNManager mgr(1 << 20, /*fMemory=*/true, /*fWipe=*/true);
+    CCoinsView coinsDummy;
+    CCoinsViewCache view(&coinsDummy);
+
+    CKey ownerKey;
+    ownerKey.MakeNewKey(true);
+    CBLSSecretKey opSk, opSkNew;
+    opSk.MakeNewKey();
+    opSkNew.MakeNewKey();
+
+    const CAmount colAmt = CMasternode::GetMasternodeNodeCollateral(20);
+    const COutPoint colBad(GetRandHash(), 0);
+    const COutPoint colGood(GetRandHash(), 0);
+    const COutPoint feeIn(GetRandHash(), 1);
+    const CScript ownerSpk = GetScriptForDestination(ownerKey.GetPubKey().GetID());
+    view.AddCoin(colBad, Coin(CTxOut(colAmt, ownerSpk), 1, false, false), false);
+    view.AddCoin(colGood, Coin(CTxOut(colAmt, ownerSpk), 1, false, false), false);
+    view.AddCoin(feeIn, Coin(CTxOut(1 * COIN, ownerSpk), 1, false, false), false);
+
+    CBlockIndex idxPrev;
+    idxPrev.nHeight = 19;
+    uint256 prevHash = GetRandHash();
+    idxPrev.phashBlock = &prevHash;
+    CValidationState stSeed;
+    BOOST_REQUIRE(mgr.ProcessBlock(CBlock(), &idxPrev, stSeed, view, false));
+
+    // 1. ProRegTx spending its own collateral in vin -> bad-protx-collateral-spent-in-tx
+    {
+        CTransaction txSelfSpend = BuildProRegTransaction(
+            colBad, LookupNumeric("198.51.100.40", 27999),
+            ownerKey, opSk, ownerSpk, colBad);
+        CValidationState st;
+        BOOST_CHECK(!mgr.CheckSpecialTx(txSelfSpend, &idxPrev, st, view));
+        BOOST_CHECK_EQUAL(st.GetRejectReason(), "bad-protx-collateral-spent-in-tx");
+    }
+
+    // 2. Register valid MN with colGood, then reject ProUpServ / ProUpReg / ProUpRev spending colGood
+    CTransaction txGood = BuildProRegTransaction(
+        colGood, LookupNumeric("198.51.100.41", 27999),
+        ownerKey, opSk, ownerSpk, feeIn);
+    CBlock blk;
+    blk.vtx.push_back(txGood);
+    CBlockIndex idxReg;
+    idxReg.nHeight = 20;
+    idxReg.pprev = &idxPrev;
+    uint256 hReg = GetRandHash();
+    idxReg.phashBlock = &hReg;
+    CValidationState stReg;
+    BOOST_REQUIRE(mgr.ProcessBlock(blk, &idxReg, stReg, view, false));
+    const uint256 proTxHash = txGood.GetHash();
+
+    {
+        CMutableTransaction mtxServ;
+        mtxServ.vin.push_back(CTxIn(colGood));
+        dip3::CProUpServTx upServ;
+        upServ.nVersion = 1;
+        upServ.proTxHash = proTxHash;
+        upServ.addr = LookupNumeric("198.51.100.42", 27999);
+        upServ.inputsHash = dip3::CalcProTxInputsHash(CTransaction(mtxServ));
+        BOOST_REQUIRE(upServ.blsSig.Sign(opSk, upServ.GetSignHash(), GetBLSDomainTag(BLSDomain::PROTX_UPSERV)));
+        mtxServ.vout.push_back(CTxOut(0, dip3::BuildProTxScript(dip3::PROTX_UPSERV, upServ)));
+        CValidationState st;
+        BOOST_CHECK(!mgr.CheckSpecialTx(CTransaction(mtxServ), &idxReg, st, view));
+        BOOST_CHECK_EQUAL(st.GetRejectReason(), "bad-protx-collateral-spent-in-tx");
+    }
+
+    {
+        CMutableTransaction mtxUpReg;
+        mtxUpReg.vin.push_back(CTxIn(colGood));
+        dip3::CProUpRegTx upReg;
+        upReg.nVersion = 2;
+        upReg.proTxHash = proTxHash;
+        upReg.blsPubKeyOperator = CBLSPubKey(opSkNew);
+        BOOST_REQUIRE(upReg.blsPoP.SignPoP(opSkNew));
+        upReg.keyIDVoting = ownerKey.GetPubKey().GetID();
+        upReg.scriptPayout = ownerSpk;
+        upReg.inputsHash = dip3::CalcProTxInputsHash(CTransaction(mtxUpReg));
+        BOOST_REQUIRE(ownerKey.Sign(upReg.GetSignHash(), upReg.vchSig));
+        mtxUpReg.vout.push_back(CTxOut(0, dip3::BuildProTxScript(dip3::PROTX_UPREG, upReg)));
+        CValidationState st;
+        BOOST_CHECK(!mgr.CheckSpecialTx(CTransaction(mtxUpReg), &idxReg, st, view));
+        BOOST_CHECK_EQUAL(st.GetRejectReason(), "bad-protx-collateral-spent-in-tx");
+    }
+
+    {
+        CMutableTransaction mtxUpRev;
+        mtxUpRev.vin.push_back(CTxIn(colGood));
+        dip3::CProUpRevTx upRev;
+        upRev.nVersion = 1;
+        upRev.proTxHash = proTxHash;
+        upRev.nReason = 1;
+        upRev.inputsHash = dip3::CalcProTxInputsHash(CTransaction(mtxUpRev));
+        BOOST_REQUIRE(upRev.blsSig.Sign(opSk, upRev.GetSignHash(), GetBLSDomainTag(BLSDomain::PROTX_UPREV)));
+        mtxUpRev.vout.push_back(CTxOut(0, dip3::BuildProTxScript(dip3::PROTX_UPREV, upRev)));
+        CValidationState st;
+        BOOST_CHECK(!mgr.CheckSpecialTx(CTransaction(mtxUpRev), &idxReg, st, view));
+        BOOST_CHECK_EQUAL(st.GetRejectReason(), "bad-protx-collateral-spent-in-tx");
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()
