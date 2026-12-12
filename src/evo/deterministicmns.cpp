@@ -1820,4 +1820,46 @@ bool CDeterministicMNManager::UndoBlock(const CBlock& block, const CBlockIndex* 
     return true;
 }
 
+bool CDeterministicMNManager::ImportSnapshotList(const uint256& blockHash, const CDeterministicMNList& list) {
+    LOCK(cs);
+    CDeterministicMNList cleanList(list);
+    cleanList.blockHash = blockHash;
+    cleanList.prevBlockHash.SetNull();
+    cleanList.nDiffChainLen = 0;
+    cleanList.RebuildIndices();
+
+    if (db) {
+        CDBBatch batch;
+        bool fAnyErase = false;
+        for (const char prefix : {'L', 'D'}) {
+            std::unique_ptr<CDBIterator> it(db->NewIterator());
+            it->Seek(prefix);
+            while (it->Valid()) {
+                std::pair<char, uint256> key;
+                if (!it->GetKey(key) || key.first != prefix) {
+                    break;
+                }
+                batch.Erase(key);
+                fAnyErase = true;
+                it->Next();
+            }
+        }
+        if (fAnyErase && !db->WriteBatch(batch, /*fSync=*/true)) {
+            return false;
+        }
+    }
+
+    listCacheOrder.clear();
+    mapListCache.clear();
+    return WriteListToDB(blockHash, cleanList, /*fSync=*/true);
+}
+
+uint256 ComputeDeterministicMNListHash(const CDeterministicMNList& list) {
+    CDeterministicMNList canonical(list);
+    canonical.RebuildIndices();
+    CHashWriter ss(SER_DISK, CLIENT_VERSION);
+    ss << canonical;
+    return ss.GetHash();
+}
+
 } // namespace dip3

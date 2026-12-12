@@ -272,7 +272,17 @@ public:
     bool UndoBlock(const uint256& blockHash, const uint256& expectedPrevHash, bool fMemoryOnly = false);
     bool PruneUndos(const std::vector<uint256>& vPruneHashes);
     bool ReloadFromDiskIfDirty();
+
+    void ExportSnapshotState(CRewardLedgerTipMeta& metaOut,
+                             std::vector<std::pair<CScript, CAccruedRewardEntry>>& entriesOut) const;
+    bool ImportSnapshotState(const CRewardLedgerTipMeta& meta,
+                             const std::vector<std::pair<CScript, CAccruedRewardEntry>>& entries);
 };
+
+/** Compute canonical deterministic hash over Reward Ledger metadata and sorted entries. */
+uint256 ComputeRewardLedgerStateHash(
+    const CRewardLedgerTipMeta& meta,
+    const std::vector<std::pair<CScript, CAccruedRewardEntry>>& entries);
 
 } // namespace rewardledger
 

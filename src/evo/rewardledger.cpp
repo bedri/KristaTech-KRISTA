@@ -1006,4 +1006,125 @@ bool CRewardLedgerManager::ReloadFromDiskIfDirty()
     return true;
 }
 
+void CRewardLedgerManager::ExportSnapshotState(
+    CRewardLedgerTipMeta& metaOut,
+    std::vector<std::pair<CScript, CAccruedRewardEntry>>& entriesOut) const
+{
+    LOCK(cs);
+    metaOut.tipBlockHash = tipBlockHash;
+    metaOut.tipHeight = tipHeight;
+    metaOut.nTotalAccrued = nTotalAccrued;
+    entriesOut.assign(mapEntries.begin(), mapEntries.end());
+}
+
+bool CRewardLedgerManager::ImportSnapshotState(
+    const CRewardLedgerTipMeta& meta,
+    const std::vector<std::pair<CScript, CAccruedRewardEntry>>& entries)
+{
+    if (meta.nTotalAccrued < 0) {
+        return false;
+    }
+
+    __int128 runningSum = 0;
+    for (size_t i = 0; i < entries.size(); ++i) {
+        const auto& kv = entries[i];
+        if (kv.first.empty() || kv.second.nBalance <= 0) {
+            return false;
+        }
+        if (i > 0 && !(entries[i - 1].first < kv.first)) {
+            return false;
+        }
+        runningSum += kv.second.nBalance;
+    }
+    if (runningSum != static_cast<__int128>(meta.nTotalAccrued)) {
+        return false;
+    }
+
+    LOCK(cs);
+    if (db) {
+        CDBBatch batch;
+        {
+            std::unique_ptr<CDBIterator> itR(db->NewIterator());
+            itR->Seek('R');
+            while (itR->Valid()) {
+                std::pair<char, CScript> key;
+                if (!itR->GetKey(key) || key.first != 'R') {
+                    break;
+                }
+                batch.Erase(key);
+                itR->Next();
+            }
+        }
+        {
+            std::unique_ptr<CDBIterator> itB(db->NewIterator());
+            itB->Seek('B');
+            while (itB->Valid()) {
+                std::pair<char, CScript> key;
+                if (!itB->GetKey(key) || key.first != 'B') {
+                    break;
+                }
+                batch.Erase(key);
+                itB->Next();
+            }
+        }
+        for (const char prefix : {'U', 'V'}) {
+            std::unique_ptr<CDBIterator> itH(db->NewIterator());
+            itH->Seek(prefix);
+            while (itH->Valid()) {
+                std::pair<char, uint256> key;
+                if (!itH->GetKey(key) || key.first != prefix) {
+                    break;
+                }
+                batch.Erase(key);
+                itH->Next();
+            }
+        }
+        {
+            std::unique_ptr<CDBIterator> itF(db->NewIterator());
+            itF->Seek('F');
+            while (itF->Valid()) {
+                std::pair<char, std::pair<uint256, CScript>> key;
+                if (!itF->GetKey(key) || key.first != 'F') {
+                    break;
+                }
+                batch.Erase(key);
+                itF->Next();
+            }
+        }
+        batch.Erase(std::make_pair('A', std::string("attr_tip")));
+        batch.Write(std::make_pair('M', std::string("tip")), meta);
+        for (const auto& kv : entries) {
+            batch.Write(std::make_pair('R', kv.first), kv.second);
+        }
+        if (!db->WriteBatch(batch, /*fSync=*/true)) {
+            return false;
+        }
+    }
+
+    ClearInMemoryState();
+    tipBlockHash = meta.tipBlockHash;
+    tipHeight = meta.tipHeight;
+    nTotalAccrued = meta.nTotalAccrued;
+    nIndexedThreshold = GetRewardFlushThreshold(std::max(1, tipHeight));
+    for (const auto& kv : entries) {
+        mapEntries.emplace(kv.first, kv.second);
+        IndexInsert(kv.first, kv.second);
+    }
+    return true;
+}
+
+uint256 ComputeRewardLedgerStateHash(
+    const CRewardLedgerTipMeta& meta,
+    const std::vector<std::pair<CScript, CAccruedRewardEntry>>& entries)
+{
+    CHashWriter ss(SER_DISK, CLIENT_VERSION);
+    ss << meta;
+    WriteCompactSize(ss, entries.size());
+    for (const auto& kv : entries) {
+        ss << *(const CScriptBase*)(&kv.first);
+        ss << kv.second;
+    }
+    return ss.GetHash();
+}
+
 } // namespace rewardledger

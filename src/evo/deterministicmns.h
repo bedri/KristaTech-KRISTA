@@ -500,6 +500,7 @@ public:
     bool CommitBlockList(const uint256& blockHash, const CDeterministicMNList& list, const uint256& pruneHash);
     bool PruneLists(const std::vector<uint256>& pruneHashes);
     bool UndoBlock(const CBlock& block, const CBlockIndex* pindex);
+    bool ImportSnapshotList(const uint256& blockHash, const CDeterministicMNList& list);
 
     CDeterministicMNListCPtr GetListForBlockPtr(const CBlockIndex* pindex) const;
     CDeterministicMNListCPtr GetListAtChainTipPtr() const;
@@ -509,6 +510,9 @@ public:
     /** Apply PoSe penalty to a Masternode at current tip list (used when a committee member misses its duty). */
     void ApplyPoSePunishment(CDeterministicMNList& list, const uint256& proTxHash, int nPenalty, int nHeight) const;
 };
+
+/** Compute canonical deterministic hash over a full DIP3 masternode list snapshot. */
+uint256 ComputeDeterministicMNListHash(const CDeterministicMNList& list);
 
 } // namespace dip3
 

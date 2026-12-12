@@ -171,6 +171,11 @@ extern bool fPruneMode;
 extern bool fHavePruned;
 extern uint64_t nPruneTarget;
 extern bool fCheckForPruning;
+extern uint256 hashAssumeValid;
+extern arith_uint256 nMinimumChainWork;
+extern bool fAssumeUtxoLoaded;
+extern int g_snapshot_base_height;
+extern uint256 g_snapshot_base_hash;
 extern bool fCheckBlockIndex;
 extern size_t nCoinCacheUsage;
 extern CFeeRate minRelayTxFee;
@@ -471,6 +476,12 @@ void ReprocessBlocks(int nBlocks);
 
 /** Apply the effects of this block (with given index) on the UTXO set represented by coins */
 bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pindex, CCoinsViewCache& coins, bool fJustCheck, bool fAlreadyChecked = false);
+
+/** Return whether script verification must run for pindex (respects -assumevalid and -minimumchainwork). */
+bool ShouldVerifyScripts(const CBlockIndex* pindex, const Consensus::Params& consensus);
+
+/** Promote an AssumeUTXO snapshot base block as active tip and relink downstream blocks. */
+void ActivateAssumeUtxoTip(CBlockIndex* pindexSnapshot);
 
 /** Replay evodb and rewarddb forward/backward to match chainstate tip on startup recovery */
 bool ReplayAuxDatabasesForward(CBlockIndex* pindexTip, bool fReplayEvo = true, bool fReplayReward = true);

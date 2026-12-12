@@ -37,6 +37,7 @@
 #include "consensus/validation.h"
 #include "fs.h"
 #include "index/blockfilterindex.h"
+#include "index/coinstatsindex.h"
 #include "init.h"
 #include "kernel.h"
 #include "llmq.h"
@@ -135,6 +136,11 @@ bool fPruneMode = false;
 bool fHavePruned = false;
 uint64_t nPruneTarget = 0;
 bool fCheckForPruning = false;
+uint256 hashAssumeValid;
+arith_uint256 nMinimumChainWork;
+bool fAssumeUtxoLoaded = false;
+int g_snapshot_base_height = -1;
+uint256 g_snapshot_base_hash;
 bool fCheckBlockIndex = false;
 bool fVerifyingBlocks = false;
 size_t nCoinCacheUsage = 5000 * 300;
@@ -3302,6 +3308,39 @@ static bool CanComputeV2StakeModifier(const CBlockIndex* pindex)
     return pindex->pprev->GeneratedStakeModifier() && !pindex->pprev->GetStakeModifierV2().IsNull();
 }
 
+bool ShouldVerifyScripts(const CBlockIndex* pindex, const Consensus::Params& /*consensus*/)
+{
+    AssertLockHeld(cs_main);
+    if (fVerifyingBlocks || hashAssumeValid.IsNull() || !pindex || pindex->nHeight == 0) {
+        return true;
+    }
+
+    BlockMap::const_iterator it = mapBlockIndex.find(hashAssumeValid);
+    if (it == mapBlockIndex.end() || !it->second) {
+        return true;
+    }
+    const CBlockIndex* pindexAssumeValid = it->second;
+
+    if (pindexAssumeValid->GetAncestor(pindex->nHeight) != pindex) {
+        return true;
+    }
+    if (!pindexBestHeader || pindexBestHeader->GetAncestor(pindexAssumeValid->nHeight) != pindexAssumeValid) {
+        return true;
+    }
+    if ((pindexBestHeader->nStatus & BLOCK_FAILED_MASK) || (pindexAssumeValid->nStatus & BLOCK_FAILED_MASK)) {
+        return true;
+    }
+    if (UintToArith256(pindexBestHeader->nChainWork) < nMinimumChainWork ||
+        pindexBestHeader->nChainWork < pindexAssumeValid->nChainWork) {
+        return true;
+    }
+    if (pindexBestHeader->GetBlockTime() - pindex->GetBlockTime() <= 60 * 60 * 24 * 14) {
+        return true;
+    }
+
+    return false;
+}
+
 bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pindex, CCoinsViewCache& view, bool fJustCheck, bool fAlreadyChecked)
 {
     AssertLockHeld(cs_main);
@@ -3341,7 +3380,7 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
         return state.DoS(100, error("ConnectBlock() : Legacy PoW period ended"),
             REJECT_INVALID, "legacy-pow-ended");
 
-    bool fScriptChecks = pindex->nHeight >= Checkpoints::GetTotalBlocksEstimate();
+    bool fScriptChecks = ShouldVerifyScripts(pindex, consensus);
     const unsigned int blockScriptFlags = GetBlockScriptFlags(pindex, consensus);
 
     CCheckQueueControl<CScriptCheck> control(fScriptChecks && nScriptCheckThreads ? &scriptcheckqueue : nullptr);
@@ -3795,6 +3834,9 @@ int CalculateMaxPruneHeight()
     if (g_blockfilter_index) {
         nMaxHeight = std::min(nMaxHeight, g_blockfilter_index->GetBestBlockHeight());
     }
+    if (g_coinstats_index) {
+        nMaxHeight = std::min(nMaxHeight, g_coinstats_index->GetBestBlockHeight());
+    }
     return std::max(nMaxHeight, -1);
 }
 
@@ -4069,6 +4111,9 @@ static bool FlushStateToDiskImpl(CValidationState& state, FlushStateMode mode, i
             if (g_blockfilter_index && !setFilesToPrune.empty()) {
                 g_blockfilter_index->Flush();
             }
+            if (g_coinstats_index && !setFilesToPrune.empty()) {
+                g_coinstats_index->Flush();
+            }
             UnlinkPrunedFiles(setFilesToPrune);
             nLastFlush = nNow;
         }
@@ -4184,6 +4229,9 @@ bool static DisconnectTip(CValidationState& state)
     if (g_blockfilter_index && !g_blockfilter_index->RewindTo(pindexDelete->pprev)) {
         return AbortNode(state, "Failed to rewind block filter index");
     }
+    if (g_coinstats_index && !g_coinstats_index->UndoBlock(block, pindexDelete)) {
+        return AbortNode(state, "Failed to rewind coinstats index");
+    }
     // Write the chain state to disk, if necessary.
     if (!FlushStateToDisk(state, FLUSH_STATE_ALWAYS))
         return false;
@@ -4263,6 +4311,9 @@ bool static ConnectTip(CValidationState& state, CBlockIndex* pindexNew, const CB
     }
     if (g_blockfilter_index && !g_blockfilter_index->WriteBlock(*pblock, pindexNew)) {
         return AbortNode(state, "Failed to write block filter index");
+    }
+    if (g_coinstats_index && !g_coinstats_index->WriteBlock(*pblock, pindexNew)) {
+        return AbortNode(state, "Failed to write coinstats index");
     }
     int64_t nTime4 = GetTimeMicros();
     nTimeFlush += nTime4 - nTime3;
@@ -4556,6 +4607,41 @@ static void PruneBlockIndexCandidates()
     }
     // Either the current tip or a successor of it we're working towards is left in setBlockIndexCandidates.
     assert(!setBlockIndexCandidates.empty());
+}
+
+void ActivateAssumeUtxoTip(CBlockIndex* pindexSnapshot)
+{
+    AssertLockHeld(cs_main);
+    if (!pindexSnapshot) {
+        return;
+    }
+
+    chainActive.SetTip(pindexSnapshot);
+
+    // Relink any already-known descendants sitting in mapBlocksUnlinked beneath the snapshot base.
+    std::deque<CBlockIndex*> queue;
+    queue.push_back(pindexSnapshot);
+    while (!queue.empty()) {
+        CBlockIndex* cur = queue.front();
+        queue.pop_front();
+        auto range = mapBlocksUnlinked.equal_range(cur);
+        while (range.first != range.second) {
+            auto it = range.first++;
+            CBlockIndex* child = it->second;
+            if (child && child->nTx > 0) {
+                child->nChainTx = cur->nChainTx + child->nTx;
+                mapBlocksUnlinked.erase(it);
+                if ((child->nStatus & BLOCK_HAVE_DATA) && child->IsValid(BLOCK_VALID_TRANSACTIONS)) {
+                    setBlockIndexCandidates.insert(child);
+                }
+                queue.push_back(child);
+            }
+        }
+    }
+
+    setBlockIndexCandidates.insert(pindexSnapshot);
+    PruneBlockIndexCandidates();
+    CheckBlockIndex();
 }
 
 /**
@@ -6237,6 +6323,20 @@ bool static LoadBlockIndexDB(std::string& strError)
 
     boost::this_thread::interruption_point();
 
+    // Check whether an AssumeUTXO snapshot has been loaded
+    pblocktree->ReadFlag("assumeutxo_loaded", fAssumeUtxoLoaded);
+    int nSavedSnapChainTx = 0;
+    if (fAssumeUtxoLoaded) {
+        std::pair<int, uint256> snapBase(-1, UINT256_ZERO);
+        if (pblocktree->Read(std::make_pair('U', std::string("assumeutxo_base")), snapBase)) {
+            g_snapshot_base_height = snapBase.first;
+            g_snapshot_base_hash = snapBase.second;
+        }
+        pblocktree->ReadInt("assumeutxo_chaintx", nSavedSnapChainTx);
+        LogPrintf("LoadBlockIndexDB(): assumeutxo active at height %d (%s)\n",
+                  g_snapshot_base_height, g_snapshot_base_hash.ToString());
+    }
+
     // Calculate nChainWork
     std::vector<std::pair<int, CBlockIndex*> > vSortedByHeight;
     vSortedByHeight.reserve(mapBlockIndex.size());
@@ -6262,8 +6362,11 @@ bool static LoadBlockIndexDB(std::string& strError)
             } else {
                 pindex->nChainTx = pindex->nTx;
             }
+        } else if (fAssumeUtxoLoaded && !g_snapshot_base_hash.IsNull() && pindex->GetBlockHash() == g_snapshot_base_hash) {
+            pindex->nChainTx = static_cast<unsigned int>(std::max(nSavedSnapChainTx, 1));
         }
-        if ((pindex->nStatus & BLOCK_HAVE_DATA) && pindex->IsValid(BLOCK_VALID_TRANSACTIONS) && (pindex->nChainTx || pindex->pprev == NULL))
+        const bool fSnapshotCandidate = (fAssumeUtxoLoaded && !g_snapshot_base_hash.IsNull() && pindex->GetBlockHash() == g_snapshot_base_hash);
+        if (((pindex->nStatus & BLOCK_HAVE_DATA) && pindex->IsValid(BLOCK_VALID_TRANSACTIONS) && (pindex->nChainTx || pindex->pprev == NULL)) || fSnapshotCandidate)
             setBlockIndexCandidates.insert(pindex);
         if (pindex->nStatus & BLOCK_FAILED_MASK && (!pindexBestInvalid || pindex->nChainWork > pindexBestInvalid->nChainWork))
             pindexBestInvalid = pindex;
@@ -6391,8 +6494,8 @@ bool CVerifyDB::VerifyDB(CCoinsView* coinsview, int nCheckLevel, int nCheckDepth
         uiInterface.ShowProgress(_("Verifying blocks..."), std::max(1, std::min(99, (int)(((double)(chainHeight - pindex->nHeight)) / (double)nCheckDepth * (nCheckLevel >= 4 ? 50 : 100)))));
         if (pindex->nHeight < chainHeight - nCheckDepth)
             break;
-        if (fHavePruned && !(pindex->nStatus & BLOCK_HAVE_DATA)) {
-            LogPrintf("VerifyDB(): stopping verification at pruned block %d\n", pindex->nHeight);
+        if ((fHavePruned || fAssumeUtxoLoaded) && !(pindex->nStatus & BLOCK_HAVE_DATA)) {
+            LogPrintf("VerifyDB(): stopping verification at unavailable block %d\n", pindex->nHeight);
             break;
         }
         CBlock block;
@@ -6470,6 +6573,9 @@ void UnloadBlockIndex()
     setDirtyBlockIndex.clear();
     setDirtyFileInfo.clear();
     fHavePruned = false;
+    fAssumeUtxoLoaded = false;
+    g_snapshot_base_height = -1;
+    g_snapshot_base_hash.SetNull();
     ClearNetProcessingState();
 
     for (BlockMap::value_type& entry : mapBlockIndex) {
@@ -6671,14 +6777,33 @@ void CheckBlockIndex()
     CBlockIndex* pindexFirstNotTreeValid = NULL;    // Oldest ancestor of pindex which does not have BLOCK_VALID_TREE (regardless of being valid or not).
     CBlockIndex* pindexFirstNotChainValid = NULL;   // Oldest ancestor of pindex which does not have BLOCK_VALID_CHAIN (regardless of being valid or not).
     CBlockIndex* pindexFirstNotScriptsValid = NULL; // Oldest ancestor of pindex which does not have BLOCK_VALID_SCRIPTS (regardless of being valid or not).
+    bool fInSnapshotSubtree = false;
+    CBlockIndex* savedFirstMissing = NULL;
+    CBlockIndex* savedFirstMissingData = NULL;
+    CBlockIndex* savedFirstNotChainValid = NULL;
+    CBlockIndex* savedFirstNotScriptsValid = NULL;
     while (pindex != NULL) {
         nNodes++;
+        const bool fIsSnapshotBase = (fAssumeUtxoLoaded && !g_snapshot_base_hash.IsNull() && pindex->GetBlockHash() == g_snapshot_base_hash);
         if (pindexFirstInvalid == NULL && pindex->nStatus & BLOCK_FAILED_VALID) pindexFirstInvalid = pindex;
-        if (pindexFirstMissing == NULL && pindex->nTx == 0) pindexFirstMissing = pindex;
-        if (pindexFirstMissingData == NULL && !(pindex->nStatus & BLOCK_HAVE_DATA)) pindexFirstMissingData = pindex;
+        if (fIsSnapshotBase) {
+            // Snapshot base block anchors a verified UTXO/evodb/rewarddb root without historical block files.
+            savedFirstMissing = pindexFirstMissing;
+            savedFirstMissingData = pindexFirstMissingData;
+            savedFirstNotChainValid = pindexFirstNotChainValid;
+            savedFirstNotScriptsValid = pindexFirstNotScriptsValid;
+            fInSnapshotSubtree = true;
+            pindexFirstMissing = NULL;
+            pindexFirstMissingData = NULL;
+            pindexFirstNotChainValid = NULL;
+            pindexFirstNotScriptsValid = NULL;
+        } else {
+            if (pindexFirstMissing == NULL && pindex->nTx == 0) pindexFirstMissing = pindex;
+            if (pindexFirstMissingData == NULL && !(pindex->nStatus & BLOCK_HAVE_DATA)) pindexFirstMissingData = pindex;
+            if (pindex->pprev != NULL && pindexFirstNotChainValid == NULL && (pindex->nStatus & BLOCK_VALID_MASK) < BLOCK_VALID_CHAIN) pindexFirstNotChainValid = pindex;
+            if (pindex->pprev != NULL && pindexFirstNotScriptsValid == NULL && (pindex->nStatus & BLOCK_VALID_MASK) < BLOCK_VALID_SCRIPTS) pindexFirstNotScriptsValid = pindex;
+        }
         if (pindex->pprev != NULL && pindexFirstNotTreeValid == NULL && (pindex->nStatus & BLOCK_VALID_MASK) < BLOCK_VALID_TREE) pindexFirstNotTreeValid = pindex;
-        if (pindex->pprev != NULL && pindexFirstNotChainValid == NULL && (pindex->nStatus & BLOCK_VALID_MASK) < BLOCK_VALID_CHAIN) pindexFirstNotChainValid = pindex;
-        if (pindex->pprev != NULL && pindexFirstNotScriptsValid == NULL && (pindex->nStatus & BLOCK_VALID_MASK) < BLOCK_VALID_SCRIPTS) pindexFirstNotScriptsValid = pindex;
 
         // Begin: actual consistency checks.
         if (pindex->pprev == NULL) {
@@ -6708,8 +6833,8 @@ void CheckBlockIndex()
             // Checks for not-invalid blocks.
             assert((pindex->nStatus & BLOCK_FAILED_MASK) == 0); // The failed mask cannot be set for blocks without invalid parents.
         }
-        if ((pindex->nStatus & BLOCK_HAVE_DATA) && !CBlockIndexWorkComparator()(pindex, chainActive.Tip()) && pindexFirstMissing == NULL) {
-            if (pindexFirstInvalid == NULL && (!fHavePruned || pindexFirstMissingData == NULL || chainActive.Contains(pindex))) {
+        if (((pindex->nStatus & BLOCK_HAVE_DATA) || fIsSnapshotBase) && !CBlockIndexWorkComparator()(pindex, chainActive.Tip()) && pindexFirstMissing == NULL) {
+            if (pindexFirstInvalid == NULL && ((!fHavePruned && !fAssumeUtxoLoaded) || pindexFirstMissingData == NULL || chainActive.Contains(pindex))) {
                 assert(setBlockIndexCandidates.count(pindex));
             }
         } else { // If this block sorts worse than the current tip or lacks data/chainTx, it cannot be in setBlockIndexCandidates.
@@ -6730,7 +6855,7 @@ void CheckBlockIndex()
             if (pindexFirstInvalid == NULL) { // If this block has block data available, some parent lacks tx count, and has no invalid parents, it must be in mapBlocksUnlinked.
                 assert(foundInUnlinked);
             }
-        } else if (!fHavePruned || !(pindex->nStatus & BLOCK_HAVE_DATA) || pindexFirstMissingData == NULL) {
+        } else if ((!fHavePruned && !fAssumeUtxoLoaded) || !(pindex->nStatus & BLOCK_HAVE_DATA) || pindexFirstMissingData == NULL) {
             // If this block does not have block data available, or all parents have data and tx count, it cannot be in mapBlocksUnlinked.
             assert(!foundInUnlinked);
         }
@@ -6751,11 +6876,23 @@ void CheckBlockIndex()
             // We are going to either move to a parent or a sibling of pindex.
             // If pindex was the first with a certain property, unset the corresponding variable.
             if (pindex == pindexFirstInvalid) pindexFirstInvalid = NULL;
-            if (pindex == pindexFirstMissing) pindexFirstMissing = NULL;
-            if (pindex == pindexFirstMissingData) pindexFirstMissingData = NULL;
+            if (fInSnapshotSubtree && pindex->GetBlockHash() == g_snapshot_base_hash) {
+                pindexFirstMissing = savedFirstMissing;
+                pindexFirstMissingData = savedFirstMissingData;
+                pindexFirstNotChainValid = savedFirstNotChainValid;
+                pindexFirstNotScriptsValid = savedFirstNotScriptsValid;
+                savedFirstMissing = NULL;
+                savedFirstMissingData = NULL;
+                savedFirstNotChainValid = NULL;
+                savedFirstNotScriptsValid = NULL;
+                fInSnapshotSubtree = false;
+            } else {
+                if (pindex == pindexFirstMissing) pindexFirstMissing = NULL;
+                if (pindex == pindexFirstMissingData) pindexFirstMissingData = NULL;
+                if (pindex == pindexFirstNotChainValid) pindexFirstNotChainValid = NULL;
+                if (pindex == pindexFirstNotScriptsValid) pindexFirstNotScriptsValid = NULL;
+            }
             if (pindex == pindexFirstNotTreeValid) pindexFirstNotTreeValid = NULL;
-            if (pindex == pindexFirstNotChainValid) pindexFirstNotChainValid = NULL;
-            if (pindex == pindexFirstNotScriptsValid) pindexFirstNotScriptsValid = NULL;
             // Find our parent.
             CBlockIndex* pindexPar = pindex->pprev;
             // Find which child we just visited.

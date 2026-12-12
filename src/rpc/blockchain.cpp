@@ -14,9 +14,11 @@
 #include "clientversion.h"
 #include "consensus/tx_verify.h"
 #include "consensus/upgrades.h"
+#include "crypto/muhash.h"
 #include "evo/deterministicmns.h"
 #include "evo/rewardledger.h"
 #include "index/blockfilterindex.h"
+#include "index/coinstatsindex.h"
 #include "init.h"
 #include "kernel.h"
 #include "llmq.h"
@@ -27,6 +29,7 @@
 #include "script/descriptor.h"
 #include "sync.h"
 #include "txdb.h"
+#include "utxo_snapshot.h"
 #include "util.h"
 #include "utilmoneystr.h"
 #include "utilstrencodings.h"
@@ -992,40 +995,163 @@ static std::map<std::string, CAmount> GetBurnStats(CCoinsView* view, bool fWithV
 
 UniValue gettxoutsetinfo(const JSONRPCRequest& request)
 {
-    if (request.fHelp || request.params.size() != 0)
+    if (request.fHelp || request.params.size() > 3)
         throw std::runtime_error(
-            "gettxoutsetinfo\n"
+            "gettxoutsetinfo ( \"hash_type\" hash_or_height use_index )\n"
             "\nReturns statistics about the unspent transaction output set.\n"
-            "Note this call may take some time.\n"
+            "Note this call may take some time when scanning without coinstatsindex.\n"
+
+            "\nArguments:\n"
+            "1. hash_type         (string, optional, default=\"hash_serialized_2\") Hash type: \"hash_serialized_2\", \"muhash\", or \"none\".\n"
+            "2. hash_or_height    (string or numeric, optional) Block hash or height (defaults to active tip).\n"
+            "3. use_index         (boolean, optional, default=true) Use coinstatsindex if available.\n"
 
             "\nResult:\n"
             "{\n"
-            "  \"height\":n,     (numeric) The current block height (index)\n"
-            "  \"bestblock\": \"hex\",   (string) the best block hash hex\n"
-            "  \"transactions\": n,      (numeric) The number of transactions\n"
-            "  \"txouts\": n,            (numeric) The number of output transactions\n"
-            "  \"hash_serialized_2\": \"hash\",   (string) The serialized hash\n"
-            "  \"disk_size\": n,         (numeric) The estimated size of the chainstate on disk\n"
+            "  \"height\":n,                    (numeric) The current block height (index)\n"
+            "  \"bestblock\": \"hex\",          (string) the best block hash hex\n"
+            "  \"txouts\": n,                   (numeric) The number of output transactions\n"
+            "  \"bogosize\": n,                 (numeric) Compact database size metric (for muhash/none)\n"
+            "  \"hash_serialized_2\": \"hash\", (string) Serialized hash (when hash_type=hash_serialized_2)\n"
+            "  \"muhash\": \"hash\",            (string) MuHash3072 digest (when hash_type=muhash)\n"
+            "  \"disk_size\": n,                (numeric) The estimated size of the chainstate on disk\n"
             "  \"total_amount\": x.xxx          (numeric) The total amount\n"
             "}\n"
 
             "\nExamples:\n" +
-            HelpExampleCli("gettxoutsetinfo", "") + HelpExampleRpc("gettxoutsetinfo", ""));
+            HelpExampleCli("gettxoutsetinfo", "") +
+            HelpExampleCli("gettxoutsetinfo", "\"muhash\"") +
+            HelpExampleRpc("gettxoutsetinfo", "\"muhash\""));
+
+    std::string hashType = "hash_serialized_2";
+    if (request.params.size() > 0 && !request.params[0].isNull()) {
+        hashType = request.params[0].get_str();
+    }
+    if (hashType != "hash_serialized_2" && hashType != "muhash" && hashType != "none") {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("'%s' is not a valid hash_type", hashType));
+    }
+
+    const bool useIndex = (request.params.size() > 2 && !request.params[2].isNull())
+        ? request.params[2].get_bool()
+        : true;
 
     UniValue ret(UniValue::VOBJ);
-
-    CCoinsStats stats;
     LOCK(cs_main);
-    FlushStateToDisk();
-    if (GetUTXOStats(pcoinsTip, stats)) {
-        ret.push_back(Pair("height", (int64_t)stats.nHeight));
-        ret.push_back(Pair("bestblock", stats.hashBlock.GetHex()));
-        ret.push_back(Pair("transactions", (int64_t)stats.nTransactions));
-        ret.push_back(Pair("txouts", (int64_t)stats.nTransactionOutputs));
-        ret.push_back(Pair("hash_serialized_2", stats.hashSerialized.GetHex()));
-        ret.push_back(Pair("total_amount", ValueFromAmount(stats.nTotalAmount)));
-        ret.push_back(Pair("disk_size", stats.nDiskSize));
+
+    const CBlockIndex* pindexTarget = chainActive.Tip();
+    if (request.params.size() > 1 && !request.params[1].isNull()) {
+        const UniValue& hh = request.params[1];
+        if (hh.isNum()) {
+            const int h = hh.get_int();
+            if (h < 0 || h > chainActive.Height()) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "Target block height out of range");
+            }
+            pindexTarget = chainActive[h];
+        } else if (hh.isStr()) {
+            const std::string& s = hh.get_str();
+            int32_t hParsed = 0;
+            if (s.size() == 64 && IsHex(s)) {
+                auto mi = mapBlockIndex.find(uint256S(s));
+                if (mi == mapBlockIndex.end() || !mi->second || !chainActive.Contains(mi->second)) {
+                    throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Block not found in active chain");
+                }
+                pindexTarget = mi->second;
+            } else if (ParseInt32(s, &hParsed) && hParsed >= 0 && hParsed <= chainActive.Height()) {
+                pindexTarget = chainActive[hParsed];
+            } else {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid hash_or_height parameter");
+            }
+        } else {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "hash_or_height must be block hash or height");
+        }
     }
+
+    if (!pindexTarget) {
+        throw JSONRPCError(RPC_MISC_ERROR, "No active blockchain tip");
+    }
+
+    const bool fIsTip = (pindexTarget == chainActive.Tip());
+    if (!fIsTip && (hashType == "hash_serialized_2" || !useIndex || !g_coinstats_index)) {
+        throw JSONRPCError(RPC_MISC_ERROR, "Historical UTXO stats require -coinstatsindex with hash_type 'muhash' or 'none'");
+    }
+
+    if (hashType != "hash_serialized_2" && useIndex && g_coinstats_index) {
+        CoinStatsEntry entry;
+        if (g_coinstats_index->LookupStats(pindexTarget, entry)) {
+            ret.pushKV("height", static_cast<int64_t>(pindexTarget->nHeight));
+            ret.pushKV("bestblock", pindexTarget->GetBlockHash().GetHex());
+            ret.pushKV("txouts", static_cast<int64_t>(entry.txouts));
+            ret.pushKV("bogosize", static_cast<int64_t>(entry.bogo_size));
+            if (hashType == "muhash") {
+                ret.pushKV("muhash", entry.muhash.GetHex());
+            }
+            ret.pushKV("total_amount", ValueFromAmount(entry.total_amount));
+            if (fIsTip && pcoinsTip) {
+                ret.pushKV("disk_size", static_cast<int64_t>(pcoinsTip->EstimateSize()));
+            }
+            return ret;
+        }
+        if (!fIsTip) {
+            throw JSONRPCError(RPC_MISC_ERROR, "CoinStatsIndex entry not found for requested block (index may still be syncing)");
+        }
+    }
+
+    FlushStateToDisk();
+
+    if (hashType == "hash_serialized_2") {
+        CCoinsStats stats;
+        if (GetUTXOStats(pcoinsTip, stats)) {
+            ret.push_back(Pair("height", (int64_t)stats.nHeight));
+            ret.push_back(Pair("bestblock", stats.hashBlock.GetHex()));
+            ret.push_back(Pair("transactions", (int64_t)stats.nTransactions));
+            ret.push_back(Pair("txouts", (int64_t)stats.nTransactionOutputs));
+            ret.push_back(Pair("hash_serialized_2", stats.hashSerialized.GetHex()));
+            ret.push_back(Pair("total_amount", ValueFromAmount(stats.nTotalAmount)));
+            ret.push_back(Pair("disk_size", stats.nDiskSize));
+        }
+        return ret;
+    }
+
+    // Live MuHash3072 / none UTXO scan matching CoinStatsIndex (exact physical pcoinsTip view).
+    if (!pcoinsTip) {
+        throw JSONRPCError(RPC_INTERNAL_ERROR, "Coins view unavailable");
+    }
+    std::unique_ptr<CCoinsViewCursor> pcursor(pcoinsTip->Cursor());
+    if (!pcursor) {
+        throw JSONRPCError(RPC_INTERNAL_ERROR, "Unable to open chainstate cursor");
+    }
+
+    MuHash3072 muhash;
+    uint64_t txouts = 0;
+    uint64_t bogoSize = 0;
+    CAmount totalAmount = 0;
+    while (pcursor->Valid()) {
+        boost::this_thread::interruption_point();
+        COutPoint key;
+        Coin coin;
+        if (!pcursor->GetKey(key) || !pcursor->GetValue(coin)) {
+            throw JSONRPCError(RPC_INTERNAL_ERROR, "Unable to read UTXO value");
+        }
+        if (!coin.IsSpent() && !coin.out.scriptPubKey.IsUnspendable()) {
+            ++txouts;
+            bogoSize += GetCoinBogoSize(coin.out.scriptPubKey);
+            totalAmount += coin.out.nValue;
+            if (hashType == "muhash") {
+                ApplyCoinToMuHash(muhash, key, coin, /*fInsert=*/true);
+            }
+        }
+        pcursor->Next();
+    }
+
+    ret.pushKV("height", static_cast<int64_t>(pindexTarget->nHeight));
+    ret.pushKV("bestblock", pindexTarget->GetBlockHash().GetHex());
+    ret.pushKV("txouts", static_cast<int64_t>(txouts));
+    ret.pushKV("bogosize", static_cast<int64_t>(bogoSize));
+    if (hashType == "muhash") {
+        ret.pushKV("muhash", muhash.GetHash().GetHex());
+    }
+    ret.pushKV("total_amount", ValueFromAmount(totalAmount));
+    ret.pushKV("disk_size", static_cast<int64_t>(pcoinsTip->EstimateSize()));
     return ret;
 }
 
@@ -1337,6 +1463,10 @@ UniValue getblockchaininfo(const JSONRPCRequest& request)
         if (fAutoPrune) {
             obj.push_back(Pair("prune_target_size", (int64_t)nPruneTarget));
         }
+    }
+    if (fAssumeUtxoLoaded) {
+        obj.push_back(Pair("snapshot_base_height", g_snapshot_base_height));
+        obj.push_back(Pair("snapshot_base_hash", g_snapshot_base_hash.GetHex()));
     }
     UniValue upgrades(UniValue::VOBJ);
 
@@ -2349,7 +2479,146 @@ UniValue getindexinfo(const JSONRPCRequest& request)
         }
     }
 
+    if (g_coinstats_index) {
+        const CoinStatsIndex::Summary summary = g_coinstats_index->GetSummary();
+        if (indexName.empty() || indexName == summary.name) {
+            UniValue csObj(UniValue::VOBJ);
+            csObj.pushKV("synced", summary.synced);
+            csObj.pushKV("best_block_height", summary.best_block_height);
+            result.pushKV(summary.name, csObj);
+        }
+    }
+
     return result;
+}
+
+UniValue dumptxoutset(const JSONRPCRequest& request)
+{
+    if (request.fHelp || request.params.size() != 1)
+        throw std::runtime_error(
+            "dumptxoutset \"path\"\n"
+            "\nWrite the serialized UTXO set, DIP3 masternode list, and Reward Ledger snapshot to disk.\n"
+            "\nArguments:\n"
+            "1. path    (string, required) Output file path (refuses to overwrite existing file)\n"
+            "\nResult:\n"
+            "{\n"
+            "  \"coins_written\": n,\n"
+            "  \"base_hash\": \"hex\",\n"
+            "  \"base_height\": n,\n"
+            "  \"path\": \"str\",\n"
+            "  \"utxo_muhash\": \"hex\",\n"
+            "  \"dip3_list_hash\": \"hex\",\n"
+            "  \"reward_ledger_hash\": \"hex\",\n"
+            "  \"snapshot_hash\": \"hex\"\n"
+            "}\n"
+            "\nExamples:\n" +
+            HelpExampleCli("dumptxoutset", "\"utxo.dat\"") +
+            HelpExampleRpc("dumptxoutset", "\"utxo.dat\""));
+
+    const fs::path outPath = AbsPathForConfigVal(fs::path(request.params[0].get_str()));
+    KristaSnapshotMetadata meta;
+    std::string err;
+    if (!DumpKristaSnapshot(outPath, meta, err)) {
+        throw JSONRPCError(RPC_MISC_ERROR, err);
+    }
+
+    UniValue ret(UniValue::VOBJ);
+    ret.pushKV("coins_written", static_cast<int64_t>(meta.coins_count));
+    ret.pushKV("base_hash", meta.base_blockhash.GetHex());
+    ret.pushKV("base_height", static_cast<int64_t>(meta.base_height));
+    ret.pushKV("path", outPath.string());
+    ret.pushKV("utxo_muhash", meta.utxo_muhash.GetHex());
+    ret.pushKV("dip3_list_hash", meta.dip3_list_hash.GetHex());
+    ret.pushKV("reward_ledger_hash", meta.reward_ledger_hash.GetHex());
+    ret.pushKV("snapshot_hash", meta.snapshot_hash.GetHex());
+    return ret;
+}
+
+UniValue verifytxoutset(const JSONRPCRequest& request)
+{
+    if (request.fHelp || request.params.size() != 1)
+        throw std::runtime_error(
+            "verifytxoutset \"path\"\n"
+            "\nVerify integrity and tri-state cryptographic commitments of a KristaTech snapshot file.\n"
+            "\nArguments:\n"
+            "1. path    (string, required) Snapshot file path\n"
+            "\nResult:\n"
+            "{\n"
+            "  \"valid\": true,\n"
+            "  \"trusted\": true|false,\n"
+            "  \"coins_count\": n,\n"
+            "  \"base_hash\": \"hex\",\n"
+            "  \"base_height\": n,\n"
+            "  \"utxo_muhash\": \"hex\",\n"
+            "  \"dip3_list_hash\": \"hex\",\n"
+            "  \"reward_ledger_hash\": \"hex\",\n"
+            "  \"snapshot_hash\": \"hex\"\n"
+            "}\n"
+            "\nExamples:\n" +
+            HelpExampleCli("verifytxoutset", "\"utxo.dat\"") +
+            HelpExampleRpc("verifytxoutset", "\"utxo.dat\""));
+
+    const fs::path inPath = AbsPathForConfigVal(fs::path(request.params[0].get_str()));
+    KristaSnapshotMetadata meta;
+    bool fTrusted = false;
+    std::string err;
+    if (!VerifyKristaSnapshot(inPath, meta, fTrusted, err)) {
+        throw JSONRPCError(RPC_MISC_ERROR, err);
+    }
+
+    UniValue ret(UniValue::VOBJ);
+    ret.pushKV("valid", true);
+    ret.pushKV("trusted", fTrusted);
+    ret.pushKV("coins_count", static_cast<int64_t>(meta.coins_count));
+    ret.pushKV("base_hash", meta.base_blockhash.GetHex());
+    ret.pushKV("base_height", static_cast<int64_t>(meta.base_height));
+    ret.pushKV("utxo_muhash", meta.utxo_muhash.GetHex());
+    ret.pushKV("dip3_list_hash", meta.dip3_list_hash.GetHex());
+    ret.pushKV("reward_ledger_hash", meta.reward_ledger_hash.GetHex());
+    ret.pushKV("snapshot_hash", meta.snapshot_hash.GetHex());
+    return ret;
+}
+
+UniValue loadtxoutset(const JSONRPCRequest& request)
+{
+    if (request.fHelp || request.params.size() != 1)
+        throw std::runtime_error(
+            "loadtxoutset \"path\"\n"
+            "\nVerify and load a trusted AssumeUTXO tri-state snapshot into chainstate, evodb, and rewarddb.\n"
+            "\nArguments:\n"
+            "1. path    (string, required) Snapshot file path\n"
+            "\nResult:\n"
+            "{\n"
+            "  \"coins_loaded\": n,\n"
+            "  \"tip_hash\": \"hex\",\n"
+            "  \"base_height\": n,\n"
+            "  \"utxo_muhash\": \"hex\",\n"
+            "  \"dip3_list_hash\": \"hex\",\n"
+            "  \"reward_ledger_hash\": \"hex\",\n"
+            "  \"snapshot_hash\": \"hex\",\n"
+            "  \"path\": \"str\"\n"
+            "}\n"
+            "\nExamples:\n" +
+            HelpExampleCli("loadtxoutset", "\"utxo.dat\"") +
+            HelpExampleRpc("loadtxoutset", "\"utxo.dat\""));
+
+    const fs::path inPath = AbsPathForConfigVal(fs::path(request.params[0].get_str()));
+    KristaSnapshotMetadata meta;
+    std::string err;
+    if (!LoadKristaSnapshot(inPath, meta, err)) {
+        throw JSONRPCError(RPC_MISC_ERROR, err);
+    }
+
+    UniValue ret(UniValue::VOBJ);
+    ret.pushKV("coins_loaded", static_cast<int64_t>(meta.coins_count));
+    ret.pushKV("tip_hash", meta.base_blockhash.GetHex());
+    ret.pushKV("base_height", static_cast<int64_t>(meta.base_height));
+    ret.pushKV("utxo_muhash", meta.utxo_muhash.GetHex());
+    ret.pushKV("dip3_list_hash", meta.dip3_list_hash.GetHex());
+    ret.pushKV("reward_ledger_hash", meta.reward_ledger_hash.GetHex());
+    ret.pushKV("snapshot_hash", meta.snapshot_hash.GetHex());
+    ret.pushKV("path", inPath.string());
+    return ret;
 }
 
 

@@ -112,6 +112,7 @@ BITCOIN_CORE_H = \
   blocksignature.h \
   blockencodings.h \
   index/blockfilterindex.h \
+  index/coinstatsindex.h \
   chain.h \
   chainparams.h \
   chainparamsbase.h \
@@ -127,6 +128,7 @@ BITCOIN_CORE_H = \
   compat/endian.h \
   compat/sanity.h \
   compressor.h \
+  crypto/muhash.h \
   crypto/musig2.h \
   consensus/consensus.h \
   consensus/merkle.h \
@@ -214,6 +216,7 @@ BITCOIN_CORE_H = \
   tinyformat.h \
   torcontrol.h \
   txdb.h \
+  utxo_snapshot.h \
   txmempool.h \
   txorphanage.h \
   guiinterface.h \
@@ -277,6 +280,7 @@ libbitcoin_server_a_SOURCES = \
   httprpc.cpp \
   httpserver.cpp \
   index/blockfilterindex.cpp \
+  index/coinstatsindex.cpp \
   init.cpp \
   llmq.cpp \
   dbwrapper.cpp \
@@ -309,6 +313,7 @@ libbitcoin_server_a_SOURCES = \
   timedata.cpp \
   torcontrol.cpp \
   txdb.cpp \
+  utxo_snapshot.cpp \
   txmempool.cpp \
   txorphanage.cpp \
   validation_adam.cpp \
@@ -449,6 +454,7 @@ libbitcoin_common_a_SOURCES = \
   consensus/upgrades.cpp \
   coins.cpp \
   compressor.cpp \
+  crypto/muhash.cpp \
   crypto/musig2.cpp \
   consensus/merkle.cpp \
   blockencodings.cpp \

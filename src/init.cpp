@@ -34,6 +34,7 @@
 #include "httpserver.h"
 #include "httprpc.h"
 #include "index/blockfilterindex.h"
+#include "index/coinstatsindex.h"
 #include "key.h"
 #include "main.h"
 #include "kernel.h"
@@ -50,6 +51,7 @@
 #include "scheduler.h"
 #include "support/cleanse.h"
 #include "txdb.h"
+#include "utxo_snapshot.h"
 #include "script/scriptdb.h"
 #include "torcontrol.h"
 #include "guiinterface.h"
@@ -284,6 +286,10 @@ void PrepareShutdown()
             g_blockfilter_index->Flush();
             g_blockfilter_index.reset();
         }
+        if (g_coinstats_index) {
+            g_coinstats_index->Flush();
+            g_coinstats_index.reset();
+        }
         delete pcoinsTip;
         pcoinsTip = NULL;
         delete pcoinscatcher;
@@ -446,6 +452,10 @@ std::string HelpMessage(HelpMessageMode mode)
     strUsage += HelpMessageOpt("-pid=<file>", strprintf(_("Specify pid file (default: %s)"), KRISTATECH_PID_FILENAME));
 #endif
     strUsage += HelpMessageOpt("-prune=<n>", strprintf(_("Reduce storage requirements by enabling pruning (deleting) of old blocks. This allows the pruneblockchain RPC to be called to delete specific blocks, and enables automatic pruning of old blocks if a target size in MiB is provided. 0 = disable (default), 1 = allow manual pruning via RPC, >=%u = automatically prune block files to stay under the specified target size in MiB."), MIN_DISK_SPACE_FOR_BLOCK_FILES / 1024 / 1024));
+    strUsage += HelpMessageOpt("-assumevalid=<hex>", _("If this block is in the chain assume that it and its ancestors are valid and potentially skip their script verification (0 to verify all, default: disabled)"));
+    strUsage += HelpMessageOpt("-minimumchainwork=<hex>", _("Minimum work assumed to exist on a valid chain in hex (default: 0)"));
+    strUsage += HelpMessageOpt("-assumeutxo=<h>:<blk>:<snap>", _("Register a trusted tri-state AssumeUTXO snapshot commitment (height:blockhash:snapshot_hash)"));
+    strUsage += HelpMessageOpt("-coinstatsindex", _("Maintain coinstats index used by the gettxoutsetinfo RPC (default: 0)"));
     strUsage += HelpMessageOpt("-blockfilterindex=<type>", strprintf(_("Maintain an index of compact filters by block (default: 0, values: %s). If <type> is not supplied or if <type> = 1, indexes for all known types are enabled."), ListBlockFilterTypes()));
     strUsage += HelpMessageOpt("-reindex", _("Rebuild block chain index from current blk000??.dat files") + " " + _("on startup"));
     strUsage += HelpMessageOpt("-reindexmoneysupply", strprintf(_("Reindex the %s and z%s money supply statistics"), CURRENCY_UNIT, CURRENCY_UNIT) + " " + _("on startup"));
@@ -1287,6 +1297,53 @@ bool AppInit2()
         }
     }
 
+    bool fCoinStatsIndex = GetBoolArg("-coinstatsindex", false);
+
+    if (mapArgs.count("-assumevalid")) {
+        const std::string strAssumeValid = mapArgs["-assumevalid"];
+        if (strAssumeValid.empty() || strAssumeValid == "0") {
+            hashAssumeValid.SetNull();
+        } else if (strAssumeValid.size() == 64 && IsHex(strAssumeValid)) {
+            hashAssumeValid = uint256S(strAssumeValid);
+            LogPrintf("AppInit2: using -assumevalid=%s\n", hashAssumeValid.ToString());
+        } else {
+            return UIError(strprintf(_("Invalid -assumevalid hash: %s"), strAssumeValid));
+        }
+    } else {
+        hashAssumeValid.SetNull();
+    }
+
+    if (mapArgs.count("-minimumchainwork")) {
+        std::string strMinWork = mapArgs["-minimumchainwork"];
+        if (strMinWork.size() >= 2 && strMinWork[0] == '0' && (strMinWork[1] == 'x' || strMinWork[1] == 'X')) {
+            strMinWork = strMinWork.substr(2);
+        }
+        if (strMinWork.empty() || strMinWork == "0") {
+            nMinimumChainWork = 0;
+        } else if (strMinWork.size() <= 64 && IsHex(strMinWork)) {
+            nMinimumChainWork = UintToArith256(uint256S(strMinWork));
+            LogPrintf("AppInit2: using -minimumchainwork=%s\n", nMinimumChainWork.GetHex());
+        } else {
+            return UIError(strprintf(_("Invalid -minimumchainwork hex value: %s"), mapArgs["-minimumchainwork"]));
+        }
+    } else {
+        nMinimumChainWork = 0;
+    }
+
+    ClearTrustedAssumeutxo();
+    if (mapMultiArgs.count("-assumeutxo")) {
+        for (const std::string& arg : mapMultiArgs["-assumeutxo"]) {
+            AssumeutxoData parsed;
+            std::string parseErr;
+            if (!ParseAssumeutxoArg(arg, parsed, parseErr)) {
+                return UIError(parseErr);
+            }
+            RegisterTrustedAssumeutxo(parsed);
+            LogPrintf("AppInit2: registered trusted AssumeUTXO height=%d block=%s snapshot=%s\n",
+                      parsed.height, parsed.blockhash.ToString(), parsed.snapshot_hash.ToString());
+        }
+    }
+
     ServiceFlags nLocalServices = ServiceFlags(NODE_NETWORK | NODE_WITNESS);
     ServiceFlags nRelevantServices = ServiceFlags(NODE_NETWORK | NODE_WITNESS);
 
@@ -1902,6 +1959,16 @@ bool AppInit2()
                         if (!g_blockfilter_index->Init(chainActive, ShutdownRequested)) {
                             g_blockfilter_index.reset();
                             strLoadError = _("Failed to initialize block filter index. Rebuild the database using -reindex if blocks are pruned.");
+                            fVerifyingBlocks = false;
+                            break;
+                        }
+                    }
+
+                    if (!ShutdownRequested() && fCoinStatsIndex) {
+                        g_coinstats_index.reset(new CoinStatsIndex(DEFAULT_COINSTATS_INDEX_CACHE, false, fReindex));
+                        if (!g_coinstats_index->Init(chainActive, ShutdownRequested)) {
+                            g_coinstats_index.reset();
+                            strLoadError = _("Failed to initialize coinstats index. Rebuild the database using -reindex if blocks are pruned.");
                             fVerifyingBlocks = false;
                             break;
                         }

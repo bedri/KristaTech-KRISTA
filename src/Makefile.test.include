@@ -93,8 +93,10 @@ BITCOIN_TESTS =\
   test/util_tests.cpp \
   test/sha256compress_tests.cpp \
   test/upgrades_tests.cpp \
+  test/assumeutxo_tests.cpp \
   test/blockencodings_tests.cpp \
   test/blockfilter_tests.cpp \
+  test/muhash_tests.cpp \
   test/prune_tests.cpp \
   test/bip322_tests.cpp \
   test/bip324_tests.cpp \
