@@ -2236,8 +2236,9 @@ void CConnman::ThreadOpenConnections()
             if (IsLimited(addr))
                 continue;
 
-            // only connect to full nodes
-            if ((addr.nServices & REQUIRED_SERVICES) != REQUIRED_SERVICES)
+            // Only connect to peers serving full chain history during IBD, or NODE_NETWORK_LIMITED peers once synced.
+            if (!(addr.nServices & REQUIRED_SERVICES) &&
+                (IsInitialBlockDownload() || !(addr.nServices & NODE_NETWORK_LIMITED)))
                 continue;
 
             // only consider very recently tried nodes after 30 failed attempts

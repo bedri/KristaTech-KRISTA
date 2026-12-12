@@ -56,6 +56,12 @@ const char* SHMNOFFER = "shmnoffer";
 const char* SENDADDRV2 = "sendaddrv2";
 const char* ADDRV2 = "addrv2";
 const char* WTXIDRELAY = "wtxidrelay";
+const char* GETCFILTERS = "getcfilters";
+const char* CFILTER = "cfilter";
+const char* GETCFHEADERS = "getcfheaders";
+const char* CFHEADERS = "cfheaders";
+const char* GETCFCHECKPT = "getcfcheckpt";
+const char* CFCHECKPT = "cfcheckpt";
 }; // namespace NetMsgType
 
 // ppszTypeName removed in favor of switch-based type resolution
@@ -102,6 +108,12 @@ const static std::string allNetMessageTypes[] = {
     NetMsgType::SENDADDRV2,
     NetMsgType::ADDRV2,
     NetMsgType::WTXIDRELAY,
+    NetMsgType::GETCFILTERS,
+    NetMsgType::CFILTER,
+    NetMsgType::GETCFHEADERS,
+    NetMsgType::CFHEADERS,
+    NetMsgType::GETCFCHECKPT,
+    NetMsgType::CFCHECKPT,
 };
 const static std::vector<std::string> allNetMessageTypesVec(allNetMessageTypes, allNetMessageTypes + ARRAYLEN(allNetMessageTypes));
 

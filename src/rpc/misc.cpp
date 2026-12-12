@@ -89,8 +89,8 @@ UniValue getinfo(const JSONRPCRequest& request)
 
     std::string services;
     if (g_connman) {
-        for (int i = 0; i < 8; i++) {
-            uint64_t check = 1 << i;
+        for (int i = 0; i < 64; i++) {
+            uint64_t check = uint64_t{1} << i;
             if (g_connman->GetLocalServices() & check) {
                 switch (check) {
                     case NODE_NETWORK:
@@ -102,6 +102,15 @@ UniValue getinfo(const JSONRPCRequest& request)
                     case NODE_BLOOM:
                     case NODE_BLOOM_WITHOUT_MN:
                         services+= "BLOOM/";
+                        break;
+                    case NODE_COMPACT_FILTERS:
+                        services+= "COMPACT_FILTERS/";
+                        break;
+                    case NODE_NETWORK_LIMITED:
+                        services+= "NETWORK_LIMITED/";
+                        break;
+                    case NODE_P2P_V2:
+                        services+= "P2P_V2/";
                         break;
                     default:
                         services+= "UNKNOWN/";

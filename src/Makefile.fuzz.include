@@ -11,6 +11,7 @@ FUZZ_SOURCES = \
   test/fuzz/bip322.cpp \
   test/fuzz/bip324.cpp \
   test/fuzz/block_header_adam.cpp \
+  test/fuzz/blockfilter.cpp \
   test/fuzz/crypto_and_encodings.cpp \
   test/fuzz/descriptor.cpp \
   test/fuzz/dip3_protx.cpp \

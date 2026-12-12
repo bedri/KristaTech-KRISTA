@@ -2574,6 +2574,7 @@ int CWallet::ScanForWalletTransactions(CBlockIndex* pindexStart, bool fUpdate, b
         double dProgressStart = Checkpoints::GuessVerificationProgress(pindex, false);
         double dProgressTip = Checkpoints::GuessVerificationProgress(chainActive.Tip(), false);
         std::set<uint256> setAddedToWallet;
+        bool fWarnedPruned = false;
         while (pindex) {
             if (pindex->nHeight % 100 == 0 && dProgressTip - dProgressStart > 0.0)
                 ShowProgress(_("Rescanning..."), std::max(1, std::min(99, (int)((Checkpoints::GuessVerificationProgress(pindex, false) - dProgressStart) / (dProgressTip - dProgressStart) * 100))));
@@ -2582,12 +2583,22 @@ int CWallet::ScanForWalletTransactions(CBlockIndex* pindexStart, bool fUpdate, b
                 return -1;
             }
 
+            if (!(pindex->nStatus & BLOCK_HAVE_DATA)) {
+                if (!fWarnedPruned) {
+                    LogPrintf("ScanForWalletTransactions: skipping pruned block(s) starting at height %d\n", pindex->nHeight);
+                    fWarnedPruned = true;
+                }
+                pindex = chainActive.Next(pindex);
+                continue;
+            }
+
             CBlock block;
-            ReadBlockFromDisk(block, pindex);
-            int posInBlock;
-            for (posInBlock = 0; posInBlock < (int)block.vtx.size(); posInBlock++) {
-                if (AddToWalletIfInvolvingMe(block.vtx[posInBlock], pindex, posInBlock, fUpdate))
-                    ret++;
+            if (ReadBlockFromDisk(block, pindex)) {
+                int posInBlock;
+                for (posInBlock = 0; posInBlock < (int)block.vtx.size(); posInBlock++) {
+                    if (AddToWalletIfInvolvingMe(block.vtx[posInBlock], pindex, posInBlock, fUpdate))
+                        ret++;
+                }
             }
 
             pindex = chainActive.Next(pindex);
@@ -5521,6 +5532,15 @@ CWallet* CWallet::CreateWalletFromFile(const std::string walletFile)
             pindexRescan = chainActive.Genesis();
     }
     if (chainActive.Tip() && chainActive.Tip() != pindexRescan) {
+        if (fHavePruned) {
+            CBlockIndex* pFirstScan = (GetBoolArg("-rescan", false) || !pindexRescan || pindexRescan == chainActive.Genesis())
+                ? chainActive.Genesis()
+                : chainActive.Next(pindexRescan);
+            if (pFirstScan && !(pFirstScan->nStatus & BLOCK_HAVE_DATA)) {
+                UIError(_("Pruned blocks are required for wallet rescan. Please disable pruning and reindex, or create a new wallet."));
+                return nullptr;
+            }
+        }
         uiInterface.InitMessage(_("Rescanning..."));
         LogPrintf("Rescanning last %i blocks (from block %i)...\n", chainActive.Height() - pindexRescan->nHeight, pindexRescan->nHeight);
         const int64_t nWalletRescanTime = GetTimeMillis();

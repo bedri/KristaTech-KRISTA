@@ -92,6 +92,14 @@ static const unsigned int MAX_BLOCKFILE_SIZE = 0x8000000; // 128 MiB
 static const unsigned int BLOCKFILE_CHUNK_SIZE = 0x1000000; // 16 MiB
 /** The pre-allocation chunk size for rev?????.dat files (since 0.8) */
 static const unsigned int UNDOFILE_CHUNK_SIZE = 0x100000; // 1 MiB
+/** Minimum size (in bytes) required for block and undo files when automatic pruning is enabled */
+static const uint64_t MIN_DISK_SPACE_FOR_BLOCK_FILES = 550 * 1024 * 1024;
+/** Minimum number of recent blocks kept unpruned on regtest */
+static const unsigned int MIN_BLOCKS_TO_KEEP = 288;
+/** Minimum number of recent blocks kept unpruned on mainnet/testnet (safely above evodb/rewarddb retention) */
+static const unsigned int KRISTA_MAINNET_MIN_BLOCKS_TO_KEEP = 2048;
+/** BIP-159 minimum recent blocks served by NODE_NETWORK_LIMITED peers */
+static const unsigned int NODE_NETWORK_LIMITED_MIN_BLOCKS = 288;
 /** Maximum number of script-checking threads allowed */
 static const int MAX_SCRIPTCHECK_THREADS = 16;
 /** -par default (number of script-checking threads, 0 = auto) */
@@ -159,6 +167,10 @@ extern std::atomic<bool> fImporting;
 extern std::atomic<bool> fReindex;
 extern int nScriptCheckThreads;
 extern bool fTxIndex;
+extern bool fPruneMode;
+extern bool fHavePruned;
+extern uint64_t nPruneTarget;
+extern bool fCheckForPruning;
 extern bool fCheckBlockIndex;
 extern size_t nCoinCacheUsage;
 extern CFeeRate minRelayTxFee;
@@ -267,6 +279,26 @@ bool GetNodeStateStats(NodeId nodeid, CNodeStateStats& stats);
 void Misbehaving(NodeId nodeid, int howmuch) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 /** Flush all state, indexes and buffers to disk. */
 void FlushStateToDisk();
+/** Flush state to disk and run any pending automatic block pruning. */
+void PruneAndFlush();
+/** Return the minimum number of trailing blocks that must remain unpruned. */
+unsigned int GetPruneMinBlocksToKeep();
+/** Calculate total byte size on disk across all active blk/rev files. */
+uint64_t CalculateCurrentUsage();
+/** Calculate the maximum block height eligible to be pruned (respecting min-blocks-to-keep and filter index). */
+int CalculateMaxPruneHeight();
+/** Return the lowest height on the active chain with unpruned block data (0 if not pruned). */
+int GetPruneHeight();
+/** Mark all block index entries in a block file as pruned and clear file metadata. */
+void PruneOneBlockFile(const int fileNumber);
+/** Delete blkXXXXX.dat and revXXXXX.dat files for pruned file numbers. */
+void UnlinkPrunedFiles(const std::set<int>& setFilesToPrune);
+/** Identify block files eligible for automatic size-based pruning. */
+void FindFilesToPrune(std::set<int>& setFilesToPrune, uint64_t nPruneAfterHeight);
+/** Identify block files eligible for manual height-based pruning. */
+void FindFilesToPruneManual(std::set<int>& setFilesToPrune, int nManualPruneHeight);
+/** Manually prune block files up to nManualPruneHeight and return actual pruned height. */
+int PruneBlockFilesManual(int nManualPruneHeight);
 
 
 /** (try to) add transaction to memory pool **/

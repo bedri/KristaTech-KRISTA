@@ -1291,9 +1291,8 @@ QString formatServicesStr(quint64 mask)
 {
     QStringList strList;
 
-    // Just scan the last 8 bits for now.
-    for (int i = 0; i < 8; i++) {
-        uint64_t check = 1 << i;
+    for (int i = 0; i < 64; i++) {
+        uint64_t check = uint64_t{1} << i;
         if (mask & check) {
             switch (check) {
             case NODE_NETWORK:
@@ -1302,6 +1301,18 @@ QString formatServicesStr(quint64 mask)
             case NODE_BLOOM:
             case NODE_BLOOM_WITHOUT_MN:
                 strList.append(QObject::tr("BLOOM"));
+                break;
+            case NODE_WITNESS:
+                strList.append(QObject::tr("WITNESS"));
+                break;
+            case NODE_COMPACT_FILTERS:
+                strList.append(QObject::tr("COMPACT_FILTERS"));
+                break;
+            case NODE_NETWORK_LIMITED:
+                strList.append(QObject::tr("NETWORK_LIMITED"));
+                break;
+            case NODE_P2P_V2:
+                strList.append(QObject::tr("P2P_V2"));
                 break;
             default:
                 strList.append(QString("%1[%2]").arg(QObject::tr("UNKNOWN")).arg(check));

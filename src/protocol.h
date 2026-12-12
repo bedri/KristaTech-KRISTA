@@ -253,6 +253,30 @@ extern const char* ADDRV2;
  * Indicates that a node prefers transaction inventory via wtxid (BIP339).
  */
 extern const char* WTXIDRELAY;
+/**
+ * Requests BIP-157 compact block filters for a height range.
+ */
+extern const char* GETCFILTERS;
+/**
+ * Delivers a BIP-157/158 compact block filter for a single block.
+ */
+extern const char* CFILTER;
+/**
+ * Requests BIP-157 filter headers for a height range.
+ */
+extern const char* GETCFHEADERS;
+/**
+ * Delivers BIP-157 filter hashes plus previous filter header.
+ */
+extern const char* CFHEADERS;
+/**
+ * Requests BIP-157 filter header checkpoints at 1000-block intervals.
+ */
+extern const char* GETCFCHECKPT;
+/**
+ * Delivers BIP-157 filter header checkpoints at 1000-block intervals.
+ */
+extern const char* CFCHECKPT;
 }; // namespace NetMsgType
 
 /* Get a vector of all valid message types (see above) */
@@ -279,6 +303,12 @@ enum ServiceFlags : uint64_t {
     // NODE_BLOOM_WITHOUT_MN means the node has the same features as NODE_BLOOM with the only difference
     // that the node doesn't want to receive master nodes messages. (the 1<<3 was not picked as constant because on bitcoin 0.14 is witness and we want that update here )
     NODE_BLOOM_WITHOUT_MN = (1 << 4),
+
+    // NODE_COMPACT_FILTERS means the node will service BIP-157 compact block filter requests.
+    NODE_COMPACT_FILTERS = (1 << 6),
+
+    // NODE_NETWORK_LIMITED means the node only keeps and serves the last 288 blocks (BIP-159).
+    NODE_NETWORK_LIMITED = (1 << 10),
 
     // BIP324 v2 encrypted P2P transport support
     NODE_P2P_V2 = (1 << 11),

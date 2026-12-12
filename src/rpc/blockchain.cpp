@@ -9,12 +9,14 @@
 
 #include "adam.h"
 #include "base58.h"
+#include "blockfilter.h"
 #include "checkpoints.h"
 #include "clientversion.h"
 #include "consensus/tx_verify.h"
 #include "consensus/upgrades.h"
 #include "evo/deterministicmns.h"
 #include "evo/rewardledger.h"
+#include "index/blockfilterindex.h"
 #include "init.h"
 #include "kernel.h"
 #include "llmq.h"
@@ -786,6 +788,9 @@ UniValue getblock(const JSONRPCRequest& request)
     CBlock block;
     CBlockIndex* pblockindex = mapBlockIndex[hash];
 
+    if (fHavePruned && !(pblockindex->nStatus & BLOCK_HAVE_DATA) && pblockindex->nTx > 0)
+        throw JSONRPCError(RPC_MISC_ERROR, "Block not available (pruned data)");
+
     if (!ReadBlockFromDisk(block, pblockindex))
         throw JSONRPCError(RPC_INTERNAL_ERROR, "Can't read block from disk");
 
@@ -1293,6 +1298,11 @@ UniValue getblockchaininfo(const JSONRPCRequest& request)
             "  \"difficulty\": xxxxxx,     (numeric) the current difficulty\n"
             "  \"verificationprogress\": xxxx, (numeric) estimate of verification progress [0..1]\n"
             "  \"chainwork\": \"xxxx\"     (string) total amount of work in active chain, in hexadecimal\n"
+            "  \"size_on_disk\": xxxxxx,   (numeric) the estimated size of the block and undo files on disk\n"
+            "  \"pruned\": xx,             (boolean) if the blocks are subject to pruning\n"
+            "  \"pruneheight\": xxxxxx,    (numeric) lowest-height complete block stored (only present if pruning is enabled)\n"
+            "  \"automatic_pruning\": xx,  (boolean) whether automatic pruning is enabled (only present if pruning is enabled)\n"
+            "  \"prune_target_size\": xxx, (numeric) the target size used by pruning (only present if automatic pruning is enabled)\n"
             "  \"upgrades\": {                (object) status of network upgrades\n"
             "     \"name\" : {                (string) name of upgrade\n"
             "        \"activationheight\": xxxxxx,  (numeric) block height of activation\n"
@@ -1318,6 +1328,16 @@ UniValue getblockchaininfo(const JSONRPCRequest& request)
     obj.push_back(Pair("difficulty", (double)GetDifficulty()));
     obj.push_back(Pair("verificationprogress", Checkpoints::GuessVerificationProgress(pChainTip)));
     obj.push_back(Pair("chainwork", pChainTip ? pChainTip->nChainWork.GetHex() : ""));
+    obj.push_back(Pair("size_on_disk", (int64_t)CalculateCurrentUsage()));
+    obj.push_back(Pair("pruned", fHavePruned));
+    if (fHavePruned) {
+        obj.push_back(Pair("pruneheight", GetPruneHeight()));
+        const bool fAutoPrune = fPruneMode && (nPruneTarget >= MIN_DISK_SPACE_FOR_BLOCK_FILES);
+        obj.push_back(Pair("automatic_pruning", fAutoPrune));
+        if (fAutoPrune) {
+            obj.push_back(Pair("prune_target_size", (int64_t)nPruneTarget));
+        }
+    }
     UniValue upgrades(UniValue::VOBJ);
 
     if (nTipHeight >= 0) {
@@ -2170,4 +2190,166 @@ UniValue scantxoutset(const JSONRPCRequest& request)
     ret.pushKV("total_amount", ValueFromAmount(totalAmount));
     return ret;
 }
+
+UniValue pruneblockchain(const JSONRPCRequest& request)
+{
+    if (request.fHelp || request.params.size() != 1)
+        throw std::runtime_error(
+            "pruneblockchain height\n"
+            "\nArguments:\n"
+            "1. \"height\"       (numeric, required) The block height to prune up to. May be set to a discrete height, or a unix timestamp\n"
+            "                  to prune blocks whose block time is at least 2 hours older than the provided timestamp.\n"
+            "\nResult:\n"
+            "n    (numeric) Height of the last block pruned.\n"
+            "\nExamples:\n" +
+            HelpExampleCli("pruneblockchain", "1000") +
+            HelpExampleRpc("pruneblockchain", "1000"));
+
+    if (!fPruneMode) {
+        throw JSONRPCError(RPC_MISC_ERROR, "Cannot prune blocks because node is not in prune mode.");
+    }
+
+    int64_t heightParam = request.params[0].get_int64();
+    if (heightParam < 0) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Negative block height.");
+    }
+
+    int height = 0;
+    {
+        LOCK(cs_main);
+        // Heights above 1000000000 are interpreted as UNIX timestamps (matching Bitcoin Core).
+        if (heightParam > 1000000000LL) {
+            const CBlockIndex* pindexMatch = nullptr;
+            const int tipHeight = chainActive.Height();
+            for (int h = 0; h <= tipHeight; ++h) {
+                const CBlockIndex* pindex = chainActive[h];
+                if (pindex && pindex->GetBlockTime() >= heightParam) {
+                    pindexMatch = pindex;
+                    break;
+                }
+            }
+            if (!pindexMatch) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "Could not find any block with timestamp >= parameter.");
+            }
+            height = pindexMatch->nHeight;
+        } else {
+            height = static_cast<int>(std::min<int64_t>(heightParam, std::numeric_limits<int>::max()));
+        }
+    }
+
+    const int nChainHeight = [&] {
+        LOCK(cs_main);
+        return chainActive.Height();
+    }();
+    height = std::min(height, nChainHeight);
+    return PruneBlockFilesManual(height);
+}
+
+UniValue getblockfilter(const JSONRPCRequest& request)
+{
+    if (request.fHelp || request.params.size() < 1 || request.params.size() > 2)
+        throw std::runtime_error(
+            "getblockfilter \"blockhash\" ( \"filtertype\" )\n"
+            "\nRetrieve a BIP 157 content filter for a particular block.\n"
+            "\nArguments:\n"
+            "1. blockhash     (string, required) The hash of the block\n"
+            "2. filtertype    (string, optional, default=\"basic\") The type name of the filter\n"
+            "\nResult:\n"
+            "{\n"
+            "  \"filter\" : \"hex\",    (string) the hex-encoded filter data\n"
+            "  \"header\" : \"hex\"     (string) the hex-encoded filter header\n"
+            "}\n"
+            "\nExamples:\n" +
+            HelpExampleCli("getblockfilter", "\"00000000000fd08c2fb661d2fcb0d49abb3a91e5f27082ce64feed3b4dede2e2\" \"basic\"") +
+            HelpExampleRpc("getblockfilter", "\"00000000000fd08c2fb661d2fcb0d49abb3a91e5f27082ce64feed3b4dede2e2\", \"basic\""));
+
+    uint256 blockHash = ParseHashV(request.params[0], "blockhash");
+
+    BlockFilterType filtertype = BlockFilterType::BASIC;
+    if (request.params.size() > 1 && !request.params[1].isNull()) {
+        const std::string& filtertypeName = request.params[1].get_str();
+        if (!BlockFilterTypeByName(filtertypeName, filtertype)) {
+            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, strprintf("Unknown filtertype %s", filtertypeName));
+        }
+    }
+
+    BlockFilterIndex* index = GetBlockFilterIndex(filtertype);
+    if (!index) {
+        throw JSONRPCError(RPC_MISC_ERROR, "Index is not enabled for filtertype " + BlockFilterTypeName(filtertype));
+    }
+
+    const CBlockIndex* pindex = nullptr;
+    {
+        LOCK(cs_main);
+        BlockMap::iterator mi = mapBlockIndex.find(blockHash);
+        if (mi == mapBlockIndex.end() || !mi->second) {
+            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Block not found");
+        }
+        pindex = mi->second;
+        if (!chainActive.Contains(pindex)) {
+            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Block not in active chain");
+        }
+    }
+
+    BlockFilter filter;
+    uint256 header;
+    if (!index->LookupFilter(pindex, filter) || !index->LookupFilterHeader(pindex, header)) {
+        throw JSONRPCError(RPC_MISC_ERROR, "Block filter not found (index may still be syncing)");
+    }
+
+    UniValue ret(UniValue::VOBJ);
+    const std::vector<unsigned char>& encoded = filter.GetEncodedFilter();
+    ret.pushKV("filter", HexStr(encoded.begin(), encoded.end()));
+    ret.pushKV("header", header.GetHex());
+    return ret;
+}
+
+UniValue getindexinfo(const JSONRPCRequest& request)
+{
+    if (request.fHelp || request.params.size() > 1)
+        throw std::runtime_error(
+            "getindexinfo ( \"index_name\" )\n"
+            "\nReturns the status of one or all available indices currently running in the node.\n"
+            "\nArguments:\n"
+            "1. index_name    (string, optional) Filter results for an index with a specific name.\n"
+            "\nResult:\n"
+            "{\n"
+            "  \"name\" : {\n"
+            "    \"synced\" : true|false,\n"
+            "    \"best_block_height\" : n\n"
+            "  }\n"
+            "}\n"
+            "\nExamples:\n" +
+            HelpExampleCli("getindexinfo", "") +
+            HelpExampleRpc("getindexinfo", ""));
+
+    std::string indexName;
+    if (request.params.size() > 0 && !request.params[0].isNull()) {
+        indexName = request.params[0].get_str();
+    }
+
+    UniValue result(UniValue::VOBJ);
+    LOCK(cs_main);
+
+    if (fTxIndex && (indexName.empty() || indexName == "txindex")) {
+        UniValue txindexObj(UniValue::VOBJ);
+        txindexObj.pushKV("synced", true);
+        txindexObj.pushKV("best_block_height", chainActive.Tip() ? chainActive.Height() : 0);
+        result.pushKV("txindex", txindexObj);
+    }
+
+    if (g_blockfilter_index) {
+        const BlockFilterIndex::Summary summary = g_blockfilter_index->GetSummary();
+        const std::string filterIndexName = summary.name + " block filter index";
+        if (indexName.empty() || indexName == filterIndexName) {
+            UniValue bfObj(UniValue::VOBJ);
+            bfObj.pushKV("synced", summary.synced);
+            bfObj.pushKV("best_block_height", summary.best_block_height);
+            result.pushKV(filterIndexName, bfObj);
+        }
+    }
+
+    return result;
+}
+
 

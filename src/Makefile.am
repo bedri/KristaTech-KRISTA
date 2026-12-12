@@ -108,8 +108,10 @@ BITCOIN_CORE_H = \
   bip324.h \
   bip38.h \
   bloom.h \
+  blockfilter.h \
   blocksignature.h \
   blockencodings.h \
+  index/blockfilterindex.h \
   chain.h \
   chainparams.h \
   chainparamsbase.h \
@@ -274,6 +276,7 @@ libbitcoin_server_a_SOURCES = \
   consensus/tx_verify.cpp \
   httprpc.cpp \
   httpserver.cpp \
+  index/blockfilterindex.cpp \
   init.cpp \
   llmq.cpp \
   dbwrapper.cpp \
@@ -449,6 +452,7 @@ libbitcoin_common_a_SOURCES = \
   crypto/musig2.cpp \
   consensus/merkle.cpp \
   blockencodings.cpp \
+  blockfilter.cpp \
   external_signer.cpp \
   primitives/block.cpp \
   primitives/transaction.cpp \

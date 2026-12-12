@@ -168,6 +168,7 @@ static const CRPCConvertParam vRPCConvertParams[] =
         {"deriveaddresses", 1},
         {"importdescriptors", 0},
         {"listdescriptors", 0},
+        {"pruneblockchain", 0},
         {"scantxoutset", 1},
     };
 

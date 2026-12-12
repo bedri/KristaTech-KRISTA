@@ -18,6 +18,7 @@
 
 #include "addrman.h"
 #include "amount.h"
+#include "blockfilter.h"
 #include "blocksignature.h"
 #include "chainparams.h"
 #include "base58.h"
@@ -28,6 +29,7 @@
 #include "consensus/tx_verify.h"
 #include "consensus/validation.h"
 #include "fs.h"
+#include "index/blockfilterindex.h"
 #include "init.h"
 #include "kernel.h"
 #include "llmq.h"
@@ -541,6 +543,8 @@ struct CNodeState {
     int nBlocksInFlight;
     //! Whether we consider this a preferred download peer.
     bool fPreferredDownload;
+    //! Services advertised by this peer in VERSION.
+    ServiceFlags nServices;
 
     CNodeBlocks nodeBlocks;
 
@@ -556,6 +560,7 @@ struct CNodeState {
         nStallingSince = 0;
         nBlocksInFlight = 0;
         fPreferredDownload = false;
+        nServices = NODE_NONE;
     }
 };
 
@@ -827,10 +832,16 @@ void FindNextBlocksToDownload(NodeId nodeid, unsigned int count, std::vector<CBl
                 // We consider the chain that this peer is on invalid.
                 return;
             }
-            if (pindex->nStatus & BLOCK_HAVE_DATA) {
+            if ((pindex->nStatus & BLOCK_HAVE_DATA) || chainActive.Contains(pindex)) {
                 if (pindex->nChainTx)
                     state->pindexLastCommonBlock = pindex;
             } else if (mapBlocksInFlight.count(pindex->GetBlockHash()) == 0) {
+                // BIP-159: Do not ask NODE_NETWORK_LIMITED-only peers for blocks outside their guaranteed 288-block window.
+                if (!(state->nServices & NODE_NETWORK) && (state->nServices & NODE_NETWORK_LIMITED) &&
+                    pindexBestHeader &&
+                    pindex->nHeight < pindexBestHeader->nHeight - static_cast<int>(NODE_NETWORK_LIMITED_MIN_BLOCKS - 2)) {
+                    return;
+                }
                 // The block is not already downloaded, and not yet in flight.
                 if (pindex->nHeight > nWindowEnd) {
                     // We reached the end of the window.
@@ -1112,58 +1123,51 @@ void static ProcessGetData(CNode* pfrom, CConnman& connman, std::atomic<bool>& i
                         }
                     }
                 }
-                // Don't send not-validated blocks
+                // Don't send not-validated or pruned blocks; report NOTFOUND if unavailable.
                 if (send && (mi->second->nStatus & BLOCK_HAVE_DATA)) {
                     // Send block from disk
                     CBlock block;
-                    if (!ReadBlockFromDisk(block, (*mi).second))
-                        assert(!"cannot load block from disk");
-                    const int nSendFlags = (inv.type & MSG_WITNESS_FLAG) ? 0 : SERIALIZE_TRANSACTION_NO_WITNESS;
-                    if (inv.type == MSG_BLOCK || inv.type == MSG_WITNESS_BLOCK)
-                        connman.PushMessage(pfrom, msgMaker.Make(nSendFlags, NetMsgType::BLOCK, block));
-                    else if (inv.type == MSG_CMPCT_BLOCK)
-                    {
-                        bool fUseWTXID = (pfrom->nCmpctBlockVersion == 2);
-                        CBlockHeaderAndShortTxIDs cmpct(block, fUseWTXID);
-                        connman.PushMessage(pfrom, msgMaker.Make(fUseWTXID ? 0 : SERIALIZE_TRANSACTION_NO_WITNESS, NetMsgType::CMPCTBLOCK, cmpct));
-                    }
-                    else // MSG_FILTERED_BLOCK / MSG_FILTERED_WITNESS_BLOCK
-                    {
-                        bool send = false;
-                        CMerkleBlock merkleBlock;
+                    if (!ReadBlockFromDisk(block, (*mi).second)) {
+                        vNotFound.push_back(inv);
+                    } else {
+                        const int nSendFlags = (inv.type & MSG_WITNESS_FLAG) ? 0 : SERIALIZE_TRANSACTION_NO_WITNESS;
+                        if (inv.type == MSG_BLOCK || inv.type == MSG_WITNESS_BLOCK)
+                            connman.PushMessage(pfrom, msgMaker.Make(nSendFlags, NetMsgType::BLOCK, block));
+                        else if (inv.type == MSG_CMPCT_BLOCK)
                         {
-                            LOCK(pfrom->cs_filter);
-                            if (pfrom->pfilter) {
-                                send = true;
-                                merkleBlock = CMerkleBlock(block, *pfrom->pfilter);
+                            bool fUseWTXID = (pfrom->nCmpctBlockVersion == 2);
+                            CBlockHeaderAndShortTxIDs cmpct(block, fUseWTXID);
+                            connman.PushMessage(pfrom, msgMaker.Make(fUseWTXID ? 0 : SERIALIZE_TRANSACTION_NO_WITNESS, NetMsgType::CMPCTBLOCK, cmpct));
+                        }
+                        else // MSG_FILTERED_BLOCK / MSG_FILTERED_WITNESS_BLOCK
+                        {
+                            bool send = false;
+                            CMerkleBlock merkleBlock;
+                            {
+                                LOCK(pfrom->cs_filter);
+                                if (pfrom->pfilter) {
+                                    send = true;
+                                    merkleBlock = CMerkleBlock(block, *pfrom->pfilter);
+                                }
+                            }
+                            if (send) {
+                                connman.PushMessage(pfrom, msgMaker.Make(NetMsgType::MERKLEBLOCK, merkleBlock));
+                                typedef std::pair<unsigned int, uint256> PairType;
+                                for (PairType& pair : merkleBlock.vMatchedTxn)
+                                    connman.PushMessage(pfrom, msgMaker.Make(nSendFlags, NetMsgType::TX, block.vtx[pair.first]));
                             }
                         }
-                        if (send) {
-                            connman.PushMessage(pfrom, msgMaker.Make(NetMsgType::MERKLEBLOCK, merkleBlock));
-                            // CMerkleBlock just contains hashes, so also push any transactions in the block the client did not see
-                            // This avoids hurting performance by pointlessly requiring a round-trip
-                            // Note that there is currently no way for a node to request any single transactions we didnt send here -
-                            // they must either disconnect and retry or request the full block.
-                            // Thus, the protocol spec specified allows for us to provide duplicate txn here,
-                            // however we MUST always provide at least what the remote peer needs
-                            typedef std::pair<unsigned int, uint256> PairType;
-                            for (PairType& pair : merkleBlock.vMatchedTxn)
-                                connman.PushMessage(pfrom, msgMaker.Make(nSendFlags, NetMsgType::TX, block.vtx[pair.first]));
-                        }
-                        // else
-                        // no response
-                    }
 
-                    // Trigger them to send a getblocks request for the next batch of inventory
-                    if (inv.hash == pfrom->hashContinue) {
-                        // Bypass PushInventory, this must send even if redundant,
-                        // and we want it right after the last block so they don't
-                        // wait for other stuff first.
-                        std::vector<CInv> vInv;
-                        vInv.push_back(CInv(MSG_BLOCK, chainActive.Tip()->GetBlockHash()));
-                        connman.PushMessage(pfrom, msgMaker.Make(NetMsgType::INV, vInv));
-                        pfrom->hashContinue.SetNull();
+                        // Trigger them to send a getblocks request for the next batch of inventory
+                        if (inv.hash == pfrom->hashContinue) {
+                            std::vector<CInv> vInv;
+                            vInv.push_back(CInv(MSG_BLOCK, chainActive.Tip()->GetBlockHash()));
+                            connman.PushMessage(pfrom, msgMaker.Make(NetMsgType::INV, vInv));
+                            pfrom->hashContinue.SetNull();
+                        }
                     }
+                } else {
+                    vNotFound.push_back(inv);
                 }
             } else if (inv.IsKnownType()) {
                 // Block-relay-only peers must never be served non-block inventory items
@@ -1491,7 +1495,7 @@ static bool ProcessAddrMessage(CNode* pfrom, CDataStream& vRecv, CConnman& connm
         if (!addr.IsValid())
             continue;
 
-        if ((addr.nServices & REQUIRED_SERVICES) != REQUIRED_SERVICES)
+        if (!(addr.nServices & (NODE_NETWORK | NODE_NETWORK_LIMITED)))
             continue;
 
         if (addr.nTime <= 100000000 || addr.nTime > nNow + 10 * 60)
@@ -1627,7 +1631,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         }
 
         pfrom->nStartingHeight = nStartingHeight;
-        pfrom->fClient = !(nServices & NODE_NETWORK);
+        pfrom->fClient = !(nServices & (NODE_NETWORK | NODE_NETWORK_LIMITED));
         {
             LOCK(pfrom->cs_filter);
             pfrom->fRelayTxes = pfrom->IsBlockOnlyConn() ? false : fRelay; // set to true after we get the first filter* message
@@ -1639,8 +1643,12 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
 
         {
             LOCK(cs_main);
-            // Potentially mark this peer as a preferred download peer.
-            UpdatePreferredDownload(pfrom, State(pfrom->GetId()));
+            CNodeState* pstate = State(pfrom->GetId());
+            if (pstate) {
+                pstate->nServices = static_cast<ServiceFlags>(nServices);
+                // Potentially mark this peer as a preferred download peer.
+                UpdatePreferredDownload(pfrom, pstate);
+            }
         }
 
         if (!pfrom->fInbound) {
@@ -1786,6 +1794,135 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
 
     else if (strCommand == NetMsgType::ADDRV2) {
         return ProcessAddrMessage(pfrom, vRecv, connman, true, interruptMsgProc);
+    }
+
+    else if (strCommand == NetMsgType::GETCFILTERS) {
+        uint8_t filter_type_u8;
+        uint32_t start_height;
+        uint256 stop_hash;
+        vRecv >> filter_type_u8 >> start_height >> stop_hash;
+
+        if (!(pfrom->GetLocalServices() & NODE_COMPACT_FILTERS)) {
+            return true;
+        }
+        const BlockFilterType filter_type = static_cast<BlockFilterType>(filter_type_u8);
+        BlockFilterIndex* filter_index = GetBlockFilterIndex(filter_type);
+        if (!filter_index || !filter_index->IsSynced()) {
+            return true;
+        }
+
+        std::vector<BlockFilter> filters;
+        {
+            LOCK(cs_main);
+            BlockMap::iterator mi = mapBlockIndex.find(stop_hash);
+            const CBlockIndex* stop_index = (mi != mapBlockIndex.end()) ? mi->second : nullptr;
+            if (!stop_index || !chainActive.Contains(stop_index)) {
+                return true;
+            }
+            if (start_height > static_cast<uint32_t>(stop_index->nHeight) ||
+                static_cast<uint32_t>(stop_index->nHeight) - start_height >= 1000) {
+                Misbehaving(pfrom->GetId(), 20);
+                return error("getcfilters range invalid from peer=%d (start=%u, stop=%d)",
+                             pfrom->id, start_height, stop_index->nHeight);
+            }
+            if (!filter_index->LookupFilterRange(static_cast<int>(start_height), stop_index, filters)) {
+                return true;
+            }
+        }
+
+        for (const BlockFilter& filter : filters) {
+            connman.PushMessage(pfrom, msgMaker.Make(NetMsgType::CFILTER, filter));
+        }
+        return true;
+    }
+
+    else if (strCommand == NetMsgType::GETCFHEADERS) {
+        uint8_t filter_type_u8;
+        uint32_t start_height;
+        uint256 stop_hash;
+        vRecv >> filter_type_u8 >> start_height >> stop_hash;
+
+        if (!(pfrom->GetLocalServices() & NODE_COMPACT_FILTERS)) {
+            return true;
+        }
+        const BlockFilterType filter_type = static_cast<BlockFilterType>(filter_type_u8);
+        BlockFilterIndex* filter_index = GetBlockFilterIndex(filter_type);
+        if (!filter_index || !filter_index->IsSynced()) {
+            return true;
+        }
+
+        uint256 prev_header;
+        std::vector<uint256> filter_hashes;
+        {
+            LOCK(cs_main);
+            BlockMap::iterator mi = mapBlockIndex.find(stop_hash);
+            const CBlockIndex* stop_index = (mi != mapBlockIndex.end()) ? mi->second : nullptr;
+            if (!stop_index || !chainActive.Contains(stop_index)) {
+                return true;
+            }
+            if (start_height > static_cast<uint32_t>(stop_index->nHeight) ||
+                static_cast<uint32_t>(stop_index->nHeight) - start_height >= 2000) {
+                Misbehaving(pfrom->GetId(), 20);
+                return error("getcfheaders range invalid from peer=%d (start=%u, stop=%d)",
+                             pfrom->id, start_height, stop_index->nHeight);
+            }
+            if (start_height > 0) {
+                const CBlockIndex* prev_index = stop_index->GetAncestor(static_cast<int>(start_height - 1));
+                if (!prev_index || !filter_index->LookupFilterHeader(prev_index, prev_header)) {
+                    return true;
+                }
+            }
+            if (!filter_index->LookupFilterHashRange(static_cast<int>(start_height), stop_index, filter_hashes)) {
+                return true;
+            }
+        }
+
+        connman.PushMessage(pfrom, msgMaker.Make(NetMsgType::CFHEADERS, filter_type_u8, stop_hash, prev_header, filter_hashes));
+        return true;
+    }
+
+    else if (strCommand == NetMsgType::GETCFCHECKPT) {
+        uint8_t filter_type_u8;
+        uint256 stop_hash;
+        vRecv >> filter_type_u8 >> stop_hash;
+
+        if (!(pfrom->GetLocalServices() & NODE_COMPACT_FILTERS)) {
+            return true;
+        }
+        const BlockFilterType filter_type = static_cast<BlockFilterType>(filter_type_u8);
+        BlockFilterIndex* filter_index = GetBlockFilterIndex(filter_type);
+        if (!filter_index || !filter_index->IsSynced()) {
+            return true;
+        }
+
+        std::vector<uint256> headers;
+        {
+            LOCK(cs_main);
+            BlockMap::iterator mi = mapBlockIndex.find(stop_hash);
+            const CBlockIndex* stop_index = (mi != mapBlockIndex.end()) ? mi->second : nullptr;
+            if (!stop_index || !chainActive.Contains(stop_index)) {
+                return true;
+            }
+            static constexpr int CFCHECKPT_INTERVAL = 1000;
+            headers.reserve(stop_index->nHeight / CFCHECKPT_INTERVAL);
+            for (int h = CFCHECKPT_INTERVAL; h <= stop_index->nHeight; h += CFCHECKPT_INTERVAL) {
+                uint256 header;
+                if (!filter_index->LookupFilterHeader(chainActive[h], header)) {
+                    return true;
+                }
+                headers.push_back(header);
+            }
+        }
+
+        connman.PushMessage(pfrom, msgMaker.Make(NetMsgType::CFCHECKPT, filter_type_u8, stop_hash, headers));
+        return true;
+    }
+
+    else if (strCommand == NetMsgType::CFILTER ||
+             strCommand == NetMsgType::CFHEADERS ||
+             strCommand == NetMsgType::CFCHECKPT) {
+        // Consume unsolicited compact filter responses when received as a non-client peer.
+        return true;
     }
 
 

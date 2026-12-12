@@ -36,6 +36,7 @@
 #include "consensus/tx_verify.h"
 #include "consensus/validation.h"
 #include "fs.h"
+#include "index/blockfilterindex.h"
 #include "init.h"
 #include "kernel.h"
 #include "llmq.h"
@@ -130,6 +131,10 @@ int nScriptCheckThreads = 0;
 std::atomic<bool> fImporting{false};
 std::atomic<bool> fReindex{false};
 bool fTxIndex = true;
+bool fPruneMode = false;
+bool fHavePruned = false;
+uint64_t nPruneTarget = 0;
+bool fCheckForPruning = false;
 bool fCheckBlockIndex = false;
 bool fVerifyingBlocks = false;
 size_t nCoinCacheUsage = 5000 * 300;
@@ -3760,10 +3765,180 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
 }
 
 
-bool FlushStateToDisk(CValidationState& state, FlushStateMode mode)
+unsigned int GetPruneMinBlocksToKeep()
+{
+    const unsigned int nCheckBlocks = static_cast<unsigned int>(
+        std::max<int64_t>(0, std::min<int64_t>(1000000, GetArg("-checkblocks", DEFAULT_CHECKBLOCKS))));
+    if (Params().IsRegTestNet()) {
+        return std::max<unsigned int>(MIN_BLOCKS_TO_KEEP, nCheckBlocks);
+    }
+    return std::max<unsigned int>(KRISTA_MAINNET_MIN_BLOCKS_TO_KEEP, nCheckBlocks + 100);
+}
+
+uint64_t CalculateCurrentUsage()
+{
+    LOCK(cs_LastBlockFile);
+    uint64_t nCurrentUsage = 0;
+    for (const CBlockFileInfo& info : vinfoBlockFile) {
+        nCurrentUsage += info.nSize + info.nUndoSize;
+    }
+    return nCurrentUsage;
+}
+
+int CalculateMaxPruneHeight()
+{
+    AssertLockHeld(cs_main);
+    if (!chainActive.Tip()) {
+        return -1;
+    }
+    int nMaxHeight = chainActive.Height() - static_cast<int>(GetPruneMinBlocksToKeep());
+    if (g_blockfilter_index) {
+        nMaxHeight = std::min(nMaxHeight, g_blockfilter_index->GetBestBlockHeight());
+    }
+    return std::max(nMaxHeight, -1);
+}
+
+int GetPruneHeight()
+{
+    AssertLockHeld(cs_main);
+    if (!fHavePruned || !chainActive.Tip()) {
+        return 0;
+    }
+    const CBlockIndex* pindex = chainActive.Tip();
+    while (pindex && pindex->pprev && (pindex->pprev->nStatus & BLOCK_HAVE_DATA)) {
+        pindex = pindex->pprev;
+    }
+    return pindex ? pindex->nHeight : 0;
+}
+
+void PruneOneBlockFile(const int fileNumber)
+{
+    AssertLockHeld(cs_main);
+    for (const auto& entry : mapBlockIndex) {
+        CBlockIndex* pindex = entry.second;
+        if (pindex && pindex->nFile == fileNumber && (pindex->nStatus & BLOCK_HAVE_MASK)) {
+            pindex->nStatus &= ~BLOCK_HAVE_MASK;
+            pindex->nFile = 0;
+            pindex->nDataPos = 0;
+            pindex->nUndoPos = 0;
+            setBlockIndexCandidates.erase(pindex);
+            setDirtyBlockIndex.insert(pindex);
+        }
+    }
+
+    LOCK(cs_LastBlockFile);
+    if (fileNumber >= 0 && fileNumber < static_cast<int>(vinfoBlockFile.size())) {
+        vinfoBlockFile[fileNumber].SetNull();
+        setDirtyFileInfo.insert(fileNumber);
+    }
+}
+
+void UnlinkPrunedFiles(const std::set<int>& setFilesToPrune)
+{
+    for (const int fileNumber : setFilesToPrune) {
+        CDiskBlockPos pos(fileNumber, 0);
+        boost::system::error_code ec;
+        const fs::path blkPath = GetBlockPosFilename(pos, "blk");
+        if (fs::exists(blkPath, ec) && !fs::remove(blkPath, ec)) {
+            LogPrintf("UnlinkPrunedFiles: failed to remove %s: %s\n", blkPath.string(), ec.message());
+        }
+        const fs::path revPath = GetBlockPosFilename(pos, "rev");
+        if (fs::exists(revPath, ec) && !fs::remove(revPath, ec)) {
+            LogPrintf("UnlinkPrunedFiles: failed to remove %s: %s\n", revPath.string(), ec.message());
+        }
+        LogPrint(BCLog::PRUNE, "Prune: unlinked blk%05u.dat / rev%05u.dat\n", fileNumber, fileNumber);
+    }
+}
+
+void FindFilesToPrune(std::set<int>& setFilesToPrune, uint64_t nPruneAfterHeight)
+{
+    AssertLockHeld(cs_main);
+    if (chainActive.Tip() == nullptr || nPruneTarget == 0) {
+        return;
+    }
+    if (static_cast<uint64_t>(chainActive.Height()) < nPruneAfterHeight) {
+        return;
+    }
+
+    const int nLastBlockWeCanPrune = CalculateMaxPruneHeight();
+    if (nLastBlockWeCanPrune < 0) {
+        return;
+    }
+
+    uint64_t nCurrentUsage = CalculateCurrentUsage();
+    // We leave room for one upcoming block + undo chunk pre-allocation buffer.
+    const uint64_t nBuffer = BLOCKFILE_CHUNK_SIZE + UNDOFILE_CHUNK_SIZE;
+    if (nCurrentUsage + nBuffer < nPruneTarget) {
+        return;
+    }
+
+    LOCK(cs_LastBlockFile);
+    for (int fileNumber = 0; fileNumber < static_cast<int>(vinfoBlockFile.size()); ++fileNumber) {
+        const uint64_t nBytesToPrune = vinfoBlockFile[fileNumber].nSize + vinfoBlockFile[fileNumber].nUndoSize;
+        if (nBytesToPrune == 0) {
+            continue;
+        }
+        if (fileNumber == nLastBlockFile) {
+            continue;
+        }
+        if (vinfoBlockFile[fileNumber].nHeightLast > static_cast<unsigned int>(nLastBlockWeCanPrune)) {
+            continue;
+        }
+        if (nCurrentUsage + nBuffer < nPruneTarget) {
+            break;
+        }
+
+        const unsigned int nHeightFirst = vinfoBlockFile[fileNumber].nHeightFirst;
+        const unsigned int nHeightLast = vinfoBlockFile[fileNumber].nHeightLast;
+        PruneOneBlockFile(fileNumber);
+        setFilesToPrune.insert(fileNumber);
+        nCurrentUsage -= nBytesToPrune;
+        LogPrint(BCLog::PRUNE, "Prune: target=%u current=%u pruning file %d (heights %u..%u)\n",
+                 nPruneTarget, nCurrentUsage, fileNumber, nHeightFirst, nHeightLast);
+        if (nCurrentUsage + nBuffer < nPruneTarget) {
+            break;
+        }
+    }
+}
+
+void FindFilesToPruneManual(std::set<int>& setFilesToPrune, int nManualPruneHeight)
+{
+    AssertLockHeld(cs_main);
+    if (chainActive.Tip() == nullptr || nManualPruneHeight < 0) {
+        return;
+    }
+
+    const int nLastBlockWeCanPrune = std::min(nManualPruneHeight, CalculateMaxPruneHeight());
+    if (nLastBlockWeCanPrune < 0) {
+        return;
+    }
+
+    LOCK(cs_LastBlockFile);
+    for (int fileNumber = 0; fileNumber < static_cast<int>(vinfoBlockFile.size()); ++fileNumber) {
+        if (vinfoBlockFile[fileNumber].nSize + vinfoBlockFile[fileNumber].nUndoSize == 0) {
+            continue;
+        }
+        if (fileNumber == nLastBlockFile) {
+            continue;
+        }
+        if (vinfoBlockFile[fileNumber].nHeightLast > static_cast<unsigned int>(nLastBlockWeCanPrune)) {
+            continue;
+        }
+
+        const unsigned int nHeightFirst = vinfoBlockFile[fileNumber].nHeightFirst;
+        const unsigned int nHeightLast = vinfoBlockFile[fileNumber].nHeightLast;
+        PruneOneBlockFile(fileNumber);
+        setFilesToPrune.insert(fileNumber);
+        LogPrint(BCLog::PRUNE, "Prune (manual): pruning file %d (heights %u..%u)\n",
+                 fileNumber, nHeightFirst, nHeightLast);
+    }
+}
+
+static bool FlushStateToDiskImpl(CValidationState& state, FlushStateMode mode, int nManualPruneHeight)
 {
     int64_t nMempoolUsage = mempool.DynamicMemoryUsage();
     LOCK(cs_main);
+    std::set<int> setFilesToPrune;
     static int64_t nLastWrite = 0;
     static int64_t nLastFlush = 0;
     static int64_t nLastSetChain = 0;
@@ -3793,8 +3968,10 @@ bool FlushStateToDisk(CValidationState& state, FlushStateMode mode)
         bool fPeriodicWrite = mode == FLUSH_STATE_PERIODIC && nNow > nLastWrite + (int64_t)DATABASE_WRITE_INTERVAL * 1000000;
         // It's been very long since we flushed the cache. Do this infrequently, to optimize cache usage.
         bool fPeriodicFlush = mode == FLUSH_STATE_PERIODIC && nNow > nLastFlush + (int64_t)DATABASE_FLUSH_INTERVAL * 1000000;
+        // Pruning requires flushing chainstate and block index before unlinking files on disk.
+        bool fFlushForPrune = fPruneMode && (fCheckForPruning || nManualPruneHeight >= 0) && !fReindex;
         // Combine all conditions that result in a full cache flush.
-        bool fDoFullFlush = (mode == FLUSH_STATE_ALWAYS) || fCacheLarge || fCacheCritical || fPeriodicFlush;
+        bool fDoFullFlush = (mode == FLUSH_STATE_ALWAYS) || fCacheLarge || fCacheCritical || fPeriodicFlush || fFlushForPrune;
         // Write blocks and block index to disk.
         if (fDoFullFlush || fPeriodicWrite) {
             // Depend on nMinDiskSpace to ensure we can write block index
@@ -3802,6 +3979,17 @@ bool FlushStateToDisk(CValidationState& state, FlushStateMode mode)
                 return state.Error("out of disk space");
             // First make sure all block and undo data is flushed to disk.
             FlushBlockFile();
+            if (fDoFullFlush && fFlushForPrune) {
+                if (nManualPruneHeight >= 0) {
+                    FindFilesToPruneManual(setFilesToPrune, nManualPruneHeight);
+                } else {
+                    FindFilesToPrune(setFilesToPrune, 0);
+                    fCheckForPruning = false;
+                }
+                if (!setFilesToPrune.empty()) {
+                    fHavePruned = true;
+                }
+            }
             // Then update all block file information (which may refer to block and undo files).
             {
                 std::vector<std::pair<int, const CBlockFileInfo*> > vFiles;
@@ -3818,6 +4006,11 @@ bool FlushStateToDisk(CValidationState& state, FlushStateMode mode)
                 }
                 if (!pblocktree->WriteBatchSync(vFiles, nLastBlockFile, vBlocks)) {
                     return AbortNode(state, "Files to write to block index database");
+                }
+                if (!setFilesToPrune.empty()) {
+                    if (!pblocktree->WriteFlag("prunedblockfiles", true)) {
+                        return AbortNode(state, "Failed to write prunedblockfiles flag");
+                    }
                 }
             }
             nLastWrite = nNow;
@@ -3873,6 +4066,10 @@ bool FlushStateToDisk(CValidationState& state, FlushStateMode mode)
             if (chainActive.Tip() && g_fAdamStateInitialized && !fVerifyingBlocks) {
                 FlushAdamStateToDisk(chainActive.Tip()->GetBlockHash());
             }
+            if (g_blockfilter_index && !setFilesToPrune.empty()) {
+                g_blockfilter_index->Flush();
+            }
+            UnlinkPrunedFiles(setFilesToPrune);
             nLastFlush = nNow;
         }
         if ((mode == FLUSH_STATE_ALWAYS || mode == FLUSH_STATE_PERIODIC) && nNow > nLastSetChain + (int64_t)DATABASE_WRITE_INTERVAL * 1000000) {
@@ -3887,11 +4084,33 @@ bool FlushStateToDisk(CValidationState& state, FlushStateMode mode)
     return true;
 }
 
+bool FlushStateToDisk(CValidationState& state, FlushStateMode mode)
+{
+    return FlushStateToDiskImpl(state, mode, -1);
+}
 
 void FlushStateToDisk()
 {
     CValidationState state;
-    FlushStateToDisk(state, FLUSH_STATE_ALWAYS);
+    FlushStateToDiskImpl(state, FLUSH_STATE_ALWAYS, -1);
+}
+
+void PruneAndFlush()
+{
+    LOCK(cs_main);
+    if (fPruneMode) {
+        fCheckForPruning = true;
+    }
+    CValidationState state;
+    FlushStateToDiskImpl(state, FLUSH_STATE_ALWAYS, -1);
+}
+
+int PruneBlockFilesManual(int nManualPruneHeight)
+{
+    LOCK(cs_main);
+    CValidationState state;
+    FlushStateToDiskImpl(state, FLUSH_STATE_ALWAYS, nManualPruneHeight);
+    return fHavePruned ? std::max(0, GetPruneHeight() - 1) : 0;
 }
 
 /** Update chainActive and related internal data structures. */
@@ -3962,6 +4181,9 @@ bool static DisconnectTip(CValidationState& state)
     // Advance chainActive.Tip() to pindexDelete->pprev before flushing ADAM/chain state or
     // resurrecting transactions into mempool so evodb/CheckSpecialTx and disk caches use the post-disconnect tip.
     chainActive.SetTip(pindexDelete->pprev);
+    if (g_blockfilter_index && !g_blockfilter_index->RewindTo(pindexDelete->pprev)) {
+        return AbortNode(state, "Failed to rewind block filter index");
+    }
     // Write the chain state to disk, if necessary.
     if (!FlushStateToDisk(state, FLUSH_STATE_ALWAYS))
         return false;
@@ -4038,6 +4260,9 @@ bool static ConnectTip(CValidationState& state, CBlockIndex* pindexNew, const CB
         nTimeConnectTotal += nTime3 - nTime2;
         LogPrint(BCLog::BENCH, "  - Connect total: %.2fms [%.2fs]\n", (nTime3 - nTime2) * 0.001, nTimeConnectTotal * 0.000001);
         assert(view.Flush());
+    }
+    if (g_blockfilter_index && !g_blockfilter_index->WriteBlock(*pblock, pindexNew)) {
+        return AbortNode(state, "Failed to write block filter index");
     }
     int64_t nTime4 = GetTimeMicros();
     nTimeFlush += nTime4 - nTime3;
@@ -4744,6 +4969,9 @@ bool FindBlockPos(CValidationState& state, CDiskBlockPos& pos, unsigned int nAdd
             LogPrintf("Leaving block file %i: %s\n", nFile, vinfoBlockFile[nFile].ToString());
             FlushBlockFile(true);
             nFile++;
+            if (fPruneMode) {
+                fCheckForPruning = true;
+            }
             if (vinfoBlockFile.size() <= nFile) {
                 vinfoBlockFile.resize(nFile + 1);
             }
@@ -6023,7 +6251,7 @@ bool static LoadBlockIndexDB(std::string& strError)
 
         CBlockIndex* pindex = item.second;
         pindex->nChainWork = (pindex->pprev ? pindex->pprev->nChainWork : 0) + GetBlockProof(*pindex);
-        if (pindex->nStatus & BLOCK_HAVE_DATA) {
+        if (pindex->nTx) {
             if (pindex->pprev) {
                 if (pindex->pprev->nChainTx) {
                     pindex->nChainTx = pindex->pprev->nChainTx + pindex->nTx;
@@ -6035,7 +6263,7 @@ bool static LoadBlockIndexDB(std::string& strError)
                 pindex->nChainTx = pindex->nTx;
             }
         }
-        if (pindex->IsValid(BLOCK_VALID_TRANSACTIONS) && (pindex->nChainTx || pindex->pprev == NULL))
+        if ((pindex->nStatus & BLOCK_HAVE_DATA) && pindex->IsValid(BLOCK_VALID_TRANSACTIONS) && (pindex->nChainTx || pindex->pprev == NULL))
             setBlockIndexCandidates.insert(pindex);
         if (pindex->nStatus & BLOCK_FAILED_MASK && (!pindexBestInvalid || pindex->nChainWork > pindexBestInvalid->nChainWork))
             pindexBestInvalid = pindex;
@@ -6091,6 +6319,10 @@ bool static LoadBlockIndexDB(std::string& strError)
     // Check whether we have a transaction index
     pblocktree->ReadFlag("txindex", fTxIndex);
     LogPrintf("LoadBlockIndexDB(): transaction index %s\n", fTxIndex ? "enabled" : "disabled");
+
+    // Check whether we have pruned block files
+    pblocktree->ReadFlag("prunedblockfiles", fHavePruned);
+    LogPrintf("LoadBlockIndexDB(): block files %s\n", fHavePruned ? "pruned" : "unpruned");
 
     // If this is written true before the next client init, then we know the shutdown process failed
     pblocktree->WriteFlag("shutdown", false);
@@ -6159,6 +6391,10 @@ bool CVerifyDB::VerifyDB(CCoinsView* coinsview, int nCheckLevel, int nCheckDepth
         uiInterface.ShowProgress(_("Verifying blocks..."), std::max(1, std::min(99, (int)(((double)(chainHeight - pindex->nHeight)) / (double)nCheckDepth * (nCheckLevel >= 4 ? 50 : 100)))));
         if (pindex->nHeight < chainHeight - nCheckDepth)
             break;
+        if (fHavePruned && !(pindex->nStatus & BLOCK_HAVE_DATA)) {
+            LogPrintf("VerifyDB(): stopping verification at pruned block %d\n", pindex->nHeight);
+            break;
+        }
         CBlock block;
         // check level 0: read from disk
         if (!ReadBlockFromDisk(block, pindex))
@@ -6170,7 +6406,7 @@ bool CVerifyDB::VerifyDB(CCoinsView* coinsview, int nCheckLevel, int nCheckDepth
         if (nCheckLevel >= 2 && pindex) {
             CBlockUndo undo;
             CDiskBlockPos pos = pindex->GetUndoPos();
-            if (!pos.IsNull()) {
+            if (!pos.IsNull() && (pindex->nStatus & BLOCK_HAVE_UNDO)) {
                 if (!UndoReadFromDisk(undo, pos, pindex->pprev->GetBlockHash()))
                     return error("%s: *** found bad undo data at %d, hash=%s\n", __func__, pindex->nHeight, pindex->GetBlockHash().ToString());
             }
@@ -6233,6 +6469,7 @@ void UnloadBlockIndex()
     nBlockSequenceId = 1;
     setDirtyBlockIndex.clear();
     setDirtyFileInfo.clear();
+    fHavePruned = false;
     ClearNetProcessingState();
 
     for (BlockMap::value_type& entry : mapBlockIndex) {
@@ -6429,14 +6666,16 @@ void CheckBlockIndex()
     size_t nNodes = 0;
     int nHeight = 0;
     CBlockIndex* pindexFirstInvalid = NULL;         // Oldest ancestor of pindex which is invalid.
-    CBlockIndex* pindexFirstMissing = NULL;         // Oldest ancestor of pindex which does not have BLOCK_HAVE_DATA.
+    CBlockIndex* pindexFirstMissing = NULL;         // Oldest ancestor of pindex which does not have BLOCK_HAVE_DATA (or nTx == 0 when pruned).
+    CBlockIndex* pindexFirstMissingData = NULL;     // Oldest ancestor of pindex which does not have BLOCK_HAVE_DATA.
     CBlockIndex* pindexFirstNotTreeValid = NULL;    // Oldest ancestor of pindex which does not have BLOCK_VALID_TREE (regardless of being valid or not).
     CBlockIndex* pindexFirstNotChainValid = NULL;   // Oldest ancestor of pindex which does not have BLOCK_VALID_CHAIN (regardless of being valid or not).
     CBlockIndex* pindexFirstNotScriptsValid = NULL; // Oldest ancestor of pindex which does not have BLOCK_VALID_SCRIPTS (regardless of being valid or not).
     while (pindex != NULL) {
         nNodes++;
         if (pindexFirstInvalid == NULL && pindex->nStatus & BLOCK_FAILED_VALID) pindexFirstInvalid = pindex;
-        if (pindexFirstMissing == NULL && !(pindex->nStatus & BLOCK_HAVE_DATA)) pindexFirstMissing = pindex;
+        if (pindexFirstMissing == NULL && pindex->nTx == 0) pindexFirstMissing = pindex;
+        if (pindexFirstMissingData == NULL && !(pindex->nStatus & BLOCK_HAVE_DATA)) pindexFirstMissingData = pindex;
         if (pindex->pprev != NULL && pindexFirstNotTreeValid == NULL && (pindex->nStatus & BLOCK_VALID_MASK) < BLOCK_VALID_TREE) pindexFirstNotTreeValid = pindex;
         if (pindex->pprev != NULL && pindexFirstNotChainValid == NULL && (pindex->nStatus & BLOCK_VALID_MASK) < BLOCK_VALID_CHAIN) pindexFirstNotChainValid = pindex;
         if (pindex->pprev != NULL && pindexFirstNotScriptsValid == NULL && (pindex->nStatus & BLOCK_VALID_MASK) < BLOCK_VALID_SCRIPTS) pindexFirstNotScriptsValid = pindex;
@@ -6447,12 +6686,17 @@ void CheckBlockIndex()
             assert(pindex->GetBlockHash() == Params().GetConsensus().hashGenesisBlock); // Genesis block's hash must match.
             assert(pindex == chainActive.Genesis());                       // The current active chain's genesis block must be this block.
         }
-        // HAVE_DATA is equivalent to VALID_TRANSACTIONS and equivalent to nTx > 0 (we stored the number of transactions in the block)
-        assert(!(pindex->nStatus & BLOCK_HAVE_DATA) == (pindex->nTx == 0));
+        // If unpruned, HAVE_DATA is equivalent to VALID_TRANSACTIONS and nTx > 0.
+        // If pruned, HAVE_DATA still implies nTx > 0, while pruned blocks keep VALID_TRANSACTIONS and nTx > 0 without HAVE_DATA.
+        if (!fHavePruned) {
+            assert(!(pindex->nStatus & BLOCK_HAVE_DATA) == (pindex->nTx == 0));
+        } else {
+            assert(!(pindex->nStatus & BLOCK_HAVE_DATA) || (pindex->nTx > 0));
+        }
         assert(((pindex->nStatus & BLOCK_VALID_MASK) >= BLOCK_VALID_TRANSACTIONS) == (pindex->nTx > 0));
         if (pindex->nChainTx == 0) assert(pindex->nSequenceId == 0); // nSequenceId can't be set for blocks that aren't linked
-        // All parents having data is equivalent to all parents being VALID_TRANSACTIONS, which is equivalent to nChainTx being set.
-        assert((pindexFirstMissing != NULL) == (pindex->nChainTx == 0));                                             // nChainTx == 0 is used to signal that all parent block's transaction data is available.
+        // All parents having transaction counts is equivalent to nChainTx being set.
+        assert((pindexFirstMissing != NULL) == (pindex->nChainTx == 0));
         assert(pindex->nHeight == nHeight);                                                                          // nHeight must be consistent.
         assert(pindex->pprev == NULL || pindex->nChainWork >= pindex->pprev->nChainWork);                            // For every block except the genesis block, the chainwork must be larger than the parent's.
         assert(nHeight < 2 || (pindex->pskip && (pindex->pskip->nHeight < nHeight)));                                // The pskip pointer must point back for all but the first 2 blocks.
@@ -6464,11 +6708,11 @@ void CheckBlockIndex()
             // Checks for not-invalid blocks.
             assert((pindex->nStatus & BLOCK_FAILED_MASK) == 0); // The failed mask cannot be set for blocks without invalid parents.
         }
-        if (!CBlockIndexWorkComparator()(pindex, chainActive.Tip()) && pindexFirstMissing == NULL) {
-            if (pindexFirstInvalid == NULL) { // If this block sorts at least as good as the current tip and is valid, it must be in setBlockIndexCandidates.
+        if ((pindex->nStatus & BLOCK_HAVE_DATA) && !CBlockIndexWorkComparator()(pindex, chainActive.Tip()) && pindexFirstMissing == NULL) {
+            if (pindexFirstInvalid == NULL && (!fHavePruned || pindexFirstMissingData == NULL || chainActive.Contains(pindex))) {
                 assert(setBlockIndexCandidates.count(pindex));
             }
-        } else { // If this block sorts worse than the current tip, it cannot be in setBlockIndexCandidates.
+        } else { // If this block sorts worse than the current tip or lacks data/chainTx, it cannot be in setBlockIndexCandidates.
             assert(setBlockIndexCandidates.count(pindex) == 0);
         }
         // Check whether this block is in mapBlocksUnlinked.
@@ -6482,11 +6726,12 @@ void CheckBlockIndex()
             }
             rangeUnlinked.first++;
         }
-        if (pindex->pprev && pindex->nStatus & BLOCK_HAVE_DATA && pindexFirstMissing != NULL) {
-            if (pindexFirstInvalid == NULL) { // If this block has block data available, some parent doesn't, and has no invalid parents, it must be in mapBlocksUnlinked.
+        if (pindex->pprev && (pindex->nStatus & BLOCK_HAVE_DATA) && pindexFirstMissing != NULL) {
+            if (pindexFirstInvalid == NULL) { // If this block has block data available, some parent lacks tx count, and has no invalid parents, it must be in mapBlocksUnlinked.
                 assert(foundInUnlinked);
             }
-        } else { // If this block does not have block data available, or all parents do, it cannot be in mapBlocksUnlinked.
+        } else if (!fHavePruned || !(pindex->nStatus & BLOCK_HAVE_DATA) || pindexFirstMissingData == NULL) {
+            // If this block does not have block data available, or all parents have data and tx count, it cannot be in mapBlocksUnlinked.
             assert(!foundInUnlinked);
         }
         // assert(pindex->GetBlockHash() == pindex->GetBlockHeader().GetHash()); // Perhaps too slow
@@ -6507,6 +6752,7 @@ void CheckBlockIndex()
             // If pindex was the first with a certain property, unset the corresponding variable.
             if (pindex == pindexFirstInvalid) pindexFirstInvalid = NULL;
             if (pindex == pindexFirstMissing) pindexFirstMissing = NULL;
+            if (pindex == pindexFirstMissingData) pindexFirstMissingData = NULL;
             if (pindex == pindexFirstNotTreeValid) pindexFirstNotTreeValid = NULL;
             if (pindex == pindexFirstNotChainValid) pindexFirstNotChainValid = NULL;
             if (pindex == pindexFirstNotScriptsValid) pindexFirstNotScriptsValid = NULL;

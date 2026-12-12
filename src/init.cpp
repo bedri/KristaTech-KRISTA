@@ -24,6 +24,7 @@
 #include "evo/rewardledger.h"
 #include "addrman.h"
 #include "amount.h"
+#include "blockfilter.h"
 #include "checkpoints.h"
 #include "compat/sanity.h"
 #include "consensus/upgrades.h"
@@ -32,6 +33,7 @@
 #include "fs.h"
 #include "httpserver.h"
 #include "httprpc.h"
+#include "index/blockfilterindex.h"
 #include "key.h"
 #include "main.h"
 #include "kernel.h"
@@ -278,6 +280,10 @@ void PrepareShutdown()
             //record that client took the proper shutdown procedure
             pblocktree->WriteFlag("shutdown", true);
         }
+        if (g_blockfilter_index) {
+            g_blockfilter_index->Flush();
+            g_blockfilter_index.reset();
+        }
         delete pcoinsTip;
         pcoinsTip = NULL;
         delete pcoinscatcher;
@@ -439,6 +445,8 @@ std::string HelpMessage(HelpMessageMode mode)
 #ifndef WIN32
     strUsage += HelpMessageOpt("-pid=<file>", strprintf(_("Specify pid file (default: %s)"), KRISTATECH_PID_FILENAME));
 #endif
+    strUsage += HelpMessageOpt("-prune=<n>", strprintf(_("Reduce storage requirements by enabling pruning (deleting) of old blocks. This allows the pruneblockchain RPC to be called to delete specific blocks, and enables automatic pruning of old blocks if a target size in MiB is provided. 0 = disable (default), 1 = allow manual pruning via RPC, >=%u = automatically prune block files to stay under the specified target size in MiB."), MIN_DISK_SPACE_FOR_BLOCK_FILES / 1024 / 1024));
+    strUsage += HelpMessageOpt("-blockfilterindex=<type>", strprintf(_("Maintain an index of compact filters by block (default: 0, values: %s). If <type> is not supplied or if <type> = 1, indexes for all known types are enabled."), ListBlockFilterTypes()));
     strUsage += HelpMessageOpt("-reindex", _("Rebuild block chain index from current blk000??.dat files") + " " + _("on startup"));
     strUsage += HelpMessageOpt("-reindexmoneysupply", strprintf(_("Reindex the %s and z%s money supply statistics"), CURRENCY_UNIT, CURRENCY_UNIT) + " " + _("on startup"));
     strUsage += HelpMessageOpt("-resync", _("Delete blockchain folders and resync from scratch") + " " + _("on startup"));
@@ -1229,11 +1237,66 @@ bool AppInit2()
     fIsBareMultisigStd = GetBoolArg("-permitbaremultisig", DEFAULT_PERMIT_BAREMULTISIG);
     nMaxDatacarrierBytes = GetArg("-datacarriersize", nMaxDatacarrierBytes);
 
+    // Block pruning configuration
+    int64_t nPruneArg = GetArg("-prune", 0);
+    if (nPruneArg < 0) {
+        return UIError(_("Prune cannot be configured with a negative value."));
+    }
+    if (nPruneArg == 1) {
+        fPruneMode = true;
+        nPruneTarget = 0;
+        LogPrintf("Block pruning enabled. Use RPC call pruneblockchain(height) to manually prune blocks.\n");
+    } else if (nPruneArg > 1) {
+        const uint64_t targetBytes = static_cast<uint64_t>(nPruneArg) * 1024ULL * 1024ULL;
+        if (targetBytes < MIN_DISK_SPACE_FOR_BLOCK_FILES) {
+            return UIError(strprintf(_("Prune configured below the minimum of %d MiB. Please use a higher number."),
+                                     MIN_DISK_SPACE_FOR_BLOCK_FILES / 1024 / 1024));
+        }
+        fPruneMode = true;
+        nPruneTarget = targetBytes;
+        LogPrintf("Block pruning enabled with target size %llu MiB.\n", (unsigned long long)nPruneArg);
+    } else {
+        fPruneMode = false;
+        nPruneTarget = 0;
+    }
+
+    if (fPruneMode) {
+        if (GetBoolArg("-masternode", DEFAULT_MASTERNODE)) {
+            return UIError(_("Prune mode is incompatible with -masternode."));
+        }
+        if (GetBoolArg("-rescan", false)) {
+            return UIError(_("Prune mode is incompatible with -rescan."));
+        }
+        if (mapArgs.count("-txindex") && GetBoolArg("-txindex", false)) {
+            return UIError(_("Prune mode is incompatible with -txindex."));
+        }
+        if (SoftSetBoolArg("-txindex", false)) {
+            LogPrintf("AppInit2 : parameter interaction: -prune enabled -> setting -txindex=0\n");
+        }
+    }
+
+    bool fBlockFilterIndex = false;
+    if (mapArgs.count("-blockfilterindex")) {
+        const std::string strFilterArg = mapArgs["-blockfilterindex"];
+        if (strFilterArg.empty() || strFilterArg == "1" || strFilterArg == "basic") {
+            fBlockFilterIndex = true;
+        } else if (strFilterArg == "0") {
+            fBlockFilterIndex = false;
+        } else {
+            return UIError(strprintf(_("Unknown -blockfilterindex value %s."), strFilterArg));
+        }
+    }
+
     ServiceFlags nLocalServices = ServiceFlags(NODE_NETWORK | NODE_WITNESS);
     ServiceFlags nRelevantServices = ServiceFlags(NODE_NETWORK | NODE_WITNESS);
 
+    if (fPruneMode) {
+        nLocalServices = ServiceFlags((nLocalServices & ~NODE_NETWORK) | NODE_NETWORK_LIMITED);
+    }
     if (GetBoolArg("-peerbloomfilters", DEFAULT_PEERBLOOMFILTERS))
         nLocalServices = ServiceFlags(nLocalServices | NODE_BLOOM);
+    if (fBlockFilterIndex)
+        nLocalServices = ServiceFlags(nLocalServices | NODE_COMPACT_FILTERS);
     if (GetBoolArg("-v2transport", true))
         nLocalServices = ServiceFlags(nLocalServices | NODE_P2P_V2);
 
@@ -1706,6 +1769,16 @@ bool AppInit2()
                     break;
                 }
 
+                // Check for pruned data vs non-pruned / incompatible options
+                if (fHavePruned && !fPruneMode && !fReindex) {
+                    strLoadError = _("You need to rebuild the database using -reindex to go back to unpruned mode. This will redownload the entire blockchain.");
+                    break;
+                }
+                if (fHavePruned && fTxIndex) {
+                    strLoadError = _("Prune mode is incompatible with -txindex. Rebuild the database using -reindex.");
+                    break;
+                }
+
                 {
                     LOCK(cs_main);
                     nMoneySupply = 0;
@@ -1822,6 +1895,20 @@ bool AppInit2()
                         strLoadError = _("Corrupted block database detected");
                         fVerifyingBlocks = false;
                         break;
+                    }
+
+                    if (!ShutdownRequested() && fBlockFilterIndex) {
+                        g_blockfilter_index.reset(new BlockFilterIndex(BlockFilterType::BASIC, DEFAULT_FILTER_INDEX_CACHE, false, fReindex));
+                        if (!g_blockfilter_index->Init(chainActive, ShutdownRequested)) {
+                            g_blockfilter_index.reset();
+                            strLoadError = _("Failed to initialize block filter index. Rebuild the database using -reindex if blocks are pruned.");
+                            fVerifyingBlocks = false;
+                            break;
+                        }
+                    }
+
+                    if (fPruneMode && !fReindex) {
+                        fCheckForPruning = true;
                     }
 
                     if (!ShutdownRequested()) {
