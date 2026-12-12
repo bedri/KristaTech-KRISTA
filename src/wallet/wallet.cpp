@@ -8,6 +8,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include "wallet/wallet.h"
+#include "wallet/walletmanager.h"
 #include "adam.h"
 #include "chainparams.h"
 #include "consensus/tx_verify.h"
@@ -2023,52 +2024,99 @@ std::set<uint256> CWalletTx::GetConflicts() const
 
 bool CWallet::Verify()
 {
-    std::string walletFile = GetArg("-wallet", DEFAULT_WALLET_DAT);
-    std::string strDataDir = GetDataDir().string();
+    std::string walletDirErr;
+    fs::path walletDir = WalletManager::GetWalletDir(&walletDirErr);
+    if (walletDir.empty()) {
+        return UIError(walletDirErr);
+    }
 
-    // Wallet file must be a plain filename without a directory
-    fs::path wallet_file_path(walletFile);
-    if (walletFile != wallet_file_path.filename().string())
-        return UIError(strprintf(_("Wallet %s resides outside data directory %s"), walletFile, strDataDir));
+    std::vector<std::string> vWalletFiles = mapMultiArgs.count("-wallet")
+        ? mapMultiArgs["-wallet"]
+        : std::vector<std::string>{DEFAULT_WALLET_DAT};
+    if (vWalletFiles.empty()) {
+        vWalletFiles.push_back(DEFAULT_WALLET_DAT);
+    }
 
-    LogPrintf("Using wallet %s\n", walletFile);
-    uiInterface.InitMessage(_("Verifying wallet..."));
-
-    if (!bitdb.Open(GetDataDir())) {
-        // try moving the database env out of the way
-        fs::path pathDatabase = GetDataDir() / "database";
-        fs::path pathDatabaseBak = GetDataDir() / strprintf("database.%d.bak", GetTime());
-        try {
-            fs::rename(pathDatabase, pathDatabaseBak);
-            LogPrintf("Moved old %s to %s. Retrying.\n", pathDatabase.string(), pathDatabaseBak.string());
-        } catch (const fs::filesystem_error& error) {
-            // failure is ok (well, not really, but it's not worse than what we started with)
+    std::set<fs::path> seenPaths;
+    std::set<std::string> seenNames;
+    for (const std::string& rawWalletArg : vWalletFiles) {
+        std::string valErr;
+        if (!WalletManager::ValidateWalletName(rawWalletArg, valErr)) {
+            return UIError(strprintf(_("Invalid wallet name '%s': %s"), rawWalletArg, valErr));
+        }
+        if (!seenNames.insert(rawWalletArg).second) {
+            return UIError(strprintf(_("Duplicate -wallet option '%s' specified"), rawWalletArg));
         }
 
-        // try again
+        fs::path absPath;
+        std::string dbKey;
+        std::string loadErr;
+        if (WalletManager::ResolveWalletPathForLoad(rawWalletArg, absPath, dbKey, loadErr)) {
+            if (!seenPaths.insert(absPath).second) {
+                return UIError(strprintf(_("Duplicate wallet file '%s' specified"), absPath.string()));
+            }
+            LogPrintf("Using wallet %s\n", dbKey);
+            uiInterface.InitMessage(_("Verifying wallet..."));
+
+            const WalletDBFormat fmt = DetectWalletDBFormat(absPath);
+            if (fmt == WalletDBFormat::SQLITE) {
+                std::string sqlErr;
+                if (!g_sqlitedb.Verify(dbKey, sqlErr)) {
+                    return UIError(strprintf(_("SQLite wallet %s failed verification: %s"), dbKey, sqlErr));
+                }
+                continue;
+            }
+            if (fmt == WalletDBFormat::UNKNOWN && fs::file_size(absPath) > 0) {
+                return UIError(strprintf(_("Wallet file %s has unrecognized or corrupt database format"), dbKey));
+            }
+        } else {
+            fs::path newPath = (rawWalletArg.empty() ? (walletDir / DEFAULT_WALLET_DAT) : (walletDir / rawWalletArg)).lexically_normal();
+            if (WalletManager::HasSymlinkInSubpath(newPath, walletDir, loadErr)) {
+                return UIError(loadErr);
+            }
+            if (!seenPaths.insert(newPath).second) {
+                return UIError(strprintf(_("Duplicate wallet file '%s' specified"), newPath.string()));
+            }
+            absPath = newPath;
+            dbKey = rawWalletArg;
+            LogPrintf("Using wallet %s\n", rawWalletArg);
+            uiInterface.InitMessage(_("Verifying wallet..."));
+            if (!GetBoolArg("-legacywallet", false)) {
+                continue;
+            }
+        }
+
         if (!bitdb.Open(GetDataDir())) {
-            // if it still fails, it probably means we can't even create the database env
-            return UIError(strprintf(_("Error initializing wallet database environment %s!"), strDataDir));
-        }
-    }
+            fs::path pathDatabase = GetDataDir() / "database";
+            fs::path pathDatabaseBak = GetDataDir() / strprintf("database.%d.bak", GetTime());
+            try {
+                fs::rename(pathDatabase, pathDatabaseBak);
+                LogPrintf("Moved old %s to %s. Retrying.\n", pathDatabase.string(), pathDatabaseBak.string());
+            } catch (const fs::filesystem_error&) {
+            }
 
-    if (GetBoolArg("-salvagewallet", false)) {
-        // Recover readable keypairs:
-        if (!CWalletDB::Recover(bitdb, walletFile, true))
-            return false;
-    }
-
-    if (fs::exists(GetDataDir() / walletFile)) {
-        CDBEnv::VerifyResult r = bitdb.Verify(walletFile, CWalletDB::Recover);
-        if (r == CDBEnv::RECOVER_OK) {
-            UIWarning(strprintf(_("Warning: wallet file corrupt, data salvaged!"
-                                     " Original %s saved as %s in %s; if"
-                                     " your balance or transactions are incorrect you should"
-                                     " restore from a backup."),
-                    walletFile, "wallet.{timestamp}.bak", strDataDir));
+            if (!bitdb.Open(GetDataDir())) {
+                return UIError(strprintf(_("Error initializing wallet database environment %s!"), GetDataDir().string()));
+            }
         }
-        if (r == CDBEnv::RECOVER_FAIL)
-            return UIError(strprintf(_("%s corrupt, salvage failed"), walletFile));
+
+        if (GetBoolArg("-salvagewallet", false)) {
+            if (!CWalletDB::Recover(bitdb, dbKey, true))
+                return false;
+        }
+
+        if (fs::exists(absPath)) {
+            CDBEnv::VerifyResult r = bitdb.Verify(dbKey, CWalletDB::Recover);
+            if (r == CDBEnv::RECOVER_OK) {
+                UIWarning(strprintf(_("Warning: wallet file corrupt, data salvaged!"
+                                         " Original %s saved as %s in %s; if"
+                                         " your balance or transactions are incorrect you should"
+                                         " restore from a backup."),
+                        dbKey, "wallet.{timestamp}.bak", GetDataDir().string()));
+            }
+            if (r == CDBEnv::RECOVER_FAIL)
+                return UIError(strprintf(_("%s corrupt, salvage failed"), dbKey));
+        }
     }
 
     return true;
@@ -4539,7 +4587,8 @@ std::string CWallet::GetWalletHelpString(bool showDebug)
     strUsage += HelpMessageOpt("-sendfreetransactions", strprintf(_("Send transactions as zero-fee transactions if possible (default: %u)"), DEFAULT_SEND_FREE_TRANSACTIONS));
     strUsage += HelpMessageOpt("-txconfirmtarget=<n>", strprintf(_("If paytxfee is not set, include enough fee so transactions begin confirmation on average within n blocks (default: %u)"), 1));
     strUsage += HelpMessageOpt("-upgradewallet", _("Upgrade wallet to latest format") + " " + _("on startup"));
-    strUsage += HelpMessageOpt("-wallet=<file>", _("Specify wallet file (within data directory)") + " " + strprintf(_("(default: %s)"), DEFAULT_WALLET_DAT));
+    strUsage += HelpMessageOpt("-wallet=<file>", _("Specify wallet file or name (may be specified multiple times, default: wallet.dat)"));
+    strUsage += HelpMessageOpt("-walletdir=<dir>", _("Specify directory to hold wallets (default: <datadir>/wallets if exists or <datadir>)"));
     strUsage += HelpMessageOpt("-walletnotify=<cmd>", _("Execute command when a wallet transaction changes (%s in cmd is replaced by TxID)"));
     strUsage += HelpMessageOpt("-walletrbf", strprintf(_("Send transactions with full-RBF opt-in signaling (BIP-125, default: %u)"), DEFAULT_WALLET_RBF ? 1 : 0));
     strUsage += HelpMessageOpt("-zapwallettxes=<mode>", _("Delete all wallet transactions and only recover those parts of the blockchain through -rescan on startup") +
@@ -4759,13 +4808,49 @@ bool CWallet::InitLoadWallet()
         return true;
     }
 
-    std::string walletFile = GetArg("-wallet", DEFAULT_WALLET_DAT);
+    const bool fExplicitWallet = mapMultiArgs.count("-wallet") && !mapMultiArgs["-wallet"].empty();
+    std::vector<std::string> vWalletArgs = fExplicitWallet
+        ? mapMultiArgs["-wallet"]
+        : std::vector<std::string>{DEFAULT_WALLET_DAT};
 
-    CWallet * const pwallet = CreateWalletFromFile(walletFile);
-    if (!pwallet) {
-        return false;
+    fs::path walletDir = WalletManager::GetWalletDir();
+    for (size_t i = 0; i < vWalletArgs.size(); ++i) {
+        const std::string& rawArg = vWalletArgs[i];
+        fs::path absPath;
+        std::string dbKey;
+        std::string err;
+        if (!WalletManager::ResolveWalletPathForLoad(rawArg, absPath, dbKey, err)) {
+            dbKey = rawArg;
+            if (!walletDir.empty() && walletDir != GetDataDir().lexically_normal()) {
+                absPath = (walletDir / rawArg).lexically_normal();
+                dbKey = absPath.string();
+            } else {
+                absPath = ResolveWalletDBPath(dbKey);
+            }
+        }
+
+        if (fs::exists(absPath) && fs::file_size(absPath) > 0) {
+            const WalletDBFormat fmt = DetectWalletDBFormat(absPath);
+            if (fmt == WalletDBFormat::SQLITE) {
+                g_sqlitedb.RegisterBackend(dbKey, WalletDBBackend::SQLITE);
+            } else if (fmt == WalletDBFormat::BDB) {
+                g_sqlitedb.RegisterBackend(dbKey, WalletDBBackend::BDB);
+            }
+        } else if (!bitdb.IsMock()) {
+            g_sqlitedb.RegisterBackend(
+                dbKey,
+                GetBoolArg("-legacywallet", false) ? WalletDBBackend::BDB : WalletDBBackend::SQLITE);
+        }
+
+        CWallet* const pwalletRaw = CreateWalletFromFile(dbKey);
+        if (!pwalletRaw) {
+            g_wallet_manager.UnloadAllWallets();
+            return false;
+        }
+        pwalletRaw->SetName(fExplicitWallet ? rawArg : "");
+        std::shared_ptr<CWallet> pwallet(pwalletRaw);
+        g_wallet_manager.AddWallet(pwallet);
     }
-    pwalletMain = pwallet;
 
     return true;
 }
@@ -4875,7 +4960,36 @@ bool CMerkleTx::AcceptToMemoryPool(bool fLimitFree, bool fRejectInsaneFee, bool 
 
 std::string CWallet::GetUniqueWalletBackupName() const
 {
-    return strprintf("%s%s", strWalletFile, DateTimeStrFormat(".%Y-%m-%d-%H-%M", GetTime()));
+    const std::string base = fs::path(strWalletFile).filename().string();
+    return strprintf("%s%s", base.empty() ? DEFAULT_WALLET_DAT : base, DateTimeStrFormat(".%Y-%m-%d-%H-%M", GetTime()));
+}
+
+bool CWallet::SetWalletFlag(uint64_t flag)
+{
+    LOCK(cs_wallet);
+    m_wallet_flags |= flag;
+    if (fFileBacked) {
+        return CWalletDB(strWalletFile).WriteWalletFlags(m_wallet_flags);
+    }
+    return true;
+}
+
+bool CWallet::UnsetWalletFlag(uint64_t flag)
+{
+    LOCK(cs_wallet);
+    m_wallet_flags &= ~flag;
+    if (fFileBacked) {
+        return CWalletDB(strWalletFile).WriteWalletFlags(m_wallet_flags);
+    }
+    return true;
+}
+
+std::string CWallet::GetDBFormatName() const
+{
+    if (g_sqlitedb.IsSQLiteWallet(strWalletFile)) {
+        return "sqlite";
+    }
+    return "bdb";
 }
 
 CWallet::CWallet()
@@ -4902,6 +5016,8 @@ void CWallet::SetNull()
     nWalletVersion = FEATURE_BASE;
     nWalletMaxVersion = FEATURE_BASE;
     fFileBacked = false;
+    m_wallet_flags = 0;
+    m_nWalletUnlockTime = 0;
     nMasterKeyMaxID = 0;
     pwalletdbEncryption = NULL;
     nOrderPosNext = 0;

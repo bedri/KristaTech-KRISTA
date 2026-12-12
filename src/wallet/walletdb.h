@@ -172,7 +172,8 @@ public:
 class CWalletDB : public CDB
 {
 public:
-    CWalletDB(const std::string& strFilename, const char* pszMode = "r+", bool fFlushOnClose = true) : CDB(strFilename, pszMode, fFlushOnClose)
+    CWalletDB(const std::string& strFilename, const char* pszMode = "r+", bool fFlushOnClose = true, WalletDBBackend backend = WalletDBBackend::AUTO)
+        : CDB(strFilename, pszMode, fFlushOnClose, backend)
     {
     }
 
@@ -217,6 +218,7 @@ public:
     bool ErasePool(int64_t nPool);
 
     bool WriteMinVersion(int nVersion);
+    bool WriteWalletFlags(uint64_t nFlags);
 
     /// This writes directly to the database, and will not update the CWallet's cached accounting entries!
     /// Use wallet.AddAccountingEntry instead, to write *and* update its caches.

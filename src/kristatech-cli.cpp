@@ -44,6 +44,7 @@ std::string HelpMessageCli()
     strUsage += HelpMessageOpt("-rpcwait", _("Wait for RPC server to start"));
     strUsage += HelpMessageOpt("-rpcuser=<user>", _("Username for JSON-RPC connections"));
     strUsage += HelpMessageOpt("-rpcpassword=<pw>", _("Password for JSON-RPC connections"));
+    strUsage += HelpMessageOpt("-rpcwallet=<walletname>", _("Send RPC for non-default wallet on RPC server (argument is wallet filename in kristatechd, e.g. mywallet)"));
     strUsage += HelpMessageOpt("-rpcclienttimeout=<n>", strprintf(_("Timeout during HTTP requests (default: %d)"), DEFAULT_HTTP_CLIENT_TIMEOUT));
 
     return strUsage;
@@ -189,7 +190,18 @@ UniValue CallRPC(const std::string& strMethod, const UniValue& params)
     assert(output_buffer);
     evbuffer_add(output_buffer, strRequest.data(), strRequest.size());
 
-    int r = evhttp_make_request(evcon, req, EVHTTP_REQ_POST, "/");
+    std::string endpoint = "/";
+    if (mapArgs.count("-rpcwallet")) {
+        char* encodedURI = evhttp_uriencode(mapArgs["-rpcwallet"].c_str(), mapArgs["-rpcwallet"].size(), false);
+        if (encodedURI) {
+            endpoint = "/wallet/" + std::string(encodedURI);
+            free(encodedURI);
+        } else {
+            throw std::runtime_error("uri-encode failed - " + std::string(mapArgs["-rpcwallet"]));
+        }
+    }
+
+    int r = evhttp_make_request(evcon, req, EVHTTP_REQ_POST, endpoint.c_str());
     if (r != 0) {
         evhttp_connection_free(evcon);
         event_base_free(base);

@@ -226,7 +226,8 @@ void CDBEnv::CheckpointLSN(const std::string& strFile)
 }
 
 
-CDB::CDB(const std::string& strFilename, const char* pszMode, bool fFlushOnCloseIn) : pdb(NULL), activeTxn(NULL)
+CDB::CDB(const std::string& strFilename, const char* pszMode, bool fFlushOnCloseIn, WalletDBBackend backend)
+    : pdb(NULL), psqlite(nullptr), activeTxn(NULL), fUsingSQLite(false), fSqliteInTxn(false)
 {
     int ret;
     fReadOnly = (!strchr(pszMode, '+') && !strchr(pszMode, 'w'));
@@ -235,6 +236,26 @@ CDB::CDB(const std::string& strFilename, const char* pszMode, bool fFlushOnClose
         return;
 
     bool fCreate = strchr(pszMode, 'c') != NULL;
+    fUsingSQLite = g_sqlitedb.ShouldUseSQLite(strFilename, backend, fCreate);
+    if (fUsingSQLite) {
+        strFile = strFilename;
+        std::string err;
+        if (!g_sqlitedb.OpenDb(strFile, fCreate, fReadOnly, psqlite, err)) {
+            std::string tempCopy(strFile);
+            strFile.clear();
+            psqlite = nullptr;
+            throw std::runtime_error(strprintf("CDB : SQLite open failed for %s: %s", tempCopy, err));
+        }
+
+        if (fCreate && !fReadOnly && !Exists(std::string("version"))) {
+            bool fTmp = fReadOnly;
+            fReadOnly = false;
+            WriteVersion(CLIENT_VERSION);
+            fReadOnly = fTmp;
+        }
+        return;
+    }
+
     unsigned int nFlags = DB_THREAD;
     if (fCreate)
         nFlags |= DB_CREATE;
@@ -245,6 +266,13 @@ CDB::CDB(const std::string& strFilename, const char* pszMode, bool fFlushOnClose
             throw std::runtime_error("CDB : Failed to open database environment.");
 
         strFile = strFilename;
+        if (fCreate && !bitdb.IsMock()) {
+            const fs::path absPath = ResolveWalletDBPath(strFile);
+            if (!absPath.parent_path().empty() && !fs::exists(absPath.parent_path())) {
+                boost::system::error_code ec;
+                fs::create_directories(absPath.parent_path(), ec);
+            }
+        }
         ++bitdb.mapFileUseCount[strFile];
         pdb = bitdb.mapDb[strFile];
         if (pdb == NULL) {
@@ -288,6 +316,13 @@ CDB::CDB(const std::string& strFilename, const char* pszMode, bool fFlushOnClose
 
 void CDB::Flush()
 {
+    if (fUsingSQLite) {
+        if (!fSqliteInTxn && !strFile.empty() && fFlushOnClose) {
+            // SQLite uses synchronous=FULL so committed writes are durable on disk.
+        }
+        return;
+    }
+
     if (activeTxn)
         return;
 
@@ -301,6 +336,18 @@ void CDB::Flush()
 
 void CDB::Close()
 {
+    if (fUsingSQLite) {
+        if (!psqlite)
+            return;
+        if (fSqliteInTxn) {
+            psqlite->TxnAbort();
+            fSqliteInTxn = false;
+        }
+        psqlite = nullptr;
+        g_sqlitedb.ReleaseDb(strFile);
+        return;
+    }
+
     if (!pdb)
         return;
     if (activeTxn)
@@ -342,6 +389,10 @@ bool CDBEnv::RemoveDb(const std::string& strFile)
 
 bool CDB::Rewrite(const std::string& strFile, const char* pszSkip)
 {
+    if (g_sqlitedb.IsSQLiteWallet(strFile)) {
+        return g_sqlitedb.Rewrite(strFile, pszSkip);
+    }
+
     const int64_t nStartWaitMs = GetTimeMillis();
     while (!ShutdownRequested() && (GetTimeMillis() - nStartWaitMs) < 10000) {
         {
@@ -356,7 +407,7 @@ bool CDB::Rewrite(const std::string& strFile, const char* pszSkip)
                 LogPrintf("CDB::Rewrite : Rewriting %s...\n", strFile);
                 std::string strFileRes = strFile + ".rewrite";
                 { // surround usage of db with extra {}
-                    CDB db(strFile.c_str(), "r");
+                    CDB db(strFile.c_str(), "r", true, WalletDBBackend::BDB);
                     std::unique_ptr<Db> pdbCopy(new Db(bitdb.dbenv, 0));
                     bool fCopyOpen = false;
 
@@ -374,12 +425,12 @@ bool CDB::Rewrite(const std::string& strFile, const char* pszSkip)
                     }
 
                     const size_t skipLen = pszSkip ? std::strlen(pszSkip) : 0;
-                    Dbc* pcursor = fSuccess ? db.GetCursor() : nullptr;
+                    std::unique_ptr<CDBCursor> pcursor = fSuccess ? db.GetCursor() : nullptr;
                     if (pcursor)
                         while (fSuccess) {
                             CDataStream ssKey(SER_DISK, CLIENT_VERSION);
                             CDataStream ssValue(SER_DISK, CLIENT_VERSION);
-                            int retRead = db.ReadAtCursor(pcursor, ssKey, ssValue, DB_NEXT);
+                            int retRead = db.ReadAtCursor(pcursor.get(), ssKey, ssValue, DB_NEXT);
                             if (retRead == DB_NOTFOUND) {
                                 pcursor->close();
                                 break;

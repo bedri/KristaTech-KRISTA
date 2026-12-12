@@ -22,8 +22,10 @@
 #include "util.h"
 #include "utilmoneystr.h"
 #include "wallet/feebumper.h"
-#include "wallet.h"
-#include "walletdb.h"
+#include "wallet/rpcwallet.h"
+#include "wallet/wallet.h"
+#include "wallet/walletdb.h"
+#include "wallet/walletmanager.h"
 
 #include <cmath>
 #include <stdint.h>
@@ -39,16 +41,89 @@
 int64_t nWalletUnlockTime;
 static RecursiveMutex cs_nWalletUnlockTime;
 
+bool GetWalletNameFromJSONRPCRequest(const JSONRPCRequest& request, std::string& wallet_name)
+{
+    static const std::string WALLET_ENDPOINT_PREFIX = "/wallet/";
+    if (request.URI.compare(0, WALLET_ENDPOINT_PREFIX.size(), WALLET_ENDPOINT_PREFIX) == 0) {
+        const std::string encoded = request.URI.substr(WALLET_ENDPOINT_PREFIX.size());
+        if (!WalletManager::PercentDecodeURI(encoded, wallet_name)) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid percent encoding in wallet URI");
+        }
+        std::string err;
+        if (!WalletManager::ValidateWalletName(wallet_name, err)) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, err);
+        }
+        return true;
+    }
+    return false;
+}
+
+std::shared_ptr<CWallet> GetWalletForJSONRPCRequest(const JSONRPCRequest& request)
+{
+    std::string wallet_name;
+    if (GetWalletNameFromJSONRPCRequest(request, wallet_name)) {
+        std::shared_ptr<CWallet> pwallet = g_wallet_manager.GetWallet(wallet_name);
+        if (!pwallet && pwalletMain && g_wallet_manager.GetWalletCount() == 0 && pwalletMain->GetName() == wallet_name) {
+            return std::shared_ptr<CWallet>(pwalletMain, [](CWallet*) {});
+        }
+        if (!pwallet) {
+            throw JSONRPCError(RPC_WALLET_NOT_FOUND, "Requested wallet does not exist or is not loaded");
+        }
+        return pwallet;
+    }
+
+    std::vector<std::shared_ptr<CWallet>> wallets = g_wallet_manager.GetWallets();
+    if (wallets.size() == 1) {
+        return wallets[0];
+    }
+    if (wallets.size() > 1) {
+        throw JSONRPCError(RPC_WALLET_NOT_SPECIFIED,
+            "Wallet file not specified (must request wallet RPC through /wallet/<filename> uri-path).");
+    }
+    if (pwalletMain) {
+        return std::shared_ptr<CWallet>(pwalletMain, [](CWallet*) {});
+    }
+    throw JSONRPCError(RPC_WALLET_NOT_FOUND, "No wallet loaded in the system");
+}
+
+static std::string HelpRequiringPassphrase(const CWallet* pwallet)
+{
+    return pwallet && pwallet->IsCrypted() ? "\nRequires wallet passphrase to be set with walletpassphrase call." : "";
+}
+
+static std::string HelpRequiringPassphraseForRequest(const JSONRPCRequest& request)
+{
+    try {
+        std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+        return HelpRequiringPassphrase(pwallet.get());
+    } catch (...) {
+        return HelpRequiringPassphrase(pwalletMain);
+    }
+}
+
 std::string HelpRequiringPassphrase()
 {
-    return pwalletMain && pwalletMain->IsCrypted() ? "\nRequires wallet passphrase to be set with walletpassphrase call." : "";
+    return HelpRequiringPassphrase(pwalletMain);
+}
+
+static void EnsureWalletIsUnlocked(CWallet* pwallet, bool fAllowAnonOnly = false)
+{
+    if (!pwallet)
+        throw JSONRPCError(RPC_WALLET_UNLOCK_NEEDED, "Error: No wallet loaded in the system");
+    if (pwallet->IsLocked() || (!fAllowAnonOnly && pwallet->fWalletUnlockStaking))
+        throw JSONRPCError(RPC_WALLET_UNLOCK_NEEDED, "Error: Please enter the wallet passphrase with walletpassphrase first.");
+}
+
+static void EnsurePrivateKeysEnabled(const CWallet* pwallet)
+{
+    if (pwallet && pwallet->IsPrivateKeysDisabled())
+        throw JSONRPCError(RPC_WALLET_ERROR, "Error: Private keys are disabled for this wallet");
 }
 
 void EnsureWalletIsUnlocked(bool fAllowAnonOnly)
 {
     EnsureWallet();
-    if (pwalletMain->IsLocked() || (!fAllowAnonOnly && pwalletMain->fWalletUnlockStaking))
-        throw JSONRPCError(RPC_WALLET_UNLOCK_NEEDED, "Error: Please enter the wallet passphrase with walletpassphrase first.");
+    EnsureWalletIsUnlocked(pwalletMain, fAllowAnonOnly);
 }
 
 void EnsureWallet()
@@ -95,17 +170,17 @@ std::string LabelFromValue(const UniValue& value)
     return label;
 }
 
-CTxDestination GetNewAddressFromLabel(const std::string purpose, const UniValue &params,
+CTxDestination GetNewAddressFromLabel(CWallet* const pwallet, const std::string purpose, const UniValue &params,
         const CChainParams::Base58Type addrType = CChainParams::PUBKEY_ADDRESS)
 {
-    LOCK2(cs_main, pwalletMain->cs_wallet);
+    LOCK2(cs_main, pwallet->cs_wallet);
     // Parse the label first so we don't generate a key if there's an error
     std::string label;
     if (!params.isNull() && params.size() > 0)
         label = LabelFromValue(params[0]);
 
     CTxDestination address;
-    PairResult r = pwalletMain->getNewAddress(address, label, purpose, addrType);
+    PairResult r = pwallet->getNewAddress(address, label, purpose, addrType);
     if(!r.result)
         throw JSONRPCError(RPC_WALLET_KEYPOOL_RAN_OUT, *r.status);
     return address;
@@ -132,12 +207,6 @@ bool HaveKey(const CWallet* wallet, const CKey& key)
 
 UniValue getaddressinfo(const JSONRPCRequest& request)
 {
-    CWallet* const pwallet = pwalletMain;
-
-    if (!pwallet) {
-        return NullUniValue;
-    }
-
     const std::string example_address = "\"DMJRSsuU9zfyrvxVaAEFQqK4MxZg6vgeS6\"";
 
     if (request.fHelp || request.params.size() != 1)
@@ -187,6 +256,7 @@ UniValue getaddressinfo(const JSONRPCRequest& request)
                 HelpExampleCli("getaddressinfo", example_address) + HelpExampleRpc("getaddressinfo", example_address)
                 );
 
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
     LOCK(pwallet->cs_wallet);
 
     UniValue ret(UniValue::VOBJ);
@@ -271,11 +341,6 @@ UniValue getaddressinfo(const JSONRPCRequest& request)
 
 UniValue getaddressesbylabel(const JSONRPCRequest& request)
 {
-    CWallet* const pwallet = pwalletMain;
-    if (!pwallet) {
-        return NullUniValue;
-    }
-
     if (request.fHelp || request.params.size() != 1)
         throw std::runtime_error(
             "getaddressesbylabel \"label\"\n"
@@ -296,6 +361,7 @@ UniValue getaddressesbylabel(const JSONRPCRequest& request)
             + HelpExampleRpc("getaddressesbylabel", "\"tabby\"")
         );
 
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
     LOCK(pwallet->cs_wallet);
 
     std::string label = LabelFromValue(request.params[0]);
@@ -317,11 +383,6 @@ UniValue getaddressesbylabel(const JSONRPCRequest& request)
 
 UniValue listlabels(const JSONRPCRequest& request)
 {
-    CWallet* const pwallet = pwalletMain;
-    if (!pwallet) {
-        return NullUniValue;
-    }
-
     if (request.fHelp || request.params.size() > 1)
         throw std::runtime_error(
             "listlabels ( \"purpose\" )\n"
@@ -347,6 +408,7 @@ UniValue listlabels(const JSONRPCRequest& request)
             + HelpExampleRpc("listlabels", "receive")
         );
 
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
     LOCK(pwallet->cs_wallet);
 
     std::string purpose;
@@ -394,23 +456,24 @@ UniValue upgradewallet(const JSONRPCRequest& request)
                                  + HelpExampleCli("upgradewallet", "") + HelpExampleRpc("upgradewallet", "")
         );
 
-    EnsureWallet();
-    EnsureWalletIsUnlocked();
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+    EnsurePrivateKeysEnabled(pwallet.get());
+    EnsureWalletIsUnlocked(pwallet.get());
 
-    LOCK2(cs_main, pwalletMain->cs_wallet);
+    LOCK2(cs_main, pwallet->cs_wallet);
 
     // Get version
-    int prev_version = pwalletMain->GetVersion();
+    int prev_version = pwallet->GetVersion();
 
     WalletFeature features = FEATURE_PRE_SPLIT_KEYPOOL;
 
     // Upgrade wallet's version
-    pwalletMain->SetMinVersion(features);
-    pwalletMain->SetMaxVersion(features);
+    pwallet->SetMinVersion(features);
+    pwallet->SetMaxVersion(features);
 
     // Upgrade to HD
     std::string upgradeError;
-    if (!pwalletMain->Upgrade(upgradeError, prev_version)) {
+    if (!pwallet->Upgrade(upgradeError, prev_version)) {
         upgradeError = strprintf("Error: Cannot upgrade wallet, %s", upgradeError);
         throw JSONRPCError(RPC_WALLET_ERROR, upgradeError);
     }
@@ -420,12 +483,6 @@ UniValue upgradewallet(const JSONRPCRequest& request)
 
 UniValue sethdseed(const JSONRPCRequest& request)
 {
-    CWallet* pwallet = pwalletMain;
-
-    if (!pwallet) {
-        return NullUniValue;
-    }
-
     if (request.fHelp || request.params.size() > 2)
         throw std::runtime_error("sethdseed ( newkeypool \"seed\" )\n"
                "Set or generate a new HD wallet seed. Non-HD wallets will not be upgraded to being a HD wallet. Wallets that are already\n"
@@ -444,6 +501,9 @@ UniValue sethdseed(const JSONRPCRequest& request)
                + HelpExampleRpc("sethdseed", "true, \"wifkey\"")
         );
 
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+    EnsurePrivateKeysEnabled(pwallet.get());
+
     if (IsInitialBlockDownload()) {
         throw JSONRPCError(RPC_CLIENT_IN_INITIAL_DOWNLOAD, "Cannot set a new HD seed while still in Initial Block Download");
     }
@@ -455,7 +515,7 @@ UniValue sethdseed(const JSONRPCRequest& request)
         throw JSONRPCError(RPC_WALLET_ERROR, "Cannot set a HD seed on a non-HD wallet. Start with -upgradewallet in order to upgrade a non-HD wallet to HD");
     }
 
-    EnsureWalletIsUnlocked(false);
+    EnsureWalletIsUnlocked(pwallet.get(), false);
 
     RPCTypeCheck(request.params, {UniValue::VBOOL, UniValue::VSTR}, true);
 
@@ -474,7 +534,7 @@ UniValue sethdseed(const JSONRPCRequest& request)
             std::string& s;
             ~SeedCleanseGuard() { if (!s.empty()) memory_cleanse(&s[0], s.size()); }
         } seedGuard{strSeedWif};
-        master_pub_key = parseWIFKey(strSeedWif, pwallet);
+        master_pub_key = parseWIFKey(strSeedWif, pwallet.get());
     }
 
     spk_man->SetHDSeed(master_pub_key, true);
@@ -502,7 +562,8 @@ UniValue getnewaddress(const JSONRPCRequest& request)
             "\nExamples:\n" +
             HelpExampleCli("getnewaddress", "") + HelpExampleRpc("getnewaddress", ""));
 
-    EnsureWallet();
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+    EnsurePrivateKeysEnabled(pwallet.get());
 
     std::string addressType = "legacy";
     if (request.params.size() > 1 && !request.params[1].isNull()) {
@@ -513,21 +574,21 @@ UniValue getnewaddress(const JSONRPCRequest& request)
     }
 
     if (addressType == "legacy") {
-        return EncodeDestination(GetNewAddressFromLabel(AddressBook::AddressBookPurpose::RECEIVE, request.params));
+        return EncodeDestination(GetNewAddressFromLabel(pwallet.get(), AddressBook::AddressBookPurpose::RECEIVE, request.params));
     }
 
-    LOCK2(cs_main, pwalletMain->cs_wallet);
+    LOCK2(cs_main, pwallet->cs_wallet);
     std::string label;
     if (request.params.size() > 0 && !request.params[0].isNull()) {
         label = LabelFromValue(request.params[0]);
     }
 
-    if (!pwalletMain->IsLocked()) {
-        pwalletMain->TopUpKeyPool();
+    if (!pwallet->IsLocked()) {
+        pwallet->TopUpKeyPool();
     }
 
     CPubKey newKey;
-    if (!pwalletMain->GetKeyFromPool(newKey, HDChain::ChangeType::EXTERNAL)) {
+    if (!pwallet->GetKeyFromPool(newKey, HDChain::ChangeType::EXTERNAL)) {
         throw JSONRPCError(RPC_WALLET_KEYPOOL_RAN_OUT, "Error: Keypool ran out, please call keypoolrefill first, or unlock the wallet.");
     }
     if (!newKey.IsCompressed()) {
@@ -535,30 +596,30 @@ UniValue getnewaddress(const JSONRPCRequest& request)
     }
 
     const CKeyID keyID = newKey.GetID();
-    pwalletMain->mapKeyMetadata[keyID].nCreateTime = GetTime();
-    if (pwalletMain->fFileBacked) {
-        CWalletDB(pwalletMain->strWalletFile).WriteKeyMetadata(newKey, pwalletMain->mapKeyMetadata[keyID]);
+    pwallet->mapKeyMetadata[keyID].nCreateTime = GetTime();
+    if (pwallet->fFileBacked) {
+        CWalletDB(pwallet->strWalletFile).WriteKeyMetadata(newKey, pwallet->mapKeyMetadata[keyID]);
     }
 
     CTxDestination dest;
     if (addressType == "bech32") {
         dest = WitnessV0KeyHash(keyID);
     } else {
-        pwalletMain->LearnRelatedScripts(newKey);
+        pwallet->LearnRelatedScripts(newKey);
         dest = CScriptID(GetScriptForDestination(WitnessV0KeyHash(keyID)));
     }
-    if (!pwalletMain->SetAddressBook(dest, label, AddressBook::AddressBookPurpose::RECEIVE)) {
+    if (!pwallet->SetAddressBook(dest, label, AddressBook::AddressBookPurpose::RECEIVE)) {
         throw std::runtime_error("getnewaddress: SetAddressBook failed");
     }
     return EncodeDestination(dest);
 }
 
-UniValue ListaddressesForPurpose(const std::string strPurpose)
+UniValue ListaddressesForPurpose(CWallet* pwallet, const std::string strPurpose)
 {
     UniValue ret(UniValue::VARR);
     {
-        LOCK(pwalletMain->cs_wallet);
-        for (const auto& addr : pwalletMain->mapAddressBook) {
+        LOCK(pwallet->cs_wallet);
+        for (const auto& addr : pwallet->mapAddressBook) {
             if (addr.second.purpose != strPurpose) continue;
             UniValue entry(UniValue::VOBJ);
             entry.push_back(Pair("label", addr.second.name));
@@ -604,14 +665,15 @@ UniValue getaccountaddress(const JSONRPCRequest& request)
             HelpExampleCli("getaccountaddress", "") + HelpExampleCli("getaccountaddress", "\"\"") +
             HelpExampleCli("getaccountaddress", "\"myaccount\"") + HelpExampleRpc("getaccountaddress", "\"myaccount\""));
 
-    LOCK2(cs_main, pwalletMain->cs_wallet);
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+    LOCK2(cs_main, pwallet->cs_wallet);
 
     // Parse the account first so we don't generate a key if there's an error
     std::string account = LabelFromValue(request.params[0]);
 
     UniValue ret(UniValue::VSTR);
 
-    ret = EncodeDestination(GetLabelDestination(pwalletMain, account));
+    ret = EncodeDestination(GetLabelDestination(pwallet.get(), account));
     return ret;
 }
 
@@ -633,7 +695,8 @@ UniValue getrawchangeaddress(const JSONRPCRequest& request)
             "\nExamples:\n" +
             HelpExampleCli("getrawchangeaddress", "") + HelpExampleRpc("getrawchangeaddress", ""));
 
-    EnsureWallet();
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+    EnsurePrivateKeysEnabled(pwallet.get());
 
     std::string addressType = "legacy";
     if (request.params.size() > 0 && !request.params[0].isNull()) {
@@ -643,12 +706,12 @@ UniValue getrawchangeaddress(const JSONRPCRequest& request)
         throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Unknown address type '%s'", addressType));
     }
 
-    LOCK2(cs_main, pwalletMain->cs_wallet);
+    LOCK2(cs_main, pwallet->cs_wallet);
 
-    if (!pwalletMain->IsLocked())
-        pwalletMain->TopUpKeyPool();
+    if (!pwallet->IsLocked())
+        pwallet->TopUpKeyPool();
 
-    CReserveKey reservekey(pwalletMain);
+    CReserveKey reservekey(pwallet.get());
     CPubKey vchPubKey;
     if (!reservekey.GetReservedKey(vchPubKey, true))
         throw JSONRPCError(RPC_WALLET_KEYPOOL_RAN_OUT, "Error: Keypool ran out, please call keypoolrefill first");
@@ -664,7 +727,7 @@ UniValue getrawchangeaddress(const JSONRPCRequest& request)
         return EncodeDestination(WitnessV0KeyHash(keyID));
     }
     if (addressType == "p2sh-segwit") {
-        pwalletMain->LearnRelatedScripts(vchPubKey);
+        pwallet->LearnRelatedScripts(vchPubKey);
         return EncodeDestination(CScriptID(GetScriptForDestination(WitnessV0KeyHash(keyID))));
     }
 
@@ -689,8 +752,8 @@ UniValue addwitnessaddress(const JSONRPCRequest& request)
             HelpExampleCli("addwitnessaddress", "\"DMJRSsuU9zfyrvxVaAEFQqK4MxZg6vgeS6\"") +
             HelpExampleRpc("addwitnessaddress", "\"DMJRSsuU9zfyrvxVaAEFQqK4MxZg6vgeS6\""));
 
-    EnsureWallet();
-    LOCK2(cs_main, pwalletMain->cs_wallet);
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+    LOCK2(cs_main, pwallet->cs_wallet);
 
     const CTxDestination dest = DecodeDestination(request.params[0].get_str());
     if (!IsValidDestination(dest)) {
@@ -700,7 +763,7 @@ UniValue addwitnessaddress(const JSONRPCRequest& request)
     CScript witprog;
     if (const CKeyID* keyID = boost::get<CKeyID>(&dest)) {
         CPubKey vchPubKey;
-        if (!pwalletMain->GetPubKey(*keyID, vchPubKey)) {
+        if (!pwallet->GetPubKey(*keyID, vchPubKey)) {
             throw JSONRPCError(RPC_WALLET_ERROR, "Public key not found in wallet");
         }
         if (!vchPubKey.IsCompressed()) {
@@ -709,7 +772,7 @@ UniValue addwitnessaddress(const JSONRPCRequest& request)
         witprog = GetScriptForDestination(WitnessV0KeyHash(*keyID));
     } else if (const CScriptID* scriptID = boost::get<CScriptID>(&dest)) {
         CScript subscript;
-        if (!pwalletMain->GetCScript(*scriptID, subscript)) {
+        if (!pwallet->GetCScript(*scriptID, subscript)) {
             throw JSONRPCError(RPC_WALLET_ERROR, "No redeemScript known for P2SH address");
         }
         int witVer = 0;
@@ -731,7 +794,7 @@ UniValue addwitnessaddress(const JSONRPCRequest& request)
                 }
             }
         }
-        if (!pwalletMain->AddWitnessScript(subscript)) {
+        if (!pwallet->AddWitnessScript(subscript)) {
             throw JSONRPCError(RPC_WALLET_ERROR, "Failed to store witnessScript");
         }
         witprog = GetScriptForWitness(subscript);
@@ -739,19 +802,19 @@ UniValue addwitnessaddress(const JSONRPCRequest& request)
         throw JSONRPCError(RPC_INVALID_PARAMETER, "Address must be P2PKH or P2SH");
     }
 
-    if (!pwalletMain->AddCScript(witprog)) {
+    if (!pwallet->AddCScript(witprog)) {
         throw JSONRPCError(RPC_WALLET_ERROR, "Error adding witness program redeemScript to wallet");
     }
 
     std::string label;
     std::string purpose = AddressBook::AddressBookPurpose::RECEIVE;
-    const auto itBook = pwalletMain->mapAddressBook.find(dest);
-    if (itBook != pwalletMain->mapAddressBook.end()) {
+    const auto itBook = pwallet->mapAddressBook.find(dest);
+    if (itBook != pwallet->mapAddressBook.end()) {
         label = itBook->second.name;
         purpose = itBook->second.purpose;
     }
     const CScriptID witID(witprog);
-    pwalletMain->SetAddressBook(witID, label, purpose);
+    pwallet->SetAddressBook(witID, label, purpose);
     return EncodeDestination(witID);
 }
 
@@ -777,46 +840,47 @@ UniValue setlabel(const JSONRPCRequest& request)
             "\nExamples:\n" +
             HelpExampleCli("setlabel", "\"DMJRSsuU9zfyrvxVaAEFQqK4MxZg6vgeS6\" \"tabby\"") + HelpExampleRpc("setlabel", "\"DMJRSsuU9zfyrvxVaAEFQqK4MxZg6vgeS6\", \"tabby\""));
 
-    LOCK2(cs_main, pwalletMain->cs_wallet);
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+    LOCK2(cs_main, pwallet->cs_wallet);
 
     CTxDestination dest = DecodeDestination(request.params[0].get_str());
     if (!IsValidDestination(dest))
         throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid KRISTA address");
 
-    auto itExisting = pwalletMain->mapAddressBook.find(dest);
-    std::string old_label = (itExisting != pwalletMain->mapAddressBook.end()) ? itExisting->second.name : "";
+    auto itExisting = pwallet->mapAddressBook.find(dest);
+    std::string old_label = (itExisting != pwallet->mapAddressBook.end()) ? itExisting->second.name : "";
     std::string label = LabelFromValue(request.params[1]);
 
-    if (IsMine(*pwalletMain, dest)) {
-        if (request.strMethod == "setaccount" && old_label != label && dest == GetLabelDestination(pwalletMain, old_label)) {
+    if (IsMine(*pwallet, dest)) {
+        if (request.strMethod == "setaccount" && old_label != label && dest == GetLabelDestination(pwallet.get(), old_label)) {
             // for setaccount, call GetLabelDestination so a new receive address is created for the old account
-            GetLabelDestination(pwalletMain, old_label, true);
+            GetLabelDestination(pwallet.get(), old_label, true);
         }
     }
 
-    std::string strPurpose = IsMine(*pwalletMain, dest)
+    std::string strPurpose = IsMine(*pwallet, dest)
         ? AddressBook::AddressBookPurpose::RECEIVE
         : AddressBook::AddressBookPurpose::SEND;
-    if (itExisting != pwalletMain->mapAddressBook.end() &&
+    if (itExisting != pwallet->mapAddressBook.end() &&
         !itExisting->second.purpose.empty() &&
         itExisting->second.purpose != "unknown") {
         strPurpose = itExisting->second.purpose;
     }
-    pwalletMain->SetAddressBook(dest, label, strPurpose);
+    pwallet->SetAddressBook(dest, label, strPurpose);
 
     // Detect when there are no addresses using this label.
     // If so, delete the account record for it. Labels, unlike addresses, can be deleted,
     // and if we wouldn't do this, the record would stick around forever.
     if (!old_label.empty() && old_label != label) {
         bool found_address = false;
-        for (const std::pair<CTxDestination, AddressBook::CAddressBookData>& item : pwalletMain->mapAddressBook) {
+        for (const std::pair<CTxDestination, AddressBook::CAddressBookData>& item : pwallet->mapAddressBook) {
             if (item.second.name == old_label) {
                 found_address = true;
                 break;
             }
         }
         if (!found_address) {
-            pwalletMain->DeleteLabel(old_label);
+            pwallet->DeleteLabel(old_label);
         }
     }
 
@@ -847,15 +911,16 @@ UniValue getaccount(const JSONRPCRequest& request)
             "\nExamples:\n" +
             HelpExampleCli("getaccount", "\"DMJRSsuU9zfyrvxVaAEFQqK4MxZg6vgeS6\"") + HelpExampleRpc("getaccount", "\"DMJRSsuU9zfyrvxVaAEFQqK4MxZg6vgeS6\""));
 
-    LOCK2(cs_main, pwalletMain->cs_wallet);
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+    LOCK2(cs_main, pwallet->cs_wallet);
 
     CTxDestination address = DecodeDestination(request.params[0].get_str());
     if (!IsValidDestination(address))
         throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid KRISTA address");
 
     std::string strAccount;
-    std::map<CTxDestination, AddressBook::CAddressBookData>::iterator mi = pwalletMain->mapAddressBook.find(address);
-    if (mi != pwalletMain->mapAddressBook.end() && !(*mi).second.name.empty())
+    std::map<CTxDestination, AddressBook::CAddressBookData>::iterator mi = pwallet->mapAddressBook.find(address);
+    if (mi != pwallet->mapAddressBook.end() && !(*mi).second.name.empty())
         strAccount = (*mi).second.name;
     return strAccount;
 }
@@ -887,13 +952,14 @@ UniValue getaddressesbyaccount(const JSONRPCRequest& request)
             "\nExamples:\n" +
             HelpExampleCli("getaddressesbyaccount", "\"tabby\"") + HelpExampleRpc("getaddressesbyaccount", "\"tabby\""));
 
-    LOCK2(cs_main, pwalletMain->cs_wallet);
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+    LOCK2(cs_main, pwallet->cs_wallet);
 
     std::string strAccount = LabelFromValue(request.params[0]);
 
     // Find all addresses that have the given account
     UniValue ret(UniValue::VARR);
-    for (const PAIRTYPE(CTxDestination, AddressBook::CAddressBookData) & item : pwalletMain->mapAddressBook) {
+    for (const PAIRTYPE(CTxDestination, AddressBook::CAddressBookData) & item : pwallet->mapAddressBook) {
         const CTxDestination& address = item.first;
         const std::string& strName = item.second.name;
         if (strName == strAccount)
@@ -902,20 +968,22 @@ UniValue getaddressesbyaccount(const JSONRPCRequest& request)
     return ret;
 }
 
-void SendMoney(const CTxDestination& address, CAmount nValue, CWalletTx& wtxNew)
+void SendMoney(CWallet* pwallet, const CTxDestination& address, CAmount nValue, CWalletTx& wtxNew)
 {
+    EnsurePrivateKeysEnabled(pwallet);
+
     // Check amount
     if (nValue <= 0)
         throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid amount");
 
-    if (nValue > pwalletMain->GetAvailableBalance())
+    if (nValue > pwallet->GetAvailableBalance())
         throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS, "Insufficient funds");
 
     if (!g_connman)
         throw JSONRPCError(RPC_CLIENT_P2P_DISABLED, "Error: Peer-to-peer functionality missing or disabled");
 
     std::string strError;
-    if (pwalletMain->IsLocked()) {
+    if (pwallet->IsLocked()) {
         strError = "Error: Wallet locked, unable to create transaction!";
         LogPrintf("SendMoney() : %s", strError);
         throw JSONRPCError(RPC_WALLET_ERROR, strError);
@@ -925,15 +993,15 @@ void SendMoney(const CTxDestination& address, CAmount nValue, CWalletTx& wtxNew)
     CScript scriptPubKey = GetScriptForDestination(address);
 
     // Create and send the transaction
-    CReserveKey reservekey(pwalletMain);
+    CReserveKey reservekey(pwallet);
     CAmount nFeeRequired;
-    if (!pwalletMain->CreateTransaction(scriptPubKey, nValue, wtxNew, reservekey, nFeeRequired, strError, nullptr, ALL_COINS, (CAmount)0)) {
-        if (nValue + nFeeRequired > pwalletMain->GetAvailableBalance())
+    if (!pwallet->CreateTransaction(scriptPubKey, nValue, wtxNew, reservekey, nFeeRequired, strError, nullptr, ALL_COINS, (CAmount)0)) {
+        if (nValue + nFeeRequired > pwallet->GetAvailableBalance())
             strError = strprintf("Error: This transaction requires a transaction fee of at least %s because of its amount, complexity, or use of recently received funds!", FormatMoney(nFeeRequired));
         LogPrintf("SendMoney() : %s\n", strError);
         throw JSONRPCError(RPC_WALLET_ERROR, strError);
     }
-    const CWallet::CommitResult&& res = pwalletMain->CommitTransaction(wtxNew, reservekey, g_connman.get());
+    const CWallet::CommitResult&& res = pwallet->CommitTransaction(wtxNew, reservekey, g_connman.get());
     if (res.status != CWallet::CommitStatus::OK)
         throw JSONRPCError(RPC_WALLET_ERROR, res.ToString());
 }
@@ -944,7 +1012,7 @@ UniValue sendtoaddress(const JSONRPCRequest& request)
         throw std::runtime_error(
             "sendtoaddress \"KRISTAaddress\" amount ( \"comment\" \"comment-to\" )\n"
             "\nSend an amount to a given address. The amount is a real and is rounded to the nearest 0.00000001\n" +
-            HelpRequiringPassphrase() + "\n"
+            HelpRequiringPassphraseForRequest(request) + "\n"
 
             "\nArguments:\n"
             "1. \"KRISTAaddress\"  (string, required) The KRISTA address to send to.\n"
@@ -963,7 +1031,8 @@ UniValue sendtoaddress(const JSONRPCRequest& request)
             HelpExampleCli("sendtoaddress", "\"DMJRSsuU9zfyrvxVaAEFQqK4MxZg6vgeS6\" 0.1 \"donation\" \"seans outpost\"") +
             HelpExampleRpc("sendtoaddress", "\"DMJRSsuU9zfyrvxVaAEFQqK4MxZg6vgeS6\", 0.1, \"donation\", \"seans outpost\""));
 
-    LOCK2(cs_main, pwalletMain->cs_wallet);
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+    LOCK2(cs_main, pwallet->cs_wallet);
 
     CTxDestination address = DecodeDestination(request.params[0].get_str());
     if (!IsValidDestination(address))
@@ -979,9 +1048,9 @@ UniValue sendtoaddress(const JSONRPCRequest& request)
     if (request.params.size() > 3 && !request.params[3].isNull() && !request.params[3].get_str().empty())
         wtx.mapValue["to"] = request.params[3].get_str();
 
-    EnsureWalletIsUnlocked();
+    EnsureWalletIsUnlocked(pwallet.get());
 
-    SendMoney(address, nAmount, wtx);
+    SendMoney(pwallet.get(), address, nAmount, wtx);
 
     return wtx.GetHash().GetHex();
 }
@@ -1011,19 +1080,20 @@ UniValue listaddressgroupings(const JSONRPCRequest& request)
             "\nExamples:\n" +
             HelpExampleCli("listaddressgroupings", "") + HelpExampleRpc("listaddressgroupings", ""));
 
-    LOCK2(cs_main, pwalletMain->cs_wallet);
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+    LOCK2(cs_main, pwallet->cs_wallet);
 
     UniValue jsonGroupings(UniValue::VARR);
-    std::map<CTxDestination, CAmount> balances = pwalletMain->GetAddressBalances();
-    for (std::set<CTxDestination> grouping : pwalletMain->GetAddressGroupings()) {
+    std::map<CTxDestination, CAmount> balances = pwallet->GetAddressBalances();
+    for (std::set<CTxDestination> grouping : pwallet->GetAddressGroupings()) {
         UniValue jsonGrouping(UniValue::VARR);
         for (CTxDestination address : grouping) {
             UniValue addressInfo(UniValue::VARR);
             addressInfo.push_back(EncodeDestination(address));
             addressInfo.push_back(ValueFromAmount(balances[address]));
             {
-                if (pwalletMain->mapAddressBook.find(address) != pwalletMain->mapAddressBook.end())
-                    addressInfo.push_back(pwalletMain->mapAddressBook.find(address)->second.name);
+                if (pwallet->mapAddressBook.find(address) != pwallet->mapAddressBook.end())
+                    addressInfo.push_back(pwallet->mapAddressBook.find(address)->second.name);
             }
             jsonGrouping.push_back(addressInfo);
         }
@@ -1038,7 +1108,7 @@ UniValue signmessage(const JSONRPCRequest& request)
         throw std::runtime_error(
             "signmessage \"KRISTAaddress\" \"message\"\n"
             "\nSign a message with the private key of an address" +
-            HelpRequiringPassphrase() + "\n"
+            HelpRequiringPassphraseForRequest(request) + "\n"
 
             "\nArguments:\n"
             "1. \"KRISTAaddress\"  (string, required) The KRISTA address to use for the private key.\n"
@@ -1057,9 +1127,12 @@ UniValue signmessage(const JSONRPCRequest& request)
             "\nAs json rpc\n" +
             HelpExampleRpc("signmessage", "\"DMJRSsuU9zfyrvxVaAEFQqK4MxZg6vgeS6\", \"my message\""));
 
-    LOCK2(cs_main, pwalletMain->cs_wallet);
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+    EnsurePrivateKeysEnabled(pwallet.get());
 
-    EnsureWalletIsUnlocked();
+    LOCK2(cs_main, pwallet->cs_wallet);
+
+    EnsureWalletIsUnlocked(pwallet.get());
 
     std::string strAddress = request.params[0].get_str();
     std::string strMessage = request.params[1].get_str();
@@ -1073,7 +1146,7 @@ UniValue signmessage(const JSONRPCRequest& request)
         throw JSONRPCError(RPC_TYPE_ERROR, "Address does not refer to key");
 
     CKey key;
-    if (!pwalletMain->GetKey(*keyID, key))
+    if (!pwallet->GetKey(*keyID, key))
         throw JSONRPCError(RPC_WALLET_ERROR, "Private key not available");
 
     CHashWriter ss(SER_GETHASH, 0);
@@ -1111,14 +1184,15 @@ UniValue getreceivedbyaddress(const JSONRPCRequest& request)
             "\nAs a json rpc call\n" +
             HelpExampleRpc("getreceivedbyaddress", "\"DMJRSsuU9zfyrvxVaAEFQqK4MxZg6vgeS6\", 6"));
 
-    LOCK2(cs_main, pwalletMain->cs_wallet);
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+    LOCK2(cs_main, pwallet->cs_wallet);
 
     // KRISTA address
     CTxDestination address = DecodeDestination(request.params[0].get_str());
     if (!IsValidDestination(address))
         throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid KRISTA address");
     CScript scriptPubKey = GetScriptForDestination(address);
-    if (!IsMine(*pwalletMain, scriptPubKey))
+    if (!IsMine(*pwallet, scriptPubKey))
         throw JSONRPCError(RPC_WALLET_ERROR, "Address not found in wallet");
 
     // Minimum confirmations
@@ -1128,7 +1202,7 @@ UniValue getreceivedbyaddress(const JSONRPCRequest& request)
 
     // Tally
     CAmount nAmount = 0;
-    for (std::map<uint256, CWalletTx>::iterator it = pwalletMain->mapWallet.begin(); it != pwalletMain->mapWallet.end(); ++it) {
+    for (std::map<uint256, CWalletTx>::iterator it = pwallet->mapWallet.begin(); it != pwallet->mapWallet.end(); ++it) {
         const CWalletTx& wtx = (*it).second;
         if (wtx.IsCoinBase() || !IsFinalTx(wtx))
             continue;
@@ -1174,7 +1248,8 @@ UniValue getreceivedbylabel(const JSONRPCRequest& request)
             "\nAs a json rpc call\n" +
             HelpExampleRpc("getreceivedbylabel", "\"tabby\", 6"));
 
-    LOCK2(cs_main, pwalletMain->cs_wallet);
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+    LOCK2(cs_main, pwallet->cs_wallet);
 
     // Minimum confirmations
     int nMinDepth = 1;
@@ -1183,18 +1258,18 @@ UniValue getreceivedbylabel(const JSONRPCRequest& request)
 
     // Get the set of pub keys assigned to label
     std::string label = LabelFromValue(request.params[0]);
-    std::set<CTxDestination> setAddress = pwalletMain->GetLabelAddresses(label);
+    std::set<CTxDestination> setAddress = pwallet->GetLabelAddresses(label);
 
     // Tally
     CAmount nAmount = 0;
-    for (std::map<uint256, CWalletTx>::iterator it = pwalletMain->mapWallet.begin(); it != pwalletMain->mapWallet.end(); ++it) {
+    for (std::map<uint256, CWalletTx>::iterator it = pwallet->mapWallet.begin(); it != pwallet->mapWallet.end(); ++it) {
         const CWalletTx& wtx = (*it).second;
         if (wtx.IsCoinBase() || !IsFinalTx(wtx))
             continue;
 
         for (const CTxOut& txout : wtx.vout) {
             CTxDestination address;
-            if (ExtractDestination(txout.scriptPubKey, address) && IsMine(*pwalletMain, address) && setAddress.count(address))
+            if (ExtractDestination(txout.scriptPubKey, address) && IsMine(*pwallet, address) && setAddress.count(address))
                 if (wtx.GetDepthInMainChain() >= nMinDepth)
                     nAmount += txout.nValue;
         }
@@ -1234,11 +1309,12 @@ UniValue getbalance(const JSONRPCRequest& request)
             "\nAs a json rpc call\n" +
             HelpExampleRpc("getbalance", "\"*\", 6"));
 
-    LOCK2(cs_main, pwalletMain->cs_wallet);
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+    LOCK2(cs_main, pwallet->cs_wallet);
 
     if (IsDeprecatedRPCEnabled("accounts")) {
         if (request.params.size() == 0)
-            return ValueFromAmount(pwalletMain->GetAvailableBalance());
+            return ValueFromAmount(pwallet->GetAvailableBalance());
 
         const std::string* account = request.params[0].get_str() != "*" ? &request.params[0].get_str() : nullptr;
 
@@ -1249,14 +1325,14 @@ UniValue getbalance(const JSONRPCRequest& request)
         if (request.params.size() > 2 && request.params[2].get_bool())
             filter = filter | ISMINE_WATCH_ONLY;
         
-        return ValueFromAmount(pwalletMain->GetLegacyBalance(filter, nMinDepth, account));
+        return ValueFromAmount(pwallet->GetLegacyBalance(filter, nMinDepth, account));
     }
 
     const int paramsSize = request.params.size();
     const int nMinDepth = (paramsSize > 0 ? request.params[0].get_int() : 0);
     isminefilter filter = ISMINE_SPENDABLE | (paramsSize > 1 && request.params[1].get_bool() ? ISMINE_WATCH_ONLY : ISMINE_NO);
 
-    return ValueFromAmount(pwalletMain->GetAvailableBalance(filter, true, nMinDepth));
+    return ValueFromAmount(pwallet->GetAvailableBalance(filter, true, nMinDepth));
 }
 
 UniValue getunconfirmedbalance(const JSONRPCRequest& request)
@@ -1266,9 +1342,10 @@ UniValue getunconfirmedbalance(const JSONRPCRequest& request)
             "getunconfirmedbalance\n"
             "Returns the server's total unconfirmed balance\n");
 
-    LOCK2(cs_main, pwalletMain->cs_wallet);
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+    LOCK2(cs_main, pwallet->cs_wallet);
 
-    return ValueFromAmount(pwalletMain->GetUnconfirmedBalance());
+    return ValueFromAmount(pwallet->GetUnconfirmedBalance());
 }
 
 
@@ -1304,7 +1381,8 @@ UniValue movecmd(const JSONRPCRequest& request)
             "\nAs a json rpc call\n" +
             HelpExampleRpc("move", "\"timotei\", \"akiko\", 0.01, 1, \"happy birthday!\""));
 
-    LOCK2(cs_main, pwalletMain->cs_wallet);
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+    LOCK2(cs_main, pwallet->cs_wallet);
 
     std::string strFrom = LabelFromValue(request.params[0]);
     std::string strTo = LabelFromValue(request.params[1]);
@@ -1316,7 +1394,7 @@ UniValue movecmd(const JSONRPCRequest& request)
     if (request.params.size() > 4)
         strComment = request.params[4].get_str();
 
-    CWalletDB walletdb(pwalletMain->strWalletFile);
+    CWalletDB walletdb(pwallet->strWalletFile);
     if (!walletdb.TxnBegin())
         throw JSONRPCError(RPC_DATABASE_ERROR, "database error");
 
@@ -1324,23 +1402,23 @@ UniValue movecmd(const JSONRPCRequest& request)
 
     // Debit
     CAccountingEntry debit;
-    debit.nOrderPos = pwalletMain->IncOrderPosNext(&walletdb);
+    debit.nOrderPos = pwallet->IncOrderPosNext(&walletdb);
     debit.strAccount = strFrom;
     debit.nCreditDebit = -nAmount;
     debit.nTime = nNow;
     debit.strOtherAccount = strTo;
     debit.strComment = strComment;
-    pwalletMain->AddAccountingEntry(debit, walletdb);
+    pwallet->AddAccountingEntry(debit, walletdb);
 
     // Credit
     CAccountingEntry credit;
-    credit.nOrderPos = pwalletMain->IncOrderPosNext(&walletdb);
+    credit.nOrderPos = pwallet->IncOrderPosNext(&walletdb);
     credit.strAccount = strTo;
     credit.nCreditDebit = nAmount;
     credit.nTime = nNow;
     credit.strOtherAccount = strFrom;
     credit.strComment = strComment;
-    pwalletMain->AddAccountingEntry(credit, walletdb);
+    pwallet->AddAccountingEntry(credit, walletdb);
 
     if (!walletdb.TxnCommit())
         throw JSONRPCError(RPC_DATABASE_ERROR, "database error");
@@ -1363,7 +1441,7 @@ UniValue sendfrom(const JSONRPCRequest& request)
             "sendfrom \"fromaccount\" \"toKRISTAaddress\" amount ( minconf \"comment\" \"comment-to\" )\n"
             "\nDEPRECATED (use sendtoaddress). Send an amount from an account to a KRISTA address.\n"
             "The amount is a real and is rounded to the nearest 0.00000001." +
-            HelpRequiringPassphrase() + "\n"
+            HelpRequiringPassphraseForRequest(request) + "\n"
 
             "\nArguments:\n"
             "1. \"fromaccount\"       (string, required) The name of the account to send funds from. May be the default account using \"\".\n"
@@ -1387,7 +1465,10 @@ UniValue sendfrom(const JSONRPCRequest& request)
             "\nAs a json rpc call\n" +
             HelpExampleRpc("sendfrom", "\"tabby\", \"DMJRSsuU9zfyrvxVaAEFQqK4MxZg6vgeS6\", 0.01, 6, \"donation\", \"seans outpost\""));
 
-    LOCK2(cs_main, pwalletMain->cs_wallet);
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+    EnsurePrivateKeysEnabled(pwallet.get());
+
+    LOCK2(cs_main, pwallet->cs_wallet);
 
     std::string strAccount = LabelFromValue(request.params[0]);
     CTxDestination address = DecodeDestination(request.params[1].get_str());
@@ -1407,14 +1488,14 @@ UniValue sendfrom(const JSONRPCRequest& request)
 
     isminefilter filter = ISMINE_SPENDABLE;
     
-    EnsureWalletIsUnlocked();
+    EnsureWalletIsUnlocked(pwallet.get());
 
     // Check funds
-    CAmount nBalance = pwalletMain->GetLegacyBalance(filter, nMinDepth, &strAccount);
+    CAmount nBalance = pwallet->GetLegacyBalance(filter, nMinDepth, &strAccount);
     if (nAmount > nBalance)
         throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS, "Account has insufficient funds");
 
-    SendMoney(address, nAmount, wtx);
+    SendMoney(pwallet.get(), address, nAmount, wtx);
 
     return wtx.GetHash().GetHex();
 }
@@ -1428,7 +1509,7 @@ UniValue sendmany(const JSONRPCRequest& request)
             "\nSend multiple times. Amounts are double-precision floating point numbers.\n"
             "Note that the \"fromaccount\" argument has been removed in v4.2. To use this RPC with a \"fromaccount\" argument, restart\n"
             "kristatechd with -deprecatedrpc=accounts\n" +
-            HelpRequiringPassphrase() + "\n"
+            HelpRequiringPassphraseForRequest(request) + "\n"
 
             "\nArguments:\n"
             "1. \"dummy\"               (string, required) Must be set to \"\" for backwards compatibility.\n"
@@ -1455,7 +1536,7 @@ UniValue sendmany(const JSONRPCRequest& request)
         help_text = "sendmany \"fromaccount\" {\"address\":amount,...} ( minconf \"comment\" )\n"
             "sendmany \"fromaccount\" {\"address\":amount,...} ( minconf \"comment\" )\n"
             "\nSend multiple times. Amounts are double-precision floating point numbers." +
-            HelpRequiringPassphrase() + "\n"
+            HelpRequiringPassphraseForRequest(request) + "\n"
 
             "\nArguments:\n"
             "1. \"fromaccount\"         (string, required) DEPRECATED. The account to send the funds from. Should be \"\" for the default account\n"
@@ -1482,7 +1563,10 @@ UniValue sendmany(const JSONRPCRequest& request)
 
     if (request.fHelp || request.params.size() < 2 || request.params.size() > 5) throw std::runtime_error(help_text);
 
-    LOCK2(cs_main, pwalletMain->cs_wallet);
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+    EnsurePrivateKeysEnabled(pwallet.get());
+
+    LOCK2(cs_main, pwallet->cs_wallet);
 
     if (!g_connman)
         throw JSONRPCError(RPC_CLIENT_P2P_DISABLED, "Error: Peer-to-peer functionality missing or disabled");
@@ -1528,24 +1612,24 @@ UniValue sendmany(const JSONRPCRequest& request)
 
     isminefilter filter = ISMINE_SPENDABLE;
     
-    EnsureWalletIsUnlocked();
+    EnsureWalletIsUnlocked(pwallet.get());
 
     // Check funds
-    if (IsDeprecatedRPCEnabled("accounts") && totalAmount > pwalletMain->GetLegacyBalance(ISMINE_SPENDABLE, nMinDepth, &strAccount)) {
+    if (IsDeprecatedRPCEnabled("accounts") && totalAmount > pwallet->GetLegacyBalance(ISMINE_SPENDABLE, nMinDepth, &strAccount)) {
         throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS, "Account has insufficient funds");
-    } else if (!IsDeprecatedRPCEnabled("accounts") && totalAmount > pwalletMain->GetLegacyBalance(ISMINE_SPENDABLE, nMinDepth, nullptr)) {
+    } else if (!IsDeprecatedRPCEnabled("accounts") && totalAmount > pwallet->GetLegacyBalance(ISMINE_SPENDABLE, nMinDepth, nullptr)) {
         throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS, "Wallet has insufficient funds");
     }
 
     // Send
-    CReserveKey keyChange(pwalletMain);
+    CReserveKey keyChange(pwallet.get());
     CAmount nFeeRequired = 0;
     std::string strFailReason;
     int nChangePosInOut = -1;
-    bool fCreated = pwalletMain->CreateTransaction(vecSend, wtx, keyChange, nFeeRequired, nChangePosInOut, strFailReason);
+    bool fCreated = pwallet->CreateTransaction(vecSend, wtx, keyChange, nFeeRequired, nChangePosInOut, strFailReason);
     if (!fCreated)
         throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS, strFailReason);
-    const CWallet::CommitResult& res = pwalletMain->CommitTransaction(wtx, keyChange, g_connman.get());
+    const CWallet::CommitResult& res = pwallet->CommitTransaction(wtx, keyChange, g_connman.get());
     if (res.status != CWallet::CommitStatus::OK)
         throw JSONRPCError(RPC_WALLET_ERROR, res.ToString());
 
@@ -1583,7 +1667,8 @@ UniValue addmultisigaddress(const JSONRPCRequest& request)
             "\nAs json rpc call\n" +
             HelpExampleRpc("addmultisigaddress", "2, \"[\\\"DMJRSsuU9zfyrvxVaAEFQqK4MxZg6vgeS6\\\",\\\"DAD3Y6ivr8nPQLT1NEPX84DxGCw9jz9Jvg\\\"]\""));
 
-    LOCK2(cs_main, pwalletMain->cs_wallet);
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+    LOCK2(cs_main, pwallet->cs_wallet);
 
     std::string label;
     if (request.params.size() > 2 && !request.params[2].isNull())
@@ -1601,19 +1686,19 @@ UniValue addmultisigaddress(const JSONRPCRequest& request)
     CScript inner = _createmultisig_redeemScript(request.params, fSegWit);
     CTxDestination dest;
     if (addressType == "legacy") {
-        pwalletMain->AddCScript(inner);
+        pwallet->AddCScript(inner);
         dest = CScriptID(inner);
     } else if (addressType == "p2sh-segwit") {
-        pwalletMain->AddWitnessScript(inner);
+        pwallet->AddWitnessScript(inner);
         CScript witprog = GetScriptForDestination(WitnessV0ScriptHash(inner));
-        pwalletMain->AddCScript(witprog);
+        pwallet->AddCScript(witprog);
         dest = CScriptID(witprog);
     } else {
-        pwalletMain->AddWitnessScript(inner);
+        pwallet->AddWitnessScript(inner);
         dest = WitnessV0ScriptHash(inner);
     }
 
-    pwalletMain->SetAddressBook(dest, label, AddressBook::AddressBookPurpose::SEND);
+    pwallet->SetAddressBook(dest, label, AddressBook::AddressBookPurpose::SEND);
     return EncodeDestination(dest);
 }
 
@@ -1633,7 +1718,7 @@ struct tallyitem {
     }
 };
 
-UniValue ListReceived(const UniValue& params, bool by_label)
+UniValue ListReceived(CWallet* const pwallet, const UniValue& params, bool by_label)
 {
     // Minimum confirmations
     int nMinDepth = 1;
@@ -1663,7 +1748,7 @@ UniValue ListReceived(const UniValue& params, bool by_label)
 
     // Tally
     std::map<CTxDestination, tallyitem> mapTally;
-    for (std::map<uint256, CWalletTx>::iterator it = pwalletMain->mapWallet.begin(); it != pwalletMain->mapWallet.end(); ++it) {
+    for (std::map<uint256, CWalletTx>::iterator it = pwallet->mapWallet.begin(); it != pwallet->mapWallet.end(); ++it) {
         const CWalletTx& wtx = (*it).second;
 
         if (wtx.IsCoinBase() || !IsFinalTx(wtx))
@@ -1683,7 +1768,7 @@ UniValue ListReceived(const UniValue& params, bool by_label)
                 continue;
             }
 
-            isminefilter mine = IsMine(*pwalletMain, address);
+            isminefilter mine = IsMine(*pwallet, address);
             if (!(mine & filter))
                 continue;
 
@@ -1702,11 +1787,11 @@ UniValue ListReceived(const UniValue& params, bool by_label)
     std::map<std::string, tallyitem> label_tally;
     // Create mapAddressBook iterator
     // If we aren't filtering, go from begin() to end()
-    auto start = pwalletMain->mapAddressBook.begin();
-    auto end = pwalletMain->mapAddressBook.end();
+    auto start = pwallet->mapAddressBook.begin();
+    auto end = pwallet->mapAddressBook.end();
     // If we are filtering, find() the applicable entry
     if (has_filtered_address) {
-        start = pwalletMain->mapAddressBook.find(filtered_address);
+        start = pwallet->mapAddressBook.find(filtered_address);
         if (start != end) {
             end = std::next(start);
         }
@@ -1811,9 +1896,10 @@ UniValue listreceivedbyaddress(const JSONRPCRequest& request)
             HelpExampleRpc("listreceivedbyaddress", "6, true, true") +
             HelpExampleRpc("listreceivedbyaddress", "6, true, true, \"DMJRSsuU9zfyrvxVaAEFQqK4MxZg6vgeS6\""));
 
-    LOCK2(cs_main, pwalletMain->cs_wallet);
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+    LOCK2(cs_main, pwallet->cs_wallet);
 
-    return ListReceived(request.params, false);
+    return ListReceived(pwallet.get(), request.params, false);
 }
 
 UniValue listreceivedbylabel(const JSONRPCRequest& request)
@@ -1851,9 +1937,10 @@ UniValue listreceivedbylabel(const JSONRPCRequest& request)
             "\nExamples:\n" +
             HelpExampleCli("listreceivedbylabel", "") + HelpExampleCli("listreceivedbylabel", "6 true") + HelpExampleRpc("listreceivedbylabel", "6, true, true"));
 
-    LOCK2(cs_main, pwalletMain->cs_wallet);
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+    LOCK2(cs_main, pwallet->cs_wallet);
 
-    return ListReceived(request.params, true);
+    return ListReceived(pwallet.get(), request.params, true);
 }
 
 static void MaybePushAddress(UniValue & entry, const CTxDestination &dest)
@@ -1862,7 +1949,7 @@ static void MaybePushAddress(UniValue & entry, const CTxDestination &dest)
         entry.push_back(Pair("address", EncodeDestination(dest)));
 }
 
-void ListTransactions(const CWalletTx& wtx, const std::string& strAccount, int nMinDepth, bool fLong, UniValue& ret, const isminefilter& filter)
+void ListTransactions(CWallet* pwallet, const CWalletTx& wtx, const std::string& strAccount, int nMinDepth, bool fLong, UniValue& ret, const isminefilter& filter)
 {
     CAmount nFee;
     std::string strSentAccount;
@@ -1878,14 +1965,14 @@ void ListTransactions(const CWalletTx& wtx, const std::string& strAccount, int n
     if ((!listSent.empty() || nFee != 0) && (fAllAccounts || strAccount == strSentAccount)) {
         for (const COutputEntry& s : listSent) {
             UniValue entry(UniValue::VOBJ);
-            if (involvesWatchonly || (::IsMine(*pwalletMain, s.destination) & ISMINE_WATCH_ONLY))
+            if (involvesWatchonly || (::IsMine(*pwallet, s.destination) & ISMINE_WATCH_ONLY))
                 entry.push_back(Pair("involvesWatchonly", true));
             if (IsDeprecatedRPCEnabled("accounts")) entry.push_back(Pair("account", strSentAccount));
             MaybePushAddress(entry, s.destination);
             entry.push_back(Pair("category", "send"));
             entry.push_back(Pair("amount", ValueFromAmount(-s.amount)));
-            if (pwalletMain->mapAddressBook.count(s.destination)) {
-                entry.push_back(Pair("label", pwalletMain->mapAddressBook[s.destination].name));
+            if (pwallet->mapAddressBook.count(s.destination)) {
+                entry.push_back(Pair("label", pwallet->mapAddressBook[s.destination].name));
             }
             entry.push_back(Pair("vout", s.vout));
             entry.push_back(Pair("fee", ValueFromAmount(-nFee)));
@@ -1900,11 +1987,11 @@ void ListTransactions(const CWalletTx& wtx, const std::string& strAccount, int n
     if (listReceived.size() > 0 && depth >= nMinDepth) {
         for (const COutputEntry& r : listReceived) {
             std::string account;
-            if (pwalletMain->mapAddressBook.count(r.destination))
-                account = pwalletMain->mapAddressBook[r.destination].name;
+            if (pwallet->mapAddressBook.count(r.destination))
+                account = pwallet->mapAddressBook[r.destination].name;
             if (fAllAccounts || (account == strAccount)) {
                 UniValue entry(UniValue::VOBJ);
-                if (involvesWatchonly || (::IsMine(*pwalletMain, r.destination) & ISMINE_WATCH_ONLY))
+                if (involvesWatchonly || (::IsMine(*pwallet, r.destination) & ISMINE_WATCH_ONLY))
                     entry.push_back(Pair("involvesWatchonly", true));
                 if (IsDeprecatedRPCEnabled("accounts")) entry.push_back(Pair("account", account));
                 MaybePushAddress(entry, r.destination);
@@ -1919,7 +2006,7 @@ void ListTransactions(const CWalletTx& wtx, const std::string& strAccount, int n
                     entry.push_back(Pair("category", "receive"));
                 }
                 entry.push_back(Pair("amount", ValueFromAmount(r.amount)));
-                if (pwalletMain->mapAddressBook.count(r.destination)) {
+                if (pwallet->mapAddressBook.count(r.destination)) {
                     entry.push_back(Pair("label", account));
                 }
                 entry.push_back(Pair("vout", r.vout));
@@ -2061,7 +2148,8 @@ UniValue listtransactions(const JSONRPCRequest& request)
 
     if (request.fHelp || request.params.size() > 6) throw std::runtime_error(help_text);
 
-    LOCK2(cs_main, pwalletMain->cs_wallet);
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+    LOCK2(cs_main, pwallet->cs_wallet);
 
     std::string strAccount = "*";
     if (!request.params[0].isNull()) {
@@ -2087,13 +2175,13 @@ UniValue listtransactions(const JSONRPCRequest& request)
 
     UniValue ret(UniValue::VARR);
 
-    const CWallet::TxItems & txOrdered = pwalletMain->wtxOrdered;
+    const CWallet::TxItems & txOrdered = pwallet->wtxOrdered;
 
     // iterate backwards until we have nCount items to return:
     for (CWallet::TxItems::const_reverse_iterator it = txOrdered.rbegin(); it != txOrdered.rend(); ++it) {
         CWalletTx* const pwtx = (*it).second.first;
         if (pwtx != 0)
-            ListTransactions(*pwtx, strAccount, 0, true, ret, filter);
+            ListTransactions(pwallet.get(), *pwtx, strAccount, 0, true, ret, filter);
         if (IsDeprecatedRPCEnabled("accounts")) {
             CAccountingEntry *const pacentry = (*it).second.second;
             if (pacentry != nullptr) AcentryToJSON(*pacentry, strAccount, ret);
@@ -2160,7 +2248,8 @@ UniValue listaccounts(const JSONRPCRequest& request)
             "\nAs json rpc call\n" +
             HelpExampleRpc("listaccounts", "6"));
 
-    LOCK2(cs_main, pwalletMain->cs_wallet);
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+    LOCK2(cs_main, pwallet->cs_wallet);
 
     int nMinDepth = 1;
     if (request.params.size() > 0)
@@ -2171,12 +2260,12 @@ UniValue listaccounts(const JSONRPCRequest& request)
             includeWatchonly = includeWatchonly | ISMINE_WATCH_ONLY;
 
     std::map<std::string, CAmount> mapAccountBalances;
-    for (const PAIRTYPE(CTxDestination, AddressBook::CAddressBookData) & entry : pwalletMain->mapAddressBook) {
-        if (IsMine(*pwalletMain, entry.first) & includeWatchonly) // This address belongs to me
+    for (const PAIRTYPE(CTxDestination, AddressBook::CAddressBookData) & entry : pwallet->mapAddressBook) {
+        if (IsMine(*pwallet, entry.first) & includeWatchonly) // This address belongs to me
             mapAccountBalances[entry.second.name] = 0;
     }
 
-    for (std::map<uint256, CWalletTx>::iterator it = pwalletMain->mapWallet.begin(); it != pwalletMain->mapWallet.end(); ++it) {
+    for (std::map<uint256, CWalletTx>::iterator it = pwallet->mapWallet.begin(); it != pwallet->mapWallet.end(); ++it) {
         const CWalletTx& wtx = (*it).second;
         CAmount nFee;
         std::string strSentAccount;
@@ -2192,14 +2281,14 @@ UniValue listaccounts(const JSONRPCRequest& request)
             mapAccountBalances[strSentAccount] -= s.amount;
         if (nDepth >= nMinDepth) {
             for (const COutputEntry& r : listReceived)
-                if (pwalletMain->mapAddressBook.count(r.destination))
-                    mapAccountBalances[pwalletMain->mapAddressBook[r.destination].name] += r.amount;
+                if (pwallet->mapAddressBook.count(r.destination))
+                    mapAccountBalances[pwallet->mapAddressBook[r.destination].name] += r.amount;
                 else
                     mapAccountBalances[""] += r.amount;
         }
     }
 
-    const std::list<CAccountingEntry> & acentries = pwalletMain->laccentries;
+    const std::list<CAccountingEntry> & acentries = pwallet->laccentries;
     for (const CAccountingEntry& entry : acentries)
         mapAccountBalances[entry.strAccount] += entry.nCreditDebit;
 
@@ -2251,7 +2340,8 @@ UniValue listsinceblock(const JSONRPCRequest& request)
             HelpExampleCli("listsinceblock", "\"000000000000000bacf66f7497b7dc45ef753ee9a7d38571037cdb1a57f663ad\" 6") +
             HelpExampleRpc("listsinceblock", "\"000000000000000bacf66f7497b7dc45ef753ee9a7d38571037cdb1a57f663ad\", 6"));
 
-    LOCK2(cs_main, pwalletMain->cs_wallet);
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+    LOCK2(cs_main, pwallet->cs_wallet);
 
     CBlockIndex* pindex = NULL;
     int target_confirms = 1;
@@ -2281,11 +2371,11 @@ UniValue listsinceblock(const JSONRPCRequest& request)
 
     UniValue transactions(UniValue::VARR);
 
-    for (std::map<uint256, CWalletTx>::iterator it = pwalletMain->mapWallet.begin(); it != pwalletMain->mapWallet.end(); it++) {
+    for (std::map<uint256, CWalletTx>::iterator it = pwallet->mapWallet.begin(); it != pwallet->mapWallet.end(); it++) {
         CWalletTx tx = (*it).second;
 
         if (depth == -1 || tx.GetDepthInMainChain(false) < depth)
-            ListTransactions(tx, "*", 0, true, transactions, filter);
+            ListTransactions(pwallet.get(), tx, "*", 0, true, transactions, filter);
     }
 
     CBlockIndex* pblockLast = chainActive[chainActive.Height() + 1 - target_confirms];
@@ -2338,7 +2428,8 @@ UniValue gettransaction(const JSONRPCRequest& request)
             HelpExampleCli("gettransaction", "\"1075db55d416d3ca199f55b6084e2115b9345e16c5cf302fc80e9d5fbf5d48d\" true") +
             HelpExampleRpc("gettransaction", "\"1075db55d416d3ca199f55b6084e2115b9345e16c5cf302fc80e9d5fbf5d48d\""));
 
-    LOCK2(cs_main, pwalletMain->cs_wallet);
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+    LOCK2(cs_main, pwallet->cs_wallet);
 
     uint256 hash;
     hash.SetHex(request.params[0].get_str());
@@ -2349,9 +2440,9 @@ UniValue gettransaction(const JSONRPCRequest& request)
             filter = filter | ISMINE_WATCH_ONLY;
 
     UniValue entry(UniValue::VOBJ);
-    if (!pwalletMain->mapWallet.count(hash))
+    if (!pwallet->mapWallet.count(hash))
         throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid or non-wallet transaction id");
-    const CWalletTx& wtx = pwalletMain->mapWallet[hash];
+    const CWalletTx& wtx = pwallet->mapWallet[hash];
 
     CAmount nCredit = wtx.GetCredit(filter);
     CAmount nDebit = wtx.GetDebit(filter);
@@ -2365,7 +2456,7 @@ UniValue gettransaction(const JSONRPCRequest& request)
     WalletTxToJSON(wtx, entry);
 
     UniValue details(UniValue::VARR);
-    ListTransactions(wtx, "*", 0, false, details, filter);
+    ListTransactions(pwallet.get(), wtx, "*", 0, false, details, filter);
     entry.push_back(Pair("details", details));
 
     std::string strHex = EncodeHexTx(static_cast<CTransaction>(wtx));
@@ -2392,16 +2483,16 @@ UniValue abandontransaction(const JSONRPCRequest& request)
             + HelpExampleRpc("abandontransaction", "\"1075db55d416d3ca199f55b6084e2115b9345e16c5cf302fc80e9d5fbf5d48d\"")
         );
 
-    EnsureWalletIsUnlocked();
-
-    LOCK2(cs_main, pwalletMain->cs_wallet);
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+    LOCK2(cs_main, pwallet->cs_wallet);
+    EnsureWalletIsUnlocked(pwallet.get());
 
     uint256 hash;
     hash.SetHex(request.params[0].get_str());
 
-    if (!pwalletMain->mapWallet.count(hash))
+    if (!pwallet->mapWallet.count(hash))
         throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid or non-wallet transaction id");
-    if (!pwalletMain->AbandonTransaction(hash))
+    if (!pwallet->AbandonTransaction(hash))
         throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Transaction not eligible for abandonment");
 
     return NullUniValue;
@@ -2421,11 +2512,10 @@ UniValue backupwallet(const JSONRPCRequest& request)
             "\nExamples:\n" +
             HelpExampleCli("backupwallet", "\"backup.dat\"") + HelpExampleRpc("backupwallet", "\"backup.dat\""));
 
-    if (!pwalletMain)
-        throw JSONRPCError(RPC_WALLET_ERROR, "Error: No wallet loaded in the system");
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
 
     std::string strDest = request.params[0].get_str();
-    if (!BackupWallet(*pwalletMain, strDest))
+    if (!BackupWallet(*pwallet, strDest))
         throw JSONRPCError(RPC_WALLET_ERROR, "Error: Wallet backup failed!");
 
     return NullUniValue;
@@ -2438,7 +2528,7 @@ UniValue keypoolrefill(const JSONRPCRequest& request)
         throw std::runtime_error(
             "keypoolrefill ( newsize )\n"
             "\nFills the keypool." +
-            HelpRequiringPassphrase() + "\n"
+            HelpRequiringPassphraseForRequest(request) + "\n"
 
             "\nArguments\n"
             "1. newsize     (numeric, optional, default=100) The new keypool size\n"
@@ -2446,7 +2536,10 @@ UniValue keypoolrefill(const JSONRPCRequest& request)
             "\nExamples:\n" +
             HelpExampleCli("keypoolrefill", "") + HelpExampleRpc("keypoolrefill", ""));
 
-    LOCK2(cs_main, pwalletMain->cs_wallet);
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+    EnsurePrivateKeysEnabled(pwallet.get());
+
+    LOCK2(cs_main, pwallet->cs_wallet);
 
     // 0 is interpreted by TopUpKeyPool() as the default keypool size given by -keypool
     unsigned int kpSize = 0;
@@ -2456,10 +2549,10 @@ UniValue keypoolrefill(const JSONRPCRequest& request)
         kpSize = (unsigned int)request.params[0].get_int();
     }
 
-    EnsureWalletIsUnlocked();
-    pwalletMain->TopUpKeyPool(kpSize);
+    EnsureWalletIsUnlocked(pwallet.get());
+    pwallet->TopUpKeyPool(kpSize);
 
-    if (pwalletMain->GetKeyPoolSize() < kpSize)
+    if (pwallet->GetKeyPoolSize() < kpSize)
         throw JSONRPCError(RPC_WALLET_ERROR, "Error refreshing keypool.");
 
     return NullUniValue;
@@ -2468,15 +2561,36 @@ UniValue keypoolrefill(const JSONRPCRequest& request)
 
 static void LockWallet(CWallet* pWallet)
 {
-    LOCK(cs_nWalletUnlockTime);
-    nWalletUnlockTime = 0;
+    if (!pWallet) return;
+    LOCK2(pWallet->cs_wallet, cs_nWalletUnlockTime);
+    pWallet->m_nWalletUnlockTime = 0;
+    if (pWallet == pwalletMain) {
+        nWalletUnlockTime = 0;
+    }
     pWallet->fWalletUnlockStaking = false;
     pWallet->Lock();
 }
 
+static void LockWalletByName(const std::string& walletName)
+{
+    std::shared_ptr<CWallet> pwallet = g_wallet_manager.GetWallet(walletName);
+    if (pwallet) {
+        LockWallet(pwallet.get());
+    } else if (pwalletMain && g_wallet_manager.GetWalletCount() == 0 && pwalletMain->GetName() == walletName) {
+        LockWallet(pwalletMain);
+    }
+}
+
 UniValue walletpassphrase(const JSONRPCRequest& request)
 {
-    if (pwalletMain->IsCrypted() && (request.fHelp || request.params.size() < 2 || request.params.size() > 3))
+    std::shared_ptr<CWallet> pwallet;
+    try {
+        pwallet = GetWalletForJSONRPCRequest(request);
+    } catch (const UniValue&) {
+        if (!request.fHelp) throw;
+    }
+
+    if ((!pwallet || pwallet->IsCrypted()) && (request.fHelp || request.params.size() < 2 || request.params.size() > 3))
         throw std::runtime_error(
             "walletpassphrase \"passphrase\" timeout ( stakingonly )\n"
             "\nStores the wallet decryption key in memory for 'timeout' seconds.\n"
@@ -2501,11 +2615,12 @@ UniValue walletpassphrase(const JSONRPCRequest& request)
             "\nAs json rpc call\n" +
             HelpExampleRpc("walletpassphrase", "\"my pass phrase\", 60"));
 
-    LOCK2(cs_main, pwalletMain->cs_wallet);
+    LOCK2(cs_main, pwallet->cs_wallet);
 
     if (request.fHelp)
         return true;
-    if (!pwalletMain->IsCrypted())
+    EnsurePrivateKeysEnabled(pwallet.get());
+    if (!pwallet->IsCrypted())
         throw JSONRPCError(RPC_WALLET_WRONG_ENC_STATE, "Error: running with an unencrypted wallet, but walletpassphrase was called.");
 
     // Note that the walletpassphrase is stored in params[0] which is not mlock()ed
@@ -2519,7 +2634,7 @@ UniValue walletpassphrase(const JSONRPCRequest& request)
     if (request.params.size() == 3)
         stakingOnly = request.params[2].get_bool();
 
-    if (!pwalletMain->IsLocked() && pwalletMain->fWalletUnlockStaking && stakingOnly)
+    if (!pwallet->IsLocked() && pwallet->fWalletUnlockStaking && stakingOnly)
         throw JSONRPCError(RPC_WALLET_ALREADY_UNLOCKED, "Error: Wallet is already unlocked.");
 
     // Get the timeout
@@ -2534,19 +2649,27 @@ UniValue walletpassphrase(const JSONRPCRequest& request)
         nSleepTime = MAX_SLEEP_TIME;
     }
 
-    if (!pwalletMain->Unlock(strWalletPass, stakingOnly))
+    if (!pwallet->Unlock(strWalletPass, stakingOnly))
         throw JSONRPCError(RPC_WALLET_PASSPHRASE_INCORRECT, "Error: The wallet passphrase entered was incorrect.");
 
-    pwalletMain->TopUpKeyPool();
+    pwallet->TopUpKeyPool();
 
+    const std::string lockKey = "lockwallet:" + pwallet->GetName();
     {
         LOCK(cs_nWalletUnlockTime);
         if (nSleepTime > 0) {
-            nWalletUnlockTime = GetTime() + nSleepTime;
-            RPCRunLater("lockwallet", boost::bind(LockWallet, pwalletMain), nSleepTime);
+            const int64_t unlockUntil = GetTime() + nSleepTime;
+            pwallet->m_nWalletUnlockTime = unlockUntil;
+            if (pwallet.get() == pwalletMain) {
+                nWalletUnlockTime = unlockUntil;
+            }
+            RPCRunLater(lockKey, boost::bind(LockWalletByName, pwallet->GetName()), nSleepTime);
         } else {
-            nWalletUnlockTime = 0;
-            RPCCancelLater("lockwallet");
+            pwallet->m_nWalletUnlockTime = 0;
+            if (pwallet.get() == pwalletMain) {
+                nWalletUnlockTime = 0;
+            }
+            RPCCancelLater(lockKey);
         }
     }
 
@@ -2556,7 +2679,14 @@ UniValue walletpassphrase(const JSONRPCRequest& request)
 
 UniValue walletpassphrasechange(const JSONRPCRequest& request)
 {
-    if (pwalletMain->IsCrypted() && (request.fHelp || request.params.size() != 2))
+    std::shared_ptr<CWallet> pwallet;
+    try {
+        pwallet = GetWalletForJSONRPCRequest(request);
+    } catch (const UniValue&) {
+        if (!request.fHelp) throw;
+    }
+
+    if ((!pwallet || pwallet->IsCrypted()) && (request.fHelp || request.params.size() != 2))
         throw std::runtime_error(
             "walletpassphrasechange \"oldpassphrase\" \"newpassphrase\"\n"
             "\nChanges the wallet passphrase from 'oldpassphrase' to 'newpassphrase'.\n"
@@ -2568,11 +2698,12 @@ UniValue walletpassphrasechange(const JSONRPCRequest& request)
             "\nExamples:\n" +
             HelpExampleCli("walletpassphrasechange", "\"old one\" \"new one\"") + HelpExampleRpc("walletpassphrasechange", "\"old one\", \"new one\""));
 
-    LOCK2(cs_main, pwalletMain->cs_wallet);
+    LOCK2(cs_main, pwallet->cs_wallet);
 
     if (request.fHelp)
         return true;
-    if (!pwalletMain->IsCrypted())
+    EnsurePrivateKeysEnabled(pwallet.get());
+    if (!pwallet->IsCrypted())
         throw JSONRPCError(RPC_WALLET_WRONG_ENC_STATE, "Error: running with an unencrypted wallet, but walletpassphrasechange was called.");
 
     // TODO: get rid of these .c_str() calls by implementing SecureString::operator=(std::string)
@@ -2590,7 +2721,7 @@ UniValue walletpassphrasechange(const JSONRPCRequest& request)
             "walletpassphrasechange <oldpassphrase> <newpassphrase>\n"
             "Changes the wallet passphrase from <oldpassphrase> to <newpassphrase>.");
 
-    if (!pwalletMain->ChangeWalletPassphrase(strOldWalletPass, strNewWalletPass))
+    if (!pwallet->ChangeWalletPassphrase(strOldWalletPass, strNewWalletPass))
         throw JSONRPCError(RPC_WALLET_PASSPHRASE_INCORRECT, "Error: The wallet passphrase entered was incorrect.");
 
     return NullUniValue;
@@ -2599,7 +2730,14 @@ UniValue walletpassphrasechange(const JSONRPCRequest& request)
 
 UniValue walletlock(const JSONRPCRequest& request)
 {
-    if (pwalletMain->IsCrypted() && (request.fHelp || request.params.size() != 0))
+    std::shared_ptr<CWallet> pwallet;
+    try {
+        pwallet = GetWalletForJSONRPCRequest(request);
+    } catch (const UniValue&) {
+        if (!request.fHelp) throw;
+    }
+
+    if ((!pwallet || pwallet->IsCrypted()) && (request.fHelp || request.params.size() != 0))
         throw std::runtime_error(
             "walletlock\n"
             "\nRemoves the wallet encryption key from memory, locking the wallet.\n"
@@ -2616,18 +2754,22 @@ UniValue walletlock(const JSONRPCRequest& request)
             "\nAs json rpc call\n" +
             HelpExampleRpc("walletlock", ""));
 
-    LOCK2(cs_main, pwalletMain->cs_wallet);
+    LOCK2(cs_main, pwallet->cs_wallet);
 
     if (request.fHelp)
         return true;
-    if (!pwalletMain->IsCrypted())
+    EnsurePrivateKeysEnabled(pwallet.get());
+    if (!pwallet->IsCrypted())
         throw JSONRPCError(RPC_WALLET_WRONG_ENC_STATE, "Error: running with an unencrypted wallet, but walletlock was called.");
 
     {
         LOCK(cs_nWalletUnlockTime);
-        pwalletMain->Lock();
-        nWalletUnlockTime = 0;
-        RPCCancelLater("lockwallet");
+        pwallet->Lock();
+        pwallet->m_nWalletUnlockTime = 0;
+        if (pwallet.get() == pwalletMain) {
+            nWalletUnlockTime = 0;
+        }
+        RPCCancelLater("lockwallet:" + pwallet->GetName());
     }
 
     return NullUniValue;
@@ -2636,7 +2778,14 @@ UniValue walletlock(const JSONRPCRequest& request)
 
 UniValue encryptwallet(const JSONRPCRequest& request)
 {
-    if (!pwalletMain->IsCrypted() && (request.fHelp || request.params.size() != 1))
+    std::shared_ptr<CWallet> pwallet;
+    try {
+        pwallet = GetWalletForJSONRPCRequest(request);
+    } catch (const UniValue&) {
+        if (!request.fHelp) throw;
+    }
+
+    if ((!pwallet || !pwallet->IsCrypted()) && (request.fHelp || request.params.size() != 1))
         throw std::runtime_error(
             "encryptwallet \"passphrase\"\n"
             "\nEncrypts the wallet with 'passphrase'. This is for first time encryption.\n"
@@ -2644,7 +2793,7 @@ UniValue encryptwallet(const JSONRPCRequest& request)
             "will require the passphrase to be set prior the making these calls.\n"
             "Use the walletpassphrase call for this, and then walletlock call.\n"
             "If the wallet is already encrypted, use the walletpassphrasechange call.\n"
-            "Note that this will shutdown the server.\n"
+            "Note that this will shutdown the server for legacy BDB wallets.\n"
 
             "\nArguments:\n"
             "1. \"passphrase\"    (string) The pass phrase to encrypt the wallet with. It must be at least 1 character, but should be long.\n"
@@ -2661,11 +2810,12 @@ UniValue encryptwallet(const JSONRPCRequest& request)
             "\nAs a json rpc call\n" +
             HelpExampleRpc("encryptwallet", "\"my pass phrase\""));
 
-    LOCK2(cs_main, pwalletMain->cs_wallet);
+    LOCK2(cs_main, pwallet->cs_wallet);
 
     if (request.fHelp)
         return true;
-    if (pwalletMain->IsCrypted())
+    EnsurePrivateKeysEnabled(pwallet.get());
+    if (pwallet->IsCrypted())
         throw JSONRPCError(RPC_WALLET_WRONG_ENC_STATE, "Error: running with an encrypted wallet, but encryptwallet was called.");
 
     // TODO: get rid of this .c_str() by implementing SecureString::operator=(std::string)
@@ -2679,14 +2829,18 @@ UniValue encryptwallet(const JSONRPCRequest& request)
             "encryptwallet <passphrase>\n"
             "Encrypts the wallet with <passphrase>.");
 
-    if (!pwalletMain->EncryptWallet(strWalletPass))
+    if (!pwallet->EncryptWallet(strWalletPass))
         throw JSONRPCError(RPC_WALLET_ENCRYPTION_FAILED, "Error: Failed to encrypt the wallet.");
 
-    // BDB seems to have a bad habit of writing old data into
-    // slack space in .dat files; that is bad if the old data is
-    // unencrypted private keys. So:
-    StartShutdown();
-    return "wallet encrypted; kristatech server stopping, restart to run with encrypted wallet. The keypool has been flushed, you need to make a new backup.";
+    if (pwallet->GetDBFormatName() != "sqlite") {
+        // BDB seems to have a bad habit of writing old data into
+        // slack space in .dat files; that is bad if the old data is
+        // unencrypted private keys. So:
+        StartShutdown();
+        return "wallet encrypted; kristatech server stopping, restart to run with encrypted wallet. The keypool has been flushed, you need to make a new backup.";
+    }
+
+    return "wallet encrypted; you need to make a new backup.";
 }
 
 UniValue listunspent(const JSONRPCRequest& request)
@@ -2766,15 +2920,16 @@ UniValue listunspent(const JSONRPCRequest& request)
     CCoinControl coinControl;
     coinControl.fAllowWatchOnly = nWatchonlyConfig == 2;
 
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+
     UniValue results(UniValue::VARR);
     std::vector<COutput> vecOutputs;
-    assert(pwalletMain != NULL);
-    LOCK2(cs_main, pwalletMain->cs_wallet);
-    pwalletMain->AvailableCoins(&vecOutputs,
-                                &coinControl,    // coin control
-                                ALL_COINS,  // coin type
-                                false      // only confirmed
-                                );
+    LOCK2(cs_main, pwallet->cs_wallet);
+    pwallet->AvailableCoins(&vecOutputs,
+                            &coinControl,    // coin control
+                            ALL_COINS,  // coin type
+                            false      // only confirmed
+                            );
     for (const COutput& out : vecOutputs) {
         if (out.nDepth < nMinDepth || out.nDepth > nMaxDepth)
             continue;
@@ -2796,10 +2951,10 @@ UniValue listunspent(const JSONRPCRequest& request)
         CTxDestination address;
         if (ExtractDestination(out.tx->vout[out.i].scriptPubKey, address)) {
             entry.push_back(Pair("address", EncodeDestination(address)));
-            if (pwalletMain->mapAddressBook.count(address)) {
-                entry.push_back(Pair("label", pwalletMain->mapAddressBook[address].name));
+            if (pwallet->mapAddressBook.count(address)) {
+                entry.push_back(Pair("label", pwallet->mapAddressBook[address].name));
                 if (IsDeprecatedRPCEnabled("accounts")) {
-                    entry.push_back(Pair("account", pwalletMain->mapAddressBook[address].name));
+                    entry.push_back(Pair("account", pwallet->mapAddressBook[address].name));
                 }
             }
         }
@@ -2809,13 +2964,13 @@ UniValue listunspent(const JSONRPCRequest& request)
             if (ExtractDestination(pk, address)) {
                 const CScriptID& hash = boost::get<CScriptID>(address);
                 CScript redeemScript;
-                if (pwalletMain->GetCScript(hash, redeemScript)) {
+                if (pwallet->GetCScript(hash, redeemScript)) {
                     entry.push_back(Pair("redeemScript", HexStr(redeemScript.begin(), redeemScript.end())));
                     txnouttype rsType;
                     std::vector<std::vector<unsigned char>> rsSol;
                     if (Solver(redeemScript, rsType, rsSol) && rsType == TX_WITNESS_V0_SCRIPTHASH && rsSol.size() == 1 && rsSol[0].size() == 32) {
                         CScript witnessScript;
-                        if (pwalletMain->GetWitnessScript(uint256(rsSol[0]), witnessScript)) {
+                        if (pwallet->GetWitnessScript(uint256(rsSol[0]), witnessScript)) {
                             entry.push_back(Pair("witnessScript", HexStr(witnessScript.begin(), witnessScript.end())));
                         }
                     }
@@ -2826,7 +2981,7 @@ UniValue listunspent(const JSONRPCRequest& request)
             std::vector<unsigned char> witProg;
             if (pk.IsWitnessProgram(witVer, witProg) && witVer == 0 && witProg.size() == 32) {
                 CScript witnessScript;
-                if (pwalletMain->GetWitnessScript(uint256(witProg), witnessScript)) {
+                if (pwallet->GetWitnessScript(uint256(witProg), witnessScript)) {
                     entry.push_back(Pair("witnessScript", HexStr(witnessScript.begin(), witnessScript.end())));
                 }
             }
@@ -2879,7 +3034,8 @@ UniValue lockunspent(const JSONRPCRequest& request)
             "\nAs a json rpc call\n" +
             HelpExampleRpc("lockunspent", "false, \"[{\\\"txid\\\":\\\"a08e6907dbbd3d809776dbfc5d82e371b764ed838b5655e72f463568df1aadf0\\\",\\\"vout\\\":1}]\""));
 
-    LOCK2(cs_main, pwalletMain->cs_wallet);
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+    LOCK2(cs_main, pwallet->cs_wallet);
 
     if (request.params.size() == 1)
         RPCTypeCheck(request.params, boost::assign::list_of(UniValue::VBOOL));
@@ -2890,7 +3046,7 @@ UniValue lockunspent(const JSONRPCRequest& request)
 
     if (request.params.size() == 1) {
         if (fUnlock)
-            pwalletMain->UnlockAllCoins();
+            pwallet->UnlockAllCoins();
         return true;
     }
 
@@ -2920,8 +3076,8 @@ UniValue lockunspent(const JSONRPCRequest& request)
 
         const COutPoint outpt(uint256S(txid), nOutput);
 
-        const auto it = pwalletMain->mapWallet.find(outpt.hash);
-        if (it == pwalletMain->mapWallet.end()) {
+        const auto it = pwallet->mapWallet.find(outpt.hash);
+        if (it == pwallet->mapWallet.end()) {
             throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid parameter, unknown transaction");
         }
 
@@ -2931,11 +3087,11 @@ UniValue lockunspent(const JSONRPCRequest& request)
             throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid parameter, vout index out of bounds");
         }
 
-        if (pwalletMain->IsSpent(outpt.hash, outpt.n)) {
+        if (pwallet->IsSpent(outpt.hash, outpt.n)) {
             throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid parameter, expected unspent output");
         }
 
-        const bool is_locked = pwalletMain->IsLockedCoin(outpt.hash, outpt.n);
+        const bool is_locked = pwallet->IsLockedCoin(outpt.hash, outpt.n);
 
         if (fUnlock && !is_locked) {
             throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid parameter, expected locked output");
@@ -2950,8 +3106,8 @@ UniValue lockunspent(const JSONRPCRequest& request)
 
     // Atomically set (un)locked status for the outputs.
     for (const COutPoint& outpt : outputs) {
-        if (fUnlock) pwalletMain->UnlockCoin(outpt);
-        else pwalletMain->LockCoin(outpt);
+        if (fUnlock) pwallet->UnlockCoin(outpt);
+        else pwallet->LockCoin(outpt);
     }
 
     return true;
@@ -2986,10 +3142,11 @@ UniValue listlockunspent(const JSONRPCRequest& request)
             "\nAs a json rpc call\n" +
             HelpExampleRpc("listlockunspent", ""));
 
-    LOCK2(cs_main, pwalletMain->cs_wallet);
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+    LOCK2(cs_main, pwallet->cs_wallet);
 
     std::vector<COutPoint> vOutpts;
-    pwalletMain->ListLockedCoins(vOutpts);
+    pwallet->ListLockedCoins(vOutpts);
 
     UniValue ret(UniValue::VARR);
 
@@ -3019,7 +3176,8 @@ UniValue settxfee(const JSONRPCRequest& request)
             "\nExamples:\n" +
             HelpExampleCli("settxfee", "0.00001") + HelpExampleRpc("settxfee", "0.00001"));
 
-    LOCK2(cs_main, pwalletMain->cs_wallet);
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+    LOCK2(cs_main, pwallet->cs_wallet);
 
     // Amount
     CAmount nAmount = 0;
@@ -3039,7 +3197,9 @@ UniValue getwalletinfo(const JSONRPCRequest& request)
 
             "\nResult:\n"
             "{\n"
+            "  \"walletname\": xxxxx,                     (string) the wallet name\n"
             "  \"walletversion\": xxxxx,                  (numeric) the wallet version\n"
+            "  \"format\": xxxxx,                         (string) the database format (sqlite or bdb)\n"
             "  \"balance\": xxxxxxx,                      (numeric) the total KRISTA balance of the wallet\n"
             "  \"unconfirmed_balance\": xxx,              (numeric) the total unconfirmed balance of the wallet in KRISTA\n"
             "  \"immature_balance\": xxxxxx,              (numeric) the total immature balance of the wallet in KRISTA\n"
@@ -3049,51 +3209,64 @@ UniValue getwalletinfo(const JSONRPCRequest& request)
             "  \"keypoolsize_hd_internal\": xxxx,         (numeric) how many new keys are pre-generated for internal use (used for change outputs, only appears if the wallet is using this feature, otherwise external keys are used)\n"
             "  \"keypoolsize_hd_ecommerce\": xxxx,        (numeric) how many new keys are pre-generated for ecommerce use\n"
             "  \"unlocked_until\": ttt,                   (numeric) the timestamp in seconds since epoch (midnight Jan 1 1970 GMT) that the wallet is unlocked for transfers, or 0 if the wallet is locked\n"
-            "  \"paytxfee\": x.xxxx                       (numeric) the transaction fee configuration, set in KRISTA/kB\n"
-            "  \"hdseedid\": \"<hash160>\"                (string, optional) the Hash160 of the HD seed (only present when HD is enabled)\n"
+            "  \"paytxfee\": x.xxxx,                      (numeric) the transaction fee configuration, set in KRISTA/kB\n"
+            "  \"hdseedid\": \"<hash160>\",               (string, optional) the Hash160 of the HD seed (only present when HD is enabled)\n"
+            "  \"private_keys_enabled\": true|false,      (boolean) false if private keys are disabled for this wallet\n"
+            "  \"avoid_reuse\": true|false,               (boolean) whether this wallet tracks clean/dirty coins in terms of reuse\n"
+            "  \"descriptors\": true|false,               (boolean) whether this wallet uses descriptors for scriptPubKey management\n"
+            "  \"external_signer\": true|false            (boolean) whether this wallet is managed by an external signer\n"
             "}\n"
 
             "\nExamples:\n" +
             HelpExampleCli("getwalletinfo", "") + HelpExampleRpc("getwalletinfo", ""));
 
-    LOCK2(cs_main, pwalletMain->cs_wallet);
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+    LOCK2(cs_main, pwallet->cs_wallet);
 
     UniValue obj(UniValue::VOBJ);
-    obj.push_back(Pair("walletversion", pwalletMain->GetVersion()));
-    obj.push_back(Pair("balance", ValueFromAmount(pwalletMain->GetAvailableBalance())));
-    obj.push_back(Pair("unconfirmed_balance", ValueFromAmount(pwalletMain->GetUnconfirmedBalance())));
-    obj.push_back(Pair("immature_balance",    ValueFromAmount(pwalletMain->GetImmatureBalance())));
-    obj.push_back(Pair("locked_balance",      ValueFromAmount(pwalletMain->GetLockedCoins())));
+    obj.push_back(Pair("walletname", pwallet->GetName()));
+    obj.push_back(Pair("walletversion", pwallet->GetVersion()));
+    obj.push_back(Pair("format", pwallet->GetDBFormatName()));
+    obj.push_back(Pair("balance", ValueFromAmount(pwallet->GetAvailableBalance())));
+    obj.push_back(Pair("unconfirmed_balance", ValueFromAmount(pwallet->GetUnconfirmedBalance())));
+    obj.push_back(Pair("immature_balance",    ValueFromAmount(pwallet->GetImmatureBalance())));
+    obj.push_back(Pair("locked_balance",      ValueFromAmount(pwallet->GetLockedCoins())));
     CAmount nAccruedRewards = 0;
     if (rewardLedgerManager) {
         rewardLedgerManager->ForEachEntry([&](const CScript& script, const rewardledger::CAccruedRewardEntry& entry) {
-            if (IsMine(*pwalletMain, script) & ISMINE_SPENDABLE) {
+            if (IsMine(*pwallet, script) & ISMINE_SPENDABLE) {
                 nAccruedRewards += entry.nBalance;
             }
         });
     }
     obj.push_back(Pair("accrued_rewards",     ValueFromAmount(nAccruedRewards)));
-    obj.push_back(Pair("txcount", (int)pwalletMain->mapWallet.size()));
-    obj.push_back(Pair("keypoololdest", pwalletMain->GetOldestKeyPoolTime()));
+    obj.push_back(Pair("txcount", (int)pwallet->mapWallet.size()));
+    obj.push_back(Pair("keypoololdest", pwallet->GetOldestKeyPoolTime()));
 
-    size_t kpExternalSize = pwalletMain->KeypoolCountExternalKeys();
+    size_t kpExternalSize = pwallet->KeypoolCountExternalKeys();
     obj.pushKV("keypoolsize", (int64_t)kpExternalSize);
 
-    ScriptPubKeyMan* spk_man = pwalletMain->GetScriptPubKeyMan();
+    ScriptPubKeyMan* spk_man = pwallet->GetScriptPubKeyMan();
     if (spk_man) {
         const CKeyID& seed_id = spk_man->GetHDChain().GetID();
         if (!seed_id.IsNull()) {
             obj.pushKV("hdseedid", seed_id.GetHex());
         }
     }
-    if (pwalletMain->IsHDEnabled()) {
-        obj.pushKV("keypoolsize_hd_internal",   (int64_t)(pwalletMain->GetKeyPoolSize() - kpExternalSize));
-        obj.pushKV("keypoolsize_hd_ecommerce",   (int64_t)(pwalletMain->GetECommerceKeyPoolSize()));
+    if (pwallet->IsHDEnabled()) {
+        obj.pushKV("keypoolsize_hd_internal",   (int64_t)(pwallet->GetKeyPoolSize() - kpExternalSize));
+        obj.pushKV("keypoolsize_hd_ecommerce",   (int64_t)(pwallet->GetECommerceKeyPoolSize()));
     }
 
-    if (pwalletMain->IsCrypted())
-        obj.push_back(Pair("unlocked_until", nWalletUnlockTime));
+    if (pwallet->IsCrypted()) {
+        LOCK(cs_nWalletUnlockTime);
+        obj.push_back(Pair("unlocked_until", pwallet->m_nWalletUnlockTime));
+    }
     obj.push_back(Pair("paytxfee",      ValueFromAmount(payTxFee.GetFeePerK())));
+    obj.pushKV("private_keys_enabled", !pwallet->IsPrivateKeysDisabled());
+    obj.pushKV("avoid_reuse", pwallet->IsWalletFlagSet(WALLET_FLAG_AVOID_REUSE));
+    obj.pushKV("descriptors", pwallet->IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS));
+    obj.pushKV("external_signer", pwallet->IsWalletFlagSet(WALLET_FLAG_EXTERNAL_SIGNER));
     return obj;
 }
 
@@ -3107,7 +3280,7 @@ UniValue setstakesplitthreshold(const JSONRPCRequest& request)
             "higher than the threshold) as possible.\n"
             "E.g. If the coinstake input + the block stake reward is 2000, and the split threshold is 499, the corresponding\n"
             "coinstake transaction will have 4 outputs (of 500 KRISTA each)."
-            + HelpRequiringPassphrase() + "\n"
+            + HelpRequiringPassphraseForRequest(request) + "\n"
 
             "\nArguments:\n"
             "1. value                   (numeric, required) Threshold value (in KRISTA).\n"
@@ -3123,22 +3296,23 @@ UniValue setstakesplitthreshold(const JSONRPCRequest& request)
             "\nExamples:\n" +
             HelpExampleCli("setstakesplitthreshold", "500.12") + HelpExampleRpc("setstakesplitthreshold", "500.12"));
 
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
     CAmount nStakeSplitThreshold = AmountFromValue(request.params[0]);
     if (nStakeSplitThreshold > 0 && nStakeSplitThreshold < CWallet::minStakeSplitThreshold)
         throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf(_("The threshold value cannot be less than %s"),
                 FormatMoney(CWallet::minStakeSplitThreshold)));
 
-    LOCK(pwalletMain->cs_wallet);
-    EnsureWalletIsUnlocked();
+    LOCK(pwallet->cs_wallet);
+    EnsureWalletIsUnlocked(pwallet.get());
 
     {
-        bool fFileBacked = pwalletMain->fFileBacked;
+        bool fFileBacked = pwallet->fFileBacked;
 
         UniValue result(UniValue::VOBJ);
-        pwalletMain->nStakeSplitThreshold = nStakeSplitThreshold;
-        result.push_back(Pair("threshold", ValueFromAmount(pwalletMain->nStakeSplitThreshold)));
+        pwallet->nStakeSplitThreshold = nStakeSplitThreshold;
+        result.push_back(Pair("threshold", ValueFromAmount(pwallet->nStakeSplitThreshold)));
         if (fFileBacked) {
-            CWalletDB walletdb(pwalletMain->strWalletFile);
+            CWalletDB walletdb(pwallet->strWalletFile);
             walletdb.WriteStakeSplitThreshold(nStakeSplitThreshold);
             result.push_back(Pair("saved", "true"));
         } else
@@ -3161,7 +3335,9 @@ UniValue getstakesplitthreshold(const JSONRPCRequest& request)
             "\nExamples:\n" +
             HelpExampleCli("getstakesplitthreshold", "") + HelpExampleRpc("getstakesplitthreshold", ""));
 
-    return ValueFromAmount(pwalletMain->nStakeSplitThreshold);
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+    LOCK(pwallet->cs_wallet);
+    return ValueFromAmount(pwallet->nStakeSplitThreshold);
 }
 
 UniValue autocombinerewards(const JSONRPCRequest& request)
@@ -3183,11 +3359,11 @@ UniValue autocombinerewards(const JSONRPCRequest& request)
             "\nExamples:\n" +
             HelpExampleCli("autocombinerewards", "true 500") + HelpExampleRpc("autocombinerewards", "true 500"));
 
-    EnsureWallet();
-    LOCK2(cs_main, pwalletMain->cs_wallet);
-    EnsureWalletIsUnlocked();
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+    LOCK2(cs_main, pwallet->cs_wallet);
+    EnsureWalletIsUnlocked(pwallet.get());
 
-    CWalletDB walletdb(pwalletMain->strWalletFile);
+    CWalletDB walletdb(pwallet->strWalletFile);
     CAmount nThreshold = 0;
 
     if (fEnable) {
@@ -3196,8 +3372,8 @@ UniValue autocombinerewards(const JSONRPCRequest& request)
             throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid threshold amount");
     }
 
-    pwalletMain->fCombineDust = fEnable;
-    pwalletMain->nAutoCombineThreshold = nThreshold;
+    pwallet->fCombineDust = fEnable;
+    pwallet->nAutoCombineThreshold = nThreshold;
 
     if (!walletdb.WriteAutoCombineSettings(fEnable, nThreshold))
         throw std::runtime_error("Changed settings in wallet but failed to save to database\n");
@@ -3219,8 +3395,7 @@ UniValue walletprocesspsbt(const JSONRPCRequest& request)
             "4. bip32derivs    (boolean, optional, default=false) Reserved for compatibility (BIP32 derivation paths)\n"
             "5. sign_inputs    (json array, optional) Array of input indices or \"txid:vout\" strings restricting which inputs may be signed\n");
 
-    if (!pwalletMain)
-        return NullUniValue;
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
 
     RPCTypeCheck(request.params, boost::assign::list_of(UniValue::VSTR)(UniValue::VBOOL)(UniValue::VSTR)(UniValue::VBOOL)(UniValue::VARR), true);
 
@@ -3285,9 +3460,12 @@ UniValue walletprocesspsbt(const JSONRPCRequest& request)
         }
     }
 
-    LOCK2(cs_main, pwalletMain->cs_wallet);
     if (sign) {
-        EnsureWalletIsUnlocked();
+        EnsurePrivateKeysEnabled(pwallet.get());
+    }
+    LOCK2(cs_main, pwallet->cs_wallet);
+    if (sign) {
+        EnsureWalletIsUnlocked(pwallet.get());
     }
 
     // Pass 1: Populate & cross-verify UTXOs and scripts across ALL inputs first
@@ -3298,8 +3476,8 @@ UniValue walletprocesspsbt(const JSONRPCRequest& request)
         CTxOut knownOut;
         bool haveWalletTx = false;
         CTransaction walletTx;
-        const auto it = pwalletMain->mapWallet.find(prevout.hash);
-        if (it != pwalletMain->mapWallet.end() && prevout.n < it->second.vout.size()) {
+        const auto it = pwallet->mapWallet.find(prevout.hash);
+        if (it != pwallet->mapWallet.end() && prevout.n < it->second.vout.size()) {
             walletTx = it->second;
             knownOut = walletTx.vout[prevout.n];
             haveKnownOut = true;
@@ -3358,7 +3536,7 @@ UniValue walletprocesspsbt(const JSONRPCRequest& request)
             if (Solver(utxo.scriptPubKey, utxoType, vSolutions)) {
                 if (utxoType == TX_SCRIPTHASH && vSolutions.size() == 1 && psbt.inputs[i].redeem_script.empty()) {
                     CScript redeemScript;
-                    if (pwalletMain->GetCScript(CScriptID(uint160(vSolutions[0])), redeemScript)) {
+                    if (pwallet->GetCScript(CScriptID(uint160(vSolutions[0])), redeemScript)) {
                         psbt.inputs[i].redeem_script = redeemScript;
                     }
                 }
@@ -3370,7 +3548,7 @@ UniValue walletprocesspsbt(const JSONRPCRequest& request)
                     }
                     if (innerType == TX_WITNESS_V0_SCRIPTHASH && innerSol.size() == 1 && innerSol[0].size() == 32) {
                         CScript witnessScript;
-                        if (pwalletMain->GetWitnessScript(uint256(innerSol[0]), witnessScript)) {
+                        if (pwallet->GetWitnessScript(uint256(innerSol[0]), witnessScript)) {
                             psbt.inputs[i].witness_script = witnessScript;
                         }
                     }
@@ -3393,12 +3571,12 @@ UniValue walletprocesspsbt(const JSONRPCRequest& request)
                 }
                 continue;
             }
-            if (pwalletMain->IsLockedCoin(prevout.hash, prevout.n)) {
+            if (pwallet->IsLockedCoin(prevout.hash, prevout.n)) {
                 throw JSONRPCError(RPC_WALLET_ERROR,
                     strprintf("Refusing to sign locked UTXO %s:%u (unlock via lockunspent first if intentional)",
                               prevout.hash.ToString(), prevout.n));
             }
-            if (!SignPSBTInput(*pwalletMain, psbt, i, nHashType)) {
+            if (!SignPSBTInput(*pwallet, psbt, i, nHashType)) {
                 complete = false;
             }
         } else if (psbt.inputs[i].final_script_sig.empty() && psbt.inputs[i].final_script_witness.IsNull()) {
@@ -3423,14 +3601,14 @@ UniValue getwalletaccruedrewards(const JSONRPCRequest& request)
             "\nExamples:\n" +
             HelpExampleCli("getwalletaccruedrewards", "") + HelpExampleRpc("getwalletaccruedrewards", ""));
 
-    EnsureWallet();
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
 
     bool fIncludeWatchOnly = false;
     if (request.params.size() > 0 && !request.params[0].isNull()) {
         fIncludeWatchOnly = request.params[0].get_bool();
     }
 
-    LOCK2(cs_main, pwalletMain->cs_wallet);
+    LOCK2(cs_main, pwallet->cs_wallet);
 
     const int nTipH = chainActive.Height();
     const int nNextH = std::max(1, nTipH + 1);
@@ -3441,7 +3619,7 @@ UniValue getwalletaccruedrewards(const JSONRPCRequest& request)
     UniValue entriesArr(UniValue::VARR);
     if (rewardLedgerManager) {
         rewardLedgerManager->ForEachEntry([&](const CScript& script, const rewardledger::CAccruedRewardEntry& entry) {
-            if (!(IsMine(*pwalletMain, script) & filter)) {
+            if (!(IsMine(*pwallet, script) & filter)) {
                 return;
             }
             nTotalAccrued += entry.nBalance;
@@ -3578,18 +3756,18 @@ static void ThrowBumpFeeError(feebumper::Result res, const std::vector<std::stri
     }
 }
 
-static void PopulateBumpPSBTMetadata(PartiallySignedTransaction& psbt)
+static void PopulateBumpPSBTMetadata(CWallet* pwallet, PartiallySignedTransaction& psbt)
 {
     AssertLockHeld(cs_main);
-    AssertLockHeld(pwalletMain->cs_wallet);
+    AssertLockHeld(pwallet->cs_wallet);
     for (size_t i = 0; i < psbt.tx.vin.size(); ++i) {
         const COutPoint& prevout = psbt.tx.vin[i].prevout;
         CTxOut knownOut;
         bool haveKnownOut = false;
         bool haveWalletTx = false;
         CWalletTx walletTx;
-        auto it = pwalletMain->mapWallet.find(prevout.hash);
-        if (it != pwalletMain->mapWallet.end() && prevout.n < it->second.vout.size()) {
+        auto it = pwallet->mapWallet.find(prevout.hash);
+        if (it != pwallet->mapWallet.end() && prevout.n < it->second.vout.size()) {
             walletTx = it->second;
             knownOut = walletTx.vout[prevout.n];
             haveKnownOut = true;
@@ -3634,7 +3812,7 @@ static void PopulateBumpPSBTMetadata(PartiallySignedTransaction& psbt)
             if (Solver(knownOut.scriptPubKey, utxoType, vSolutions)) {
                 if (utxoType == TX_SCRIPTHASH && vSolutions.size() == 1) {
                     CScript redeemScript;
-                    if (pwalletMain->GetCScript(CScriptID(uint160(vSolutions[0])), redeemScript)) {
+                    if (pwallet->GetCScript(CScriptID(uint160(vSolutions[0])), redeemScript)) {
                         psbt.inputs[i].redeem_script = redeemScript;
                     }
                 }
@@ -3645,7 +3823,7 @@ static void PopulateBumpPSBTMetadata(PartiallySignedTransaction& psbt)
                 }
                 if (innerType == TX_WITNESS_V0_SCRIPTHASH && innerSol.size() == 1 && innerSol[0].size() == 32) {
                     CScript witnessScript;
-                    if (pwalletMain->GetWitnessScript(uint256(innerSol[0]), witnessScript)) {
+                    if (pwallet->GetWitnessScript(uint256(innerSol[0]), witnessScript)) {
                         psbt.inputs[i].witness_script = witnessScript;
                     }
                 }
@@ -3660,7 +3838,7 @@ UniValue bumpfee(const JSONRPCRequest& request)
         throw std::runtime_error(
             "bumpfee \"txid\" ( options )\n"
             "\nBumps the fee of an opt-in-RBF or mempool-replaceable transaction txid, replacing it in the mempool and broadcasting the replacement.\n"
-            + HelpRequiringPassphrase() + "\n"
+            + HelpRequiringPassphraseForRequest(request) + "\n"
             "\nArguments:\n"
             "1. txid              (string, required) The txid to be bumped\n"
             "2. options           (object, optional) Options object:\n"
@@ -3679,7 +3857,9 @@ UniValue bumpfee(const JSONRPCRequest& request)
             "  \"errors\": [ \"str\", ... ]    (array) Errors encountered during processing\n"
             "}\n");
 
-    EnsureWalletIsUnlocked();
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+    EnsurePrivateKeysEnabled(pwallet.get());
+    EnsureWalletIsUnlocked(pwallet.get());
     RPCTypeCheck(request.params, boost::assign::list_of(UniValue::VSTR)(UniValue::VOBJ), true);
     const uint256 txid = ParseHashV(request.params[0], "txid");
     const feebumper::BumpFeeOptions opts = ParseBumpFeeOptions(request);
@@ -3688,17 +3868,17 @@ UniValue bumpfee(const JSONRPCRequest& request)
     CAmount oldFee = 0;
     CAmount newFee = 0;
     CMutableTransaction mtx;
-    feebumper::Result res = feebumper::CreateRateBumpTransaction(*pwalletMain, txid, opts, errors, oldFee, newFee, mtx);
+    feebumper::Result res = feebumper::CreateRateBumpTransaction(*pwallet, txid, opts, errors, oldFee, newFee, mtx);
     if (res != feebumper::Result::OK) {
         ThrowBumpFeeError(res, errors);
     }
 
-    if (!feebumper::SignTransaction(*pwalletMain, mtx)) {
+    if (!feebumper::SignTransaction(*pwallet, mtx)) {
         throw JSONRPCError(RPC_WALLET_ERROR, "Unable to sign bumped transaction");
     }
 
     uint256 bumpedTxid;
-    res = feebumper::CommitTransaction(*pwalletMain, txid, std::move(mtx), errors, bumpedTxid);
+    res = feebumper::CommitTransaction(*pwallet, txid, std::move(mtx), errors, bumpedTxid);
     if (res != feebumper::Result::OK) {
         ThrowBumpFeeError(res, errors);
     }
@@ -3732,7 +3912,7 @@ UniValue psbtbumpfee(const JSONRPCRequest& request)
             "  \"errors\": [ \"str\", ... ]    (array) Errors encountered during processing\n"
             "}\n");
 
-    EnsureWallet();
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
     RPCTypeCheck(request.params, boost::assign::list_of(UniValue::VSTR)(UniValue::VOBJ), true);
     const uint256 txid = ParseHashV(request.params[0], "txid");
     const feebumper::BumpFeeOptions opts = ParseBumpFeeOptions(request);
@@ -3741,15 +3921,15 @@ UniValue psbtbumpfee(const JSONRPCRequest& request)
     CAmount oldFee = 0;
     CAmount newFee = 0;
     CMutableTransaction mtx;
-    feebumper::Result res = feebumper::CreateRateBumpTransaction(*pwalletMain, txid, opts, errors, oldFee, newFee, mtx);
+    feebumper::Result res = feebumper::CreateRateBumpTransaction(*pwallet, txid, opts, errors, oldFee, newFee, mtx);
     if (res != feebumper::Result::OK) {
         ThrowBumpFeeError(res, errors);
     }
 
     PartiallySignedTransaction psbt(mtx);
     {
-        LOCK2(cs_main, pwalletMain->cs_wallet);
-        PopulateBumpPSBTMetadata(psbt);
+        LOCK2(cs_main, pwallet->cs_wallet);
+        PopulateBumpPSBTMetadata(pwallet.get(), psbt);
     }
 
     UniValue ret(UniValue::VOBJ);
@@ -3762,6 +3942,277 @@ UniValue psbtbumpfee(const JSONRPCRequest& request)
     }
     ret.pushKV("errors", errsArr);
     return ret;
+}
+
+UniValue createwallet(const JSONRPCRequest& request)
+{
+    if (request.fHelp || request.params.size() < 1 || request.params.size() > 8)
+        throw std::runtime_error(
+            "createwallet \"wallet_name\" ( disable_private_keys blank \"passphrase\" avoid_reuse descriptors external_signer \"format\" )\n"
+            "\nCreates and loads a new wallet.\n"
+            "\nArguments:\n"
+            "1. wallet_name            (string, required) The name for the new wallet.\n"
+            "2. disable_private_keys   (boolean, optional, default=false) Disable the possibility of private keys (only watchonlys are possible in this wallet).\n"
+            "3. blank                  (boolean, optional, default=false) Create a blank wallet without keys or HD seed.\n"
+            "4. passphrase             (string, optional) Encrypt the wallet with this passphrase.\n"
+            "5. avoid_reuse            (boolean, optional, default=false) Track address reuse.\n"
+            "6. descriptors            (boolean, optional, default=false) Reserved for Faz 4.2 descriptor wallets.\n"
+            "7. external_signer        (boolean, optional, default=false) Reserved for Faz 4.2 external signer wallets.\n"
+            "8. format                 (string, optional, default=\"sqlite\") Wallet database format: \"sqlite\" or \"bdb\".\n"
+            "\nResult:\n"
+            "{\n"
+            "  \"name\": \"<wallet_name>\", (string) The wallet name if created successfully.\n"
+            "  \"warning\": \"<warning>\",  (string) Warning message if wallet was not loaded cleanly.\n"
+            "  \"format\": \"<format>\"     (string) The wallet database backend (\"sqlite\" or \"bdb\").\n"
+            "}\n"
+            "\nExamples:\n" +
+            HelpExampleCli("createwallet", "\"testwallet\"") + HelpExampleRpc("createwallet", "\"testwallet\""));
+
+    RPCTypeCheck(request.params, {
+        UniValue::VSTR, UniValue::VBOOL, UniValue::VBOOL, UniValue::VSTR,
+        UniValue::VBOOL, UniValue::VBOOL, UniValue::VBOOL, UniValue::VSTR
+    }, true);
+
+    const std::string wallet_name = request.params[0].get_str();
+    const bool disable_private_keys = (request.params.size() > 1 && !request.params[1].isNull()) ? request.params[1].get_bool() : false;
+    const bool blank = (request.params.size() > 2 && !request.params[2].isNull()) ? request.params[2].get_bool() : false;
+
+    SecureString passphrase;
+    if (request.params.size() > 3 && !request.params[3].isNull()) {
+        const std::string& rawPass = request.params[3].get_str();
+        passphrase.assign(rawPass.data(), rawPass.size());
+    }
+
+    const bool avoid_reuse = (request.params.size() > 4 && !request.params[4].isNull()) ? request.params[4].get_bool() : false;
+    const bool descriptors = (request.params.size() > 5 && !request.params[5].isNull()) ? request.params[5].get_bool() : false;
+    const bool external_signer = (request.params.size() > 6 && !request.params[6].isNull()) ? request.params[6].get_bool() : false;
+
+    WalletDBBackend backend = WalletDBBackend::SQLITE;
+    if (request.params.size() > 7 && !request.params[7].isNull()) {
+        const std::string fmt = request.params[7].get_str();
+        if (fmt == "sqlite") {
+            backend = WalletDBBackend::SQLITE;
+        } else if (fmt == "bdb") {
+            backend = WalletDBBackend::BDB;
+        } else {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Unknown wallet format '%s' (expected 'sqlite' or 'bdb')", fmt));
+        }
+    }
+
+    std::string warning;
+    std::string err;
+    int rpcErrCode = RPC_WALLET_ERROR;
+    std::shared_ptr<CWallet> pwallet = g_wallet_manager.CreateWallet(
+        wallet_name, disable_private_keys, blank, passphrase, avoid_reuse, descriptors, external_signer,
+        backend, warning, err, rpcErrCode);
+    passphrase.clear();
+
+    if (!pwallet) {
+        throw JSONRPCError(rpcErrCode, err);
+    }
+
+    UniValue obj(UniValue::VOBJ);
+    obj.pushKV("name", pwallet->GetName());
+    obj.pushKV("warning", warning);
+    obj.pushKV("format", pwallet->GetDBFormatName());
+    return obj;
+}
+
+UniValue loadwallet(const JSONRPCRequest& request)
+{
+    if (request.fHelp || request.params.size() != 1)
+        throw std::runtime_error(
+            "loadwallet \"filename\"\n"
+            "\nLoads a wallet from a wallet file or directory.\n"
+            "\nArguments:\n"
+            "1. filename    (string, required) The wallet directory or filename.\n"
+            "\nResult:\n"
+            "{\n"
+            "  \"name\": \"<wallet_name>\", (string) The wallet name if loaded successfully.\n"
+            "  \"warning\": \"<warning>\",  (string) Warning message if wallet was not loaded cleanly.\n"
+            "  \"format\": \"<format>\"     (string) The wallet database backend (\"sqlite\" or \"bdb\").\n"
+            "}\n"
+            "\nExamples:\n" +
+            HelpExampleCli("loadwallet", "\"testwallet\"") + HelpExampleRpc("loadwallet", "\"testwallet\""));
+
+    RPCTypeCheck(request.params, {UniValue::VSTR});
+
+    std::string warning;
+    std::string err;
+    int rpcErrCode = RPC_WALLET_ERROR;
+    std::shared_ptr<CWallet> pwallet = g_wallet_manager.LoadWallet(request.params[0].get_str(), warning, err, rpcErrCode);
+    if (!pwallet) {
+        throw JSONRPCError(rpcErrCode, err);
+    }
+
+    UniValue obj(UniValue::VOBJ);
+    obj.pushKV("name", pwallet->GetName());
+    obj.pushKV("warning", warning);
+    obj.pushKV("format", pwallet->GetDBFormatName());
+    return obj;
+}
+
+UniValue unloadwallet(const JSONRPCRequest& request)
+{
+    if (request.fHelp || request.params.size() > 1)
+        throw std::runtime_error(
+            "unloadwallet ( \"wallet_name\" )\n"
+            "\nUnloads the wallet referenced by the request endpoint otherwise unloads the wallet specified in the argument.\n"
+            "\nArguments:\n"
+            "1. wallet_name    (string, optional) The name of the wallet to unload.\n"
+            "\nResult:\n"
+            "{\n"
+            "  \"warning\": \"<warning>\"    (string) Warning message if wallet was not unloaded cleanly.\n"
+            "}\n"
+            "\nExamples:\n" +
+            HelpExampleCli("unloadwallet", "\"wallet_name\"") + HelpExampleRpc("unloadwallet", "\"wallet_name\""));
+
+    RPCTypeCheck(request.params, {UniValue::VSTR}, true);
+
+    std::string uri_name;
+    const bool has_uri = GetWalletNameFromJSONRPCRequest(request, uri_name);
+    const bool has_param = (request.params.size() > 0 && !request.params[0].isNull());
+    if (has_uri && has_param) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Either the RPC endpoint wallet or the wallet name parameter must be provided, not both");
+    }
+
+    std::string wallet_name;
+    if (has_param) {
+        wallet_name = request.params[0].get_str();
+    } else if (has_uri) {
+        wallet_name = uri_name;
+    } else {
+        std::vector<std::shared_ptr<CWallet>> loaded = g_wallet_manager.GetWallets();
+        if (loaded.size() > 1) {
+            throw JSONRPCError(RPC_WALLET_NOT_SPECIFIED,
+                "Wallet file not specified (must request wallet RPC through /wallet/<filename> uri-path or specify wallet_name).");
+        }
+        if (loaded.empty()) {
+            throw JSONRPCError(RPC_WALLET_NOT_FOUND, "No wallet is loaded");
+        }
+        wallet_name = loaded[0]->GetName();
+    }
+
+    std::string warning;
+    std::string err;
+    int rpcErrCode = RPC_WALLET_ERROR;
+    if (!g_wallet_manager.UnloadWallet(wallet_name, warning, err, rpcErrCode)) {
+        throw JSONRPCError(rpcErrCode, err);
+    }
+
+    UniValue obj(UniValue::VOBJ);
+    obj.pushKV("warning", warning);
+    return obj;
+}
+
+UniValue listwallets(const JSONRPCRequest& request)
+{
+    if (request.fHelp || request.params.size() != 0)
+        throw std::runtime_error(
+            "listwallets\n"
+            "\nReturns a list of currently loaded wallets.\n"
+            "\nResult:\n"
+            "[                    (json array of strings)\n"
+            "  \"walletname\"       (string) the wallet name\n"
+            "  ,...\n"
+            "]\n"
+            "\nExamples:\n" +
+            HelpExampleCli("listwallets", "") + HelpExampleRpc("listwallets", ""));
+
+    UniValue obj(UniValue::VARR);
+    for (const std::string& name : g_wallet_manager.ListWallets()) {
+        obj.push_back(name);
+    }
+    return obj;
+}
+
+UniValue listwalletdir(const JSONRPCRequest& request)
+{
+    if (request.fHelp || request.params.size() != 0)
+        throw std::runtime_error(
+            "listwalletdir\n"
+            "\nReturns a list of wallets in the wallet directory.\n"
+            "\nResult:\n"
+            "{\n"
+            "  \"wallets\": [\n"
+            "    {\n"
+            "      \"name\": \"<name>\"    (string) The wallet name\n"
+            "    }\n"
+            "  ]\n"
+            "}\n"
+            "\nExamples:\n" +
+            HelpExampleCli("listwalletdir", "") + HelpExampleRpc("listwalletdir", ""));
+
+    std::vector<std::string> wallets;
+    std::string err;
+    if (!g_wallet_manager.ListWalletDir(wallets, err)) {
+        throw JSONRPCError(RPC_WALLET_ERROR, err);
+    }
+
+    UniValue arr(UniValue::VARR);
+    for (const std::string& name : wallets) {
+        UniValue entry(UniValue::VOBJ);
+        entry.pushKV("name", name);
+        arr.push_back(entry);
+    }
+
+    UniValue obj(UniValue::VOBJ);
+    obj.pushKV("wallets", arr);
+    return obj;
+}
+
+UniValue migratewallet(const JSONRPCRequest& request)
+{
+    if (request.fHelp || request.params.size() > 2)
+        throw std::runtime_error(
+            "migratewallet ( \"wallet_name\" \"passphrase\" )\n"
+            "\nMigrates a legacy BDB wallet to the SQLite3 backend safely and losslessly.\n"
+            "\nArguments:\n"
+            "1. wallet_name    (string, optional) Name of the wallet to migrate (defaults to endpoint wallet or single loaded wallet).\n"
+            "2. passphrase     (string, optional) Passphrase if the wallet is encrypted.\n"
+            "\nResult:\n"
+            "{\n"
+            "  \"wallet_name\": \"<name>\",\n"
+            "  \"backup_path\": \"<path>\",\n"
+            "  \"format\": \"sqlite\",\n"
+            "  \"records_migrated\": n,\n"
+            "  \"sha256_verified\": true,\n"
+            "  \"records_sha256\": \"<hex>\",\n"
+            "  \"integrity_check\": \"ok\",\n"
+            "  \"balance\": x.xxx,\n"
+            "  \"txcount\": n,\n"
+            "  \"keys_verified\": n,\n"
+            "  \"bls_keys_verified\": n,\n"
+            "  \"mnmeta_verified\": n\n"
+            "}\n"
+            "\nExamples:\n" +
+            HelpExampleCli("migratewallet", "") + HelpExampleRpc("migratewallet", "\"wallet.dat\""));
+
+    RPCTypeCheck(request.params, {UniValue::VSTR, UniValue::VSTR}, true);
+
+    std::string wallet_name;
+    if (request.params.size() > 0 && !request.params[0].isNull()) {
+        wallet_name = request.params[0].get_str();
+    } else {
+        GetWalletNameFromJSONRPCRequest(request, wallet_name);
+    }
+
+    SecureString passphrase;
+    if (request.params.size() > 1 && !request.params[1].isNull()) {
+        const std::string& rawPass = request.params[1].get_str();
+        passphrase.assign(rawPass.data(), rawPass.size());
+    }
+
+    UniValue result;
+    std::string err;
+    int rpcErrCode = RPC_WALLET_ERROR;
+    const bool ok = g_wallet_manager.MigrateWallet(wallet_name, passphrase, result, err, rpcErrCode);
+    passphrase.clear();
+
+    if (!ok) {
+        throw JSONRPCError(rpcErrCode, err);
+    }
+    return result;
 }
 
 extern UniValue dumpprivkey(const JSONRPCRequest& request); // in rpcdump.cpp
@@ -3780,6 +4231,7 @@ const CRPCCommand vWalletRPCCommands[] =
         { "wallet",             "addmultisigaddress",       &addmultisigaddress,       true  },
         { "wallet",             "addwitnessaddress",        &addwitnessaddress,        true  },
         { "wallet",             "backupwallet",             &backupwallet,             true  },
+        { "wallet",             "createwallet",             &createwallet,             true  },
         { "wallet",             "dumpprivkey",              &dumpprivkey,              true  },
         { "wallet",             "dumpwallet",               &dumpwallet,               true  },
         { "wallet",             "encryptwallet",            &encryptwallet,            true  },
@@ -3805,12 +4257,17 @@ const CRPCCommand vWalletRPCCommands[] =
         { "wallet",             "listsinceblock",           &listsinceblock,           false },
         { "wallet",             "listtransactions",         &listtransactions,         false },
         { "wallet",             "listunspent",              &listunspent,              false },
+        { "wallet",             "listwalletdir",            &listwalletdir,            true  },
+        { "wallet",             "listwallets",              &listwallets,              true  },
+        { "wallet",             "loadwallet",               &loadwallet,               true  },
         { "wallet",             "lockunspent",              &lockunspent,              true  },
+        { "wallet",             "migratewallet",            &migratewallet,            true  },
         { "wallet",             "sendmany",                 &sendmany,                 false },
         { "wallet",             "sendtoaddress",            &sendtoaddress,            false },
         { "wallet",             "settxfee",                 &settxfee,                 true  },
         { "wallet",             "setstakesplitthreshold",   &setstakesplitthreshold,   false },
         { "wallet",             "signmessage",              &signmessage,              true  },
+        { "wallet",             "unloadwallet",             &unloadwallet,             true  },
         { "wallet",             "walletlock",               &walletlock,               true  },
         { "wallet",             "walletpassphrasechange",   &walletpassphrasechange,   true  },
         { "wallet",             "walletpassphrase",         &walletpassphrase,         true  },

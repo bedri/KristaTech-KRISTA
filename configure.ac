@@ -970,6 +970,11 @@ AC_SUBST(LIBMEMENV)
 if test x$enable_wallet != xno; then
     dnl Check for libdb_cxx only if wallet enabled
     BITCOIN_FIND_BDB48
+    PKG_CHECK_MODULES([SQLITE], [sqlite3 >= 3.7.17], [
+      AC_DEFINE([USE_SQLITE], [1], [Define if SQLite support should be compiled in])
+    ], [
+      AC_MSG_ERROR([libsqlite3 >= 3.7.17 not found; build depends/packages/sqlite.mk or install sqlite3 dev files])
+    ])
 fi
 
 dnl Check for libminiupnpc (optional)

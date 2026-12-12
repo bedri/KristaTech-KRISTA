@@ -20,6 +20,7 @@
 #include "util.h"
 #include "utiltime.h"
 #include "wallet/wallet.h"
+#include "wallet/walletmanager.h"
 #include "crypto/bls.h"
 
 #include <atomic>
@@ -257,6 +258,12 @@ bool CWalletDB::WriteMinVersion(int nVersion)
     return Write(std::string("minversion"), nVersion);
 }
 
+bool CWalletDB::WriteWalletFlags(uint64_t nFlags)
+{
+    nWalletDBUpdateCounter++;
+    return Write(std::string("flags"), nFlags);
+}
+
 bool CWalletDB::WriteHDChain(const CHDChain& chain)
 {
     nWalletDBUpdateCounter++;
@@ -306,7 +313,7 @@ void CWalletDB::ListAccountCreditDebit(const std::string& strAccount, std::list<
 {
     bool fAllAccounts = (strAccount == "*");
 
-    Dbc* pcursor = GetCursor();
+    std::unique_ptr<CDBCursor> pcursor = GetCursor();
     if (!pcursor)
         throw std::runtime_error("CWalletDB::ListAccountCreditDebit() : cannot create DB cursor");
     unsigned int fFlags = DB_SET_RANGE;
@@ -316,7 +323,7 @@ void CWalletDB::ListAccountCreditDebit(const std::string& strAccount, std::list<
         if (fFlags == DB_SET_RANGE)
             ssKey << std::make_pair(std::string("acentry"), std::make_pair((fAllAccounts ? std::string("") : strAccount), uint64_t(0)));
         CDataStream ssValue(SER_DISK, CLIENT_VERSION);
-        int ret = ReadAtCursor(pcursor, ssKey, ssValue, fFlags);
+        int ret = ReadAtCursor(pcursor.get(), ssKey, ssValue, fFlags);
         fFlags = DB_NEXT;
         if (ret == DB_NOTFOUND)
             break;
@@ -673,6 +680,10 @@ bool ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue, CW
                 record.collateralOutpoint = outpoint;
             }
             pwallet->LoadMasternodeMeta(outpoint, record);
+        } else if (strType == "flags") {
+            uint64_t nFlags = 0;
+            ssValue >> nFlags;
+            pwallet->LoadWalletFlags(nFlags);
         }
     } catch (...) {
         return false;
@@ -704,7 +715,7 @@ DBErrors CWalletDB::LoadWallet(CWallet* pwallet)
         }
 
         // Get cursor
-        Dbc* pcursor = GetCursor();
+        std::unique_ptr<CDBCursor> pcursor = GetCursor();
         if (!pcursor) {
             LogPrintf("Error getting wallet database cursor\n");
             return DB_CORRUPT;
@@ -714,7 +725,7 @@ DBErrors CWalletDB::LoadWallet(CWallet* pwallet)
             // Read next record
             CDataStream ssKey(SER_DISK, CLIENT_VERSION);
             CDataStream ssValue(SER_DISK, CLIENT_VERSION);
-            int ret = ReadAtCursor(pcursor, ssKey, ssValue);
+            int ret = ReadAtCursor(pcursor.get(), ssKey, ssValue);
             if (ret == DB_NOTFOUND)
                 break;
             else if (ret != 0) {
@@ -828,7 +839,7 @@ DBErrors CWalletDB::FindWalletTx(CWallet* pwallet, std::vector<uint256>& vTxHash
         }
 
         // Get cursor
-        Dbc* pcursor = GetCursor();
+        std::unique_ptr<CDBCursor> pcursor = GetCursor();
         if (!pcursor) {
             LogPrintf("Error getting wallet database cursor\n");
             return DB_CORRUPT;
@@ -838,7 +849,7 @@ DBErrors CWalletDB::FindWalletTx(CWallet* pwallet, std::vector<uint256>& vTxHash
             // Read next record
             CDataStream ssKey(SER_DISK, CLIENT_VERSION);
             CDataStream ssValue(SER_DISK, CLIENT_VERSION);
-            int ret = ReadAtCursor(pcursor, ssKey, ssValue);
+            int ret = ReadAtCursor(pcursor.get(), ssKey, ssValue);
             if (ret == DB_NOTFOUND)
                 break;
             else if (ret != 0) {
@@ -913,33 +924,74 @@ void ThreadFlushWalletDB()
         }
 
         if (nLastFlushed != CWalletDB::GetUpdateCounter() && GetTime() - nLastWalletUpdate >= 2) {
-            TRY_LOCK(bitdb.cs_db, lockDb);
-            if (lockDb) {
-                // Don't do this if any databases are in use
-                int nRefCount = 0;
-                std::map<std::string, int>::iterator mi = bitdb.mapFileUseCount.begin();
-                while (mi != bitdb.mapFileUseCount.end()) {
-                    nRefCount += (*mi).second;
-                    mi++;
-                }
+            bool fFlushedAny = false;
 
-                if (nRefCount == 0) {
-                    boost::this_thread::interruption_point();
-                    const std::string& strFile = pwalletMain->strWalletFile;
-                    std::map<std::string, int>::iterator mi = bitdb.mapFileUseCount.find(strFile);
-                    if (mi != bitdb.mapFileUseCount.end()) {
-                        LogPrint(BCLog::DB, "Flushing %s\n", strFile);
-                        nLastFlushed = CWalletDB::GetUpdateCounter();
-                        int64_t nStart = GetTimeMillis();
-
-                        // Flush wallet file so it's self contained
-                        bitdb.CloseDb(strFile);
-                        bitdb.CheckpointLSN(strFile);
-
-                        bitdb.mapFileUseCount.erase(mi++);
-                        LogPrint(BCLog::DB, "Flushed %s %dms\n", strFile, GetTimeMillis() - nStart);
+            std::vector<std::string> vWalletFiles;
+            {
+                std::vector<std::shared_ptr<CWallet>> vWallets = g_wallet_manager.GetWallets();
+                for (const auto& w : vWallets) {
+                    if (w && w->fFileBacked && !w->strWalletFile.empty()) {
+                        vWalletFiles.push_back(w->strWalletFile);
                     }
                 }
+                if (vWalletFiles.empty() && pwalletMain && pwalletMain->fFileBacked && !pwalletMain->strWalletFile.empty()) {
+                    vWalletFiles.push_back(pwalletMain->strWalletFile);
+                }
+            }
+
+            {
+                TRY_LOCK(bitdb.cs_db, lockDb);
+                if (lockDb) {
+                    int nRefCount = 0;
+                    for (const auto& kv : bitdb.mapFileUseCount) {
+                        nRefCount += kv.second;
+                    }
+                    if (nRefCount == 0) {
+                        boost::this_thread::interruption_point();
+                        for (const std::string& strFile : vWalletFiles) {
+                            auto mi = bitdb.mapFileUseCount.find(strFile);
+                            if (mi != bitdb.mapFileUseCount.end()) {
+                                LogPrint(BCLog::DB, "Flushing %s\n", strFile);
+                                nLastFlushed = CWalletDB::GetUpdateCounter();
+                                int64_t nStart = GetTimeMillis();
+                                bitdb.CloseDb(strFile);
+                                bitdb.CheckpointLSN(strFile);
+                                bitdb.mapFileUseCount.erase(mi);
+                                LogPrint(BCLog::DB, "Flushed %s %dms\n", strFile, GetTimeMillis() - nStart);
+                                fFlushedAny = true;
+                            }
+                        }
+                    }
+                }
+            }
+
+            {
+                TRY_LOCK(g_sqlitedb.cs_db, lockSqlite);
+                if (lockSqlite) {
+                    int nRefCount = 0;
+                    for (const auto& kv : g_sqlitedb.mapFileUseCount) {
+                        nRefCount += kv.second;
+                    }
+                    if (nRefCount == 0) {
+                        boost::this_thread::interruption_point();
+                        for (const std::string& strFile : vWalletFiles) {
+                            auto mi = g_sqlitedb.mapFileUseCount.find(strFile);
+                            if (mi != g_sqlitedb.mapFileUseCount.end()) {
+                                LogPrint(BCLog::DB, "Flushing SQLite %s\n", strFile);
+                                nLastFlushed = CWalletDB::GetUpdateCounter();
+                                int64_t nStart = GetTimeMillis();
+                                g_sqlitedb.CloseDb(strFile);
+                                LogPrint(BCLog::DB, "Flushed SQLite %s %dms\n", strFile, GetTimeMillis() - nStart);
+                                fFlushedAny = true;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (!fFlushedAny && nLastFlushed != CWalletDB::GetUpdateCounter()) {
+                // Keep update counter tracking quiet when all wallets are currently idle/closed
+                nLastFlushed = CWalletDB::GetUpdateCounter();
             }
         }
     }
@@ -975,8 +1027,77 @@ bool BackupWallet(const CWallet& wallet, const fs::path& strDest, bool fEnableCu
         }
     }
 
+    const std::string baseWalletFilename = fs::path(wallet.strWalletFile).filename().string();
+    const bool fIsSQLite = g_sqlitedb.IsSQLiteWallet(wallet.strWalletFile);
+
     const int64_t nStartWaitMs = GetTimeMillis();
     while (!ShutdownRequested() && (GetTimeMillis() - nStartWaitMs) < 10000) {
+        if (fIsSQLite) {
+            LOCK(g_sqlitedb.cs_db);
+            if (!g_sqlitedb.mapFileUseCount.count(wallet.strWalletFile) || g_sqlitedb.mapFileUseCount[wallet.strWalletFile] == 0) {
+                fs::path pathDest(strDest);
+                if (is_directory(pathDest)) {
+                    if (!exists(pathDest)) create_directory(pathDest);
+                    pathDest /= baseWalletFilename;
+                }
+                std::string strErr;
+                bool defaultPath = g_sqlitedb.Backup(wallet.strWalletFile, pathDest, strErr);
+                NotifyBacked(wallet, defaultPath,
+                             defaultPath ? strprintf("copied %s to %s\n", wallet.strWalletFile, pathDest.string()) : strErr);
+
+                if (defaultPath && !pathCustom.empty()) {
+                    int nThreshold = GetArg("-custombackupthreshold", DEFAULT_CUSTOMBACKUPTHRESHOLD);
+                    if (nThreshold > 0) {
+                        typedef std::multimap<std::time_t, fs::path> folder_set_t;
+                        folder_set_t folderSet;
+                        fs::directory_iterator end_iter;
+                        pathCustom.make_preferred();
+
+                        for (fs::directory_iterator dir_iter(pathCustom); dir_iter != end_iter; ++dir_iter) {
+                            if (fs::is_regular_file(dir_iter->status())) {
+                                if (dir_iter->path().stem().string() == baseWalletFilename) {
+                                    folderSet.insert(folder_set_t::value_type(fs::last_write_time(dir_iter->path()), *dir_iter));
+                                }
+                            }
+                        }
+
+                        for (auto entry : folderSet) {
+                            if (entry.second == pathWithFile) {
+                                pathWithFile += "(1)";
+                            }
+                        }
+
+                        if (static_cast<int>(folderSet.size()) >= nThreshold) {
+                            std::time_t oldestBackup = 0;
+                            for (auto entry : folderSet) {
+                                if (oldestBackup == 0 || entry.first < oldestBackup) {
+                                    oldestBackup = entry.first;
+                                }
+                            }
+                            try {
+                                auto entry = folderSet.find(oldestBackup);
+                                if (entry != folderSet.end()) {
+                                    fs::remove(entry->second);
+                                    LogPrintf("Old backup deleted: %s\n", (*entry).second);
+                                }
+                            } catch (const fs::filesystem_error& error) {
+                                std::string strMessage = strprintf("Failed to delete backup %s\n", error.what());
+                                NotifyBacked(wallet, false, strMessage);
+                            }
+                        }
+                    }
+                    std::string customErr;
+                    bool fCustomOk = g_sqlitedb.Backup(wallet.strWalletFile, pathWithFile, customErr);
+                    NotifyBacked(wallet, fCustomOk,
+                                 fCustomOk ? strprintf("copied %s to %s\n", wallet.strWalletFile, pathWithFile.string()) : customErr);
+                }
+
+                return defaultPath;
+            }
+            MilliSleep(100);
+            continue;
+        }
+
         {
             LOCK(bitdb.cs_db);
             if (!bitdb.mapFileUseCount.count(wallet.strWalletFile) || bitdb.mapFileUseCount[wallet.strWalletFile] == 0) {
@@ -987,10 +1108,10 @@ bool BackupWallet(const CWallet& wallet, const fs::path& strDest, bool fEnableCu
 
                 // Copy wallet file
                 fs::path pathDest(strDest);
-                fs::path pathSrc = GetDataDir() / wallet.strWalletFile;
+                fs::path pathSrc = ResolveWalletDBPath(wallet.strWalletFile);
                 if (is_directory(pathDest)) {
                     if(!exists(pathDest)) create_directory(pathDest);
-                    pathDest /= wallet.strWalletFile;
+                    pathDest /= baseWalletFilename;
                 }
                 bool defaultPath = AttemptBackupWallet(wallet, pathSrc.string(), pathDest.string());
 
@@ -1011,7 +1132,7 @@ bool BackupWallet(const CWallet& wallet, const fs::path& strDest, bool fEnableCu
                             if (fs::is_regular_file(dir_iter->status())) {
                                 currentFile = dir_iter->path().filename();
                                 // Only add the backups for the current wallet, e.g. wallet.dat.*
-                                if (dir_iter->path().stem().string() == wallet.strWalletFile) {
+                                if (dir_iter->path().stem().string() == baseWalletFilename) {
                                     folderSet.insert(folder_set_t::value_type(fs::last_write_time(dir_iter->path()), *dir_iter));
                                 }
                             }

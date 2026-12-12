@@ -5,8 +5,9 @@
 // Distributed under the MIT/X11 software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#include "rpc/server.h"
 #include "rpc/client.h"
+#include "rpc/protocol.h"
+#include "rpc/server.h"
 
 #include "activemasternodeman.h"
 #include "adam.h"
@@ -42,8 +43,10 @@
 
 #include "test/test_kristatech.h"
 #ifdef ENABLE_WALLET
+#include "wallet/sqlite.h"
 #include "wallet/test/wallet_test_fixture.h"
 #include "wallet/wallet.h"
+#include "wallet/walletmanager.h"
 #endif
 
 #include <boost/algorithm/string.hpp>
@@ -3033,6 +3036,189 @@ BOOST_AUTO_TEST_CASE(rpc_walletprocesspsbt_locked_utxo_and_sign_inputs)
         const UniValue res = CallRPCParams("walletprocesspsbt", p);
         BOOST_CHECK(find_value(res, "complete").get_bool());
     }
+}
+
+BOOST_AUTO_TEST_CASE(multiwallet_create_load_unload_routing_and_traversal)
+{
+    if (pwalletMain) {
+        UnregisterValidationInterface(pwalletMain);
+        delete pwalletMain;
+        pwalletMain = nullptr;
+    }
+    g_wallet_manager.UnloadAllWallets();
+    bitdb.Flush(true);
+    bitdb.Reset();
+    g_sqlitedb.Flush(true);
+    g_sqlitedb.Reset();
+
+    auto callURI = [&](const std::string& method, const UniValue& params, const std::string& uri) -> UniValue {
+        JSONRPCRequest req;
+        req.strMethod = method;
+        req.params = params;
+        req.URI = uri;
+        req.fHelp = false;
+        BOOST_REQUIRE(tableRPC[method]);
+        return (*tableRPC[method]->actor)(req);
+    };
+    auto checkErrorCode = [&](const std::string& method, const UniValue& params, const std::string& uri, int expectedCode) {
+        BOOST_CHECK_EXCEPTION(
+            callURI(method, params, uri),
+            UniValue,
+            [&](const UniValue& errObj) {
+                return find_value(errObj, "code").get_int() == expectedCode;
+            }
+        );
+    };
+
+    // Initially no managed wallets loaded
+    BOOST_CHECK(callURI("listwallets", UniValue(UniValue::VARR), "").get_array().empty());
+
+    // Traversal and unsupported feature flags must be rejected cleanly
+    const std::vector<std::string> badNames = {"../evil", "a/../b", "/abs/path", "bad:colon", "bad\\slash", "."};
+    for (const std::string& bad : badNames) {
+        UniValue p(UniValue::VARR);
+        p.push_back(bad);
+        checkErrorCode("createwallet", p, "", RPC_INVALID_PARAMETER);
+    }
+    {
+        UniValue pDesc(UniValue::VARR);
+        pDesc.push_back("w_desc");
+        pDesc.push_back(false);
+        pDesc.push_back(false);
+        pDesc.push_back(NullUniValue);
+        pDesc.push_back(false);
+        pDesc.push_back(true); // descriptors
+        checkErrorCode("createwallet", pDesc, "", RPC_INVALID_PARAMETER);
+    }
+    {
+        UniValue pExt(UniValue::VARR);
+        pExt.push_back("w_ext");
+        pExt.push_back(false);
+        pExt.push_back(false);
+        pExt.push_back(NullUniValue);
+        pExt.push_back(false);
+        pExt.push_back(false);
+        pExt.push_back(true); // external_signer
+        checkErrorCode("createwallet", pExt, "", RPC_INVALID_PARAMETER);
+    }
+
+    // 1. Create primary SQLite wallet "w1"
+    {
+        UniValue p(UniValue::VARR);
+        p.push_back("w1");
+        const UniValue res = callURI("createwallet", p, "");
+        BOOST_CHECK_EQUAL(find_value(res, "name").get_str(), "w1");
+        BOOST_CHECK_EQUAL(find_value(res, "format").get_str(), "sqlite");
+    }
+
+    const UniValue info1 = callURI("getwalletinfo", UniValue(UniValue::VARR), "");
+    BOOST_CHECK_EQUAL(find_value(info1, "walletname").get_str(), "w1");
+    BOOST_CHECK_EQUAL(find_value(info1, "format").get_str(), "sqlite");
+    BOOST_CHECK_EQUAL(find_value(info1, "private_keys_enabled").get_bool(), true);
+    BOOST_CHECK_EQUAL(find_value(info1, "avoid_reuse").get_bool(), false);
+    BOOST_CHECK_EQUAL(find_value(info1, "descriptors").get_bool(), false);
+    BOOST_CHECK_EQUAL(find_value(info1, "external_signer").get_bool(), false);
+
+    // 2. Create second watch-only blank SQLite wallet "w2_watch"
+    {
+        UniValue p(UniValue::VARR);
+        p.push_back("w2_watch");
+        p.push_back(true);         // disable_private_keys
+        p.push_back(true);         // blank
+        p.push_back(NullUniValue); // passphrase
+        p.push_back(true);         // avoid_reuse
+        const UniValue res = callURI("createwallet", p, "");
+        BOOST_CHECK_EQUAL(find_value(res, "name").get_str(), "w2_watch");
+        BOOST_CHECK_EQUAL(find_value(res, "format").get_str(), "sqlite");
+    }
+
+    const UniValue loaded = callURI("listwallets", UniValue(UniValue::VARR), "");
+    BOOST_REQUIRE_EQUAL(loaded.size(), 2U);
+    const UniValue dirRes = callURI("listwalletdir", UniValue(UniValue::VARR), "");
+    BOOST_CHECK_GE(find_value(dirRes, "wallets").size(), 2U);
+
+    // Multi-wallet bare call without /wallet/<name> must fail with RPC_WALLET_NOT_SPECIFIED
+    checkErrorCode("getwalletinfo", UniValue(UniValue::VARR), "", RPC_WALLET_NOT_SPECIFIED);
+    checkErrorCode("getwalletinfo", UniValue(UniValue::VARR), "/wallet/missing_wallet", RPC_WALLET_NOT_FOUND);
+    checkErrorCode("getwalletinfo", UniValue(UniValue::VARR), "/wallet/../evil", RPC_INVALID_PARAMETER);
+
+    // Explicit /wallet/<name> URI routing isolates w1 and w2_watch
+    const UniValue r1 = callURI("getwalletinfo", UniValue(UniValue::VARR), "/wallet/w1");
+    BOOST_CHECK_EQUAL(find_value(r1, "walletname").get_str(), "w1");
+    BOOST_CHECK_EQUAL(find_value(r1, "private_keys_enabled").get_bool(), true);
+
+    const UniValue r2 = callURI("getwalletinfo", UniValue(UniValue::VARR), "/wallet/w2_watch");
+    BOOST_CHECK_EQUAL(find_value(r2, "walletname").get_str(), "w2_watch");
+    BOOST_CHECK_EQUAL(find_value(r2, "private_keys_enabled").get_bool(), false);
+    BOOST_CHECK_EQUAL(find_value(r2, "avoid_reuse").get_bool(), true);
+
+    BOOST_CHECK(callURI("getnewaddress", UniValue(UniValue::VARR), "/wallet/w1").isStr());
+    checkErrorCode("getnewaddress", UniValue(UniValue::VARR), "/wallet/w2_watch", RPC_WALLET_ERROR);
+
+    // 3. Batch RPC routing via JSONRPCExecBatch(..., strURI)
+    if (RPCIsInWarmup(nullptr)) {
+        SetRPCWarmupFinished();
+    }
+    {
+        UniValue batch(UniValue::VARR);
+        {
+            UniValue q1(UniValue::VOBJ);
+            q1.pushKV("method", "getwalletinfo");
+            q1.pushKV("id", 1);
+            batch.push_back(q1);
+
+            UniValue q2(UniValue::VOBJ);
+            q2.pushKV("method", "getnewaddress");
+            q2.pushKV("id", 2);
+            batch.push_back(q2);
+        }
+
+        UniValue parsed1;
+        BOOST_REQUIRE(parsed1.read(JSONRPCExecBatch(batch, "/wallet/w1")));
+        BOOST_REQUIRE_EQUAL(parsed1.size(), 2U);
+        BOOST_CHECK(find_value(parsed1[0], "error").isNull());
+        BOOST_CHECK_EQUAL(find_value(find_value(parsed1[0], "result"), "walletname").get_str(), "w1");
+        BOOST_CHECK(find_value(parsed1[1], "error").isNull());
+        BOOST_CHECK(find_value(parsed1[1], "result").isStr());
+
+        UniValue parsed2;
+        BOOST_REQUIRE(parsed2.read(JSONRPCExecBatch(batch, "/wallet/w2_watch")));
+        BOOST_REQUIRE_EQUAL(parsed2.size(), 2U);
+        BOOST_CHECK(find_value(parsed2[0], "error").isNull());
+        BOOST_CHECK_EQUAL(find_value(find_value(parsed2[0], "result"), "walletname").get_str(), "w2_watch");
+        BOOST_CHECK(!find_value(parsed2[1], "error").isNull());
+        BOOST_CHECK_EQUAL(find_value(find_value(parsed2[1], "error"), "code").get_int(), RPC_WALLET_ERROR);
+    }
+
+    // 4. unloadwallet & loadwallet roundtrip + ambiguity guards
+    {
+        UniValue pBoth(UniValue::VARR);
+        pBoth.push_back("w1");
+        checkErrorCode("unloadwallet", pBoth, "/wallet/w1", RPC_INVALID_PARAMETER);
+        checkErrorCode("unloadwallet", UniValue(UniValue::VARR), "", RPC_WALLET_NOT_SPECIFIED);
+
+        UniValue pUnload1(UniValue::VARR);
+        pUnload1.push_back("w1");
+        callURI("unloadwallet", pUnload1, "");
+        BOOST_CHECK_EQUAL(callURI("listwallets", UniValue(UniValue::VARR), "").size(), 1U);
+
+        UniValue pLoad1(UniValue::VARR);
+        pLoad1.push_back("w1");
+        const UniValue loadRes = callURI("loadwallet", pLoad1, "");
+        BOOST_CHECK_EQUAL(find_value(loadRes, "name").get_str(), "w1");
+        BOOST_CHECK_EQUAL(find_value(loadRes, "format").get_str(), "sqlite");
+        checkErrorCode("loadwallet", pLoad1, "", RPC_WALLET_ALREADY_LOADED);
+
+        callURI("unloadwallet", pUnload1, "");
+        callURI("unloadwallet", UniValue(UniValue::VARR), ""); // only w2_watch remains
+        BOOST_CHECK(callURI("listwallets", UniValue(UniValue::VARR), "").get_array().empty());
+    }
+
+    g_sqlitedb.Flush(true);
+    g_sqlitedb.Reset();
+    boost::system::error_code ec;
+    fs::remove_all(WalletManager::GetWalletDir() / "wallets" / "w1", ec);
+    fs::remove_all(WalletManager::GetWalletDir() / "wallets" / "w2_watch", ec);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

@@ -303,7 +303,7 @@ extern UniValue getstakingstatus(const JSONRPCRequest& request);
 bool StartRPC();
 void InterruptRPC();
 void StopRPC();
-std::string JSONRPCExecBatch(const UniValue& vReq);
+std::string JSONRPCExecBatch(const UniValue& vReq, const std::string& strURI = "");
 void RPCNotifyBlockChange(bool fInitialDownload, const CBlockIndex* pindex);
 
 #endif // BITCOIN_RPCSERVER_H

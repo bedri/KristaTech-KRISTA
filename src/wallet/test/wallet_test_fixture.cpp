@@ -9,16 +9,23 @@
 
 #include "rpc/server.h"
 #include "wallet/db.h"
+#include "wallet/sqlite.h"
 #include "wallet/wallet.h"
+#include "wallet/walletmanager.h"
 #include "wallet/rpcwallet.h"
 
 void clean()
 {
-    delete pwalletMain;
+    const bool fManaged = (pwalletMain != nullptr && g_wallet_manager.HasPointer(pwalletMain));
+    CWallet* pUnmanaged = fManaged ? nullptr : pwalletMain;
+    g_wallet_manager.UnloadAllWallets();
+    delete pUnmanaged;
     pwalletMain = nullptr;
 
     bitdb.Flush(true);
     bitdb.Reset();
+    g_sqlitedb.Flush(true);
+    g_sqlitedb.Reset();
 }
 
 WalletTestingSetup::WalletTestingSetup(): TestingSetup()
@@ -37,6 +44,8 @@ WalletTestingSetup::WalletTestingSetup(): TestingSetup()
 
 WalletTestingSetup::~WalletTestingSetup()
 {
-    UnregisterValidationInterface(pwalletMain);
+    if (pwalletMain && !g_wallet_manager.HasPointer(pwalletMain)) {
+        UnregisterValidationInterface(pwalletMain);
+    }
     clean();
 }

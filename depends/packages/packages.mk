@@ -8,7 +8,7 @@ qt_linux_packages:=qt expat dbus libxcb xcb_proto xcb_util xcb_util_cursor xcb_u
 qt_darwin_packages=qt
 qt_mingw32_packages=qt
 
-wallet_packages=bdb
+wallet_packages=bdb sqlite
 
 zmq_packages=zeromq
 

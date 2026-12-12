@@ -62,6 +62,7 @@
 #include "wallet/db.h"
 #include "wallet/wallet.h"
 #include "wallet/walletdb.h"
+#include "wallet/walletmanager.h"
 #include "wallet/rpcwallet.h"
 
 #endif
@@ -232,8 +233,7 @@ void PrepareShutdown()
     StopRPC();
     StopHTTPServer();
 #ifdef ENABLE_WALLET
-    if (pwalletMain)
-        bitdb.Flush(false);
+    g_wallet_manager.FlushAll(false);
     GenerateBitcoins(false, NULL, 0);
 #endif
     MapPort(false);
@@ -292,8 +292,7 @@ void PrepareShutdown()
         pScriptDB = NULL;
     }
 #ifdef ENABLE_WALLET
-    if (pwalletMain)
-        bitdb.Flush(true);
+    g_wallet_manager.FlushAll(true);
 #endif
 
 #if ENABLE_ZMQ
@@ -335,7 +334,10 @@ void Shutdown()
     musig2::ClearActiveMuSig2SecNonces();
     StopTorControl();
 #ifdef ENABLE_WALLET
-    delete pwalletMain;
+    if (pwalletMain && !g_wallet_manager.HasPointer(pwalletMain)) {
+        delete pwalletMain;
+    }
+    g_wallet_manager.UnloadAllWallets();
     pwalletMain = NULL;
 #endif
     globalVerifyHandle.reset();
@@ -1220,7 +1222,6 @@ bool AppInit2()
     }
 
 #ifdef ENABLE_WALLET
-    std::string strWalletFile = GetArg("-wallet", DEFAULT_WALLET_DAT);
     if (!CWallet::ParameterInteraction())
         return false;
 #endif // ENABLE_WALLET
@@ -1321,56 +1322,58 @@ bool AppInit2()
         }
         nWalletBackups = GetArg("-createwalletbackups", DEFAULT_CREATEWALLETBACKUPS);
         nWalletBackups = std::max(0, std::min(10, nWalletBackups));
-        if (nWalletBackups > 0) {
-            if (fs::exists(backupDir)) {
-                // Create backup of the wallet
-                std::string dateTimeStr = DateTimeStrFormat(".%Y-%m-%d-%H-%M", GetTime());
-                std::string backupPathStr = backupDir.string();
-                backupPathStr += "/" + strWalletFile;
-                std::string sourcePathStr = GetDataDir().string();
-                sourcePathStr += "/" + strWalletFile;
-                fs::path sourceFile = sourcePathStr;
-                fs::path backupFile = backupPathStr + dateTimeStr;
+        if (nWalletBackups > 0 && fs::exists(backupDir)) {
+            const std::string dateTimeStr = DateTimeStrFormat(".%Y-%m-%d-%H-%M", GetTime());
+            const std::vector<std::string> vBackupWallets = mapMultiArgs.count("-wallet") && !mapMultiArgs["-wallet"].empty()
+                ? mapMultiArgs["-wallet"]
+                : std::vector<std::string>{DEFAULT_WALLET_DAT};
+
+            for (const std::string& wArg : vBackupWallets) {
+                fs::path sourceFile;
+                std::string dbKey;
+                std::string errIgnored;
+                if (!WalletManager::ResolveWalletPathForLoad(wArg, sourceFile, dbKey, errIgnored)) {
+                    sourceFile = ResolveWalletDBPath(wArg);
+                }
+                if (sourceFile.empty() || fs::is_symlink(sourceFile) || !fs::exists(sourceFile) || !fs::is_regular_file(sourceFile)) {
+                    continue;
+                }
+
+                std::string safeStem = fs::path(wArg).filename().string();
+                if (safeStem.empty()) safeStem = DEFAULT_WALLET_DAT;
+                if (wArg.find('/') != std::string::npos) {
+                    safeStem = wArg;
+                    std::replace(safeStem.begin(), safeStem.end(), '/', '_');
+                }
+                fs::path backupFile = (backupDir / (safeStem + dateTimeStr));
                 sourceFile.make_preferred();
                 backupFile.make_preferred();
-                if (fs::exists(sourceFile)) {
-#if BOOST_VERSION >= 105800
-                    try {
-                        fs::copy_file(sourceFile, backupFile);
+
+                if (!fs::exists(backupFile)) {
+                    std::string cpErr;
+                    if (CopyFileSecure0600(sourceFile, backupFile, cpErr)) {
                         LogPrintf("Creating backup of %s -> %s\n", sourceFile, backupFile);
-                    } catch (const fs::filesystem_error& error) {
-                        LogPrintf("Failed to create backup %s\n", error.what());
+                    } else {
+                        LogPrintf("Failed to create backup %s: %s\n", backupFile.string(), cpErr);
                     }
-#else
-                    std::ifstream src(sourceFile.string(), std::ios::binary);
-                    std::ofstream dst(backupFile.string(), std::ios::binary);
-                    dst << src.rdbuf();
-#endif
                 }
-                // Keep only the last 10 backups, including the new one of course
+
                 typedef std::multimap<std::time_t, fs::path> folder_set_t;
                 folder_set_t folder_set;
                 fs::directory_iterator end_iter;
                 fs::path backupFolder = backupDir.string();
                 backupFolder.make_preferred();
-                // Build map of backup files for current(!) wallet sorted by last write time
-                fs::path currentFile;
                 for (fs::directory_iterator dir_iter(backupFolder); dir_iter != end_iter; ++dir_iter) {
-                    // Only check regular files
                     if (fs::is_regular_file(dir_iter->status())) {
-                        currentFile = dir_iter->path().filename();
-                        // Only add the backups for the current wallet, e.g. wallet.dat.*
-                        if (dir_iter->path().stem().string() == strWalletFile) {
+                        if (dir_iter->path().stem().string() == safeStem) {
                             folder_set.insert(folder_set_t::value_type(fs::last_write_time(dir_iter->path()), *dir_iter));
                         }
                     }
                 }
-                // Loop backward through backup files and keep the N newest ones (1 <= N <= 10)
                 int counter = 0;
                 BOOST_REVERSE_FOREACH (PAIRTYPE(const std::time_t, fs::path) file, folder_set) {
                     counter++;
                     if (counter > nWalletBackups) {
-                        // More than nWalletBackups backups: delete oldest one(s)
                         try {
                             fs::remove(file.second);
                             LogPrintf("Old backup deleted: %s\n", file.second);

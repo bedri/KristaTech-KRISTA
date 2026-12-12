@@ -12,15 +12,22 @@
 #include "consensus/tx_verify.h"
 #include "crypto/musig2.h"
 #include "interface/wallet.h"
+#include "key_io.h"
 #include "policy/policy.h"
 #include "policy/rbf.h"
 #include "psbt.h"
+#include "random.h"
+#include "rpc/protocol.h"
 #include "script/interpreter.h"
 #include "script/mescal.h"
 #include "wallet/feebumper.h"
+#include "wallet/sqlite.h"
+#include "wallet/walletdb.h"
+#include "wallet/walletmanager.h"
 
 #include <set>
 #include <stdint.h>
+#include <univalue.h>
 #include <utility>
 #include <vector>
 #ifndef WIN32
@@ -1310,6 +1317,378 @@ BOOST_AUTO_TEST_CASE(wallet_bumpfee_and_psbtbumpfee)
     BOOST_CHECK_EQUAL(decodedPsbt.tx.vout.size(), mtxPsbt.vout.size());
 
     mempool.clear();
+}
+
+BOOST_AUTO_TEST_CASE(sqlite_wallet_backend_crud_txn_cursor_rewrite_backup)
+{
+    const fs::path dbPath = GetDataDir() / "sqlite_unit.dat";
+    const fs::path bakPath = GetDataDir() / "sqlite_unit_bak.dat";
+    const fs::path symPath = GetDataDir() / "sqlite_unit_sym.dat";
+    const std::string dbKey = "sqlite_unit.dat";
+
+    fs::remove(dbPath);
+    fs::remove(bakPath);
+    fs::remove(symPath);
+    g_sqlitedb.CloseDb(dbKey);
+    g_sqlitedb.RegisterBackend(dbKey, WalletDBBackend::SQLITE);
+
+    // 1. Direct SQLiteDatabase CRUD, transaction commit/abort, cursor, IntegrityCheck, and BackupTo
+    {
+        SQLiteDatabase db;
+        std::string err;
+        BOOST_REQUIRE_MESSAGE(db.Open(dbPath.string(), true, false, false, err), err);
+        BOOST_CHECK(db.IsOpen());
+        BOOST_CHECK_EQUAL(static_cast<int>(DetectWalletDBFormat(dbPath)), static_cast<int>(WalletDBFormat::SQLITE));
+        BOOST_CHECK(IsSQLiteWalletFile(dbPath));
+        BOOST_CHECK(!IsBDBWalletFile(dbPath));
+
+        const std::vector<unsigned char> k1{'k', '1'};
+        const std::vector<unsigned char> v1{'v', '1'};
+        const std::vector<unsigned char> v1b{'v', '1', 'b'};
+        const std::vector<unsigned char> kAbort{'k', 'A'};
+        const std::vector<unsigned char> vAbort{'v', 'A'};
+
+        BOOST_REQUIRE(db.WriteRaw(k1.data(), k1.size(), v1.data(), v1.size(), false));
+        BOOST_CHECK(!db.WriteRaw(k1.data(), k1.size(), v1b.data(), v1b.size(), false)); // refuse overwrite
+        BOOST_CHECK(db.WriteRaw(k1.data(), k1.size(), v1b.data(), v1b.size(), true));   // allow overwrite
+        BOOST_CHECK(db.ExistsRaw(k1.data(), k1.size()));
+
+        std::vector<unsigned char> readVal;
+        BOOST_REQUIRE(db.ReadRaw(k1.data(), k1.size(), readVal));
+        BOOST_CHECK(readVal == v1b);
+
+        // Transaction abort must roll back uncommitted writes
+        BOOST_REQUIRE(db.TxnBegin());
+        BOOST_REQUIRE(db.WriteRaw(kAbort.data(), kAbort.size(), vAbort.data(), vAbort.size(), false));
+        BOOST_REQUIRE(db.TxnAbort());
+        BOOST_CHECK(!db.ExistsRaw(kAbort.data(), kAbort.size()));
+
+        // Transaction commit must persist writes
+        BOOST_REQUIRE(db.TxnBegin());
+        BOOST_REQUIRE(db.WriteRaw(kAbort.data(), kAbort.size(), vAbort.data(), vAbort.size(), false));
+        BOOST_REQUIRE(db.TxnCommit());
+        BOOST_CHECK(db.ExistsRaw(kAbort.data(), kAbort.size()));
+        BOOST_REQUIRE(db.EraseRaw(kAbort.data(), kAbort.size()));
+        BOOST_CHECK(!db.ExistsRaw(kAbort.data(), kAbort.size()));
+
+        std::string integrityDetails;
+        BOOST_CHECK_MESSAGE(db.IntegrityCheck(integrityDetails), integrityDetails);
+        BOOST_REQUIRE(db.EraseRaw(k1.data(), k1.size()));
+
+        // Cursor iteration over serialized keys (DB_SET_RANGE -> DB_NEXT)
+        CDataStream sk1(SER_DISK, CLIENT_VERSION), sv1(SER_DISK, CLIENT_VERSION);
+        CDataStream sk2(SER_DISK, CLIENT_VERSION), sv2(SER_DISK, CLIENT_VERSION);
+        sk1 << std::make_pair(std::string("name"), std::string("addrA"));
+        sv1 << std::string("lblA");
+        sk2 << std::make_pair(std::string("name"), std::string("addrB"));
+        sv2 << std::string("lblB");
+        BOOST_REQUIRE(db.WriteRaw(reinterpret_cast<const unsigned char*>(&sk1[0]), sk1.size(),
+                                  reinterpret_cast<const unsigned char*>(&sv1[0]), sv1.size(), false));
+        BOOST_REQUIRE(db.WriteRaw(reinterpret_cast<const unsigned char*>(&sk2[0]), sk2.size(),
+                                  reinterpret_cast<const unsigned char*>(&sv2[0]), sv2.size(), false));
+
+        std::unique_ptr<SQLiteCursor> cur = db.CreateCursor();
+        BOOST_REQUIRE(cur != nullptr);
+        int curCount = 0;
+        unsigned int fFlags = DB_SET_RANGE;
+        while (true) {
+            CDataStream ssKey(SER_DISK, CLIENT_VERSION);
+            CDataStream ssValue(SER_DISK, CLIENT_VERSION);
+            if (fFlags == DB_SET_RANGE) {
+                ssKey << std::make_pair(std::string("name"), std::string());
+            }
+            const int ret = cur->ReadAt(ssKey, ssValue, fFlags);
+            fFlags = DB_NEXT;
+            if (ret == DB_NOTFOUND) break;
+            BOOST_REQUIRE_EQUAL(ret, 0);
+            std::string strType;
+            ssKey >> strType;
+            if (strType != "name") continue;
+            std::string addr, label;
+            ssKey >> addr;
+            ssValue >> label;
+            BOOST_CHECK(addr == "addrA" || addr == "addrB");
+            ++curCount;
+        }
+        BOOST_CHECK_EQUAL(curCount, 2);
+        BOOST_REQUIRE(db.EraseRaw(reinterpret_cast<const unsigned char*>(&sk1[0]), sk1.size()));
+        BOOST_REQUIRE(db.EraseRaw(reinterpret_cast<const unsigned char*>(&sk2[0]), sk2.size()));
+        cur->Close();
+        db.Close();
+    }
+
+    // 2. CWalletDB layer over SQLiteEnv: address book, uncommitted txn abort, LoadWallet cursor read, Rewrite, and Backup
+    CKey ck1, ck2, ck3, ckTmp;
+    ck1.MakeNewKey(true);
+    ck2.MakeNewKey(true);
+    ck3.MakeNewKey(true);
+    ckTmp.MakeNewKey(true);
+    const std::string addr1 = EncodeDestination(ck1.GetPubKey().GetID());
+    const std::string addr2 = EncodeDestination(ck2.GetPubKey().GetID());
+    const std::string addr3 = EncodeDestination(ck3.GetPubKey().GetID());
+    const std::string addrTmp = EncodeDestination(ckTmp.GetPubKey().GetID());
+    {
+        CWalletDB wdb(dbKey, "cr+", true, WalletDBBackend::SQLITE);
+        BOOST_REQUIRE(wdb.WriteName(addr1, "alpha"));
+        BOOST_REQUIRE(wdb.WriteName(addr2, "beta"));
+        BOOST_REQUIRE(wdb.WritePurpose(addr1, "receive"));
+
+        BOOST_REQUIRE(wdb.TxnBegin());
+        BOOST_REQUIRE(wdb.WriteName(addrTmp, "rolled_back"));
+        BOOST_REQUIRE(wdb.TxnAbort());
+
+        BOOST_REQUIRE(wdb.TxnBegin());
+        BOOST_REQUIRE(wdb.WriteName(addr3, "gamma"));
+        BOOST_REQUIRE(wdb.TxnCommit());
+    }
+    {
+        CWallet wCheck(dbKey);
+        LOCK(wCheck.cs_wallet);
+        BOOST_REQUIRE_EQUAL(CWalletDB(dbKey, "r+", true, WalletDBBackend::SQLITE).LoadWallet(&wCheck), DB_LOAD_OK);
+        BOOST_CHECK_EQUAL(wCheck.mapAddressBook.size(), 3U);
+        BOOST_CHECK_EQUAL(wCheck.mapAddressBook[ck1.GetPubKey().GetID()].name, "alpha");
+        BOOST_CHECK_EQUAL(wCheck.mapAddressBook[ck2.GetPubKey().GetID()].name, "beta");
+        BOOST_CHECK_EQUAL(wCheck.mapAddressBook[ck3.GetPubKey().GetID()].name, "gamma");
+        BOOST_CHECK_EQUAL(wCheck.mapAddressBook.count(ckTmp.GetPubKey().GetID()), 0U);
+    }
+    {
+        CWalletDB wdb(dbKey, "r+", true, WalletDBBackend::SQLITE);
+        BOOST_REQUIRE(wdb.EraseName(addr3));
+    }
+
+    g_sqlitedb.CloseDb(dbKey);
+    BOOST_CHECK(g_sqlitedb.Rewrite(dbKey));
+
+    std::string err;
+    BOOST_REQUIRE_MESSAGE(g_sqlitedb.Backup(dbKey, bakPath, err), err);
+    BOOST_CHECK_EQUAL(static_cast<int>(DetectWalletDBFormat(bakPath)), static_cast<int>(WalletDBFormat::SQLITE));
+    BOOST_CHECK(!g_sqlitedb.Backup(dbKey, bakPath, err)); // refuse overwrite
+#ifndef WIN32
+    {
+        struct stat st{};
+        BOOST_REQUIRE_EQUAL(stat(bakPath.string().c_str(), &st), 0);
+        BOOST_CHECK_EQUAL(st.st_mode & 0777, static_cast<mode_t>(0600));
+        BOOST_REQUIRE_EQUAL(::symlink(bakPath.string().c_str(), symPath.string().c_str()), 0);
+        BOOST_CHECK(!g_sqlitedb.Backup(dbKey, symPath, err));
+    }
+#endif
+
+    g_sqlitedb.CloseDb(dbKey);
+    g_sqlitedb.ClearBackendRegistration(dbKey);
+    fs::remove(symPath);
+    fs::remove(bakPath);
+    fs::remove(dbPath);
+}
+
+BOOST_AUTO_TEST_CASE(migratewallet_bdb_to_sqlite_unencrypted_and_encrypted)
+{
+    // Reset mock bitdb to test real on-disk BDB -> SQLite atomic migration & rollback
+    if (pwalletMain) {
+        UnregisterValidationInterface(pwalletMain);
+        delete pwalletMain;
+        pwalletMain = nullptr;
+    }
+    g_wallet_manager.UnloadAllWallets();
+    bitdb.Flush(true);
+    bitdb.Reset();
+    g_sqlitedb.Flush(true);
+    g_sqlitedb.Reset();
+    BOOST_REQUIRE(bitdb.Open(GetDataDir()));
+
+    std::string warn, err;
+    int rpcErr = 0;
+    boost::system::error_code ecClean;
+
+    // A. Unencrypted BDB wallet with ECDSA key, BLS key, DIP3 mnmeta, label, and tx
+    const std::string plainName = "bdb_plain.dat";
+    fs::remove_all(WalletManager::GetWalletDir() / "wallets" / plainName, ecClean);
+
+    std::shared_ptr<CWallet> pPlain = g_wallet_manager.CreateWallet(
+        plainName, false, false, SecureString(), false, false, false,
+        WalletDBBackend::BDB, warn, err, rpcErr);
+    BOOST_REQUIRE_MESSAGE(pPlain != nullptr, err);
+    const fs::path plainPath = ResolveWalletDBPath(pPlain->strWalletFile);
+    bitdb.Flush(false);
+    BOOST_CHECK_EQUAL(pPlain->GetDBFormatName(), "bdb");
+    BOOST_CHECK_EQUAL(pwalletMain, pPlain.get());
+    BOOST_CHECK_EQUAL(static_cast<int>(DetectWalletDBFormat(plainPath)), static_cast<int>(WalletDBFormat::BDB));
+
+    CKey opKeyPlain;
+    opKeyPlain.MakeNewKey(true);
+    CKeyID opIdPlain;
+    std::string blsPubPlain;
+    CBLSSecretKey blsSecPlain;
+    uint256 txHashPlain;
+    COutPoint mnOutPlain(GetRandHash(), 1);
+    {
+        LOCK2(cs_main, pPlain->cs_wallet);
+        CTxDestination recvDest;
+        BOOST_REQUIRE(pPlain->getNewAddress(recvDest, "plain_label").result);
+        BOOST_REQUIRE(pPlain->StoreMasternodeOperatorKeyPair(opKeyPlain, opIdPlain, blsPubPlain));
+        BOOST_REQUIRE(pPlain->GetBLSKey(opIdPlain, blsSecPlain));
+
+        CMasternodeWalletRecord mnRec;
+        mnRec.collateralOutpoint = mnOutPlain;
+        mnRec.strAlias = "mn_mig_plain";
+        mnRec.strService = "127.0.0.1:27999";
+        mnRec.operatorKeyID = opIdPlain;
+        mnRec.strOperatorBlsPubKey = blsPubPlain;
+        mnRec.proTxHash = GetRandHash();
+        BOOST_REQUIRE(pPlain->AddOrUpdateMasternodeMeta(mnRec));
+
+        CMutableTransaction mtx;
+        mtx.nVersion = 2;
+        mtx.vin.emplace_back(COutPoint(GetRandHash(), 0));
+        mtx.vout.emplace_back(25 * COIN, GetScriptForDestination(recvDest));
+        CWalletTx wtx(pPlain.get(), CTransaction(mtx));
+        BOOST_REQUIRE(pPlain->LoadToWallet(wtx));
+        BOOST_REQUIRE(CWalletDB(pPlain->strWalletFile).WriteTx(wtx));
+        txHashPlain = wtx.GetHash();
+    }
+
+    UniValue resPlain;
+    BOOST_REQUIRE_MESSAGE(g_wallet_manager.MigrateWallet(plainName, SecureString(), resPlain, err, rpcErr), err);
+    BOOST_CHECK_EQUAL(pwalletMain, pPlain.get()); // zero-UAF primary pointer preserved
+    BOOST_CHECK_EQUAL(pPlain->GetDBFormatName(), "sqlite");
+    BOOST_CHECK_EQUAL(find_value(resPlain, "format").get_str(), "sqlite");
+    BOOST_CHECK_EQUAL(find_value(resPlain, "sha256_verified").get_bool(), true);
+    BOOST_CHECK_EQUAL(find_value(resPlain, "integrity_check").get_str(), "ok");
+    BOOST_CHECK_GE(find_value(resPlain, "keys_verified").get_int64(), 1);
+    BOOST_CHECK_EQUAL(find_value(resPlain, "bls_keys_verified").get_int64(), 1);
+    BOOST_CHECK_EQUAL(find_value(resPlain, "mnmeta_verified").get_int64(), 1);
+    BOOST_CHECK_EQUAL(find_value(resPlain, "txcount").get_int64(), 1);
+    BOOST_CHECK_EQUAL(static_cast<int>(DetectWalletDBFormat(plainPath)), static_cast<int>(WalletDBFormat::SQLITE));
+
+    const fs::path bakPlain(find_value(resPlain, "backup_path").get_str());
+    BOOST_REQUIRE(fs::exists(bakPlain));
+    BOOST_CHECK_EQUAL(static_cast<int>(DetectWalletDBFormat(bakPlain)), static_cast<int>(WalletDBFormat::BDB));
+#ifndef WIN32
+    {
+        struct stat st{};
+        BOOST_REQUIRE_EQUAL(stat(bakPlain.string().c_str(), &st), 0);
+        BOOST_CHECK_EQUAL(st.st_mode & 0777, static_cast<mode_t>(0600));
+    }
+#endif
+
+    // Repeat migratewallet on SQLite wallet must fail cleanly
+    UniValue resRepeat;
+    BOOST_CHECK(!g_wallet_manager.MigrateWallet(plainName, SecureString(), resRepeat, err, rpcErr));
+
+    // B. Encrypted BDB wallet with encrypted cblskey + DIP3 mnmeta + tx + wrong passphrase rejection
+    const std::string encName = "bdb_enc.dat";
+    fs::remove_all(WalletManager::GetWalletDir() / "wallets" / encName, ecClean);
+
+    std::shared_ptr<CWallet> pEnc = g_wallet_manager.CreateWallet(
+        encName, false, false, SecureString(), false, false, false,
+        WalletDBBackend::BDB, warn, err, rpcErr);
+    BOOST_REQUIRE_MESSAGE(pEnc != nullptr, err);
+    const fs::path encPath = ResolveWalletDBPath(pEnc->strWalletFile);
+    BOOST_CHECK_EQUAL(pEnc->GetDBFormatName(), "bdb");
+
+    CKey opKeyEnc;
+    opKeyEnc.MakeNewKey(true);
+    CKeyID opIdEnc;
+    std::string blsPubEnc;
+    CBLSSecretKey blsSecEnc;
+    uint256 txHashEnc;
+    COutPoint mnOutEnc(GetRandHash(), 2);
+    const SecureString pass("MigTest#Pass2026!");
+    {
+        LOCK2(cs_main, pEnc->cs_wallet);
+        CTxDestination recvDest;
+        BOOST_REQUIRE(pEnc->getNewAddress(recvDest, "enc_label").result);
+        BOOST_REQUIRE(pEnc->StoreMasternodeOperatorKeyPair(opKeyEnc, opIdEnc, blsPubEnc));
+        BOOST_REQUIRE(pEnc->GetBLSKey(opIdEnc, blsSecEnc));
+
+        CMasternodeWalletRecord mnRec;
+        mnRec.collateralOutpoint = mnOutEnc;
+        mnRec.strAlias = "mn_mig_enc";
+        mnRec.strService = "127.0.0.1:28000";
+        mnRec.operatorKeyID = opIdEnc;
+        mnRec.strOperatorBlsPubKey = blsPubEnc;
+        mnRec.proTxHash = GetRandHash();
+        BOOST_REQUIRE(pEnc->AddOrUpdateMasternodeMeta(mnRec));
+
+        CMutableTransaction mtx;
+        mtx.nVersion = 2;
+        mtx.vin.emplace_back(COutPoint(GetRandHash(), 0));
+        mtx.vout.emplace_back(30 * COIN, GetScriptForDestination(recvDest));
+        CWalletTx wtx(pEnc.get(), CTransaction(mtx));
+        BOOST_REQUIRE(pEnc->LoadToWallet(wtx));
+        BOOST_REQUIRE(CWalletDB(pEnc->strWalletFile).WriteTx(wtx));
+        txHashEnc = wtx.GetHash();
+    }
+    BOOST_REQUIRE(pEnc->EncryptWallet(pass));
+    BOOST_REQUIRE(pEnc->IsCrypted() && pEnc->IsLocked());
+    bitdb.Flush(false);
+
+    // Wrong passphrase must fail before touching disk
+    UniValue resBad;
+    BOOST_CHECK(!g_wallet_manager.MigrateWallet(encName, SecureString("WrongPass"), resBad, err, rpcErr));
+    BOOST_CHECK_EQUAL(rpcErr, RPC_WALLET_PASSPHRASE_INCORRECT);
+    bitdb.Flush(false);
+    BOOST_CHECK_EQUAL(static_cast<int>(DetectWalletDBFormat(encPath)), static_cast<int>(WalletDBFormat::BDB));
+
+    // Correct passphrase migrates losslessly
+    UniValue resEnc;
+    BOOST_REQUIRE_MESSAGE(g_wallet_manager.MigrateWallet(encName, pass, resEnc, err, rpcErr), err);
+    BOOST_CHECK_EQUAL(pEnc->GetDBFormatName(), "sqlite");
+    BOOST_CHECK_EQUAL(find_value(resEnc, "format").get_str(), "sqlite");
+    BOOST_CHECK_EQUAL(find_value(resEnc, "sha256_verified").get_bool(), true);
+    BOOST_CHECK_EQUAL(find_value(resEnc, "integrity_check").get_str(), "ok");
+    BOOST_CHECK_EQUAL(find_value(resEnc, "bls_keys_verified").get_int64(), 1);
+    BOOST_CHECK_EQUAL(find_value(resEnc, "mnmeta_verified").get_int64(), 1);
+    BOOST_CHECK_EQUAL(find_value(resEnc, "txcount").get_int64(), 1);
+    BOOST_CHECK_EQUAL(static_cast<int>(DetectWalletDBFormat(encPath)), static_cast<int>(WalletDBFormat::SQLITE));
+
+    const fs::path bakEnc(find_value(resEnc, "backup_path").get_str());
+    BOOST_REQUIRE(fs::exists(bakEnc));
+    BOOST_CHECK_EQUAL(static_cast<int>(DetectWalletDBFormat(bakEnc)), static_cast<int>(WalletDBFormat::BDB));
+#ifndef WIN32
+    {
+        struct stat st{};
+        BOOST_REQUIRE_EQUAL(stat(bakEnc.string().c_str(), &st), 0);
+        BOOST_CHECK_EQUAL(st.st_mode & 0777, static_cast<mode_t>(0600));
+    }
+#endif
+
+    // Unload and reload encrypted SQLite wallet; verify decryption & metadata roundtrip
+    BOOST_REQUIRE_MESSAGE(g_wallet_manager.UnloadWallet(encName, warn, err, rpcErr), err);
+    pEnc.reset();
+    std::shared_ptr<CWallet> pReloaded = g_wallet_manager.LoadWallet(encName, warn, err, rpcErr);
+    BOOST_REQUIRE_MESSAGE(pReloaded != nullptr, err);
+    BOOST_CHECK_EQUAL(pReloaded->GetDBFormatName(), "sqlite");
+    {
+        LOCK(pReloaded->cs_wallet);
+        BOOST_CHECK(pReloaded->IsCrypted());
+        BOOST_CHECK(pReloaded->IsLocked());
+        BOOST_REQUIRE(pReloaded->Unlock(pass));
+
+        CKey ecCheck;
+        CBLSSecretKey blsCheck;
+        BOOST_REQUIRE(pReloaded->GetKey(opIdEnc, ecCheck));
+        BOOST_CHECK(ecCheck == opKeyEnc);
+        BOOST_REQUIRE(pReloaded->GetBLSKey(opIdEnc, blsCheck));
+        BOOST_CHECK_EQUAL(std::memcmp(blsCheck.begin(), blsSecEnc.begin(), 32), 0);
+
+        CMasternodeWalletRecord mnCheck;
+        BOOST_REQUIRE(pReloaded->GetMasternodeMetaByAlias("mn_mig_enc", mnCheck));
+        BOOST_CHECK(mnCheck.collateralOutpoint == mnOutEnc);
+        BOOST_CHECK(pReloaded->mapWallet.count(txHashEnc) == 1);
+        BOOST_CHECK(pReloaded->mapWallet.count(txHashPlain) == 0);
+    }
+
+    pPlain.reset();
+    pReloaded.reset();
+    g_wallet_manager.UnloadAllWallets();
+    bitdb.Flush(true);
+    bitdb.Reset();
+    g_sqlitedb.Flush(true);
+    g_sqlitedb.Reset();
+    fs::remove(bakPlain, ecClean);
+    fs::remove(bakEnc, ecClean);
+    fs::remove_all(plainPath.parent_path(), ecClean);
+    fs::remove_all(encPath.parent_path(), ecClean);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

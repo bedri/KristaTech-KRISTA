@@ -111,6 +111,15 @@ enum WalletFeature {
     FEATURE_LATEST = FEATURE_PRE_SPLIT_KEYPOOL
 };
 
+enum WalletFlags : uint64_t {
+    WALLET_FLAG_AVOID_REUSE = (1ULL << 0),
+    WALLET_FLAG_KEY_ORIGIN_METADATA = (1ULL << 1),
+    WALLET_FLAG_DISABLE_PRIVATE_KEYS = (1ULL << 32),
+    WALLET_FLAG_BLANK_WALLET = (1ULL << 33),
+    WALLET_FLAG_DESCRIPTORS = (1ULL << 34),
+    WALLET_FLAG_EXTERNAL_SIGNER = (1ULL << 35),
+};
+
 enum AvailableCoinsType {
     ALL_COINS = 1,
     ONLY_10000 = 5,                                 // find masternode outputs including locked ones (use with caution)
@@ -290,6 +299,9 @@ public:
     bool fFileBacked;
     bool fWalletUnlockStaking;
     std::string strWalletFile;
+    std::string m_name;
+    uint64_t m_wallet_flags{0};
+    int64_t m_nWalletUnlockTime{0};
 
     CWalletDB* pwalletdbEncryption;
 
@@ -343,6 +355,16 @@ public:
 
     std::vector<CWalletTx> getWalletTxs();
     std::string GetUniqueWalletBackupName() const;
+
+    const std::string& GetName() const { return m_name; }
+    void SetName(const std::string& name) { m_name = name; }
+    uint64_t GetWalletFlags() const { return m_wallet_flags; }
+    bool IsWalletFlagSet(uint64_t flag) const { return (m_wallet_flags & flag) != 0; }
+    void LoadWalletFlags(uint64_t flags) { m_wallet_flags = flags; }
+    bool SetWalletFlag(uint64_t flag);
+    bool UnsetWalletFlag(uint64_t flag);
+    bool IsPrivateKeysDisabled() const { return IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS); }
+    std::string GetDBFormatName() const;
 
     //! check whether we are allowed to upgrade (or already support) to the named feature
     bool CanSupportFeature(enum WalletFeature wf);

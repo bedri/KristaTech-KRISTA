@@ -532,11 +532,12 @@ bool IsDeprecatedRPCEnabled(const std::string& method)
     return find(enabled_methods.begin(), enabled_methods.end(), method) != enabled_methods.end();
 }
 
-static UniValue JSONRPCExecOne(const UniValue& req)
+static UniValue JSONRPCExecOne(const UniValue& req, const std::string& strURI = "")
 {
     UniValue rpc_result(UniValue::VOBJ);
 
     JSONRPCRequest jreq;
+    jreq.URI = strURI;
     try {
         jreq.parse(req);
 
@@ -552,7 +553,7 @@ static UniValue JSONRPCExecOne(const UniValue& req)
     return rpc_result;
 }
 
-std::string JSONRPCExecBatch(const UniValue& vReq)
+std::string JSONRPCExecBatch(const UniValue& vReq, const std::string& strURI)
 {
     static constexpr size_t MAX_RPC_BATCH_SIZE = 1000;
     if (vReq.size() > MAX_RPC_BATCH_SIZE) {
@@ -560,7 +561,7 @@ std::string JSONRPCExecBatch(const UniValue& vReq)
     }
     UniValue ret(UniValue::VARR);
     for (unsigned int reqIdx = 0; reqIdx < vReq.size(); reqIdx++)
-        ret.push_back(JSONRPCExecOne(vReq[reqIdx]));
+        ret.push_back(JSONRPCExecOne(vReq[reqIdx], strURI));
 
     return ret.write() + "\n";
 }

@@ -18,6 +18,7 @@
 #include "util.h"
 #include "utilstrencodings.h"
 #include "utiltime.h"
+#include "wallet/rpcwallet.h"
 #include "wallet/wallet.h"
 
 #include <cstdio>
@@ -84,13 +85,40 @@ std::string DecodeDumpString(const std::string& str)
     return ret.str();
 }
 
+static std::string HelpRequiringPassphraseForRequest(const JSONRPCRequest& request)
+{
+    try {
+        std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+        if (pwallet && pwallet->IsCrypted()) {
+            return "\nRequires wallet passphrase to be set with walletpassphrase call.";
+        }
+    } catch (...) {
+        return HelpRequiringPassphrase();
+    }
+    return "";
+}
+
+static void EnsureWalletIsUnlockedForWallet(CWallet* pwallet, bool fAllowAnonOnly = false)
+{
+    if (!pwallet)
+        throw JSONRPCError(RPC_WALLET_NOT_FOUND, "Error: No wallet loaded in the system");
+    if (pwallet->IsLocked() || (!fAllowAnonOnly && pwallet->fWalletUnlockStaking))
+        throw JSONRPCError(RPC_WALLET_UNLOCK_NEEDED, "Error: Please enter the wallet passphrase with walletpassphrase first.");
+}
+
+static void EnsurePrivateKeysEnabled(const CWallet* pwallet)
+{
+    if (pwallet && pwallet->IsPrivateKeysDisabled())
+        throw JSONRPCError(RPC_WALLET_ERROR, "Error: Private keys are disabled for this wallet");
+}
+
 UniValue importprivkey(const JSONRPCRequest& request)
 {
     if (request.fHelp || request.params.size() < 1 || request.params.size() > 4)
         throw std::runtime_error(
             "importprivkey \"kristatechprivkey\" ( \"label\" rescan fStakingAddress )\n"
             "\nAdds a private key (as returned by dumpprivkey) to your wallet.\n" +
-            HelpRequiringPassphrase() + "\n"
+            HelpRequiringPassphraseForRequest(request) + "\n"
 
             "\nArguments:\n"
             "1. \"kristatechprivkey\"      (string, required) The private key (see dumpprivkey)\n"
@@ -109,6 +137,9 @@ UniValue importprivkey(const JSONRPCRequest& request)
             "\nAs a JSON-RPC call\n" +
             HelpExampleRpc("importprivkey", "\"mykey\", \"testing\", false"));
 
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+    EnsurePrivateKeysEnabled(pwallet.get());
+
     std::string strSecret = request.params[0].get_str();
     struct SecretCleanseGuard {
         std::string& s;
@@ -125,61 +156,61 @@ UniValue importprivkey(const JSONRPCRequest& request)
     assert(key.VerifyPubKey(pubkey));
     CKeyID vchAddress = pubkey.GetID();
     {
-        LOCK2(cs_main, pwalletMain->cs_wallet);
-        EnsureWalletIsUnlocked();
+        LOCK2(cs_main, pwallet->cs_wallet);
+        EnsureWalletIsUnlockedForWallet(pwallet.get());
 
-        pwalletMain->MarkDirty();
-        pwalletMain->SetAddressBook(vchAddress, strLabel, AddressBook::AddressBookPurpose::RECEIVE);
+        pwallet->MarkDirty();
+        pwallet->SetAddressBook(vchAddress, strLabel, AddressBook::AddressBookPurpose::RECEIVE);
 
         // Don't throw error in case a key is already there
-        if (pwalletMain->HaveKey(vchAddress))
+        if (pwallet->HaveKey(vchAddress))
             return NullUniValue;
 
-        pwalletMain->mapKeyMetadata[vchAddress].nCreateTime = 1;
+        pwallet->mapKeyMetadata[vchAddress].nCreateTime = 1;
 
-        if (!pwalletMain->AddKeyPubKey(key, pubkey))
+        if (!pwallet->AddKeyPubKey(key, pubkey))
             throw JSONRPCError(RPC_WALLET_ERROR, "Error adding key to wallet");
 
-        pwalletMain->LearnRelatedScripts(pubkey);
+        pwallet->LearnRelatedScripts(pubkey);
 
         // whenever a key is imported, we need to scan the whole chain
-        pwalletMain->nTimeFirstKey = 1; // 0 would be considered 'no value'
+        pwallet->nTimeFirstKey = 1; // 0 would be considered 'no value'
 
         if (fRescan) {
             CBlockIndex *pindex = chainActive.Genesis();
-            pwalletMain->ScanForWalletTransactions(pindex, true);
+            pwallet->ScanForWalletTransactions(pindex, true);
         }
     }
 
     return NullUniValue;
 }
 
-void ImportAddress(const CTxDestination& dest, const std::string& strLabel, const std::string& strPurpose);
+void ImportAddress(CWallet* pwallet, const CTxDestination& dest, const std::string& strLabel, const std::string& strPurpose);
 
-void ImportScript(const CScript& script, const std::string& strLabel, bool isRedeemScript)
+void ImportScript(CWallet* pwallet, const CScript& script, const std::string& strLabel, bool isRedeemScript)
 {
-    if (!isRedeemScript && ::IsMine(*pwalletMain, script) == ISMINE_SPENDABLE)
+    if (!isRedeemScript && ::IsMine(*pwallet, script) == ISMINE_SPENDABLE)
         throw JSONRPCError(RPC_WALLET_ERROR, "The wallet already contains the private key for this address or script");
 
-    pwalletMain->MarkDirty();
+    pwallet->MarkDirty();
 
-    if (!pwalletMain->HaveWatchOnly(script) && !pwalletMain->AddWatchOnly(script))
+    if (!pwallet->HaveWatchOnly(script) && !pwallet->AddWatchOnly(script))
         throw JSONRPCError(RPC_WALLET_ERROR, "Error adding address to wallet");
 
     if (isRedeemScript) {
-        if (!pwalletMain->HaveCScript(script) && !pwalletMain->AddCScript(script))
+        if (!pwallet->HaveCScript(script) && !pwallet->AddCScript(script))
             throw JSONRPCError(RPC_WALLET_ERROR, "Error adding p2sh redeemScript to wallet");
-        ImportAddress(CScriptID(script), strLabel,  "receive");
+        ImportAddress(pwallet, CScriptID(script), strLabel,  "receive");
     }
 }
 
-void ImportAddress(const CTxDestination& dest, const std::string& strLabel, const std::string& strPurpose)
+void ImportAddress(CWallet* pwallet, const CTxDestination& dest, const std::string& strLabel, const std::string& strPurpose)
 {
     CScript script = GetScriptForDestination(dest);
-    ImportScript(script, strLabel, false);
+    ImportScript(pwallet, script, strLabel, false);
     // add to address book or update label
     if (IsValidDestination(dest)) {
-        pwalletMain->SetAddressBook(dest, strLabel, strPurpose);
+        pwallet->SetAddressBook(dest, strLabel, strPurpose);
     }
 }
 
@@ -207,32 +238,34 @@ UniValue importaddress(const JSONRPCRequest& request)
             "\nAs a JSON-RPC call\n" +
             HelpExampleRpc("importaddress", "\"myscript\", \"testing\", false"));
 
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+
     const std::string strLabel = (request.params.size() > 1 ? request.params[1].get_str() : "");
     // Whether to perform rescan after import
     const bool fRescan = (request.params.size() > 2 ? request.params[2].get_bool() : true);
     // Whether to import a p2sh version, too
     const bool fP2SH = (request.params.size() > 3 ? request.params[3].get_bool() : false);
 
-    LOCK2(cs_main, pwalletMain->cs_wallet);
+    LOCK2(cs_main, pwallet->cs_wallet);
 
     CTxDestination dest = DecodeDestination(request.params[0].get_str());
 
     if (IsValidDestination(dest)) {
         if (fP2SH)
             throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Cannot use the p2sh flag with an address - use a script instead");
-        ImportAddress(dest, strLabel, AddressBook::AddressBookPurpose::RECEIVE);
+        ImportAddress(pwallet.get(), dest, strLabel, AddressBook::AddressBookPurpose::RECEIVE);
 
     } else if (IsHex(request.params[0].get_str())) {
         std::vector<unsigned char> data(ParseHex(request.params[0].get_str()));
-        ImportScript(CScript(data.begin(), data.end()), strLabel, fP2SH);
+        ImportScript(pwallet.get(), CScript(data.begin(), data.end()), strLabel, fP2SH);
 
     } else {
         throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid  address or script");
     }
 
     if (fRescan) {
-        pwalletMain->ScanForWalletTransactions(chainActive.Genesis(), true);
-        pwalletMain->ReacceptWalletTransactions();
+        pwallet->ScanForWalletTransactions(chainActive.Genesis(), true);
+        pwallet->ReacceptWalletTransactions();
     }
 
     return NullUniValue;
@@ -258,6 +291,8 @@ UniValue importpubkey(const JSONRPCRequest& request)
             + HelpExampleRpc("importpubkey", "\"mypubkey\", \"testing\", false")
         );
 
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+
     const std::string strLabel = (request.params.size() > 1 ? request.params[1].get_str() : "");
     // Whether to perform rescan after import
     const bool fRescan = (request.params.size() > 2 ? request.params[2].get_bool() : true);
@@ -269,20 +304,20 @@ UniValue importpubkey(const JSONRPCRequest& request)
     if (!pubKey.IsFullyValid())
         throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Pubkey is not a valid public key");
 
-    LOCK2(cs_main, pwalletMain->cs_wallet);
+    LOCK2(cs_main, pwallet->cs_wallet);
 
-    ImportAddress(pubKey.GetID(), strLabel, "receive");
-    ImportScript(GetScriptForRawPubKey(pubKey), strLabel, false);
+    ImportAddress(pwallet.get(), pubKey.GetID(), strLabel, "receive");
+    ImportScript(pwallet.get(), GetScriptForRawPubKey(pubKey), strLabel, false);
     if (pubKey.IsCompressed()) {
-        ImportAddress(WitnessV0KeyHash(pubKey.GetID()), strLabel, "receive");
+        ImportAddress(pwallet.get(), WitnessV0KeyHash(pubKey.GetID()), strLabel, "receive");
         CScript witnessScript = GetScriptForDestination(WitnessV0KeyHash(pubKey.GetID()));
-        pwalletMain->AddCScript(witnessScript);
-        ImportAddress(CScriptID(witnessScript), strLabel, "receive");
+        pwallet->AddCScript(witnessScript);
+        ImportAddress(pwallet.get(), CScriptID(witnessScript), strLabel, "receive");
     }
 
     if (fRescan) {
-        pwalletMain->ScanForWalletTransactions(chainActive.Genesis(), true);
-        pwalletMain->ReacceptWalletTransactions();
+        pwallet->ScanForWalletTransactions(chainActive.Genesis(), true);
+        pwallet->ReacceptWalletTransactions();
     }
 
     return NullUniValue;
@@ -295,7 +330,7 @@ UniValue importwallet(const JSONRPCRequest& request)
         throw std::runtime_error(
             "importwallet \"filename\"\n"
             "\nImports keys from a wallet dump file (see dumpwallet).\n" +
-            HelpRequiringPassphrase() + "\n"
+            HelpRequiringPassphraseForRequest(request) + "\n"
 
             "\nArguments:\n"
             "1. \"filename\"    (string, required) The wallet file\n"
@@ -308,12 +343,12 @@ UniValue importwallet(const JSONRPCRequest& request)
             "\nImport using the json rpc call\n" +
             HelpExampleRpc("importwallet", "\"test\""));
 
-    if (!pwalletMain)
-        throw JSONRPCError(RPC_WALLET_UNLOCK_NEEDED, "Error: No wallet loaded in the system");
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+    EnsurePrivateKeysEnabled(pwallet.get());
 
-    LOCK2(cs_main, pwalletMain->cs_wallet);
+    LOCK2(cs_main, pwallet->cs_wallet);
 
-    EnsureWalletIsUnlocked();
+    EnsureWalletIsUnlockedForWallet(pwallet.get());
 
     const fs::path importPath(request.params[0].get_str());
     int64_t nTimeBegin = chainActive.Tip() ? chainActive.Tip()->GetBlockTime() : 0;
@@ -378,7 +413,7 @@ UniValue importwallet(const JSONRPCRequest& request)
     };
 #endif
 
-    pwalletMain->ShowProgress(_("Importing..."), 0); // show progress dialog in GUI
+    pwallet->ShowProgress(_("Importing..."), 0); // show progress dialog in GUI
     while (true) {
         std::string line;
         std::vector<std::string> vstr;
@@ -387,7 +422,7 @@ UniValue importwallet(const JSONRPCRequest& request)
             if (!line.empty()) memory_cleanse(&line[0], line.size());
             break;
         }
-        pwalletMain->ShowProgress("", std::max(1, std::min(99, (int)(((double)curPos / (double)nFilesize) * 100))));
+        pwallet->ShowProgress("", std::max(1, std::min(99, (int)(((double)curPos / (double)nFilesize) * 100))));
         struct LineGuard {
             std::string& s;
             std::vector<std::string>& vec;
@@ -418,7 +453,7 @@ UniValue importwallet(const JSONRPCRequest& request)
             continue;
         }
         CKeyID keyid = pubkey.GetID();
-        if (pwalletMain->HaveKey(keyid)) {
+        if (pwallet->HaveKey(keyid)) {
             LogPrintf("Skipping import of %s (key already present)\n", EncodeDestination(keyid));
             continue;
         }
@@ -441,34 +476,34 @@ UniValue importwallet(const JSONRPCRequest& request)
             }
         }
         LogPrintf("Importing %s...\n", EncodeDestination(keyid));
-        if (!pwalletMain->AddKeyPubKey(key, pubkey)) {
+        if (!pwallet->AddKeyPubKey(key, pubkey)) {
             fGood = false;
             continue;
         }
-        pwalletMain->LearnRelatedScripts(pubkey);
-        pwalletMain->mapKeyMetadata[keyid].nCreateTime = nTime;
-        CWalletDB(pwalletMain->strWalletFile).WriteKeyMetadata(pubkey, pwalletMain->mapKeyMetadata[keyid]);
+        pwallet->LearnRelatedScripts(pubkey);
+        pwallet->mapKeyMetadata[keyid].nCreateTime = nTime;
+        CWalletDB(pwallet->strWalletFile).WriteKeyMetadata(pubkey, pwallet->mapKeyMetadata[keyid]);
         if (fLabel) // TODO: This is not entirely true.. needs to be reviewed properly.
-            pwalletMain->SetAddressBook(keyid, strLabel, AddressBook::AddressBookPurpose::RECEIVE);
+            pwallet->SetAddressBook(keyid, strLabel, AddressBook::AddressBookPurpose::RECEIVE);
         nTimeBegin = std::min(nTimeBegin, nTime);
     }
 #ifdef WIN32
     file.close();
 #endif
-    pwalletMain->ShowProgress("", 100); // hide progress dialog in GUI
+    pwallet->ShowProgress("", 100); // hide progress dialog in GUI
 
     CBlockIndex* pindex = chainActive.Tip();
     while (pindex && pindex->pprev && pindex->GetBlockTime() > nTimeBegin - 7200)
         pindex = pindex->pprev;
 
-    if (!pwalletMain->nTimeFirstKey || nTimeBegin < pwalletMain->nTimeFirstKey)
-        pwalletMain->nTimeFirstKey = nTimeBegin;
+    if (!pwallet->nTimeFirstKey || nTimeBegin < pwallet->nTimeFirstKey)
+        pwallet->nTimeFirstKey = nTimeBegin;
 
     if (pindex) {
         LogPrintf("Rescanning last %i blocks\n", chainActive.Height() - pindex->nHeight + 1);
-        pwalletMain->ScanForWalletTransactions(pindex);
+        pwallet->ScanForWalletTransactions(pindex);
     }
-    pwalletMain->MarkDirty();
+    pwallet->MarkDirty();
 
     if (!fGood)
         throw JSONRPCError(RPC_WALLET_ERROR, "Error adding some keys to wallet");
@@ -483,7 +518,7 @@ UniValue dumpprivkey(const JSONRPCRequest& request)
             "dumpprivkey \"kristatechaddress\"\n"
             "\nReveals the private key corresponding to 'kristatechaddress'.\n"
             "Then the importprivkey can be used with this output\n" +
-            HelpRequiringPassphrase() + "\n"
+            HelpRequiringPassphraseForRequest(request) + "\n"
 
             "\nArguments:\n"
             "1. \"kristatechaddress\"   (string, required) The kristatech address for the private key\n"
@@ -494,12 +529,12 @@ UniValue dumpprivkey(const JSONRPCRequest& request)
             "\nExamples:\n" +
             HelpExampleCli("dumpprivkey", "\"myaddress\"") + HelpExampleCli("importprivkey", "\"mykey\"") + HelpExampleRpc("dumpprivkey", "\"myaddress\""));
 
-    if (!pwalletMain)
-        throw JSONRPCError(RPC_WALLET_UNLOCK_NEEDED, "Error: No wallet loaded in the system");
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+    EnsurePrivateKeysEnabled(pwallet.get());
 
-    LOCK2(cs_main, pwalletMain->cs_wallet);
+    LOCK2(cs_main, pwallet->cs_wallet);
 
-    EnsureWalletIsUnlocked();
+    EnsureWalletIsUnlockedForWallet(pwallet.get());
 
     std::string strAddress = request.params[0].get_str();
     CTxDestination dest = DecodeDestination(strAddress);
@@ -514,7 +549,7 @@ UniValue dumpprivkey(const JSONRPCRequest& request)
         CScript subscript;
         txnouttype whichType;
         std::vector<std::vector<unsigned char>> vSolutions;
-        if (pwalletMain->GetCScript(*sid, subscript) && Solver(subscript, whichType, vSolutions) &&
+        if (pwallet->GetCScript(*sid, subscript) && Solver(subscript, whichType, vSolutions) &&
             whichType == TX_WITNESS_V0_KEYHASH && vSolutions.size() == 1 && vSolutions[0].size() == 20) {
             keyID = CKeyID(uint160(vSolutions[0]));
         }
@@ -522,7 +557,7 @@ UniValue dumpprivkey(const JSONRPCRequest& request)
     if (keyID.IsNull())
         throw JSONRPCError(RPC_TYPE_ERROR, "Address does not refer to a key");
     CKey vchSecret;
-    if (!pwalletMain->GetKey(keyID, vchSecret))
+    if (!pwallet->GetKey(keyID, vchSecret))
         throw JSONRPCError(RPC_WALLET_ERROR, "Private key for address " + strAddress + " is not known");
     return EncodeSecret(vchSecret);
 }
@@ -533,7 +568,7 @@ UniValue dumpwallet(const JSONRPCRequest& request)
         throw std::runtime_error(
             "dumpwallet \"filename\"\n"
             "\nDumps all wallet keys in a human-readable format to a server-side file. This does not allow overwriting existing files.\n" +
-            HelpRequiringPassphrase() + "\n"
+            HelpRequiringPassphraseForRequest(request) + "\n"
 
             "\nArguments:\n"
             "1. \"filename\"    (string, required) The filename\n"
@@ -546,14 +581,14 @@ UniValue dumpwallet(const JSONRPCRequest& request)
             throw JSONRPCError(RPC_MISC_ERROR, "Scam attempt detected!");
     }
 
-    if (!pwalletMain)
-        throw JSONRPCError(RPC_WALLET_UNLOCK_NEEDED, "Error: No wallet loaded in the system");
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+    EnsurePrivateKeysEnabled(pwallet.get());
 
-    LOCK2(cs_main, pwalletMain->cs_wallet);
+    LOCK2(cs_main, pwallet->cs_wallet);
 
-    EnsureWalletIsUnlocked();
+    EnsureWalletIsUnlockedForWallet(pwallet.get());
 
-    ScriptPubKeyMan* spk_man = pwalletMain->GetScriptPubKeyMan();
+    ScriptPubKeyMan* spk_man = pwallet->GetScriptPubKeyMan();
 
     fs::path filepath = request.params[0].get_str().c_str();
     filepath = fs::absolute(filepath);
@@ -619,7 +654,7 @@ UniValue dumpwallet(const JSONRPCRequest& request)
 #endif
 
     std::map<CKeyID, int64_t> mapKeyBirth;
-    pwalletMain->GetKeyBirthTimes(mapKeyBirth);
+    pwallet->GetKeyBirthTimes(mapKeyBirth);
     const std::map<CKeyID, int64_t>& mapKeyPool = spk_man->GetAllReserveKeys();
 
     // sort time/key pairs
@@ -648,7 +683,7 @@ UniValue dumpwallet(const JSONRPCRequest& request)
     if (!seed_id.IsNull())
     {
         CKey seed;
-        if (pwalletMain->GetKey(seed_id, seed)) {
+        if (pwallet->GetKey(seed_id, seed)) {
             CExtKey masterKey;
             masterKey.SetSeed(seed.begin(), seed.size());
             seed = CKey();
@@ -679,15 +714,15 @@ UniValue dumpwallet(const JSONRPCRequest& request)
         const CKeyID& keyid = it->second;
         std::string strTime = EncodeDumpTime(it->first);
         CKey key;
-        if (pwalletMain->GetKey(keyid, key)) {
-            const CKeyMetadata& metadata = pwalletMain->mapKeyMetadata[keyid];
+        if (pwallet->GetKey(keyid, key)) {
+            const CKeyMetadata& metadata = pwallet->mapKeyMetadata[keyid];
             std::string strAddr = EncodeDestination(keyid);
             std::string strSecret = KeyIO::EncodeSecret(key);
             key = CKey();
 
             std::string metaSuffix;
-            if (pwalletMain->mapAddressBook.count(keyid)) {
-                auto entry = pwalletMain->mapAddressBook[keyid];
+            if (pwallet->mapAddressBook.count(keyid)) {
+                auto entry = pwallet->mapAddressBook[keyid];
                 metaSuffix = strprintf("label=%s", EncodeDumpString(entry.name));
             } else if (keyid == seed_id) {
                 metaSuffix = "hdseed=1";
@@ -739,7 +774,7 @@ UniValue bip38encrypt(const JSONRPCRequest& request)
         throw std::runtime_error(
             "bip38encrypt \"kristatechaddress\" \"passphrase\"\n"
             "\nEncrypts a private key corresponding to 'kristatechaddress'.\n" +
-            HelpRequiringPassphrase() + "\n"
+            HelpRequiringPassphraseForRequest(request) + "\n"
 
             "\nArguments:\n"
             "1. \"kristatechaddress\"   (string, required) The kristatech address for the private key (you must hold the key already)\n"
@@ -752,12 +787,12 @@ UniValue bip38encrypt(const JSONRPCRequest& request)
             HelpExampleCli("bip38encrypt", "\"DMJRSsuU9zfyrvxVaAEFQqK4MxZg6vgeS6\" \"mypasphrase\"") +
             HelpExampleRpc("bip38encrypt", "\"DMJRSsuU9zfyrvxVaAEFQqK4MxZg6vgeS6\" \"mypasphrase\""));
 
-    if (!pwalletMain)
-        throw JSONRPCError(RPC_WALLET_UNLOCK_NEEDED, "Error: No wallet loaded in the system");
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+    EnsurePrivateKeysEnabled(pwallet.get());
 
-    LOCK2(cs_main, pwalletMain->cs_wallet);
+    LOCK2(cs_main, pwallet->cs_wallet);
 
-    EnsureWalletIsUnlocked();
+    EnsureWalletIsUnlockedForWallet(pwallet.get());
 
     std::string strAddress = request.params[0].get_str();
     std::string strPassphrase = request.params[1].get_str();
@@ -783,7 +818,7 @@ UniValue bip38encrypt(const JSONRPCRequest& request)
         CScript subscript;
         txnouttype whichType;
         std::vector<std::vector<unsigned char>> vSolutions;
-        if (pwalletMain->GetCScript(*sid, subscript) && Solver(subscript, whichType, vSolutions) &&
+        if (pwallet->GetCScript(*sid, subscript) && Solver(subscript, whichType, vSolutions) &&
             whichType == TX_WITNESS_V0_KEYHASH && vSolutions.size() == 1 && vSolutions[0].size() == 20) {
             keyID = CKeyID(uint160(vSolutions[0]));
         }
@@ -791,7 +826,7 @@ UniValue bip38encrypt(const JSONRPCRequest& request)
     if (keyID.IsNull())
         throw JSONRPCError(RPC_TYPE_ERROR, "Address does not refer to a key");
     CKey vchSecret;
-    if (!pwalletMain->GetKey(keyID, vchSecret))
+    if (!pwallet->GetKey(keyID, vchSecret))
         throw JSONRPCError(RPC_WALLET_ERROR, "Private key for address " + strAddress + " is not known");
 
     privKey = vchSecret.GetPrivKey_256();
@@ -810,7 +845,7 @@ UniValue bip38decrypt(const JSONRPCRequest& request)
         throw std::runtime_error(
             "bip38decrypt \"kristatechaddress\" \"passphrase\"\n"
             "\nDecrypts and then imports password protected private key.\n" +
-            HelpRequiringPassphrase() + "\n"
+            HelpRequiringPassphraseForRequest(request) + "\n"
 
             "\nArguments:\n"
             "1. \"encryptedkey\"   (string, required) The encrypted private key\n"
@@ -823,12 +858,12 @@ UniValue bip38decrypt(const JSONRPCRequest& request)
             HelpExampleCli("bip38decrypt", "\"encryptedkey\" \"mypassphrase\"") +
             HelpExampleRpc("bip38decrypt", "\"encryptedkey\" \"mypassphrase\""));
 
-    if (!pwalletMain)
-        throw JSONRPCError(RPC_WALLET_UNLOCK_NEEDED, "Error: No wallet loaded in the system");
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+    EnsurePrivateKeysEnabled(pwallet.get());
 
-    LOCK2(cs_main, pwalletMain->cs_wallet);
+    LOCK2(cs_main, pwallet->cs_wallet);
 
-    EnsureWalletIsUnlocked();
+    EnsureWalletIsUnlockedForWallet(pwallet.get());
 
     /** Collect private key and passphrase **/
     std::string strKey = request.params[0].get_str();
@@ -864,23 +899,23 @@ UniValue bip38decrypt(const JSONRPCRequest& request)
     result.push_back(Pair("Address", EncodeDestination(pubkey.GetID())));
     CKeyID vchAddress = pubkey.GetID();
     {
-        pwalletMain->MarkDirty();
-        pwalletMain->SetAddressBook(vchAddress, "", AddressBook::AddressBookPurpose::RECEIVE);
+        pwallet->MarkDirty();
+        pwallet->SetAddressBook(vchAddress, "", AddressBook::AddressBookPurpose::RECEIVE);
 
         // Don't throw error in case a key is already there
-        if (pwalletMain->HaveKey(vchAddress))
+        if (pwallet->HaveKey(vchAddress))
             throw JSONRPCError(RPC_WALLET_ERROR, "Key already held by wallet");
 
-        pwalletMain->mapKeyMetadata[vchAddress].nCreateTime = 1;
+        pwallet->mapKeyMetadata[vchAddress].nCreateTime = 1;
 
-        if (!pwalletMain->AddKeyPubKey(key, pubkey))
+        if (!pwallet->AddKeyPubKey(key, pubkey))
             throw JSONRPCError(RPC_WALLET_ERROR, "Error adding key to wallet");
 
-        pwalletMain->LearnRelatedScripts(pubkey);
+        pwallet->LearnRelatedScripts(pubkey);
 
         // whenever a key is imported, we need to scan the whole chain
-        pwalletMain->nTimeFirstKey = 1; // 0 would be considered 'no value'
-        pwalletMain->ScanForWalletTransactions(chainActive.Genesis(), true);
+        pwallet->nTimeFirstKey = 1; // 0 would be considered 'no value'
+        pwallet->ScanForWalletTransactions(chainActive.Genesis(), true);
     }
 
     return result;
