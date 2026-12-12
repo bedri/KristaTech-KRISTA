@@ -59,6 +59,7 @@ enum txnouttype
     TX_WITNESS_V0_SCRIPTHASH,
     TX_WITNESS_V0_KEYHASH,
     TX_WITNESS_V1_TAPROOT,
+    TX_WITNESS_V1_ANCHOR,
     TX_WITNESS_UNKNOWN, //!< Only for Witness versions not already defined above
     TX_CONTRACT_PUBLISH,
     TX_CONTRACT_RUN,

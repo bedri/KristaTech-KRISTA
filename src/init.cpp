@@ -42,6 +42,7 @@
 #include "netbase.h"
 #include "net.h"
 #include "policy/policy.h"
+#include "policy/rbf.h"
 #include "rpc/server.h"
 #include "script/standard.h"
 #include "scheduler.h"
@@ -431,6 +432,7 @@ std::string HelpMessage(HelpMessageMode mode)
     strUsage += HelpMessageOpt("-persistmempool", strprintf(_("Whether to save the mempool on shutdown and load on restart (default: %u)"), DEFAULT_PERSIST_MEMPOOL));
     strUsage += HelpMessageOpt("-maxmempool=<n>", strprintf(_("Keep the transaction memory pool below <n> megabytes (default: %u)"), DEFAULT_MAX_MEMPOOL_SIZE));
     strUsage += HelpMessageOpt("-mempoolexpiry=<n>", strprintf(_("Do not keep transactions in the mempool longer than <n> hours (default: %u)"), DEFAULT_MEMPOOL_EXPIRY));
+    strUsage += HelpMessageOpt("-mempoolfullrbf", strprintf(_("Accept transaction replace-by-fee without requiring replaceability signaling (default: %u)"), DEFAULT_MEMPOOL_FULL_RBF ? 1 : 0));
     strUsage += HelpMessageOpt("-par=<n>", strprintf(_("Set the number of script verification threads (%u to %d, 0 = auto, <0 = leave that many cores free, default: %d)"), -GetNumCores(), MAX_SCRIPTCHECK_THREADS, DEFAULT_SCRIPTCHECK_THREADS));
 #ifndef WIN32
     strUsage += HelpMessageOpt("-pid=<file>", strprintf(_("Specify pid file (default: %s)"), KRISTATECH_PID_FILENAME));
@@ -531,6 +533,7 @@ std::string HelpMessage(HelpMessageMode mode)
     }
     strUsage += HelpMessageOpt("-maxtipage=<n>", strprintf("Maximum tip age in seconds to consider node in initial block download (default: %u)", DEFAULT_MAX_TIP_AGE));
     strUsage += HelpMessageOpt("-minrelaytxfee=<amt>", strprintf(_("Fees (in %s/Kb) smaller than this are considered zero fee for relaying, mining and transaction creation (default: %s)"), CURRENCY_UNIT, FormatMoney(::minRelayTxFee.GetFeePerK())));
+    strUsage += HelpMessageOpt("-incrementalrelayfee=<amt>", strprintf(_("Fee rate (in %s/kB) used to define cost of relay and minimum fee bump for BIP-125 RBF (default: %s)"), CURRENCY_UNIT, FormatMoney(::incrementalRelayFee.GetFeePerK())));
     strUsage += HelpMessageOpt("-printtoconsole", strprintf(_("Send trace/debug info to console instead of debug.log file (default: %u)"), 0));
     if (showDebug) {
         strUsage += HelpMessageOpt("-printpriority", strprintf(_("Log transaction priority and fee per kB when mining blocks (default: %u)"), DEFAULT_PRINTPRIORITY));
@@ -1207,6 +1210,13 @@ bool AppInit2()
             ::minRelayTxFee = CFeeRate(n);
         else
             return UIError(AmountErrMsg("minrelaytxfee", mapArgs["-minrelaytxfee"]));
+    }
+    if (mapArgs.count("-incrementalrelayfee")) {
+        CAmount n = 0;
+        if (ParseMoney(mapArgs["-incrementalrelayfee"], n) && n >= 0)
+            ::incrementalRelayFee = CFeeRate(n);
+        else
+            return UIError(AmountErrMsg("incrementalrelayfee", mapArgs["-incrementalrelayfee"]));
     }
 
 #ifdef ENABLE_WALLET

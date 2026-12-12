@@ -72,10 +72,10 @@ bool IsStandard(const CScript& scriptPubKey, txnouttype& whichType)
     return whichType != TX_NONSTANDARD;
 }
 
-bool IsStandardTx(const CTransaction& tx, std::string& reason)
+bool IsStandardTx(const CTransaction& tx, std::string& reason, bool permit_ephemeral_dust)
 {
     AssertLockHeld(cs_main);
-    if (tx.nVersion > CTransaction::CURRENT_VERSION || tx.nVersion < 1) {
+    if (tx.nVersion > MAX_STANDARD_VERSION || tx.nVersion < 1) {
         reason = "version";
         return false;
     }
@@ -132,6 +132,7 @@ bool IsStandardTx(const CTransaction& tx, std::string& reason)
     }
 
     unsigned int nDataOut = 0;
+    unsigned int nDustOut = 0;
     txnouttype whichType;
     for (const CTxOut& txout : tx.vout) {
         if (!::IsStandard(txout.scriptPubKey, whichType)) {
@@ -147,8 +148,11 @@ bool IsStandardTx(const CTransaction& tx, std::string& reason)
         } else if (txout.IsDust(::minRelayTxFee)) {
             bool fIsAdamReg = (whichType == TX_ADAM_POWLOCK || whichType == TX_ADAM_COINLOCK);
             if (!fIsAdamReg) {
-                reason = "dust";
-                return false;
+                nDustOut++;
+                if (!permit_ephemeral_dust || nDustOut > 1) {
+                    reason = "dust";
+                    return false;
+                }
             }
         }
     }
@@ -198,7 +202,7 @@ bool AreInputsStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs)
             std::vector<std::vector<unsigned char> > vSolutions2;
             txnouttype whichType2;
             if (Solver(subscript, whichType2, vSolutions2)) {
-                if (whichType2 == TX_WITNESS_V1_TAPROOT || whichType2 == TX_WITNESS_UNKNOWN)
+                if (whichType2 == TX_WITNESS_V1_TAPROOT || whichType2 == TX_WITNESS_V1_ANCHOR || whichType2 == TX_WITNESS_UNKNOWN)
                     return false;
                 if (whichType2 == TX_MESCAL_CONTRACT) {
                     if (subscript.GetSigOpCount(true) > MAX_P2SH_SIGOPS)
@@ -293,8 +297,34 @@ bool IsWitnessStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs)
             if (stack.size() >= 2 && !stack.back().empty() && stack.back()[0] == 0x50)
                 return false;
         }
+
+        // Check Pay-to-Anchor (v1, <0x4e73>) standardness: native only with empty witness
+        if (witnessversion == 1 && witnessprogram.size() == 2 && witnessprogram[0] == 0x4e && witnessprogram[1] == 0x73) {
+            if (is_p2sh || !tx.vin[i].scriptWitness.stack.empty())
+                return false;
+        }
     }
     return true;
+}
+
+std::vector<COutPoint> GetEphemeralDustOutpoints(const CTransaction& tx)
+{
+    std::vector<COutPoint> res;
+    const uint256& txid = tx.GetHash();
+    for (uint32_t i = 0; i < tx.vout.size(); ++i) {
+        const CTxOut& txout = tx.vout[i];
+        if (txout.scriptPubKey.IsUnspendable() || !txout.IsDust(::minRelayTxFee)) {
+            continue;
+        }
+        txnouttype whichType = TX_NONSTANDARD;
+        std::vector<std::vector<unsigned char>> vSolutions;
+        if (Solver(txout.scriptPubKey, whichType, vSolutions) &&
+            (whichType == TX_ADAM_POWLOCK || whichType == TX_ADAM_COINLOCK)) {
+            continue;
+        }
+        res.emplace_back(txid, i);
+    }
+    return res;
 }
 
 int64_t GetVirtualTransactionSize(int64_t nWeight, int64_t nSigOpCost)

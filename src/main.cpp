@@ -49,7 +49,10 @@
 #include "net.h"
 #include "netmessagemaker.h"
 #include "netbase.h"
+#include "policy/packages.h"
 #include "policy/policy.h"
+#include "policy/rbf.h"
+#include "policy/truc_policy.h"
 #include "pow.h"
 #include "txdb.h"
 #include "txmempool.h"
@@ -533,13 +536,546 @@ static int GetRegistrationBlsDoS(const std::string& strBlsErr)
     return (strBlsErr == "bad-txns-minerreg-missing-bls" || strBlsErr == "bad-txns-minerreg-bls-pop") ? 100 : 0;
 }
 
+namespace {
+
+struct PrecheckTxData
+{
+    bool fZeroCoinPoW{false};
+    bool fHasPendingCoinLock{false};
+    CPubKey pendingCoinLockPubKey;
+    CBLSPubKey pendingCoinLockBlsPk;
+    CBLSSignature pendingCoinLockBlsPoP;
+    CAmount nValueIn{0};
+    CAmount nFees{0};
+    CAmount inChainInputValue{0};
+    double dPriority{0.0};
+    bool fSpendsCoinbaseOrCoinstake{false};
+    int64_t nSigOpsCost{0};
+    unsigned int nVSize{0};
+};
+
+static bool CollectAndValidateRBFConflicts(const std::vector<const CTransaction*>& incomingTxs,
+                                           CTxMemPool& pool,
+                                           CValidationState& state,
+                                           CTxMemPool::setEntries& setConflicts,
+                                           CTxMemPool::setEntries& setAllConflicts,
+                                           std::set<uint256>& setAllConflictHashes,
+                                           CAmount& nConflictingFees,
+                                           size_t& nConflictingSize,
+                                           CFeeRate& maxDirectConflictFeeRate) EXCLUSIVE_LOCKS_REQUIRED(pool.cs)
+{
+    setConflicts.clear();
+    setAllConflicts.clear();
+    setAllConflictHashes.clear();
+    nConflictingFees = 0;
+    nConflictingSize = 0;
+    maxDirectConflictFeeRate = CFeeRate(0);
+
+    std::set<uint256> incomingHashes;
+    for (const CTransaction* ptx : incomingTxs) {
+        incomingHashes.insert(ptx->GetHash());
+    }
+
+    // 1. Direct input conflicts in mapNextTx
+    for (const CTransaction* ptx : incomingTxs) {
+        if (IsZeroCoinPoWTransaction(*ptx)) {
+            continue;
+        }
+        for (const CTxIn& in : ptx->vin) {
+            auto itNext = pool.mapNextTx.find(in.prevout);
+            if (itNext != pool.mapNextTx.end() && itNext->second.ptx) {
+                CTxMemPool::txiter itConf = pool.mapTx.find(itNext->second.ptx->GetHash());
+                if (itConf != pool.mapTx.end()) {
+                    setConflicts.insert(itConf);
+                }
+            }
+        }
+    }
+
+    // 2. TRUC (v3) sibling eviction: if a v3 child spends an unconfirmed v3 parent already
+    // having a single child without descendants, include that sibling in setConflicts.
+    for (const CTransaction* ptx : incomingTxs) {
+        if (ptx->nVersion != TRUC_VERSION || GetTransactionWeight(*ptx) > TRUC_CHILD_MAX_WEIGHT) {
+            continue;
+        }
+        for (const CTxIn& in : ptx->vin) {
+            auto itParent = pool.mapTx.find(in.prevout.hash);
+            if (itParent == pool.mapTx.end() || itParent->GetTx().nVersion != TRUC_VERSION || setConflicts.count(itParent)) {
+                continue;
+            }
+            std::vector<CTxMemPool::txiter> otherChildren;
+            for (CTxMemPool::txiter itChild : pool.GetMemPoolChildren(itParent)) {
+                if (!setConflicts.count(itChild) && !incomingHashes.count(itChild->GetTx().GetHash())) {
+                    otherChildren.push_back(itChild);
+                }
+            }
+            if (otherChildren.size() == 1 && otherChildren[0]->GetCountWithDescendants() == 1) {
+                setConflicts.insert(otherChildren[0]);
+            }
+        }
+    }
+
+    if (setConflicts.empty()) {
+        return true;
+    }
+
+    const bool fFullRBF = GetBoolArg("-mempoolfullrbf", DEFAULT_MEMPOOL_FULL_RBF);
+    for (CTxMemPool::txiter itConf : setConflicts) {
+        if (!IsReplaceableByPolicy(itConf->GetTx(), pool, fFullRBF)) {
+            return state.Invalid(false, REJECT_CONFLICT, "txn-mempool-conflict");
+        }
+    }
+
+    for (CTxMemPool::txiter itConf : setConflicts) {
+        pool.CalculateDescendants(itConf, setAllConflicts);
+    }
+
+    if (setAllConflicts.size() > MAX_RBF_REPLACEMENTS) {
+        return state.Invalid(false, REJECT_NONSTANDARD, "too many potential replacements",
+                             strprintf("rejecting replacement: too many potential replacements (%u > %u)",
+                                       static_cast<unsigned>(setAllConflicts.size()),
+                                       static_cast<unsigned>(MAX_RBF_REPLACEMENTS)));
+    }
+
+    std::set<uint256> setConflictingParents;
+    for (CTxMemPool::txiter itEvict : setAllConflicts) {
+        setAllConflictHashes.insert(itEvict->GetTx().GetHash());
+        nConflictingFees += itEvict->GetModifiedFee();
+        nConflictingSize += itEvict->GetTxSize();
+    }
+    for (CTxMemPool::txiter itConf : setConflicts) {
+        const CFeeRate confRate(itConf->GetModifiedFee(), itConf->GetTxSize());
+        if (confRate > maxDirectConflictFeeRate) {
+            maxDirectConflictFeeRate = confRate;
+        }
+        for (const CTxIn& in : itConf->GetTx().vin) {
+            setConflictingParents.insert(in.prevout.hash);
+        }
+    }
+
+    for (const CTransaction* ptx : incomingTxs) {
+        for (const CTxIn& in : ptx->vin) {
+            if (setAllConflictHashes.count(in.prevout.hash)) {
+                return state.Invalid(false, REJECT_CONFLICT, "bad-txns-spends-conflicting-tx");
+            }
+            // BIP-125 Rule #2: replacement may not introduce new unconfirmed inputs that were
+            // not already parents of the replaced transactions (unless from an earlier tx in the same package).
+            if (!incomingHashes.count(in.prevout.hash) &&
+                pool.mapTx.count(in.prevout.hash) > 0 &&
+                !setConflictingParents.count(in.prevout.hash)) {
+                return state.Invalid(false, REJECT_NONSTANDARD, "replacement-adds-unconfirmed",
+                                     strprintf("replacement %s adds unconfirmed input, idx", ptx->GetHash().ToString()));
+            }
+        }
+    }
+
+    // Ephemeral dust protection: if any evicted tx spent ephemeral dust of an un-evicted in-mempool
+    // parent P, the replacement set must still spend all ephemeral dust outputs of P.
+    for (CTxMemPool::txiter itEvict : setAllConflicts) {
+        for (CTxMemPool::txiter itParent : pool.GetMemPoolParents(itEvict)) {
+            if (setAllConflicts.count(itParent)) {
+                continue;
+            }
+            const std::vector<COutPoint> dustOuts = GetEphemeralDustOutpoints(itParent->GetTx());
+            for (const COutPoint& dustOut : dustOuts) {
+                bool fStillSpent = false;
+                for (const CTransaction* ptx : incomingTxs) {
+                    for (const CTxIn& in : ptx->vin) {
+                        if (in.prevout == dustOut) {
+                            fStillSpent = true;
+                            break;
+                        }
+                    }
+                    if (fStillSpent) break;
+                }
+                if (!fStillSpent) {
+                    return state.Invalid(false, REJECT_NONSTANDARD, "missing-ephemeral-spends",
+                                         "replacement fails to spend parent's ephemeral dust");
+                }
+            }
+        }
+    }
+
+    return true;
+}
+
+static bool HasNonConflictingEntry(const std::set<uint256>& s, const std::set<uint256>& setConflictHashes)
+{
+    for (const uint256& id : s) {
+        if (!setConflictHashes.count(id)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool PrecheckTxInputsLocked(CTxMemPool& pool,
+                                   CValidationState& state,
+                                   const CTransaction& tx,
+                                   CCoinsViewCache& view,
+                                   CCoinsView& dummyView,
+                                   std::vector<COutPoint>& coins_to_uncache,
+                                   bool fTrackTipCache,
+                                   bool* pfMissingInputs,
+                                   int chainHeight,
+                                   bool fZeroCoinPoW,
+                                   const std::set<uint256>& setAllConflictHashes,
+                                   PrecheckTxData& out) EXCLUSIVE_LOCKS_REQUIRED(cs_main, pool.cs)
+{
+    out = PrecheckTxData{};
+    out.fZeroCoinPoW = fZeroCoinPoW;
+    const Consensus::Params& consensus = Params().GetConsensus();
+    const uint256& hash = tx.GetHash();
+
+    // Check if all inputs exist (with Zero-Coin PoW exception handled by caller before this step)
+    for (const CTxIn& txin : tx.vin) {
+        if (fZeroCoinPoW) {
+            continue;
+        }
+        if (fTrackTipCache && !pcoinsTip->HaveCoinInCache(txin.prevout)) {
+            coins_to_uncache.push_back(txin.prevout);
+        }
+        if (!view.HaveCoin(txin.prevout)) {
+            if (pfMissingInputs) {
+                *pfMissingInputs = true;
+            }
+            return false;
+        }
+    }
+
+    // Reject transactions spending outputs locked to designated burn addresses
+    if (!fZeroCoinPoW && !consensus.mBurnAddresses.empty()) {
+        for (const CTxIn& txin : tx.vin) {
+            const Coin& coin = view.AccessCoin(txin.prevout);
+            if (!coin.IsSpent()) {
+                txnouttype type;
+                std::vector<CTxDestination> addresses;
+                int nRequired;
+                if (ExtractDestinations(coin.out.scriptPubKey, type, addresses, nRequired)) {
+                    for (const auto& addr : addresses) {
+                        if (consensus.IsBurnAddress(EncodeDestination(addr), chainHeight)) {
+                            return state.DoS(0, false, REJECT_INVALID, "bad-txns-invalid-outputs");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    view.GetBestBlock();
+    out.nValueIn = fZeroCoinPoW ? 0 : view.GetValueIn(tx);
+
+    // Enforce Coin-Lock locktime bounds, output limits, 100-block input maturity, and deprecate non-zero PoW-Lock.
+    if (!fZeroCoinPoW && chainActive.Tip() != nullptr) {
+        const int nNextHeight = chainActive.Height() + 1;
+        int nRegPeriod = 2880;
+        if ((Params().NetworkID() == CBaseChainParams::TESTNET || Params().NetworkID() == CBaseChainParams::REGTEST) &&
+            IsModelDActive(nNextHeight)) {
+            nRegPeriod = 100;
+        }
+        int nCoinLockOutputs = 0;
+        for (const CTxOut& txout : tx.vout) {
+            std::vector<unsigned char> vchNonce;
+            uint256 hashChallenge;
+            CPubKey regPubKey;
+            int64_t nRegLockTime = 0;
+            CKeyID regKeyId;
+            CBLSPubKey regBlsPk;
+            CBLSSignature regBlsPoP;
+            if (MatchPoWLockRegistration(txout.scriptPubKey, vchNonce, hashChallenge, regPubKey, nRegLockTime, regKeyId, &regBlsPk, &regBlsPoP)) {
+                return state.Invalid(false, REJECT_INVALID, "bad-txns-powlock-deprecated",
+                    "Funded PoW-Lock registration is removed; use 250 KRISTA Coin-Lock or 0 KRISTA Free Entry");
+            } else if (MatchCoinLockRegistration(txout.scriptPubKey, regPubKey, nRegLockTime, regKeyId, &regBlsPk, &regBlsPoP)) {
+                nCoinLockOutputs++;
+                if (nCoinLockOutputs > 1) {
+                    return state.DoS(100, false, REJECT_INVALID, "bad-txns-too-many-coinlock");
+                }
+                if (nRegLockTime >= LOCKTIME_THRESHOLD) {
+                    return state.DoS(20, false, REJECT_INVALID, "bad-txns-minerlock-locktime");
+                }
+                if (nRegLockTime < nNextHeight + nRegPeriod || nRegLockTime > nNextHeight + nRegPeriod + 2880) {
+                    return state.DoS(0, false, REJECT_INVALID, "bad-txns-minerlock-locktime");
+                }
+                if (txout.nValue < MINER_REGISTRATION_LOCK_AMOUNT) {
+                    return state.Invalid(false, REJECT_NONSTANDARD, "bad-txns-coinlock-amount-too-small",
+                        strprintf("Coin-Lock registration requires at least %d KRISTA", MINER_REGISTRATION_LOCK_AMOUNT / COIN));
+                }
+                if (!regPubKey.IsValid() || !regPubKey.IsCompressed() || regPubKey.GetID() != regKeyId) {
+                    return state.DoS(20, false, REJECT_INVALID, "bad-txns-coinlock-invalid-key");
+                }
+                out.pendingCoinLockPubKey = regPubKey;
+                out.pendingCoinLockBlsPk = regBlsPk;
+                out.pendingCoinLockBlsPoP = regBlsPoP;
+                out.fHasPendingCoinLock = true;
+            }
+        }
+        if (nCoinLockOutputs > 0) {
+            for (const CTxIn& txin : tx.vin) {
+                const Coin& coin = view.AccessCoin(txin.prevout);
+                if (coin.IsSpent() || (int)coin.nHeight > chainActive.Height() || nNextHeight - (int)coin.nHeight < ADAM_COIN_LOCK_MIN_INPUT_DEPTH) {
+                    return state.Invalid(false, REJECT_NONSTANDARD, "bad-txns-coinlock-input-immature",
+                        strprintf("Coin-Lock registration input UTXO requires at least %d confirmations", ADAM_COIN_LOCK_MIN_INPUT_DEPTH));
+                }
+            }
+        }
+    }
+
+    // All inputs are now cached in view; detach backend before script standardness/fees.
+    view.SetBackend(dummyView);
+
+    if (!Params().IsRegTestNet() && !fZeroCoinPoW && !AreInputsStandard(tx, view))
+        return state.Invalid(false, REJECT_NONSTANDARD, "bad-txns-nonstandard-inputs");
+
+    if (!Params().IsRegTestNet() && !fZeroCoinPoW && !IsWitnessStandard(tx, view))
+        return state.Invalid(false, REJECT_NONSTANDARD, "bad-witness-nonstandard");
+
+    out.nSigOpsCost = fZeroCoinPoW ? static_cast<int64_t>(GetLegacySigOpCount(tx)) * WITNESS_SCALE_FACTOR
+                                   : GetTransactionSigOpCost(tx, view, STANDARD_SCRIPT_VERIFY_FLAGS);
+    if (out.nSigOpsCost > MAX_TX_SIGOPS_COST)
+        return state.DoS(0, false, REJECT_NONSTANDARD, "bad-txns-too-many-sigops", false,
+            strprintf("%lld > %lld", (long long)out.nSigOpsCost, (long long)MAX_TX_SIGOPS_COST));
+
+    const CAmount nValueOut = tx.GetValueOut();
+    out.nFees = out.nValueIn - nValueOut;
+    out.dPriority = fZeroCoinPoW ? 0 : view.GetPriority(tx, chainHeight, out.inChainInputValue);
+    out.nVSize = static_cast<unsigned int>(GetVirtualTransactionSize(tx, out.nSigOpsCost));
+
+    for (const CTxIn& txin : tx.vin) {
+        if (fZeroCoinPoW) continue;
+        const Coin& coin = view.AccessCoin(txin.prevout);
+        if (coin.IsCoinBase() || coin.IsCoinStake()) {
+            out.fSpendsCoinbaseOrCoinstake = true;
+            break;
+        }
+    }
+
+    (void)setAllConflictHashes;
+    (void)pool;
+    (void)hash;
+    return true;
+}
+
+static bool VerifyTxScriptsAndSpecialTxLocked(CTxMemPool& pool,
+                                               CValidationState& state,
+                                               const CTransaction& tx,
+                                               CCoinsViewCache& view,
+                                               CCoinsView& fallbackView,
+                                               int chainHeight,
+                                               const PrecheckTxData& pre,
+                                               const CTxMemPool::setEntries& setAncestors,
+                                               const std::set<uint256>& setAllConflictHashes,
+                                               std::vector<uint256>& vProTxToEvict) EXCLUSIVE_LOCKS_REQUIRED(cs_main, pool.cs)
+{
+    const Consensus::Params& consensus = Params().GetConsensus();
+    const uint256& hash = tx.GetHash();
+    const bool fCLTVIsActivated = consensus.NetworkUpgradeActive(chainHeight, Consensus::UPGRADE_MODELD);
+
+    if (!CheckSequenceLocks(tx, view, chainActive.Tip())) {
+        return state.DoS(0, false, REJECT_NONSTANDARD, "non-BIP68-final");
+    }
+
+    int flags = STANDARD_SCRIPT_VERIFY_FLAGS;
+    if (fCLTVIsActivated)
+        flags |= SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY;
+
+    PrecomputedTransactionData precomTxData(tx);
+    if (!CheckInputs(tx, state, view, true, flags, true, precomTxData)) {
+        return false;
+    }
+
+    flags = MANDATORY_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_CHECKSEQUENCEVERIFY;
+    if (fCLTVIsActivated)
+        flags |= SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY;
+    if (!CheckInputs(tx, state, view, true, flags, true, precomTxData)) {
+        return error("%s: BUG! PLEASE REPORT THIS! ConnectInputs failed against MANDATORY but not STANDARD flags %s, %s",
+                __func__, hash.ToString(), FormatStateMessage(state));
+    }
+
+    if (!pre.fZeroCoinPoW && chainActive.Tip() != nullptr) {
+        if (pre.fHasPendingCoinLock) {
+            std::string strBlsErr;
+            if (!CheckRegistrationBlsBinding(pre.pendingCoinLockPubKey, pre.pendingCoinLockBlsPk, pre.pendingCoinLockBlsPoP, chainHeight + 1, chainActive.Tip(), pcoinsTip, true, strBlsErr)) {
+                return state.DoS(GetRegistrationBlsDoS(strBlsErr), false, REJECT_INVALID, strBlsErr);
+            }
+            const std::vector<unsigned char> regBlsBytes(pre.pendingCoinLockBlsPk.begin(), pre.pendingCoinLockBlsPk.end());
+            auto itMinBls = pool.mapMinerRegBls.find(regBlsBytes);
+            auto itProOp = pool.mapProByOperator.find(regBlsBytes);
+            if ((itMinBls != pool.mapMinerRegBls.end() && !setAllConflictHashes.count(itMinBls->second)) ||
+                (itProOp != pool.mapProByOperator.end() && HasNonConflictingEntry(itProOp->second, setAllConflictHashes))) {
+                return state.Invalid(false, REJECT_CONFLICT, "bad-txns-minerreg-dup-bls");
+            }
+        }
+        if (deterministicMNManager) {
+            view.SetBackend(fallbackView);
+            CValidationState proTxState;
+            if (!deterministicMNManager->CheckSpecialTx(tx, chainActive.Tip(), proTxState, view)) {
+                int nProDoS = 0;
+                if (proTxState.IsInvalid(nProDoS)) {
+                    const std::string strReason = proTxState.GetRejectReason();
+                    const int nEffectiveDoS = (nProDoS >= 100 && strReason != "bad-protx-dup-hash") ? nProDoS : 0;
+                    return state.DoS(nEffectiveDoS, false, proTxState.GetRejectCode(), strReason);
+                }
+                if (proTxState.IsError()) {
+                    return state.Error(proTxState.GetRejectReason());
+                }
+                return false;
+            }
+            std::vector<unsigned char> vchProPayload;
+            bool fProMalformed = false;
+            const dip3::ProTxType proType = dip3::ExtractProTxPayload(tx, vchProPayload, fProMalformed);
+            if (fProMalformed) {
+                return state.DoS(100, false, REJECT_INVALID, "bad-protx-malformed");
+            }
+
+            if (proType != dip3::PROTX_NONE || !pool.setProTxIds.empty()) {
+                dip3::CProRegTx regPtx;
+                uint256 incomingTargetHash;
+                CBLSPubKey incomingUpRegBls;
+                const bool fNeedTipList = (proType == dip3::PROTX_UPSERV || proType == dip3::PROTX_UPREG ||
+                                           proType == dip3::PROTX_UPREV || !pool.mapProUpByTarget.empty());
+                dip3::CDeterministicMNListCPtr tipMnList;
+                if (fNeedTipList) {
+                    tipMnList = deterministicMNManager->GetListForBlockPtr(chainActive.Tip());
+                }
+
+                for (const CTxIn& txin : tx.vin) {
+                    auto itRegCol = pool.mapProRegByCollateral.find(txin.prevout);
+                    if (itRegCol != pool.mapProRegByCollateral.end()) {
+                        for (const uint256& evictHash : itRegCol->second) {
+                            if (!setAllConflictHashes.count(evictHash)) {
+                                vProTxToEvict.push_back(evictHash);
+                            }
+                        }
+                    }
+                    if (fNeedTipList && tipMnList) {
+                        const dip3::CDeterministicMN* pOtherMn = tipMnList->GetMNByCollateral(txin.prevout);
+                        if (pOtherMn) {
+                            auto itUp = pool.mapProUpByTarget.find(pOtherMn->proTxHash);
+                            if (itUp != pool.mapProUpByTarget.end()) {
+                                for (const uint256& evictHash : itUp->second) {
+                                    if (!setAllConflictHashes.count(evictHash)) {
+                                        vProTxToEvict.push_back(evictHash);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (!vProTxToEvict.empty()) {
+                    std::sort(vProTxToEvict.begin(), vProTxToEvict.end());
+                    vProTxToEvict.erase(std::unique(vProTxToEvict.begin(), vProTxToEvict.end()), vProTxToEvict.end());
+                }
+
+                for (const uint256& evictHash : vProTxToEvict) {
+                    CTxMemPool::txiter itEvict = pool.mapTx.find(evictHash);
+                    if (itEvict != pool.mapTx.end() && setAncestors.count(itEvict) > 0) {
+                        return state.Invalid(false, REJECT_CONFLICT, "txn-mempool-protx-collateral-conflict");
+                    }
+                }
+
+                if (proType == dip3::PROTX_REG) {
+                    try {
+                        CDataStream ds(vchProPayload, SER_NETWORK, PROTOCOL_VERSION);
+                        ds >> regPtx;
+                    } catch (...) {
+                        return state.DoS(100, false, REJECT_INVALID, "bad-protx-malformed");
+                    }
+                    if (!regPtx.collateralOutpoint.hash.IsNull()) {
+                        auto itSpentCol = pool.mapNextTx.find(regPtx.collateralOutpoint);
+                        if (itSpentCol != pool.mapNextTx.end() && itSpentCol->second.ptx &&
+                            !setAllConflictHashes.count(itSpentCol->second.ptx->GetHash())) {
+                            return state.DoS(0, error("%s: ProRegTx collateral already spent in mempool", __func__),
+                                             REJECT_DUPLICATE, "bad-protx-collateral-spent-mempool");
+                        }
+                        auto itRegCol = pool.mapProRegByCollateral.find(regPtx.collateralOutpoint);
+                        if (itRegCol != pool.mapProRegByCollateral.end() && HasNonConflictingEntry(itRegCol->second, setAllConflictHashes)) {
+                            return state.DoS(0, error("%s: conflicting ProRegTx already in mempool", __func__),
+                                             REJECT_DUPLICATE, "bad-protx-mempool-conflict");
+                        }
+                    }
+                    const std::vector<unsigned char> ownerBytes(regPtx.pubKeyOwner.begin(), regPtx.pubKeyOwner.end());
+                    auto itRegOwn = pool.mapProRegByOwner.find(ownerBytes);
+                    if (itRegOwn != pool.mapProRegByOwner.end() && HasNonConflictingEntry(itRegOwn->second, setAllConflictHashes)) {
+                        return state.DoS(0, error("%s: conflicting ProRegTx owner already in mempool", __func__),
+                                         REJECT_DUPLICATE, "bad-protx-mempool-conflict");
+                    }
+                    if (regPtx.blsPubKeyOperator.IsValid() && pre.fHasPendingCoinLock &&
+                        regPtx.blsPubKeyOperator == pre.pendingCoinLockBlsPk &&
+                        regPtx.pubKeyOwner != pre.pendingCoinLockPubKey) {
+                        return state.DoS(100, false, REJECT_INVALID, "bad-txns-minerreg-dup-bls");
+                    }
+                    const std::vector<unsigned char> opBytes(regPtx.blsPubKeyOperator.begin(), regPtx.blsPubKeyOperator.end());
+                    auto itOp = pool.mapProByOperator.find(opBytes);
+                    auto itMinBls2 = pool.mapMinerRegBls.find(opBytes);
+                    if ((itOp != pool.mapProByOperator.end() && HasNonConflictingEntry(itOp->second, setAllConflictHashes)) ||
+                        (itMinBls2 != pool.mapMinerRegBls.end() && !setAllConflictHashes.count(itMinBls2->second))) {
+                        return state.DoS(0, error("%s: ProRegTx operator BLS conflicts with ProTx or miner registration in mempool", __func__),
+                                         REJECT_DUPLICATE, "bad-protx-mempool-conflict");
+                    }
+                } else if (proType == dip3::PROTX_UPSERV || proType == dip3::PROTX_UPREG || proType == dip3::PROTX_UPREV) {
+                    try {
+                        CDataStream ds(vchProPayload, SER_NETWORK, PROTOCOL_VERSION);
+                        if (proType == dip3::PROTX_UPREG) {
+                            dip3::CProUpRegTx upRegPtx;
+                            ds >> upRegPtx;
+                            incomingTargetHash = upRegPtx.proTxHash;
+                            incomingUpRegBls = upRegPtx.blsPubKeyOperator;
+                        } else {
+                            uint16_t nVer = 0;
+                            ds >> nVer >> incomingTargetHash;
+                        }
+                    } catch (...) {
+                        return state.DoS(100, false, REJECT_INVALID, "bad-protx-malformed");
+                    }
+                    const dip3::CDeterministicMN* pIncomingMn = tipMnList ? tipMnList->GetMN(incomingTargetHash) : nullptr;
+                    if (pIncomingMn) {
+                        auto itColSpent = pool.mapNextTx.find(pIncomingMn->collateralOutpoint);
+                        if (itColSpent != pool.mapNextTx.end() && itColSpent->second.ptx &&
+                            !setAllConflictHashes.count(itColSpent->second.ptx->GetHash())) {
+                            return state.DoS(0, error("%s: target MN collateral already spent in mempool", __func__),
+                                             REJECT_DUPLICATE, "bad-protx-collateral-spent-mempool");
+                        }
+                    }
+                    auto itUpT = pool.mapProUpByTarget.find(incomingTargetHash);
+                    if (itUpT != pool.mapProUpByTarget.end() && HasNonConflictingEntry(itUpT->second, setAllConflictHashes)) {
+                        return state.DoS(0, error("%s: conflicting ProUp*Tx already in mempool", __func__),
+                                         REJECT_DUPLICATE, "bad-protx-mempool-conflict");
+                    }
+                    if (proType == dip3::PROTX_UPREG) {
+                        if (incomingUpRegBls.IsValid() && pre.fHasPendingCoinLock && pIncomingMn &&
+                            incomingUpRegBls == pre.pendingCoinLockBlsPk &&
+                            pIncomingMn->state.pubKeyOwner != pre.pendingCoinLockPubKey) {
+                            return state.DoS(100, false, REJECT_INVALID, "bad-txns-minerreg-dup-bls");
+                        }
+                        const std::vector<unsigned char> opBytes(incomingUpRegBls.begin(), incomingUpRegBls.end());
+                        auto itOp = pool.mapProByOperator.find(opBytes);
+                        auto itMinBls2 = pool.mapMinerRegBls.find(opBytes);
+                        if ((itOp != pool.mapProByOperator.end() && HasNonConflictingEntry(itOp->second, setAllConflictHashes)) ||
+                            (itMinBls2 != pool.mapMinerRegBls.end() && !setAllConflictHashes.count(itMinBls2->second))) {
+                            return state.DoS(0, error("%s: ProUpRegTx operator BLS conflicts with ProTx or miner registration in mempool", __func__),
+                                             REJECT_DUPLICATE, "bad-protx-mempool-conflict");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    return true;
+}
+
+} // namespace
+
 bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, const CTransaction &tx, bool fLimitFree,
                               bool* pfMissingInputs, int64_t nAcceptTime, bool fOverrideMempoolLimit, bool fRejectAbsurdFee, bool ignoreFees,
-                              std::vector<COutPoint>& coins_to_uncache, bool test_accept = false, CAmount* pnFeesOut = nullptr, unsigned int* pnVSizeOut = nullptr)
+                              std::vector<COutPoint>& coins_to_uncache, bool test_accept = false, CAmount* pnFeesOut = nullptr, unsigned int* pnVSizeOut = nullptr,
+                              const CFeeRate* pMaxFeeRate = nullptr, std::vector<uint256>* pReplacedTxidsOut = nullptr)
 {
     AssertLockHeld(cs_main);
     if (pfMissingInputs)
         *pfMissingInputs = false;
+    if (pReplacedTxidsOut)
+        pReplacedTxidsOut->clear();
 
     const Consensus::Params& consensus = Params().GetConsensus();
 
@@ -570,27 +1106,27 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, const C
 
     // Rather not work on nonstandard transactions (unless regtest)
     std::string reason;
-    if (!Params().IsRegTestNet() && !IsStandardTx(tx, reason))
+    if (!Params().IsRegTestNet() && !IsStandardTx(tx, reason, false))
         return state.DoS(0, false, REJECT_NONSTANDARD, reason);
 
-    // Check for conflicts with in-memory transactions and validate against pool view
     {
-        LOCK(pool.cs); // protect pool.mapNextTx
-        if (!IsZeroCoinPoWTransaction(tx)) {
-            for (const auto &in : tx.vin) {
-                COutPoint outpoint = in.prevout;
-                if (pool.mapNextTx.count(outpoint)) {
-                    // Disable replacement feature for now
-                    return state.Invalid(false, REJECT_CONFLICT, "txn-mempool-conflict");
-                }
-            }
+        LOCK(pool.cs);
+
+        // 1. Collect conflicts (including TRUC sibling eviction) and validate BIP-125 conflict topology
+        CTxMemPool::setEntries setConflicts;
+        CTxMemPool::setEntries setAllConflicts;
+        std::set<uint256> setAllConflictHashes;
+        CAmount nConflictingFees = 0;
+        size_t nConflictingSize = 0;
+        CFeeRate maxDirectConflictFeeRate(0);
+        if (!CollectAndValidateRBFConflicts({&tx}, pool, state, setConflicts, setAllConflicts,
+                                            setAllConflictHashes, nConflictingFees, nConflictingSize,
+                                            maxDirectConflictFeeRate)) {
+            return false;
         }
 
         CCoinsView dummy;
         CCoinsViewCache view(&dummy);
-
-        CAmount nValueIn = 0;
-
         CCoinsViewMemPool viewMemPool(pcoinsTip, pool);
         view.SetBackend(viewMemPool);
 
@@ -606,7 +1142,6 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, const C
             }
         }
 
-        // do all inputs exist?
         bool fZeroCoinPoW = IsZeroCoinPoWTransaction(tx);
         if (fZeroCoinPoW && chainActive.Tip() != nullptr) {
             std::vector<unsigned char> zNonce;
@@ -700,150 +1235,18 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, const C
                 return state.DoS(GetRegistrationBlsDoS(strBlsErr), false, REJECT_INVALID, strBlsErr);
             }
         }
-        for (const CTxIn& txin : tx.vin) {
-            if (fZeroCoinPoW) {
-                continue;
-            }
-            if (!pcoinsTip->HaveCoinInCache(txin.prevout)) {
-                coins_to_uncache.push_back(txin.prevout);
-            }
-            if (!view.HaveCoin(txin.prevout)) {
-                if (pfMissingInputs) {
-                    *pfMissingInputs = true;
-                }
-                return false; // fMissingInputs and !state.IsInvalid() is used to detect this condition, don't set state.Invalid()
-            }
+
+        PrecheckTxData pre;
+        if (!PrecheckTxInputsLocked(pool, state, tx, view, dummy, coins_to_uncache, true,
+                                    pfMissingInputs, chainHeight, fZeroCoinPoW, setAllConflictHashes, pre)) {
+            return false;
         }
 
-        // Reject transactions spending outputs locked to designated burn addresses (from in-memory view, zero disk I/O)
-        if (!fZeroCoinPoW && !consensus.mBurnAddresses.empty()) {
-            for (const CTxIn& txin : tx.vin) {
-                const Coin& coin = view.AccessCoin(txin.prevout);
-                if (!coin.IsSpent()) {
-                    txnouttype type;
-                    std::vector<CTxDestination> addresses;
-                    int nRequired;
-                    if (ExtractDestinations(coin.out.scriptPubKey, type, addresses, nRequired)) {
-                        for (const auto& addr : addresses) {
-                            if (consensus.IsBurnAddress(EncodeDestination(addr), chainHeight)) {
-                                return state.DoS(0, false, REJECT_INVALID, "bad-txns-invalid-outputs");
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Bring the best block into scope
-        view.GetBestBlock();
-
-        nValueIn = fZeroCoinPoW ? 0 : view.GetValueIn(tx);
-
-        // Enforce Coin-Lock locktime bounds, output limits, 100-block input maturity, and deprecate non-zero PoW-Lock.
-        // Defer expensive BLS PoP pairings and CheckSpecialTx until after fee and CheckInputs signature verification.
-        std::vector<uint256> vProTxToEvict;
-        bool fHasPendingCoinLock = false;
-        CPubKey pendingCoinLockPubKey;
-        CBLSPubKey pendingCoinLockBlsPk;
-        CBLSSignature pendingCoinLockBlsPoP;
-        if (!fZeroCoinPoW && chainActive.Tip() != nullptr) {
-            const int nNextHeight = chainActive.Height() + 1;
-            int nRegPeriod = 2880;
-            if ((Params().NetworkID() == CBaseChainParams::TESTNET || Params().NetworkID() == CBaseChainParams::REGTEST) &&
-                IsModelDActive(nNextHeight)) {
-                nRegPeriod = 100;
-            }
-            int nCoinLockOutputs = 0;
-            for (const CTxOut& txout : tx.vout) {
-                std::vector<unsigned char> vchNonce;
-                uint256 hashChallenge;
-                CPubKey regPubKey;
-                int64_t nRegLockTime = 0;
-                CKeyID regKeyId;
-                CBLSPubKey regBlsPk;
-                CBLSSignature regBlsPoP;
-                if (MatchPoWLockRegistration(txout.scriptPubKey, vchNonce, hashChallenge, regPubKey, nRegLockTime, regKeyId, &regBlsPk, &regBlsPoP)) {
-                    return state.Invalid(false, REJECT_INVALID, "bad-txns-powlock-deprecated",
-                        "Funded PoW-Lock registration is removed; use 250 KRISTA Coin-Lock or 0 KRISTA Free Entry");
-                } else if (MatchCoinLockRegistration(txout.scriptPubKey, regPubKey, nRegLockTime, regKeyId, &regBlsPk, &regBlsPoP)) {
-                    nCoinLockOutputs++;
-                    if (nCoinLockOutputs > 1) {
-                        return state.DoS(100, false, REJECT_INVALID, "bad-txns-too-many-coinlock");
-                    }
-                    if (nRegLockTime >= LOCKTIME_THRESHOLD) {
-                        return state.DoS(20, false, REJECT_INVALID, "bad-txns-minerlock-locktime");
-                    }
-                    if (nRegLockTime < nNextHeight + nRegPeriod || nRegLockTime > nNextHeight + nRegPeriod + 2880) {
-                        return state.DoS(0, false, REJECT_INVALID, "bad-txns-minerlock-locktime");
-                    }
-                    if (txout.nValue < MINER_REGISTRATION_LOCK_AMOUNT) {
-                        return state.Invalid(false, REJECT_NONSTANDARD, "bad-txns-coinlock-amount-too-small",
-                            strprintf("Coin-Lock registration requires at least %d KRISTA", MINER_REGISTRATION_LOCK_AMOUNT / COIN));
-                    }
-                    if (!regPubKey.IsValid() || !regPubKey.IsCompressed() || regPubKey.GetID() != regKeyId) {
-                        return state.DoS(20, false, REJECT_INVALID, "bad-txns-coinlock-invalid-key");
-                    }
-                    pendingCoinLockPubKey = regPubKey;
-                    pendingCoinLockBlsPk = regBlsPk;
-                    pendingCoinLockBlsPoP = regBlsPoP;
-                    fHasPendingCoinLock = true;
-                }
-            }
-            if (nCoinLockOutputs > 0) {
-                for (const CTxIn& txin : tx.vin) {
-                    const Coin& coin = view.AccessCoin(txin.prevout);
-                    if (coin.IsSpent() || (int)coin.nHeight > chainActive.Height() || nNextHeight - (int)coin.nHeight < ADAM_COIN_LOCK_MIN_INPUT_DEPTH) {
-                        return state.Invalid(false, REJECT_NONSTANDARD, "bad-txns-coinlock-input-immature",
-                            strprintf("Coin-Lock registration input UTXO requires at least %d confirmations", ADAM_COIN_LOCK_MIN_INPUT_DEPTH));
-                    }
-                }
-            }
-        }
-
-        // we have all inputs cached now, so switch back to dummy, so we don't need to keep lock on mempool
-        view.SetBackend(dummy);
-
-        // Check for non-standard pay-to-script-hash in inputs
-        if (!Params().IsRegTestNet() && !fZeroCoinPoW && !AreInputsStandard(tx, view))
-            return state.Invalid(false, REJECT_NONSTANDARD, "bad-txns-nonstandard-inputs");
-
-        // Check that witness stacks conform to standardness rules
-        if (!Params().IsRegTestNet() && !fZeroCoinPoW && !IsWitnessStandard(tx, view))
-            return state.Invalid(false, REJECT_NONSTANDARD, "bad-witness-nonstandard");
-
-        // Check that the transaction doesn't have an excessive number of
-        // sigops, making it impossible to mine. Since the coinbase transaction
-        // itself can contain sigops MAX_TX_SIGOPS is less than
-        // MAX_BLOCK_SIGOPS; we still consider this an invalid rather than
-        // merely non-standard transaction.
-        int64_t nSigOpsCost = fZeroCoinPoW ? static_cast<int64_t>(GetLegacySigOpCount(tx)) * WITNESS_SCALE_FACTOR
-                                           : GetTransactionSigOpCost(tx, view, STANDARD_SCRIPT_VERIFY_FLAGS);
-        if (nSigOpsCost > MAX_TX_SIGOPS_COST)
-            return state.DoS(0, false, REJECT_NONSTANDARD, "bad-txns-too-many-sigops", false,
-                strprintf("%lld > %lld", (long long)nSigOpsCost, (long long)MAX_TX_SIGOPS_COST));
-
-        CAmount nValueOut = tx.GetValueOut();
-        CAmount nFees = nValueIn - nValueOut;
-        CAmount inChainInputValue = 0;
-        double dPriority = 0;
-        bool fSpendsCoinbaseOrCoinstake = false;
-        dPriority = fZeroCoinPoW ? 0 : view.GetPriority(tx, chainHeight, inChainInputValue);
-
-        // Keep track of transactions that spend a coinbase, which we re-scan
-        // during reorgs to ensure COINBASE_MATURITY is still met.
-        for (const CTxIn &txin : tx.vin) {
-            if (fZeroCoinPoW) continue;
-            const Coin &coin = view.AccessCoin(txin.prevout);
-            if (coin.IsCoinBase() || coin.IsCoinStake()) {
-                fSpendsCoinbaseOrCoinstake = true;
-                break;
-            }
-        }
-
-        CTxMemPoolEntry entry(tx, nFees, nAcceptTime, dPriority, chainHeight, pool.HasNoInputsOf(tx), inChainInputValue, fSpendsCoinbaseOrCoinstake, nSigOpsCost);
+        CTxMemPoolEntry entry(tx, pre.nFees, nAcceptTime, pre.dPriority, chainHeight,
+                              pool.HasNoInputsOf(tx), pre.inChainInputValue, pre.fSpendsCoinbaseOrCoinstake, pre.nSigOpsCost);
         unsigned int nSize = entry.GetTxSize();
+        const CAmount nFees = pre.nFees;
 
-        // Don't accept it if it can't get into a block
         if (!ignoreFees && !fZeroCoinPoW) {
             CAmount txMinFee = GetMinRelayFee(tx, pool, nSize, true);
             if (nFees < txMinFee)
@@ -858,14 +1261,10 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, const C
                 }
             }
 
-            // Require that free transactions have sufficient priority to be mined in the next block.
             if (GetBoolArg("-relaypriority", DEFAULT_RELAYPRIORITY) && nFees < ::minRelayTxFee.GetFee(nSize) && !AllowFree(entry.GetPriority(chainHeight + 1))) {
                 return state.DoS(0, false, REJECT_INSUFFICIENTFEE, "insufficient priority");
             }
 
-            // Continuously rate-limit free (really, very-low-fee) transactions
-            // This mitigates 'penny-flooding' -- sending thousands of free transactions just to
-            // be annoying or make others' transactions take longer to confirm.
             if (fLimitFree && !fZeroCoinPoW && nFees < ::minRelayTxFee.GetFee(nSize)) {
                 static RecursiveMutex csFreeLimiter;
                 static double dFreeCount;
@@ -874,11 +1273,8 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, const C
 
                 LOCK(csFreeLimiter);
 
-                // Use an exponentially decaying ~10-minute window:
                 dFreeCount *= pow(1.0 - 1.0 / 600.0, (double)(nNow - nLastTime));
                 nLastTime = nNow;
-                // -limitfreerelay unit is thousand-bytes-per-minute
-                // At default rate it would take over a month to fill 1GB
                 if (dFreeCount >= GetArg("-limitfreerelay", DEFAULT_LIMITFREERELAY) * 10 * 1000)
                     return state.DoS(0, false, REJECT_INSUFFICIENTFEE, "rate limited free transaction");
                 LogPrint(BCLog::MEMPOOL, "Rate limit dFreeCount: %g => %g\n", dFreeCount, dFreeCount + nSize);
@@ -891,229 +1287,88 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, const C
                 REJECT_HIGHFEE, "absurdly-high-fee",
                 strprintf("%d > %d", nFees, ::minRelayTxFee.GetFee(nSize) * 10000));
 
-        // As zero fee transactions are not going to be accepted in the near future (4.0) and the code will be fully refactored soon.
-        // This is just a quick inline towards that goal, the mempool by default will not accept them. Blocking
-        // any subsequent network relay.
+        if (pMaxFeeRate && pMaxFeeRate->GetFeePerK() > 0 && nFees > pMaxFeeRate->GetFee(nSize)) {
+            return state.Invalid(false, REJECT_HIGHFEE, "max-fee-exceeded",
+                                 strprintf("%d > %d", nFees, pMaxFeeRate->GetFee(nSize)));
+        }
+
         if (!Params().IsRegTestNet() && !fZeroCoinPoW && nFees == 0) {
             return state.DoS(0, error("%s : zero fees not accepted %s", __func__, hash.ToString()),
                     REJECT_INSUFFICIENTFEE, "zero-fee");
         }
 
-        // Calculate in-mempool ancestors, up to a limit.
+        // BIP-125 Rules #3, #4, #6 on replacement fees
+        if (!setAllConflicts.empty()) {
+            const CFeeRate newFeeRate(nFees, nSize);
+            if (newFeeRate <= maxDirectConflictFeeRate) {
+                return state.DoS(0, false, REJECT_INSUFFICIENTFEE, "insufficient fee", false,
+                                 strprintf("rejecting replacement %s, less than conflicting txs fee rate", hash.ToString()));
+            }
+            const CAmount requiredFee = nConflictingFees + ::incrementalRelayFee.GetFee(nSize);
+            if (nFees < requiredFee) {
+                return state.DoS(0, false, REJECT_INSUFFICIENTFEE, "insufficient fee", false,
+                                 strprintf("rejecting replacement %s; not enough additional fees to relay; %d < %d",
+                                           hash.ToString(), nFees, requiredFee));
+            }
+        }
+
+        // Calculate in-mempool ancestors and validate TRUC topology
         CTxMemPool::setEntries setAncestors;
         size_t nLimitAncestors = GetArg("-limitancestorcount", DEFAULT_ANCESTOR_LIMIT);
-        size_t nLimitAncestorSize = GetArg("-limitancestorsize", DEFAULT_ANCESTOR_SIZE_LIMIT)*1000;
-        size_t nLimitDescendants = GetArg("-limitdescendantcount", DEFAULT_DESCENDANT_LIMIT);
-        size_t nLimitDescendantSize = GetArg("-limitdescendantsize", DEFAULT_DESCENDANT_SIZE_LIMIT)*1000;
+        size_t nLimitAncestorSize = GetArg("-limitancestorsize", DEFAULT_ANCESTOR_SIZE_LIMIT) * 1000;
+        size_t nLimitDescendants = GetArg("-limitdescendantcount", DEFAULT_DESCENDANT_LIMIT) + setAllConflicts.size();
+        size_t nLimitDescendantSize = GetArg("-limitdescendantsize", DEFAULT_DESCENDANT_SIZE_LIMIT) * 1000 + nConflictingSize;
         std::string errString;
         if (!pool.CalculateMemPoolAncestors(entry, setAncestors, nLimitAncestors, nLimitAncestorSize, nLimitDescendants, nLimitDescendantSize, errString)) {
             return state.DoS(0, error("%s : %s", __func__, errString), REJECT_NONSTANDARD, "too-long-mempool-chain", false);
         }
 
-        bool fCLTVIsActivated = consensus.NetworkUpgradeActive(chainHeight, Consensus::UPGRADE_MODELD);
-
-        if (!CheckSequenceLocks(tx, view, chainActive.Tip())) {
-            return state.DoS(0, false, REJECT_NONSTANDARD, "non-BIP68-final");
+        for (CTxMemPool::txiter itAnc : setAncestors) {
+            if (setAllConflicts.count(itAnc)) {
+                return state.Invalid(false, REJECT_CONFLICT, "bad-txns-spends-conflicting-tx");
+            }
         }
 
-        // Check against previous transactions
-        // This is done last to help prevent CPU exhaustion denial-of-service attacks.
-        int flags = STANDARD_SCRIPT_VERIFY_FLAGS;
-        if (fCLTVIsActivated)
-            flags |= SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY;
+        std::string trucErr;
+        if (!SingleTRUCChecks(tx, pool, setAncestors, setAllConflicts, trucErr)) {
+            return state.Invalid(false, REJECT_NONSTANDARD, trucErr);
+        }
 
-        PrecomputedTransactionData precomTxData(tx);
-        if (!CheckInputs(tx, state, view, true, flags, true, precomTxData)) {
+        std::vector<uint256> vProTxToEvict;
+        if (!VerifyTxScriptsAndSpecialTxLocked(pool, state, tx, view, viewMemPool, chainHeight,
+                                               pre, setAncestors, setAllConflictHashes, vProTxToEvict)) {
             return false;
-        }
-
-        // Check again against just the consensus-critical mandatory script
-        // verification flags, in case of bugs in the standard flags that cause
-        // transactions to pass as valid when they're actually invalid. For
-        // instance the STRICTENC flag was incorrectly allowing certain
-        // CHECKSIG NOT scripts to pass, even though they were invalid.
-        //
-        // There is a similar check in CreateNewBlock() to prevent creating
-        // invalid blocks, however allowing such transactions into the mempool
-        // can be exploited as a DoS attack.
-        flags = MANDATORY_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_CHECKSEQUENCEVERIFY;
-        if (fCLTVIsActivated)
-            flags |= SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY;
-        if (!CheckInputs(tx, state, view, true, flags, true, precomTxData)) {
-            return error("%s: BUG! PLEASE REPORT THIS! ConnectInputs failed against MANDATORY but not STANDARD flags %s, %s",
-                    __func__, hash.ToString(), FormatStateMessage(state));
-        }
-
-        // Run expensive BLS12-381 PoP pairings and DIP3 ProTx checks only after fee and input signature validation succeed
-        if (!fZeroCoinPoW && chainActive.Tip() != nullptr) {
-            if (fHasPendingCoinLock) {
-                std::string strBlsErr;
-                if (!CheckRegistrationBlsBinding(pendingCoinLockPubKey, pendingCoinLockBlsPk, pendingCoinLockBlsPoP, chainHeight + 1, chainActive.Tip(), pcoinsTip, true, strBlsErr)) {
-                    return state.DoS(GetRegistrationBlsDoS(strBlsErr), false, REJECT_INVALID, strBlsErr);
-                }
-                const std::vector<unsigned char> regBlsBytes(pendingCoinLockBlsPk.begin(), pendingCoinLockBlsPk.end());
-                if (pool.mapMinerRegBls.count(regBlsBytes) > 0 || pool.mapProByOperator.count(regBlsBytes) > 0) {
-                    return state.Invalid(false, REJECT_CONFLICT, "bad-txns-minerreg-dup-bls");
-                }
-            }
-            if (deterministicMNManager) {
-                view.SetBackend(viewMemPool);
-                CValidationState proTxState;
-                if (!deterministicMNManager->CheckSpecialTx(tx, chainActive.Tip(), proTxState, view)) {
-                    int nProDoS = 0;
-                    if (proTxState.IsInvalid(nProDoS)) {
-                        const std::string strReason = proTxState.GetRejectReason();
-                        const int nEffectiveDoS = (nProDoS >= 100 && strReason != "bad-protx-dup-hash") ? nProDoS : 0;
-                        return state.DoS(nEffectiveDoS, false, proTxState.GetRejectCode(), strReason);
-                    }
-                    if (proTxState.IsError()) {
-                        return state.Error(proTxState.GetRejectReason());
-                    }
-                    return false;
-                }
-                std::vector<unsigned char> vchProPayload;
-                bool fProMalformed = false;
-                const dip3::ProTxType proType = dip3::ExtractProTxPayload(tx, vchProPayload, fProMalformed);
-                if (fProMalformed) {
-                    return state.DoS(100, false, REJECT_INVALID, "bad-protx-malformed");
-                }
-
-                if (proType != dip3::PROTX_NONE || !pool.setProTxIds.empty()) {
-                    dip3::CProRegTx regPtx;
-                    uint256 incomingTargetHash;
-                    CBLSPubKey incomingUpRegBls;
-                    const bool fNeedTipList = (proType == dip3::PROTX_UPSERV || proType == dip3::PROTX_UPREG ||
-                                               proType == dip3::PROTX_UPREV || !pool.mapProUpByTarget.empty());
-                    dip3::CDeterministicMNListCPtr tipMnList;
-                    if (fNeedTipList) {
-                        tipMnList = deterministicMNManager->GetListForBlockPtr(chainActive.Tip());
-                    }
-
-                    // Collect any unconfirmed ProRegTx or pending ProUp*Tx whose collateral is spent by this valid incoming tx
-                    // so a rogue operator cannot censor the owner's collateral withdrawal.
-                    for (const CTxIn& txin : tx.vin) {
-                        auto itRegCol = pool.mapProRegByCollateral.find(txin.prevout);
-                        if (itRegCol != pool.mapProRegByCollateral.end()) {
-                            for (const uint256& evictHash : itRegCol->second) {
-                                vProTxToEvict.push_back(evictHash);
-                            }
-                        }
-                        if (fNeedTipList && tipMnList) {
-                            const dip3::CDeterministicMN* pOtherMn = tipMnList->GetMNByCollateral(txin.prevout);
-                            if (pOtherMn) {
-                                auto itUp = pool.mapProUpByTarget.find(pOtherMn->proTxHash);
-                                if (itUp != pool.mapProUpByTarget.end()) {
-                                    for (const uint256& evictHash : itUp->second) {
-                                        vProTxToEvict.push_back(evictHash);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if (!vProTxToEvict.empty()) {
-                        std::sort(vProTxToEvict.begin(), vProTxToEvict.end());
-                        vProTxToEvict.erase(std::unique(vProTxToEvict.begin(), vProTxToEvict.end()), vProTxToEvict.end());
-                    }
-
-                    for (const uint256& evictHash : vProTxToEvict) {
-                        CTxMemPool::txiter itEvict = pool.mapTx.find(evictHash);
-                        if (itEvict != pool.mapTx.end() && setAncestors.count(itEvict) > 0) {
-                            return state.Invalid(false, REJECT_CONFLICT, "txn-mempool-protx-collateral-conflict");
-                        }
-                    }
-
-                    if (proType == dip3::PROTX_REG) {
-                        try {
-                            CDataStream ds(vchProPayload, SER_NETWORK, PROTOCOL_VERSION);
-                            ds >> regPtx;
-                        } catch (...) {
-                            return state.DoS(100, false, REJECT_INVALID, "bad-protx-malformed");
-                        }
-                        if (!regPtx.collateralOutpoint.hash.IsNull() && pool.mapNextTx.count(regPtx.collateralOutpoint) > 0) {
-                            return state.DoS(0, error("%s: ProRegTx collateral already spent in mempool", __func__),
-                                             REJECT_DUPLICATE, "bad-protx-collateral-spent-mempool");
-                        }
-                        if (!regPtx.collateralOutpoint.hash.IsNull() && pool.mapProRegByCollateral.count(regPtx.collateralOutpoint) > 0) {
-                            return state.DoS(0, error("%s: conflicting ProRegTx already in mempool", __func__),
-                                             REJECT_DUPLICATE, "bad-protx-mempool-conflict");
-                        }
-                        const std::vector<unsigned char> ownerBytes(regPtx.pubKeyOwner.begin(), regPtx.pubKeyOwner.end());
-                        if (pool.mapProRegByOwner.count(ownerBytes) > 0) {
-                            return state.DoS(0, error("%s: conflicting ProRegTx owner already in mempool", __func__),
-                                             REJECT_DUPLICATE, "bad-protx-mempool-conflict");
-                        }
-                        if (regPtx.blsPubKeyOperator.IsValid() && fHasPendingCoinLock &&
-                            regPtx.blsPubKeyOperator == pendingCoinLockBlsPk &&
-                            regPtx.pubKeyOwner != pendingCoinLockPubKey) {
-                            return state.DoS(100, false, REJECT_INVALID, "bad-txns-minerreg-dup-bls");
-                        }
-                        const std::vector<unsigned char> opBytes(regPtx.blsPubKeyOperator.begin(), regPtx.blsPubKeyOperator.end());
-                        if (pool.mapProByOperator.count(opBytes) > 0 || pool.mapMinerRegBls.count(opBytes) > 0) {
-                            return state.DoS(0, error("%s: ProRegTx operator BLS conflicts with ProTx or miner registration in mempool", __func__),
-                                             REJECT_DUPLICATE, "bad-protx-mempool-conflict");
-                        }
-                    } else if (proType == dip3::PROTX_UPSERV || proType == dip3::PROTX_UPREG || proType == dip3::PROTX_UPREV) {
-                        try {
-                            CDataStream ds(vchProPayload, SER_NETWORK, PROTOCOL_VERSION);
-                            if (proType == dip3::PROTX_UPREG) {
-                                dip3::CProUpRegTx upRegPtx;
-                                ds >> upRegPtx;
-                                incomingTargetHash = upRegPtx.proTxHash;
-                                incomingUpRegBls = upRegPtx.blsPubKeyOperator;
-                            } else {
-                                uint16_t nVer = 0;
-                                ds >> nVer >> incomingTargetHash;
-                            }
-                        } catch (...) {
-                            return state.DoS(100, false, REJECT_INVALID, "bad-protx-malformed");
-                        }
-                        const dip3::CDeterministicMN* pIncomingMn = tipMnList ? tipMnList->GetMN(incomingTargetHash) : nullptr;
-                        if (pIncomingMn && pool.mapNextTx.count(pIncomingMn->collateralOutpoint) > 0) {
-                            return state.DoS(0, error("%s: target MN collateral already spent in mempool", __func__),
-                                             REJECT_DUPLICATE, "bad-protx-collateral-spent-mempool");
-                        }
-                        if (pool.mapProUpByTarget.count(incomingTargetHash) > 0) {
-                            return state.DoS(0, error("%s: conflicting ProUp*Tx already in mempool", __func__),
-                                             REJECT_DUPLICATE, "bad-protx-mempool-conflict");
-                        }
-                        if (proType == dip3::PROTX_UPREG) {
-                            if (incomingUpRegBls.IsValid() && fHasPendingCoinLock && pIncomingMn &&
-                                incomingUpRegBls == pendingCoinLockBlsPk &&
-                                pIncomingMn->state.pubKeyOwner != pendingCoinLockPubKey) {
-                                return state.DoS(100, false, REJECT_INVALID, "bad-txns-minerreg-dup-bls");
-                            }
-                            const std::vector<unsigned char> opBytes(incomingUpRegBls.begin(), incomingUpRegBls.end());
-                            if (pool.mapProByOperator.count(opBytes) > 0 || pool.mapMinerRegBls.count(opBytes) > 0) {
-                                return state.DoS(0, error("%s: ProUpRegTx operator BLS conflicts with ProTx or miner registration in mempool", __func__),
-                                                 REJECT_DUPLICATE, "bad-protx-mempool-conflict");
-                            }
-                        }
-                    }
-                }
-            }
         }
 
         if (pnFeesOut) *pnFeesOut = nFees;
         if (pnVSizeOut) *pnVSizeOut = nSize;
 
         if (test_accept) {
-            // Dry-run check only: do not evict ProTx/MinerReg entries or mutate mempool.
             return true;
         }
 
-        // Evict any conflicting mempool ProRegTx / ProUp*Tx after all signature and policy checks succeed
         for (const uint256& evictHash : vProTxToEvict) {
             CTxMemPool::txiter itEvict = pool.mapTx.find(evictHash);
             if (itEvict != pool.mapTx.end()) {
-                std::list<CTransaction> dummyRemoved;
-                pool.remove(itEvict->GetTx(), dummyRemoved, true);
+                pool.CalculateDescendants(itEvict, setAllConflicts);
             }
         }
+        for (CTxMemPool::txiter itAnc : setAncestors) {
+            if (setAllConflicts.count(itAnc)) {
+                return state.Invalid(false, REJECT_CONFLICT, "txn-mempool-protx-collateral-conflict");
+            }
+        }
+        if (pReplacedTxidsOut) {
+            for (CTxMemPool::txiter itEvict : setAllConflicts) {
+                pReplacedTxidsOut->push_back(itEvict->GetTx().GetHash());
+            }
+        }
+        if (!setAllConflicts.empty()) {
+            pool.RemoveStaged(setAllConflicts);
+        }
 
-        // Store transaction in memory
         pool.addUnchecked(hash, entry, setAncestors, !IsInitialBlockDownload());
 
-        // trim mempool and check if tx was trimmed
         if (!fOverrideMempoolLimit) {
             LimitMempoolSize(pool, std::max<int64_t>(0, GetArg("-maxmempool", DEFAULT_MAX_MEMPOOL_SIZE)) * 1000000, GetArg("-mempoolexpiry", DEFAULT_MEMPOOL_EXPIRY) * 60 * 60);
             if (!pool.exists(hash))
@@ -1124,6 +1379,514 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, const C
     GetMainSignals().SyncTransaction(tx, nullptr, CMainSignals::SYNC_TRANSACTION_NOT_IN_BLOCK);
 
     return true;
+}
+
+bool AcceptPackage(CTxMemPool& pool,
+                   const std::vector<CTransaction>& txns,
+                   PackageMempoolAcceptResult& result,
+                   bool test_accept,
+                   const CFeeRate& maxFeeRate,
+                   std::vector<CTransaction>* pvNewlyAccepted)
+{
+    AssertLockHeld(cs_main);
+    result = PackageMempoolAcceptResult{};
+    if (pvNewlyAccepted) {
+        pvNewlyAccepted->clear();
+    }
+
+    std::string pkgReason;
+    if (!IsWellFormedPackage(txns, pkgReason)) {
+        result.packageMsg = pkgReason;
+        result.fSuccess = false;
+        return false;
+    }
+
+    auto makeFailureResult = [&](size_t idx, const std::string& reason) {
+        PackageTxResult res;
+        res.txid = txns[idx].GetHash();
+        res.wtxid = txns[idx].GetWitnessHash();
+        res.accepted = false;
+        res.rejectReason = reason;
+        return res;
+    };
+
+    // Lambda for accepting/testing an individual transaction
+    auto runSingleTx = [&](const CTransaction& tx, PackageTxResult& txRes, std::vector<uint256>& replacedIds) -> bool {
+        txRes.txid = tx.GetHash();
+        txRes.wtxid = tx.GetWitnessHash();
+        if (pool.exists(tx.GetHash())) {
+            LOCK(pool.cs);
+            auto it = pool.mapTx.find(tx.GetHash());
+            txRes.accepted = true;
+            txRes.alreadyInMempool = true;
+            if (it != pool.mapTx.end()) {
+                txRes.vsize = static_cast<unsigned int>(it->GetTxSize());
+                txRes.baseFee = it->GetFee();
+                txRes.effectiveFeeRate = CFeeRate(it->GetFee(), it->GetTxSize());
+            }
+            return true;
+        }
+        CValidationState state;
+        bool fMissing = false;
+        CAmount nFees = 0;
+        unsigned int nVSize = 0;
+        std::vector<COutPoint> coins_to_uncache;
+        bool ok = AcceptToMemoryPoolWorker(pool, state, tx, false, &fMissing, GetTime(),
+                                           false, false, false, coins_to_uncache,
+                                           test_accept, &nFees, &nVSize, &maxFeeRate, &replacedIds);
+        if (!ok || test_accept) {
+            for (const COutPoint& out : coins_to_uncache) {
+                pcoinsTip->Uncache(out);
+            }
+        }
+        if (!ok) {
+            if (fMissing && !state.IsInvalid()) {
+                txRes.rejectReason = "missing-inputs";
+            } else {
+                txRes.rejectReason = state.GetRejectReason().empty() ? "rejected" : state.GetRejectReason();
+            }
+            txRes.accepted = false;
+            return false;
+        }
+        txRes.accepted = true;
+        txRes.vsize = nVSize;
+        txRes.baseFee = nFees;
+        txRes.effectiveFeeRate = CFeeRate(nFees, nVSize);
+        txRes.effectiveIncludes = {tx.GetWitnessHash()};
+        if (!test_accept && pvNewlyAccepted) {
+            pvNewlyAccepted->push_back(tx);
+        }
+        return true;
+    };
+
+    // Single-tx package
+    if (txns.size() == 1) {
+        PackageTxResult r;
+        std::vector<uint256> replaced;
+        const bool ok = runSingleTx(txns[0], r, replaced);
+        result.txResults.push_back(std::move(r));
+        result.replacedTxids = std::move(replaced);
+        result.fSuccess = ok;
+        result.packageMsg = ok ? "success" : "transaction failed";
+        return ok;
+    }
+
+    // 1-Parent-1-Child (1P1C) atomic validation when parent needs child's fee / P2A spend
+    if (txns.size() == 2 && IsChildWithParents(txns) && !pool.exists(txns[0].GetHash())) {
+        const CTransaction& parentTx = txns[0];
+        const CTransaction& childTx = txns[1];
+
+        bool parentAloneOk = false;
+        const std::vector<COutPoint> parentDust = GetEphemeralDustOutpoints(parentTx);
+        if (parentDust.empty()) {
+            CValidationState probeState;
+            bool probeMissing = false;
+            CAmount probeFees = 0;
+            unsigned int probeVSize = 0;
+            parentAloneOk = TestMempoolAccept(pool, probeState, parentTx, &probeMissing, &probeFees, &probeVSize);
+            if (parentAloneOk && maxFeeRate.GetFeePerK() > 0 && probeFees > maxFeeRate.GetFee(probeVSize)) {
+                parentAloneOk = false;
+            }
+        }
+
+        if (!parentAloneOk) {
+            LOCK(pool.cs);
+            std::vector<COutPoint> coins_to_uncache;
+            auto cleanupCoins = [&]() {
+                for (const COutPoint& out : coins_to_uncache) {
+                    pcoinsTip->Uncache(out);
+                }
+            };
+
+            const int chainHeight = chainActive.Height();
+            const int64_t nAcceptTime = GetTime();
+            CValidationState stateP, stateC;
+            std::string reasonP, reasonC;
+
+            if (!CheckTransaction(parentTx, stateP) || parentTx.IsCoinBase() || parentTx.IsCoinStake() || IsZeroCoinPoWTransaction(parentTx)) {
+                result.txResults = {makeFailureResult(0, stateP.GetRejectReason().empty() ? "bad-txns-parent" : stateP.GetRejectReason())};
+                result.packageMsg = "transaction failed";
+                return false;
+            }
+            if (!CheckFinalTx(parentTx, STANDARD_LOCKTIME_VERIFY_FLAGS)) {
+                result.txResults = {makeFailureResult(0, "non-final")};
+                result.packageMsg = "transaction failed";
+                return false;
+            }
+            if (!Params().IsRegTestNet() && !IsStandardTx(parentTx, reasonP, true)) {
+                result.txResults = {makeFailureResult(0, reasonP)};
+                result.packageMsg = "transaction failed";
+                return false;
+            }
+            if (!CheckTransaction(childTx, stateC) || childTx.IsCoinBase() || childTx.IsCoinStake() || IsZeroCoinPoWTransaction(childTx)) {
+                result.txResults = {makeFailureResult(1, stateC.GetRejectReason().empty() ? "bad-txns-child" : stateC.GetRejectReason())};
+                result.packageMsg = "transaction failed";
+                return false;
+            }
+            if (pool.exists(childTx.GetHash())) {
+                result.txResults = {makeFailureResult(1, "txn-already-in-mempool")};
+                result.packageMsg = "transaction failed";
+                return false;
+            }
+            if (!CheckFinalTx(childTx, STANDARD_LOCKTIME_VERIFY_FLAGS)) {
+                result.txResults = {makeFailureResult(1, "non-final")};
+                result.packageMsg = "transaction failed";
+                return false;
+            }
+            if (!Params().IsRegTestNet() && !IsStandardTx(childTx, reasonC, false)) {
+                result.txResults = {makeFailureResult(1, reasonC)};
+                result.packageMsg = "transaction failed";
+                return false;
+            }
+
+            // Ephemeral dust on P: at most 1 unspendable dust output (already checked by IsStandardTx),
+            // must have 0-fee parent and all dust outpoints must be spent by child C.
+            if (parentDust.size() > 1) {
+                result.txResults = {makeFailureResult(0, "dust")};
+                result.packageMsg = "transaction failed";
+                return false;
+            }
+            for (const COutPoint& dustOut : parentDust) {
+                bool fSpentByChild = false;
+                for (const CTxIn& cin : childTx.vin) {
+                    if (cin.prevout == dustOut) {
+                        fSpentByChild = true;
+                        break;
+                    }
+                }
+                if (!fSpentByChild) {
+                    result.txResults = {makeFailureResult(1, "missing-ephemeral-spends")};
+                    result.packageMsg = "transaction failed";
+                    return false;
+                }
+            }
+
+            // Collect conflicts & validate BIP-125 across {parentTx, childTx}
+            CTxMemPool::setEntries setConflicts;
+            CTxMemPool::setEntries setAllConflicts;
+            std::set<uint256> setAllConflictHashes;
+            CAmount nConflictingFees = 0;
+            size_t nConflictingSize = 0;
+            CFeeRate maxDirectConflictFeeRate(0);
+            CValidationState rbfState;
+            if (!CollectAndValidateRBFConflicts({&parentTx, &childTx}, pool, rbfState, setConflicts, setAllConflicts,
+                                                setAllConflictHashes, nConflictingFees, nConflictingSize, maxDirectConflictFeeRate)) {
+                result.txResults = {makeFailureResult(0, rbfState.GetRejectReason().empty() ? "txn-mempool-conflict" : rbfState.GetRejectReason())};
+                result.packageMsg = "transaction failed";
+                return false;
+            }
+
+            std::string trucErr;
+            if (!PackageTRUCChecks(parentTx, childTx, pool, setAllConflicts, trucErr)) {
+                result.txResults = {makeFailureResult(1, trucErr)};
+                result.packageMsg = "transaction failed";
+                return false;
+            }
+
+            CCoinsView dummy;
+            CCoinsViewMemPool viewMemPool(pcoinsTip, pool);
+            CCoinsViewCache viewP(&dummy);
+            viewP.SetBackend(viewMemPool);
+
+            // Ensure parent outputs aren't already in UTXO/mempool
+            for (size_t out = 0; out < parentTx.vout.size(); ++out) {
+                COutPoint op(parentTx.GetHash(), out);
+                const bool hadTip = pcoinsTip->HaveCoinInCache(op);
+                if (viewP.HaveCoin(op)) {
+                    if (!hadTip) coins_to_uncache.push_back(op);
+                    cleanupCoins();
+                    result.txResults = {makeFailureResult(0, "txn-already-known")};
+                    result.packageMsg = "transaction failed";
+                    return false;
+                }
+            }
+            for (size_t out = 0; out < childTx.vout.size(); ++out) {
+                COutPoint op(childTx.GetHash(), out);
+                const bool hadTip = pcoinsTip->HaveCoinInCache(op);
+                if (viewP.HaveCoin(op)) {
+                    if (!hadTip) coins_to_uncache.push_back(op);
+                    cleanupCoins();
+                    result.txResults = {makeFailureResult(1, "txn-already-known")};
+                    result.packageMsg = "transaction failed";
+                    return false;
+                }
+            }
+
+            bool missingP = false;
+            PrecheckTxData preP;
+            if (!PrecheckTxInputsLocked(pool, stateP, parentTx, viewP, dummy, coins_to_uncache, true,
+                                        &missingP, chainHeight, false, setAllConflictHashes, preP)) {
+                cleanupCoins();
+                result.txResults = {makeFailureResult(0, missingP ? "missing-inputs" : (stateP.GetRejectReason().empty() ? "rejected" : stateP.GetRejectReason()))};
+                result.packageMsg = "transaction failed";
+                return false;
+            }
+
+            if (!parentDust.empty() && preP.nFees != 0) {
+                cleanupCoins();
+                result.txResults = {makeFailureResult(0, "ephemeral-dust-nonzero-fee")};
+                result.packageMsg = "transaction failed";
+                return false;
+            }
+
+            // Build overlay coins view containing parent's outputs so child can spend them cleanly
+            CCoinsViewCache viewOverlay(&viewP);
+            // Temporarily keep viewP backed by viewMemPool only while child fetches non-parent inputs
+            viewP.SetBackend(viewMemPool);
+            UpdateCoins(parentTx, viewOverlay, static_cast<int>(MEMPOOL_HEIGHT));
+
+            bool missingC = false;
+            PrecheckTxData preC;
+            if (!PrecheckTxInputsLocked(pool, stateC, childTx, viewOverlay, dummy, coins_to_uncache, true,
+                                        &missingC, chainHeight, false, setAllConflictHashes, preC)) {
+                cleanupCoins();
+                result.txResults = {makeFailureResult(1, missingC ? "missing-inputs" : (stateC.GetRejectReason().empty() ? "rejected" : stateC.GetRejectReason()))};
+                result.packageMsg = "transaction failed";
+                return false;
+            }
+            viewP.SetBackend(dummy);
+
+            // Package fee evaluation (1P1C CPFP)
+            const CAmount packageFee = preP.nFees + preC.nFees;
+            const unsigned int packageVSize = preP.nVSize + preC.nVSize;
+            const CFeeRate packageFeeRate(packageFee, packageVSize);
+
+            if (!Params().IsRegTestNet() && preC.nFees <= 0) {
+                cleanupCoins();
+                result.txResults = {makeFailureResult(1, preC.nFees == 0 ? "zero-fee" : "insufficient fee")};
+                result.packageMsg = "transaction failed";
+                return false;
+            }
+            if (packageFee < ::minRelayTxFee.GetFee(packageVSize)) {
+                cleanupCoins();
+                result.txResults = {makeFailureResult(1, "insufficient fee")};
+                result.packageMsg = "transaction failed";
+                return false;
+            }
+            const CAmount mempoolMinFee = pool.GetMinFee(std::max<int64_t>(0, GetArg("-maxmempool", DEFAULT_MAX_MEMPOOL_SIZE)) * 1000000).GetFee(packageVSize);
+            if (mempoolMinFee > 0 && packageFee < mempoolMinFee) {
+                cleanupCoins();
+                result.txResults = {makeFailureResult(1, "mempool min fee not met")};
+                result.packageMsg = "transaction failed";
+                return false;
+            }
+            if (maxFeeRate.GetFeePerK() > 0 &&
+                (preP.nFees > maxFeeRate.GetFee(preP.nVSize) ||
+                 preC.nFees > maxFeeRate.GetFee(preC.nVSize) ||
+                 packageFee > maxFeeRate.GetFee(packageVSize))) {
+                cleanupCoins();
+                result.txResults = {makeFailureResult(1, "max-fee-exceeded")};
+                result.packageMsg = "transaction failed";
+                return false;
+            }
+            if (!setAllConflicts.empty()) {
+                if (packageFeeRate <= maxDirectConflictFeeRate) {
+                    cleanupCoins();
+                    result.txResults = {makeFailureResult(1, "insufficient fee")};
+                    result.packageMsg = "transaction failed";
+                    return false;
+                }
+                const CAmount reqRbfFee = nConflictingFees + ::incrementalRelayFee.GetFee(packageVSize);
+                if (packageFee < reqRbfFee) {
+                    cleanupCoins();
+                    result.txResults = {makeFailureResult(1, "insufficient fee")};
+                    result.packageMsg = "transaction failed";
+                    return false;
+                }
+            }
+
+            CTxMemPoolEntry entryP(parentTx, preP.nFees, nAcceptTime, preP.dPriority, chainHeight,
+                                   pool.HasNoInputsOf(parentTx), preP.inChainInputValue, preP.fSpendsCoinbaseOrCoinstake, preP.nSigOpsCost);
+
+            CTxMemPool::setEntries setAncestorsP;
+            const size_t nLimitAncestors = GetArg("-limitancestorcount", DEFAULT_ANCESTOR_LIMIT);
+            const size_t nLimitAncestorSize = GetArg("-limitancestorsize", DEFAULT_ANCESTOR_SIZE_LIMIT) * 1000;
+            const size_t nLimitDescendants = GetArg("-limitdescendantcount", DEFAULT_DESCENDANT_LIMIT) + setAllConflicts.size();
+            const size_t nLimitDescendantSize = GetArg("-limitdescendantsize", DEFAULT_DESCENDANT_SIZE_LIMIT) * 1000 + nConflictingSize;
+            std::string errAnc;
+            if (!pool.CalculateMemPoolAncestors(entryP, setAncestorsP, nLimitAncestors, nLimitAncestorSize,
+                                                nLimitDescendants + 1, nLimitDescendantSize + preC.nVSize, errAnc)) {
+                cleanupCoins();
+                result.txResults = {makeFailureResult(0, "too-long-mempool-chain")};
+                result.packageMsg = "transaction failed";
+                return false;
+            }
+
+            // Also verify child's non-parent ancestors combined with P stay within package/mempool limits
+            CTxMemPool::setEntries setChildExtraAnc = setAncestorsP;
+            for (const CTxIn& cin : childTx.vin) {
+                if (cin.prevout.hash == parentTx.GetHash()) continue;
+                auto itPar = pool.mapTx.find(cin.prevout.hash);
+                if (itPar != pool.mapTx.end()) {
+                    std::string errC;
+                    if (!pool.CalculateMemPoolAncestors(*itPar, setChildExtraAnc, nLimitAncestors, nLimitAncestorSize,
+                                                        nLimitDescendants, nLimitDescendantSize, errC, false)) {
+                        cleanupCoins();
+                        result.txResults = {makeFailureResult(1, "too-long-mempool-chain")};
+                        result.packageMsg = "transaction failed";
+                        return false;
+                    }
+                    setChildExtraAnc.insert(itPar);
+                }
+            }
+            size_t totalChildAncSize = preP.nVSize + preC.nVSize;
+            for (CTxMemPool::txiter it : setChildExtraAnc) {
+                totalChildAncSize += it->GetTxSize();
+            }
+            if (setChildExtraAnc.size() + 2 > nLimitAncestors || totalChildAncSize > nLimitAncestorSize) {
+                cleanupCoins();
+                result.txResults = {makeFailureResult(1, "too-long-mempool-chain")};
+                result.packageMsg = "transaction failed";
+                return false;
+            }
+
+            // Full script/signature & DIP3/Coin-Lock checks on P then C
+            std::vector<uint256> vProTxEvictP, vProTxEvictC;
+            if (!VerifyTxScriptsAndSpecialTxLocked(pool, stateP, parentTx, viewP, viewMemPool, chainHeight,
+                                                   preP, setAncestorsP, setAllConflictHashes, vProTxEvictP)) {
+                cleanupCoins();
+                result.txResults = {makeFailureResult(0, stateP.GetRejectReason().empty() ? "rejected" : stateP.GetRejectReason())};
+                result.packageMsg = "transaction failed";
+                return false;
+            }
+            viewP.SetBackend(viewMemPool);
+            if (!VerifyTxScriptsAndSpecialTxLocked(pool, stateC, childTx, viewOverlay, viewP, chainHeight,
+                                                   preC, setChildExtraAnc, setAllConflictHashes, vProTxEvictC)) {
+                cleanupCoins();
+                result.txResults = {makeFailureResult(1, stateC.GetRejectReason().empty() ? "rejected" : stateC.GetRejectReason())};
+                result.packageMsg = "transaction failed";
+                return false;
+            }
+
+            if (test_accept) {
+                cleanupCoins();
+                PackageTxResult rP, rC;
+                rP.txid = parentTx.GetHash();
+                rP.wtxid = parentTx.GetWitnessHash();
+                rP.accepted = true;
+                rP.vsize = preP.nVSize;
+                rP.baseFee = preP.nFees;
+                rP.effectiveFeeRate = packageFeeRate;
+                rP.effectiveIncludes = {parentTx.GetWitnessHash(), childTx.GetWitnessHash()};
+
+                rC.txid = childTx.GetHash();
+                rC.wtxid = childTx.GetWitnessHash();
+                rC.accepted = true;
+                rC.vsize = preC.nVSize;
+                rC.baseFee = preC.nFees;
+                rC.effectiveFeeRate = packageFeeRate;
+                rC.effectiveIncludes = {parentTx.GetWitnessHash(), childTx.GetWitnessHash()};
+
+                for (CTxMemPool::txiter itEv : setAllConflicts) {
+                    result.replacedTxids.push_back(itEv->GetTx().GetHash());
+                }
+                result.txResults = {std::move(rP), std::move(rC)};
+                result.packageMsg = "success";
+                result.fSuccess = true;
+                return true;
+            }
+
+            // Commit atomically: remove conflicts, insert parent then child
+            for (const uint256& eh : vProTxEvictP) {
+                auto it = pool.mapTx.find(eh);
+                if (it != pool.mapTx.end()) pool.CalculateDescendants(it, setAllConflicts);
+            }
+            for (const uint256& eh : vProTxEvictC) {
+                auto it = pool.mapTx.find(eh);
+                if (it != pool.mapTx.end()) pool.CalculateDescendants(it, setAllConflicts);
+            }
+            for (CTxMemPool::txiter itAnc : setAncestorsP) {
+                if (setAllConflicts.count(itAnc)) {
+                    cleanupCoins();
+                    result.txResults = {makeFailureResult(0, "txn-mempool-conflict")};
+                    result.packageMsg = "transaction failed";
+                    return false;
+                }
+            }
+            for (CTxMemPool::txiter itAnc : setChildExtraAnc) {
+                if (setAllConflicts.count(itAnc)) {
+                    cleanupCoins();
+                    result.txResults = {makeFailureResult(1, "txn-mempool-conflict")};
+                    result.packageMsg = "transaction failed";
+                    return false;
+                }
+            }
+            for (CTxMemPool::txiter itEv : setAllConflicts) {
+                result.replacedTxids.push_back(itEv->GetTx().GetHash());
+            }
+            if (!setAllConflicts.empty()) {
+                pool.RemoveStaged(setAllConflicts);
+            }
+
+            pool.addUnchecked(parentTx.GetHash(), entryP, setAncestorsP, false);
+
+            CTxMemPoolEntry entryC(childTx, preC.nFees, nAcceptTime, preC.dPriority, chainHeight,
+                                   pool.HasNoInputsOf(childTx), preC.inChainInputValue, preC.fSpendsCoinbaseOrCoinstake, preC.nSigOpsCost);
+            CTxMemPool::setEntries setAncestorsC;
+            std::string dummyAncErr;
+            pool.CalculateMemPoolAncestors(entryC, setAncestorsC, nLimitAncestors + 25, nLimitAncestorSize + 200000,
+                                           nLimitDescendants + 25, nLimitDescendantSize + 200000, dummyAncErr);
+            pool.addUnchecked(childTx.GetHash(), entryC, setAncestorsC, false);
+
+            LimitMempoolSize(pool, std::max<int64_t>(0, GetArg("-maxmempool", DEFAULT_MAX_MEMPOOL_SIZE)) * 1000000, GetArg("-mempoolexpiry", DEFAULT_MEMPOOL_EXPIRY) * 60 * 60);
+            if (!pool.exists(parentTx.GetHash()) || !pool.exists(childTx.GetHash())) {
+                if (pool.exists(parentTx.GetHash()) && !parentDust.empty()) {
+                    std::list<CTransaction> dummyRem;
+                    pool.remove(parentTx, dummyRem, true);
+                }
+                result.txResults = {makeFailureResult(0, "mempool full")};
+                result.packageMsg = "transaction failed";
+                return false;
+            }
+
+            GetMainSignals().SyncTransaction(parentTx, nullptr, CMainSignals::SYNC_TRANSACTION_NOT_IN_BLOCK);
+            GetMainSignals().SyncTransaction(childTx, nullptr, CMainSignals::SYNC_TRANSACTION_NOT_IN_BLOCK);
+
+            if (pvNewlyAccepted) {
+                pvNewlyAccepted->push_back(parentTx);
+                pvNewlyAccepted->push_back(childTx);
+            }
+
+            PackageTxResult rP, rC;
+            rP.txid = parentTx.GetHash();
+            rP.wtxid = parentTx.GetWitnessHash();
+            rP.accepted = true;
+            rP.vsize = preP.nVSize;
+            rP.baseFee = preP.nFees;
+            rP.effectiveFeeRate = packageFeeRate;
+            rP.effectiveIncludes = {parentTx.GetWitnessHash(), childTx.GetWitnessHash()};
+
+            rC.txid = childTx.GetHash();
+            rC.wtxid = childTx.GetWitnessHash();
+            rC.accepted = true;
+            rC.vsize = preC.nVSize;
+            rC.baseFee = preC.nFees;
+            rC.effectiveFeeRate = packageFeeRate;
+            rC.effectiveIncludes = {parentTx.GetWitnessHash(), childTx.GetWitnessHash()};
+
+            result.txResults = {std::move(rP), std::move(rC)};
+            result.packageMsg = "success";
+            result.fSuccess = true;
+            return true;
+        }
+    }
+
+    // General sequential fallback (when parent already in mempool or passed standalone, or multi-tx chain)
+    bool allOk = true;
+    for (size_t i = 0; i < txns.size(); ++i) {
+        PackageTxResult txRes;
+        std::vector<uint256> replacedIds;
+        if (!runSingleTx(txns[i], txRes, replacedIds)) {
+            allOk = false;
+        }
+        result.replacedTxids.insert(result.replacedTxids.end(), replacedIds.begin(), replacedIds.end());
+        result.txResults.push_back(std::move(txRes));
+    }
+    std::sort(result.replacedTxids.begin(), result.replacedTxids.end());
+    result.replacedTxids.erase(std::unique(result.replacedTxids.begin(), result.replacedTxids.end()), result.replacedTxids.end());
+    result.fSuccess = allOk;
+    result.packageMsg = allOk ? "success" : "transaction failed";
+    return allOk;
 }
 
 

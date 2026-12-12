@@ -1101,6 +1101,12 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
             mempool.ApplyDeltas(hash, dPriority, nTotalIn);
 
             CFeeRate feeRate(nTotalIn - tx.GetValueOut(), nTxSize);
+            if (!mi->IsDirty() && mi->GetCountWithDescendants() > 1 && mi->GetSizeWithDescendants() > 0) {
+                CFeeRate descFeeRate(mi->GetFeesWithDescendants(), mi->GetSizeWithDescendants());
+                if (descFeeRate > feeRate) {
+                    feeRate = descFeeRate;
+                }
+            }
 
             if (porphan) {
                 porphan->dPriority = dPriority;

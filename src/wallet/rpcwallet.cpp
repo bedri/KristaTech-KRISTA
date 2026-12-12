@@ -21,9 +21,11 @@
 #include "timedata.h"
 #include "util.h"
 #include "utilmoneystr.h"
+#include "wallet/feebumper.h"
 #include "wallet.h"
 #include "walletdb.h"
 
+#include <cmath>
 #include <stdint.h>
 
 #include <boost/assign/list_of.hpp>
@@ -3478,6 +3480,290 @@ UniValue getwalletaccruedrewards(const JSONRPCRequest& request)
     return obj;
 }
 
+static feebumper::BumpFeeOptions ParseBumpFeeOptions(const JSONRPCRequest& request)
+{
+    feebumper::BumpFeeOptions opts;
+    if (request.params.size() <= 1 || request.params[1].isNull()) {
+        return opts;
+    }
+
+    const UniValue& options = request.params[1];
+    if (!options.isObject()) {
+        throw JSONRPCError(RPC_TYPE_ERROR, "options must be a JSON object");
+    }
+
+    RPCTypeCheckObj(options,
+                    boost::assign::map_list_of("conf_target", UniValue::VNUM)("confTarget", UniValue::VNUM)(
+                        "fee_rate", UniValue::VNUM)("feeRate", UniValue::VNUM)(
+                        "replaceable", UniValue::VBOOL)("estimate_mode", UniValue::VSTR),
+                    true, true);
+
+    const bool hasConfTarget = options.exists("conf_target") || options.exists("confTarget");
+    const bool hasFeeRateSatVb = options.exists("fee_rate");
+    const bool hasFeeRateCoinsKb = options.exists("feeRate");
+    if (hasFeeRateSatVb && hasFeeRateCoinsKb) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Cannot specify both fee_rate and feeRate");
+    }
+    if (hasConfTarget && (hasFeeRateSatVb || hasFeeRateCoinsKb)) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Cannot specify both conf_target and fee_rate/feeRate");
+    }
+
+    if (hasConfTarget) {
+        const UniValue& ctVal = options.exists("conf_target") ? options["conf_target"] : options["confTarget"];
+        const int target = ctVal.get_int();
+        const int maxTarget = static_cast<int>(LONG_BLOCK_PERIODS * LONG_SCALE);
+        if (target < 1 || target > maxTarget) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Invalid conf_target, must be between 1 and %d", maxTarget));
+        }
+        opts.confTarget = target;
+    }
+
+    if (hasFeeRateSatVb) {
+        const double satPerVb = options["fee_rate"].get_real();
+        if (!std::isfinite(satPerVb) || satPerVb <= 0.0) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid fee_rate (must be positive sat/vB)");
+        }
+        const CAmount satPerKb = static_cast<CAmount>(std::llround(satPerVb * 1000.0));
+        if (satPerKb <= 0) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "fee_rate must be at least 1 sat/kB");
+        }
+        opts.feeRate = CFeeRate(satPerKb);
+    } else if (hasFeeRateCoinsKb) {
+        const CAmount amtPerKb = AmountFromValue(options["feeRate"]);
+        if (amtPerKb <= 0) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "feeRate must be positive");
+        }
+        opts.feeRate = CFeeRate(amtPerKb);
+    }
+
+    if (options.exists("replaceable")) {
+        opts.replaceable = options["replaceable"].get_bool();
+    }
+
+    if (options.exists("estimate_mode")) {
+        std::string mode = options["estimate_mode"].get_str();
+        for (char& ch : mode) {
+            if (ch >= 'a' && ch <= 'z') {
+                ch = static_cast<char>(ch - 'a' + 'A');
+            }
+        }
+        if (mode == "CONSERVATIVE" || mode == "UNSET") {
+            opts.estimateConservative = true;
+        } else if (mode == "ECONOMICAL") {
+            opts.estimateConservative = false;
+        } else {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid estimate_mode parameter, must be one of UNSET, ECONOMICAL, CONSERVATIVE");
+        }
+    }
+
+    return opts;
+}
+
+static void ThrowBumpFeeError(feebumper::Result res, const std::vector<std::string>& errors)
+{
+    const std::string msg = errors.empty() ? "Fee bump failed" : errors.front();
+    switch (res) {
+        case feebumper::Result::INVALID_ADDRESS_OR_KEY:
+            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, msg);
+        case feebumper::Result::INVALID_REQUEST:
+            throw JSONRPCError(RPC_INVALID_REQUEST, msg);
+        case feebumper::Result::INVALID_PARAMETER:
+            throw JSONRPCError(RPC_INVALID_PARAMETER, msg);
+        case feebumper::Result::WALLET_ERROR:
+            throw JSONRPCError(RPC_WALLET_ERROR, msg);
+        case feebumper::Result::MISC_ERROR:
+        case feebumper::Result::OK:
+        default:
+            throw JSONRPCError(RPC_MISC_ERROR, msg);
+    }
+}
+
+static void PopulateBumpPSBTMetadata(PartiallySignedTransaction& psbt)
+{
+    AssertLockHeld(cs_main);
+    AssertLockHeld(pwalletMain->cs_wallet);
+    for (size_t i = 0; i < psbt.tx.vin.size(); ++i) {
+        const COutPoint& prevout = psbt.tx.vin[i].prevout;
+        CTxOut knownOut;
+        bool haveKnownOut = false;
+        bool haveWalletTx = false;
+        CWalletTx walletTx;
+        auto it = pwalletMain->mapWallet.find(prevout.hash);
+        if (it != pwalletMain->mapWallet.end() && prevout.n < it->second.vout.size()) {
+            walletTx = it->second;
+            knownOut = walletTx.vout[prevout.n];
+            haveKnownOut = true;
+            haveWalletTx = true;
+        } else if (pcoinsTip) {
+            LOCK(mempool.cs);
+            CCoinsViewMemPool viewMemPool(pcoinsTip, mempool);
+            CCoinsViewCache view(&viewMemPool);
+            const Coin& coin = view.AccessCoin(prevout);
+            if (!coin.IsSpent()) {
+                knownOut = coin.out;
+                haveKnownOut = true;
+            }
+        }
+        if (haveKnownOut) {
+            const CScript& spk = knownOut.scriptPubKey;
+            int witVer = 0;
+            std::vector<unsigned char> witProg;
+            const bool isWit = spk.IsWitnessProgram(witVer, witProg);
+            const bool isTaproot = isWit && witVer == 1 && witProg.size() == 32;
+            if (isTaproot) {
+                psbt.inputs[i].witness_utxo = knownOut;
+                psbt.inputs[i].has_witness_utxo = true;
+            } else if (haveWalletTx) {
+                psbt.inputs[i].non_witness_utxo = walletTx;
+                psbt.inputs[i].has_non_witness_utxo = true;
+            } else {
+                CTransaction txPrev;
+                uint256 hashBlock;
+                if (GetTransaction(prevout.hash, txPrev, hashBlock, true) &&
+                    txPrev.GetHash() == prevout.hash &&
+                    prevout.n < txPrev.vout.size()) {
+                    psbt.inputs[i].non_witness_utxo = txPrev;
+                    psbt.inputs[i].has_non_witness_utxo = true;
+                } else if (isWit) {
+                    psbt.inputs[i].witness_utxo = knownOut;
+                    psbt.inputs[i].has_witness_utxo = true;
+                }
+            }
+            txnouttype utxoType = TX_NONSTANDARD;
+            std::vector<std::vector<unsigned char>> vSolutions;
+            if (Solver(knownOut.scriptPubKey, utxoType, vSolutions)) {
+                if (utxoType == TX_SCRIPTHASH && vSolutions.size() == 1) {
+                    CScript redeemScript;
+                    if (pwalletMain->GetCScript(CScriptID(uint160(vSolutions[0])), redeemScript)) {
+                        psbt.inputs[i].redeem_script = redeemScript;
+                    }
+                }
+                txnouttype innerType = utxoType;
+                std::vector<std::vector<unsigned char>> innerSol = vSolutions;
+                if (utxoType == TX_SCRIPTHASH && !psbt.inputs[i].redeem_script.empty()) {
+                    Solver(psbt.inputs[i].redeem_script, innerType, innerSol);
+                }
+                if (innerType == TX_WITNESS_V0_SCRIPTHASH && innerSol.size() == 1 && innerSol[0].size() == 32) {
+                    CScript witnessScript;
+                    if (pwalletMain->GetWitnessScript(uint256(innerSol[0]), witnessScript)) {
+                        psbt.inputs[i].witness_script = witnessScript;
+                    }
+                }
+            }
+        }
+    }
+}
+
+UniValue bumpfee(const JSONRPCRequest& request)
+{
+    if (request.fHelp || request.params.size() < 1 || request.params.size() > 2)
+        throw std::runtime_error(
+            "bumpfee \"txid\" ( options )\n"
+            "\nBumps the fee of an opt-in-RBF or mempool-replaceable transaction txid, replacing it in the mempool and broadcasting the replacement.\n"
+            + HelpRequiringPassphrase() + "\n"
+            "\nArguments:\n"
+            "1. txid              (string, required) The txid to be bumped\n"
+            "2. options           (object, optional) Options object:\n"
+            "   {\n"
+            "     \"conf_target\": n,          (numeric, optional) Confirmation target (in blocks)\n"
+            "     \"fee_rate\": n,             (numeric, optional) Fee rate in sat/vB (1 sat/vB = 1000 sat/kB)\n"
+            "     \"feeRate\": n,              (numeric, optional) Fee rate in " + CURRENCY_UNIT + "/kB\n"
+            "     \"replaceable\": bool,       (boolean, optional, default=true) Whether the new tx signals BIP-125 RBF\n"
+            "     \"estimate_mode\": \"str\"   (string, optional, default=\"UNSET\") UNSET, ECONOMICAL, or CONSERVATIVE\n"
+            "   }\n"
+            "\nResult:\n"
+            "{\n"
+            "  \"txid\": \"value\",              (string) The id of the new transaction\n"
+            "  \"origfee\": x.xxx,             (numeric) Fee of the replaced transaction\n"
+            "  \"fee\": x.xxx,                 (numeric) Fee of the new transaction\n"
+            "  \"errors\": [ \"str\", ... ]    (array) Errors encountered during processing\n"
+            "}\n");
+
+    EnsureWalletIsUnlocked();
+    RPCTypeCheck(request.params, boost::assign::list_of(UniValue::VSTR)(UniValue::VOBJ), true);
+    const uint256 txid = ParseHashV(request.params[0], "txid");
+    const feebumper::BumpFeeOptions opts = ParseBumpFeeOptions(request);
+
+    std::vector<std::string> errors;
+    CAmount oldFee = 0;
+    CAmount newFee = 0;
+    CMutableTransaction mtx;
+    feebumper::Result res = feebumper::CreateRateBumpTransaction(*pwalletMain, txid, opts, errors, oldFee, newFee, mtx);
+    if (res != feebumper::Result::OK) {
+        ThrowBumpFeeError(res, errors);
+    }
+
+    if (!feebumper::SignTransaction(*pwalletMain, mtx)) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "Unable to sign bumped transaction");
+    }
+
+    uint256 bumpedTxid;
+    res = feebumper::CommitTransaction(*pwalletMain, txid, std::move(mtx), errors, bumpedTxid);
+    if (res != feebumper::Result::OK) {
+        ThrowBumpFeeError(res, errors);
+    }
+
+    UniValue ret(UniValue::VOBJ);
+    ret.pushKV("txid", bumpedTxid.GetHex());
+    ret.pushKV("origfee", ValueFromAmount(oldFee));
+    ret.pushKV("fee", ValueFromAmount(newFee));
+    UniValue errsArr(UniValue::VARR);
+    for (const std::string& e : errors) {
+        errsArr.push_back(e);
+    }
+    ret.pushKV("errors", errsArr);
+    return ret;
+}
+
+UniValue psbtbumpfee(const JSONRPCRequest& request)
+{
+    if (request.fHelp || request.params.size() < 1 || request.params.size() > 2)
+        throw std::runtime_error(
+            "psbtbumpfee \"txid\" ( options )\n"
+            "\nBumps the fee of a replaceable wallet transaction and returns an unsigned PSBT for signing/broadcasting.\n"
+            "\nArguments:\n"
+            "1. txid              (string, required) The txid to be bumped\n"
+            "2. options           (object, optional) Same options as bumpfee (conf_target, fee_rate, feeRate, replaceable, estimate_mode)\n"
+            "\nResult:\n"
+            "{\n"
+            "  \"psbt\": \"value\",              (string) The base64-encoded unsigned PSBT of the new transaction\n"
+            "  \"origfee\": x.xxx,             (numeric) Fee of the replaced transaction\n"
+            "  \"fee\": x.xxx,                 (numeric) Fee of the new transaction\n"
+            "  \"errors\": [ \"str\", ... ]    (array) Errors encountered during processing\n"
+            "}\n");
+
+    EnsureWallet();
+    RPCTypeCheck(request.params, boost::assign::list_of(UniValue::VSTR)(UniValue::VOBJ), true);
+    const uint256 txid = ParseHashV(request.params[0], "txid");
+    const feebumper::BumpFeeOptions opts = ParseBumpFeeOptions(request);
+
+    std::vector<std::string> errors;
+    CAmount oldFee = 0;
+    CAmount newFee = 0;
+    CMutableTransaction mtx;
+    feebumper::Result res = feebumper::CreateRateBumpTransaction(*pwalletMain, txid, opts, errors, oldFee, newFee, mtx);
+    if (res != feebumper::Result::OK) {
+        ThrowBumpFeeError(res, errors);
+    }
+
+    PartiallySignedTransaction psbt(mtx);
+    {
+        LOCK2(cs_main, pwalletMain->cs_wallet);
+        PopulateBumpPSBTMetadata(psbt);
+    }
+
+    UniValue ret(UniValue::VOBJ);
+    ret.pushKV("psbt", EncodeBase64PSBT(psbt));
+    ret.pushKV("origfee", ValueFromAmount(oldFee));
+    ret.pushKV("fee", ValueFromAmount(newFee));
+    UniValue errsArr(UniValue::VARR);
+    for (const std::string& e : errors) {
+        errsArr.push_back(e);
+    }
+    ret.pushKV("errors", errsArr);
+    return ret;
+}
+
 extern UniValue dumpprivkey(const JSONRPCRequest& request); // in rpcdump.cpp
 extern UniValue importprivkey(const JSONRPCRequest& request);
 extern UniValue importaddress(const JSONRPCRequest& request);
@@ -3547,6 +3833,8 @@ const CRPCCommand vWalletRPCCommands[] =
         { "wallet",             "listreceivedbylabel",      &listreceivedbylabel,      false },
         { "wallet",             "setlabel",                 &setlabel,                 true  },
         { "wallet",             "walletprocesspsbt",        &walletprocesspsbt,        false },
+        { "wallet",             "bumpfee",                  &bumpfee,                  false },
+        { "wallet",             "psbtbumpfee",              &psbtbumpfee,              false },
 
 };
 

@@ -685,6 +685,7 @@ public:
     bool IsNormalPaymentScript() const;
     bool IsPayToScriptHash() const;
     bool IsPayToWitnessScriptHash() const;
+    bool IsPayToAnchor() const;
     bool IsWitnessProgram(int& version, std::vector<unsigned char>& program) const;
     bool StartsWithOpcode(const opcodetype opcode) const;
 
@@ -711,6 +712,9 @@ public:
 
     size_t DynamicMemoryUsage() const;
 };
+
+/** Return the canonical Pay-to-Anchor (P2A) witness v1 scriptPubKey: OP_1 <0x4e73>. */
+CScript GetPayToAnchorScript();
 
 struct CScriptWitness
 {

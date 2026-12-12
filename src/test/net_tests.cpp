@@ -10,16 +10,21 @@
 #include "chainparams.h"
 #include "crypto/bls.h"
 #include "hash.h"
+#include "keystore.h"
 #include "llmq_messages.h"
 #include "main.h"
 #include "net.h"
 #include "net_processing.h"
 #include "netbase.h"
 #include "netmessagemaker.h"
+#include "policy/packages.h"
+#include "policy/policy.h"
 #include "protocol.h"
+#include "script/sign.h"
 #include "serialize.h"
 #include "streams.h"
 #include "txmempool.h"
+#include "txorphanage.h"
 #include "version.h"
 
 #include "test/test_kristatech.h"
@@ -807,6 +812,106 @@ BOOST_FIXTURE_TEST_CASE(wtxidrelay_negotiation_and_inv_getdata, TestingSetup)
     bool fUnusedUpdateTime = false;
     GetNodeSignals().FinalizeNode(peer->GetId(), fUnusedUpdateTime);
     GetNodeSignals().FinalizeNode(postVerackPeer->GetId(), fUnusedUpdateTime);
+}
+
+BOOST_FIXTURE_TEST_CASE(p2p_opportunistic_1p1c_package_relay, TestingSetup)
+{
+    mempool.clear();
+    g_txorphanage.Clear();
+
+    CService peerSvc;
+    BOOST_REQUIRE(Lookup("250.8.3.2", peerSvc, 27999, false));
+    const ServiceFlags peerServices = ServiceFlags(NODE_NETWORK | NODE_WITNESS);
+    CAddress peerAddr(peerSvc, peerServices);
+    std::unique_ptr<CNode> peer(new CNode(201, peerServices, 0, INVALID_SOCKET, peerAddr, 0, 777201ULL, "", true));
+    peer->fV2Transport = false;
+    peer->fV2AutoDetect = false;
+    peer->SetSendVersion(PROTOCOL_VERSION);
+    peer->nVersion = PROTOCOL_VERSION;
+    GetNodeSignals().InitializeNode(peer.get(), *g_connman);
+
+    auto feedMsg = [&](CNode& node, CSerializedNetMsg&& msg) {
+        CMessageHeader hdr(Params().MessageStart(), msg.command.c_str(), static_cast<unsigned int>(msg.data.size()));
+        uint256 h = Hash(msg.data.begin(), msg.data.end());
+        memcpy(hdr.pchChecksum, h.begin(), CMessageHeader::CHECKSUM_SIZE);
+        CDataStream wire(SER_NETWORK, PROTOCOL_VERSION);
+        wire << hdr;
+        if (!msg.data.empty()) {
+            wire.write(reinterpret_cast<const char*>(msg.data.data()), msg.data.size());
+        }
+        const std::string s = wire.str();
+        bool complete = false;
+        BOOST_REQUIRE(node.ReceiveMsgBytes(s.data(), static_cast<unsigned int>(s.size()), complete));
+        BOOST_REQUIRE(complete);
+        node.QueueCompleteRecvMessages(g_connman->GetReceiveFloodSize());
+        std::atomic<bool> interruptDummy(false);
+        while (GetNodeSignals().ProcessMessages(&node, *g_connman, interruptDummy)) {}
+    };
+
+    CNetMsgMaker msgMaker(PROTOCOL_VERSION);
+    feedMsg(*peer, msgMaker.Make(NetMsgType::WTXIDRELAY));
+    peer->fSuccessfullyConnected = true;
+
+    CKey key;
+    key.MakeNewKey(true);
+    CBasicKeyStore keystore;
+    BOOST_REQUIRE(keystore.AddKey(key));
+    const CScript spk = GetScriptForDestination(key.GetPubKey().GetID());
+
+    const COutPoint outP(GetRandHash(), 0);
+    const COutPoint outC(GetRandHash(), 0);
+    {
+        LOCK(cs_main);
+        pcoinsTip->AddCoin(outP, Coin(CTxOut(50 * COIN, spk), 0, false, false), true);
+        pcoinsTip->AddCoin(outC, Coin(CTxOut(10 * COIN, spk), 0, false, false), true);
+    }
+
+    // Build 0-fee TRUC parent with ephemeral P2A anchor, and paying child spending the anchor
+    CMutableTransaction mtxP;
+    mtxP.nVersion = 3;
+    mtxP.vin.emplace_back(outP);
+    mtxP.vout.emplace_back(50 * COIN, spk);
+    mtxP.vout.emplace_back(0, GetPayToAnchorScript());
+    BOOST_REQUIRE(SignSignature(keystore, spk, mtxP, 0, 50 * COIN, SIGHASH_ALL));
+    const CTransaction txP(mtxP);
+
+    CMutableTransaction mtxC;
+    mtxC.nVersion = 3;
+    mtxC.vin.emplace_back(COutPoint(txP.GetHash(), 1)); // P2A anchor
+    mtxC.vin.emplace_back(outC);
+    mtxC.vout.emplace_back(10 * COIN - 50000, spk);
+    BOOST_REQUIRE(SignSignature(keystore, spk, mtxC, 1, 10 * COIN, SIGHASH_ALL));
+    const CTransaction txC(mtxC);
+
+    // 1. Send child first -> stored in orphanage & queues MSG_TX ask for missing parent P
+    feedMsg(*peer, msgMaker.Make(NetMsgType::TX, txC));
+    BOOST_CHECK(g_txorphanage.HaveTx(txC.GetWitnessHash()));
+    BOOST_CHECK(!mempool.exists(txC.GetHash()));
+    bool askedParent = false;
+    for (const auto& kv : peer->mapAskFor) {
+        if (kv.second.type == MSG_TX && kv.second.hash == txP.GetHash()) {
+            askedParent = true;
+            break;
+        }
+    }
+    BOOST_CHECK(askedParent);
+
+    // 2. Send 0-fee parent P -> opportunistic 1P1C accepts both {P, C} and clears orphan C
+    feedMsg(*peer, msgMaker.Make(NetMsgType::TX, txP));
+    BOOST_CHECK(mempool.exists(txP.GetHash()));
+    BOOST_CHECK(mempool.exists(txC.GetHash()));
+    BOOST_CHECK(!g_txorphanage.HaveTx(txC.GetWitnessHash()));
+    BOOST_CHECK(!peer->fDisconnect);
+
+    mempool.clear();
+    g_txorphanage.Clear();
+    {
+        LOCK(cs_main);
+        pcoinsTip->SpendCoin(outP);
+        pcoinsTip->SpendCoin(outC);
+    }
+    bool fUnusedUpdateTime = false;
+    GetNodeSignals().FinalizeNode(peer->GetId(), fUnusedUpdateTime);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

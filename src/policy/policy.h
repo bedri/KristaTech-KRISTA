@@ -12,10 +12,16 @@
 #include "script/interpreter.h"
 #include "script/standard.h"
 
+#include <cstdint>
 #include <string>
+#include <vector>
 
 class CChainParams;
 class CCoinsViewCache;
+class COutPoint;
+
+/** Maximum standard transaction nVersion allowed in mempool/relay (v3 = BIP-431 TRUC). */
+static constexpr int32_t MAX_STANDARD_VERSION = 3;
 
 /** The maximum weight for transactions we're willing to relay/mine */
 static const unsigned int MAX_STANDARD_TX_WEIGHT = 600000;
@@ -82,7 +88,10 @@ bool IsStandard(const CScript& scriptPubKey, txnouttype& whichType);
 /** Check for standard transaction types
  * @return True if all outputs (scriptPubKeys) use only standard transaction forms
  */
-bool IsStandardTx(const CTransaction& tx, std::string& reason);
+bool IsStandardTx(const CTransaction& tx, std::string& reason, bool permit_ephemeral_dust = false);
+
+/** Return all spendable non-ADAM-registration dust outpoints created by tx. */
+std::vector<COutPoint> GetEphemeralDustOutpoints(const CTransaction& tx);
 
 /**
  * Check for standard transaction types

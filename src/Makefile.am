@@ -173,7 +173,10 @@ BITCOIN_CORE_H = \
   netmessagemaker.h \
   noui.h \
   policy/fees.h \
+  policy/packages.h \
   policy/policy.h \
+  policy/rbf.h \
+  policy/truc_policy.h \
   optional.h \
   pow.h \
   prevector.h \
@@ -277,7 +280,10 @@ libbitcoin_server_a_SOURCES = \
   net.cpp \
   noui.cpp \
   policy/fees.cpp \
+  policy/packages.cpp \
   policy/policy.cpp \
+  policy/rbf.cpp \
+  policy/truc_policy.cpp \
   pow.cpp \
   rest.cpp \
   rpc/blockchain.cpp \
@@ -329,6 +335,8 @@ libbitcoin_wallet_a_SOURCES = \
   messagesigner.cpp \
   kernel.cpp \
   wallet/db.cpp \
+  wallet/feebumper.cpp \
+  wallet/feebumper.h \
   wallet/rpcdump.cpp \
   wallet/rpcwallet.cpp \
   wallet/hdchain.cpp \

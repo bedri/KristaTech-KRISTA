@@ -256,6 +256,20 @@ bool CScript::IsPayToWitnessScriptHash() const
             (*this)[1] == 0x20);
 }
 
+bool CScript::IsPayToAnchor() const
+{
+    return (this->size() == 4 &&
+            (*this)[0] == OP_1 &&
+            (*this)[1] == 0x02 &&
+            (*this)[2] == 0x4e &&
+            (*this)[3] == 0x73);
+}
+
+CScript GetPayToAnchorScript()
+{
+    return CScript() << OP_1 << std::vector<unsigned char>{0x4e, 0x73};
+}
+
 // A witness program is any valid CScript that consists of a 1-byte push opcode
 // followed by a data push between 2 and 40 bytes.
 bool CScript::IsWitnessProgram(int& version, std::vector<unsigned char>& program) const

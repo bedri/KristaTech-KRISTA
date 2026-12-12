@@ -13,8 +13,11 @@
 #include "crypto/musig2.h"
 #include "interface/wallet.h"
 #include "policy/policy.h"
+#include "policy/rbf.h"
+#include "psbt.h"
 #include "script/interpreter.h"
 #include "script/mescal.h"
+#include "wallet/feebumper.h"
 
 #include <set>
 #include <stdint.h>
@@ -767,8 +770,10 @@ BOOST_AUTO_TEST_CASE(wallet_create_transaction_spends_expired_cltv_test)
 
     BOOST_CHECK_EQUAL(wtxSpend.nLockTime, static_cast<uint32_t>(expiredLockHeight));
     BOOST_REQUIRE_EQUAL(wtxSpend.vin.size(), 2U);
+    const uint32_t expectedCltvSeq = GetBoolArg("-walletrbf", DEFAULT_WALLET_RBF) ? MAX_BIP125_RBF_SEQUENCE : (CTxIn::SEQUENCE_FINAL - 1);
     for (unsigned int i = 0; i < wtxSpend.vin.size(); ++i) {
-        BOOST_CHECK_EQUAL(wtxSpend.vin[i].nSequence, CTxIn::SEQUENCE_FINAL - 1);
+        BOOST_CHECK_EQUAL(wtxSpend.vin[i].nSequence, expectedCltvSeq);
+        BOOST_CHECK_LT(wtxSpend.vin[i].nSequence, static_cast<uint32_t>(CTxIn::SEQUENCE_FINAL));
         const unsigned int voutIdx = wtxSpend.vin[i].prevout.n;
         BOOST_REQUIRE(voutIdx < wtx.vout.size());
         ScriptError serr = SCRIPT_ERR_OK;
@@ -1224,6 +1229,87 @@ BOOST_AUTO_TEST_CASE(wallet_dalga2b_fundtx_keepkey_locked_and_addressbook)
     BOOST_CHECK(wallet.SetAddressBook(abDest, "label2", ""));
     BOOST_CHECK_EQUAL(wallet.mapAddressBook[abDest].name, "label2");
     BOOST_CHECK_EQUAL(wallet.mapAddressBook[abDest].purpose, "receive");
+}
+
+BOOST_AUTO_TEST_CASE(wallet_bumpfee_and_psbtbumpfee)
+{
+    mempool.clear();
+    CWallet& wallet = *pwalletMain;
+    LOCK2(cs_main, wallet.cs_wallet);
+    wallet.SetMinVersion(FEATURE_PRE_SPLIT_KEYPOOL);
+    wallet.SetupSPKM(false);
+
+    CTxDestination fundDest, recvDest;
+    BOOST_REQUIRE(wallet.getNewAddress(fundDest, "bump_fund").result);
+    BOOST_REQUIRE(wallet.getNewAddress(recvDest, "bump_recv").result);
+
+    CWalletTx& wtxFund = ReceiveBalanceWith({CTxOut(50 * COIN, GetScriptForDestination(fundDest))}, wallet);
+    SimpleFakeMine(wtxFund, chainActive.Tip());
+
+    // Ensure -walletrbf defaults to enabled and CreateTransaction opts into BIP-125 RBF
+    CWalletTx wtxOrig(&wallet);
+    CReserveKey reserveKey(&wallet);
+    CAmount origFee = 0;
+    int changePos = -1;
+    std::string failReason;
+    std::vector<CRecipient> vecSend = {{GetScriptForDestination(recvDest), 10 * COIN, false}};
+    BOOST_REQUIRE_MESSAGE(wallet.CreateTransaction(vecSend, wtxOrig, reserveKey, origFee, changePos, failReason), failReason);
+    BOOST_CHECK(SignalsOptInRBF(wtxOrig));
+
+    CWallet::CommitResult commitOrig = wallet.CommitTransaction(wtxOrig, reserveKey, nullptr);
+    BOOST_REQUIRE_EQUAL(commitOrig.status, CWallet::CommitStatus::OK);
+    const uint256 origTxid = wtxOrig.GetHash();
+    BOOST_REQUIRE(mempool.exists(origTxid));
+
+    // 1. Bumping at or below old feerate (10 sat/vB) is rejected by BIP-125 rules
+    feebumper::BumpFeeOptions optsLow;
+    optsLow.feeRate = CFeeRate(10000);
+    optsLow.replaceable = true;
+    std::vector<std::string> errors;
+    CAmount reportedOldFee = 0;
+    CAmount newFee = 0;
+    CMutableTransaction mtxBumped;
+    feebumper::Result lowRes = feebumper::CreateRateBumpTransaction(wallet, origTxid, optsLow, errors, reportedOldFee, newFee, mtxBumped);
+    BOOST_CHECK(lowRes == feebumper::Result::INVALID_PARAMETER);
+
+    // 2. Bump fee at higher feerate (30 sat/vB) via CreateRateBumpTransaction + SignTransaction + CommitTransaction
+    feebumper::BumpFeeOptions opts;
+    opts.feeRate = CFeeRate(30000);
+    opts.replaceable = true;
+    feebumper::Result res = feebumper::CreateRateBumpTransaction(wallet, origTxid, opts, errors, reportedOldFee, newFee, mtxBumped);
+    BOOST_REQUIRE_MESSAGE(res == feebumper::Result::OK, (errors.empty() ? std::string("CreateRateBumpTransaction failed") : errors.front()));
+    BOOST_CHECK_EQUAL(reportedOldFee, origFee);
+    BOOST_CHECK_GT(newFee, origFee);
+
+    BOOST_REQUIRE(feebumper::SignTransaction(wallet, mtxBumped));
+    uint256 bumpedTxid;
+    res = feebumper::CommitTransaction(wallet, origTxid, std::move(mtxBumped), errors, bumpedTxid);
+    BOOST_REQUIRE_MESSAGE(res == feebumper::Result::OK, (errors.empty() ? std::string("CommitTransaction failed") : errors.front()));
+
+    BOOST_CHECK(!mempool.exists(origTxid));
+    BOOST_CHECK(mempool.exists(bumpedTxid));
+    BOOST_CHECK_EQUAL(wallet.mapWallet[bumpedTxid].mapValue["replaces_txid"], origTxid.GetHex());
+    BOOST_CHECK_EQUAL(wallet.mapWallet[origTxid].mapValue["replaced_by_txid"], bumpedTxid.GetHex());
+
+    // 3. Subsequent psbtbumpfee-style unsigned bump on bumpedTxid produces valid decodable PSBT
+    feebumper::BumpFeeOptions opts2;
+    opts2.feeRate = CFeeRate(60000);
+    CMutableTransaction mtxPsbt;
+    CAmount oldFee2 = 0;
+    CAmount newFee2 = 0;
+    res = feebumper::CreateRateBumpTransaction(wallet, bumpedTxid, opts2, errors, oldFee2, newFee2, mtxPsbt);
+    BOOST_REQUIRE_MESSAGE(res == feebumper::Result::OK, (errors.empty() ? std::string("CreateRateBumpTransaction #2 failed") : errors.front()));
+    BOOST_CHECK_GT(newFee2, oldFee2);
+
+    PartiallySignedTransaction psbt(mtxPsbt);
+    const std::string psbtStr = EncodeBase64PSBT(psbt);
+    PartiallySignedTransaction decodedPsbt;
+    std::string decodeErr;
+    BOOST_REQUIRE_MESSAGE(DecodeBase64PSBT(decodedPsbt, psbtStr, decodeErr), decodeErr);
+    BOOST_CHECK_EQUAL(decodedPsbt.tx.vin.size(), mtxPsbt.vin.size());
+    BOOST_CHECK_EQUAL(decodedPsbt.tx.vout.size(), mtxPsbt.vout.size());
+
+    mempool.clear();
 }
 
 BOOST_AUTO_TEST_SUITE_END()

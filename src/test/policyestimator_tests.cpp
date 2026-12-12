@@ -190,4 +190,118 @@ BOOST_AUTO_TEST_CASE(BlockPolicyEstimates)
     }
 }
 
+BOOST_AUTO_TEST_CASE(ThreeHorizonEstimatorAndPersistence)
+{
+    CTxMemPool mpool(CFeeRate(1000));
+    TestMemPoolEntryHelper entry;
+
+    CMutableTransaction tx;
+    tx.vin.resize(1);
+    tx.vin[0].scriptSig = CScript() << OP_11;
+    tx.vout.resize(1);
+    tx.vout[0].nValue = 0;
+
+    std::vector<CAmount> rates = {2000, 10000, 40000, 100000};
+    std::vector<std::vector<uint256>> hashes(rates.size());
+
+    int blocknum = 0;
+    std::vector<CTransaction> block;
+    std::list<CTransaction> dummyConflicted;
+    while (blocknum < 300) {
+        for (size_t j = 0; j < rates.size(); ++j) {
+            for (int k = 0; k < 4; ++k) {
+                tx.vin[0].prevout.n = 50000 + blocknum * 100 + static_cast<uint32_t>(j) * 10 + k;
+                const CTransaction ctx(tx);
+                hashes[j].push_back(ctx.GetHash());
+                mpool.addUnchecked(ctx.GetHash(), entry.Fee(rates[j]).Time(GetTime()).Height(blocknum).FromTx(tx, &mpool));
+            }
+        }
+        ++blocknum;
+        // High rate confirms in 1 block; medium in 4 blocks; slow in 30 blocks; lowest stays unconfirmed for long horizon
+        for (const uint256& h : hashes[3]) {
+            if (mpool.exists(h)) block.push_back(mpool.mapTx.find(h)->GetTx());
+        }
+        hashes[3].clear();
+        if (blocknum % 4 == 0) {
+            for (const uint256& h : hashes[2]) {
+                if (mpool.exists(h)) block.push_back(mpool.mapTx.find(h)->GetTx());
+            }
+            hashes[2].clear();
+        }
+        if (blocknum % 30 == 0) {
+            for (const uint256& h : hashes[1]) {
+                if (mpool.exists(h)) block.push_back(mpool.mapTx.find(h)->GetTx());
+            }
+            hashes[1].clear();
+        }
+        mpool.removeForBlock(block, blocknum, dummyConflicted, true);
+        block.clear();
+    }
+
+    FeeCalculation calcShortCons, calcShortEcon, calcLong;
+    const CFeeRate rShortCons = mpool.estimateSmartFee(2, &calcShortCons, true);
+    const CFeeRate rShortEcon = mpool.estimateSmartFee(2, &calcShortEcon, false);
+    const CFeeRate rMed = mpool.estimateSmartFee(12, nullptr, true);
+    const CFeeRate rLong = mpool.estimateSmartFee(240, &calcLong, false);
+    const CFeeRate rMax = mpool.estimateSmartFee(1008, nullptr, true);
+
+    BOOST_CHECK_GT(rShortCons.GetFeePerK(), 0);
+    BOOST_CHECK_GT(rShortEcon.GetFeePerK(), 0);
+    BOOST_CHECK_GE(rShortCons.GetFeePerK(), rShortEcon.GetFeePerK());
+    BOOST_CHECK_GT(rMed.GetFeePerK(), 0);
+    BOOST_CHECK_GT(rLong.GetFeePerK(), 0);
+    BOOST_CHECK_GT(rMax.GetFeePerK(), 0);
+    BOOST_CHECK_GE(calcShortCons.returnedTarget, 1);
+    BOOST_CHECK_LE(calcLong.returnedTarget, 1008);
+
+    // Test KTF2 persistence roundtrip via WriteFeeEstimates / ReadFeeEstimates
+    const fs::path tempDir = GetTempPath() / strprintf("test_fee_ktf2_%lu", (unsigned long)GetTime());
+    fs::create_directories(tempDir);
+    const fs::path estPath = tempDir / "fee_estimates.dat";
+    {
+        CAutoFile fileout(fsbridge::fopen(estPath, "wb"), SER_DISK, CLIENT_VERSION);
+        BOOST_REQUIRE(!fileout.IsNull());
+        mpool.WriteFeeEstimates(fileout);
+    }
+
+    CTxMemPool mpoolLoaded(CFeeRate(1000));
+    {
+        CAutoFile filein(fsbridge::fopen(estPath, "rb"), SER_DISK, CLIENT_VERSION);
+        BOOST_REQUIRE(!filein.IsNull());
+        mpoolLoaded.ReadFeeEstimates(filein);
+    }
+    BOOST_CHECK_EQUAL(mpoolLoaded.estimateSmartFee(2, nullptr, true).GetFeePerK(), rShortCons.GetFeePerK());
+    BOOST_CHECK_EQUAL(mpoolLoaded.estimateSmartFee(240, nullptr, false).GetFeePerK(), rLong.GetFeePerK());
+
+    // Legacy v1-only file (truncated before KTF2 marker) must load cleanly and keep medium estimates
+    const fs::path legacyPath = tempDir / "fee_estimates_v1.dat";
+    {
+        FILE* f = fsbridge::fopen(estPath, "rb");
+        BOOST_REQUIRE(f != nullptr);
+        std::string rawBytes;
+        char buf[4096];
+        size_t n = 0;
+        while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
+            rawBytes.append(buf, n);
+        }
+        fclose(f);
+        const std::string marker("\x32\x46\x54\x4b", 4);
+        const size_t pos = rawBytes.find(marker);
+        BOOST_REQUIRE(pos != std::string::npos);
+        FILE* fOut = fsbridge::fopen(legacyPath, "wb");
+        BOOST_REQUIRE(fOut != nullptr);
+        BOOST_REQUIRE_EQUAL(fwrite(rawBytes.data(), 1, pos, fOut), pos);
+        fclose(fOut);
+    }
+    CTxMemPool mpoolLegacy(CFeeRate(1000));
+    {
+        CAutoFile filein(fsbridge::fopen(legacyPath, "rb"), SER_DISK, CLIENT_VERSION);
+        BOOST_REQUIRE(!filein.IsNull());
+        mpoolLegacy.ReadFeeEstimates(filein);
+    }
+    BOOST_CHECK_GT(mpoolLegacy.estimateSmartFee(12, nullptr, true).GetFeePerK(), 0);
+
+    fs::remove_all(tempDir);
+}
+
 BOOST_AUTO_TEST_SUITE_END()

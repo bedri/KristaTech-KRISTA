@@ -2198,7 +2198,8 @@ static bool VerifyWitnessProgram(const CScriptWitness& witness, int witversion, 
         const int64_t nValidationWeightBudget = 50 + static_cast<int64_t>(::GetSerializeSize(witness.stack, SER_NETWORK, PROTOCOL_VERSION));
         return ExecuteWitnessScript(stack, leaf_script, flags, SIGVERSION_TAPSCRIPT, tapscript_checker, serror, nValidationWeightBudget);
     } else {
-        if (flags & SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM) {
+        const bool is_p2a = (!is_p2sh && witversion == 1 && program.size() == 2 && program[0] == 0x4e && program[1] == 0x73);
+        if (!is_p2a && (flags & SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM)) {
             return set_error(serror, SCRIPT_ERR_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM);
         }
         return set_success(serror);

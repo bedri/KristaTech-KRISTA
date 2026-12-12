@@ -278,6 +278,36 @@ bool AcceptToMemoryPoolWithTime(CTxMemPool& pool, CValidationState& state, const
 /** Dry-run transaction validation against mempool & UTXO without modifying mempool state. */
 bool TestMempoolAccept(CTxMemPool& pool, CValidationState& state, const CTransaction& tx, bool* pfMissingInputs, CAmount* pnFeesOut = nullptr, unsigned int* pnVSizeOut = nullptr);
 
+/** Package validation result structures (BIP-331 / submitpackage). */
+struct PackageTxResult
+{
+    uint256 txid;
+    uint256 wtxid;
+    bool accepted{false};
+    bool alreadyInMempool{false};
+    unsigned int vsize{0};
+    CAmount baseFee{0};
+    CFeeRate effectiveFeeRate{0};
+    std::vector<uint256> effectiveIncludes;
+    std::string rejectReason;
+};
+
+struct PackageMempoolAcceptResult
+{
+    std::string packageMsg;
+    std::vector<PackageTxResult> txResults;
+    std::vector<uint256> replacedTxids;
+    bool fSuccess{false};
+};
+
+/** Validate and optionally commit a topologically sorted package of transactions (supports 1P1C CPFP + P2A). */
+bool AcceptPackage(CTxMemPool& pool,
+                   const std::vector<CTransaction>& txns,
+                   PackageMempoolAcceptResult& result,
+                   bool test_accept = false,
+                   const CFeeRate& maxFeeRate = CFeeRate(0),
+                   std::vector<CTransaction>* pvNewlyAccepted = nullptr);
+
 /** Dump/Load mempool transactions to/from disk (mempool.dat) */
 static const bool DEFAULT_PERSIST_MEMPOOL = true;
 static const uint64_t MEMPOOL_DUMP_VERSION = 1;

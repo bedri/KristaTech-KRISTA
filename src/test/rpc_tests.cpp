@@ -595,6 +595,76 @@ BOOST_AUTO_TEST_CASE(rpc_testmempoolaccept)
     mempool.clear();
 }
 
+BOOST_AUTO_TEST_CASE(rpc_submitpackage_and_estimatesmartfee)
+{
+    mempool.clear();
+
+    // 1. estimatesmartfee mode & bounds checks
+    BOOST_CHECK_THROW(CallRPC("estimatesmartfee 0"), std::runtime_error);
+    BOOST_CHECK_THROW(CallRPC("estimatesmartfee 1009"), std::runtime_error);
+    BOOST_CHECK_THROW(CallRPC("estimatesmartfee 6 INVALID_MODE"), std::runtime_error);
+    for (const char* cmd : {"estimatesmartfee 1 CONSERVATIVE", "estimatesmartfee 6 ECONOMICAL", "estimatesmartfee 1008 UNSET"}) {
+        const UniValue res = CallRPC(cmd);
+        BOOST_REQUIRE(res.isObject());
+        BOOST_CHECK(res.exists("feerate"));
+        BOOST_CHECK(res.exists("blocks"));
+    }
+
+    // 2. submitpackage error handling & valid 1P1C P2A package submission
+    BOOST_CHECK_THROW(CallRPC("submitpackage []"), std::runtime_error);
+    BOOST_CHECK_THROW(CallRPC("submitpackage [\"badhex\"]"), std::runtime_error);
+
+    CKey key;
+    key.MakeNewKey(true);
+    CBasicKeyStore keystore;
+    BOOST_REQUIRE(keystore.AddKey(key));
+    const CScript spk = GetScriptForDestination(key.GetPubKey().GetID());
+    const COutPoint outP(GetRandHash(), 0);
+    const COutPoint outC(GetRandHash(), 0);
+    {
+        LOCK(cs_main);
+        pcoinsTip->AddCoin(outP, Coin(CTxOut(50 * COIN, spk), 1, false, false), true);
+        pcoinsTip->AddCoin(outC, Coin(CTxOut(10 * COIN, spk), 1, false, false), true);
+    }
+
+    CMutableTransaction mtxP;
+    mtxP.nVersion = 3;
+    mtxP.vin.emplace_back(outP);
+    mtxP.vout.emplace_back(50 * COIN, spk);
+    mtxP.vout.emplace_back(0, GetPayToAnchorScript());
+    BOOST_REQUIRE(SignSignature(keystore, spk, mtxP, 0, 50 * COIN, SIGHASH_ALL));
+    const CTransaction txP(mtxP);
+
+    CMutableTransaction mtxC;
+    mtxC.nVersion = 3;
+    mtxC.vin.emplace_back(COutPoint(txP.GetHash(), 1)); // P2A anchor
+    mtxC.vin.emplace_back(outC);
+    mtxC.vout.emplace_back(10 * COIN - 50000, spk);
+    BOOST_REQUIRE(SignSignature(keystore, spk, mtxC, 1, 10 * COIN, SIGHASH_ALL));
+    const CTransaction txC(mtxC);
+
+    // Unsorted order [child, parent] returns package-not-sorted
+    const UniValue resUnsorted = CallRPC(strprintf("submitpackage [\"%s\",\"%s\"]", EncodeHexTx(txC), EncodeHexTx(txP)));
+    BOOST_CHECK_EQUAL(find_value(resUnsorted, "package_msg").get_str(), "package-not-sorted");
+
+    // Valid order [parent, child] succeeds and adds both to mempool
+    const UniValue resOk = CallRPC(strprintf("submitpackage [\"%s\",\"%s\"]", EncodeHexTx(txP), EncodeHexTx(txC)));
+    BOOST_CHECK_EQUAL(find_value(resOk, "package_msg").get_str(), "success");
+    const UniValue& txResults = find_value(resOk, "tx-results");
+    BOOST_REQUIRE(txResults.isObject());
+    BOOST_CHECK(txResults.exists(txP.GetWitnessHash().GetHex()));
+    BOOST_CHECK(txResults.exists(txC.GetWitnessHash().GetHex()));
+    BOOST_CHECK(mempool.exists(txP.GetHash()));
+    BOOST_CHECK(mempool.exists(txC.GetHash()));
+
+    mempool.clear();
+    {
+        LOCK(cs_main);
+        pcoinsTip->SpendCoin(outP);
+        pcoinsTip->SpendCoin(outC);
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 #ifdef ENABLE_WALLET

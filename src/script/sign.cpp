@@ -152,6 +152,7 @@ static bool SignStep(const BaseSignatureCreator& creator, const CScript& scriptP
             return true;
         }
         return false;
+    case TX_WITNESS_V1_ANCHOR:
     case TX_WITNESS_UNKNOWN:
         return false;
     case TX_WITNESS_V1_TAPROOT:
@@ -226,7 +227,7 @@ bool ProduceSignature(const BaseSignatureCreator& creator, const CScript& fromPu
         txnouttype subType;
         solved = solved && SignStep(creator, witnessscript, result, subType, SIGVERSION_WITNESS_V0) &&
                  subType != TX_SCRIPTHASH && subType != TX_WITNESS_V0_SCRIPTHASH &&
-                 subType != TX_WITNESS_V0_KEYHASH && subType != TX_WITNESS_V1_TAPROOT && subType != TX_WITNESS_UNKNOWN;
+                 subType != TX_WITNESS_V0_KEYHASH && subType != TX_WITNESS_V1_TAPROOT && subType != TX_WITNESS_V1_ANCHOR && subType != TX_WITNESS_UNKNOWN;
         result.push_back(std::vector<unsigned char>(witnessscript.begin(), witnessscript.end()));
         sigdata.scriptWitness.stack = result;
         result.clear();
@@ -240,7 +241,7 @@ bool ProduceSignature(const BaseSignatureCreator& creator, const CScript& fromPu
             result.clear();
         }
     }
-    else if (solved && whichType == TX_WITNESS_UNKNOWN)
+    else if (solved && (whichType == TX_WITNESS_UNKNOWN || whichType == TX_WITNESS_V1_ANCHOR))
     {
         solved = false;
     }
@@ -404,6 +405,7 @@ static Stacks CombineSignatures(const CScript& scriptPubKey, const BaseSignature
     case TX_CONTRACT_PUBLISH:
     case TX_CONTRACT_RUN:
     case TX_CONTRACT_STATUS:
+    case TX_WITNESS_V1_ANCHOR:
     case TX_WITNESS_UNKNOWN:
         // Don't know anything about this, assume bigger one is correct:
         if (sigs1.script.size() >= sigs2.script.size())

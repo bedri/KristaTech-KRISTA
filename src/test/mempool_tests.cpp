@@ -4,10 +4,15 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include "consensus/tx_verify.h"
 #include "consensus/validation.h"
 #include "key.h"
 #include "keystore.h"
 #include "main.h"
+#include "policy/packages.h"
+#include "policy/policy.h"
+#include "policy/rbf.h"
+#include "policy/truc_policy.h"
 #include "script/sign.h"
 #include "script/standard.h"
 #include "streams.h"
@@ -622,6 +627,354 @@ BOOST_AUTO_TEST_CASE(MempoolDumpLoadPersistenceTest)
     boost::system::error_code ec;
     fs::remove(dumpPath, ec);
     fs::remove(badVerPath, ec);
+}
+
+BOOST_AUTO_TEST_CASE(bip125_rbf_optin_and_fullrbf_rules)
+{
+    mempool.clear();
+    const bool hadFullRbf = mapArgs.count("-mempoolfullrbf") > 0;
+    const std::string prevFullRbf = hadFullRbf ? mapArgs["-mempoolfullrbf"] : "";
+
+    CKey key;
+    key.MakeNewKey(true);
+    CBasicKeyStore keystore;
+    BOOST_REQUIRE(keystore.AddKey(key));
+    const CScript spk = GetScriptForDestination(key.GetPubKey().GetID());
+
+    const COutPoint fundOut1(GetRandHash(), 0);
+    const COutPoint fundOut2(GetRandHash(), 0);
+    const COutPoint fundOut3(GetRandHash(), 0);
+    {
+        LOCK(cs_main);
+        pcoinsTip->AddCoin(fundOut1, Coin(CTxOut(50 * COIN, spk), 1, false, false), true);
+        pcoinsTip->AddCoin(fundOut2, Coin(CTxOut(50 * COIN, spk), 1, false, false), true);
+        pcoinsTip->AddCoin(fundOut3, Coin(CTxOut(50 * COIN, spk), 1, false, false), true);
+    }
+
+    auto makeTx = [&](const std::vector<std::pair<COutPoint, CAmount>>& inputs,
+                      CAmount outAmount, uint32_t seq, int32_t version = 2) -> CTransaction {
+        CMutableTransaction mtx;
+        mtx.nVersion = version;
+        for (const auto& inp : inputs) {
+            mtx.vin.emplace_back(inp.first, CScript(), seq);
+        }
+        mtx.vout.emplace_back(outAmount, spk);
+        for (size_t i = 0; i < inputs.size(); ++i) {
+            BOOST_REQUIRE(SignSignature(keystore, spk, mtx, static_cast<unsigned int>(i), inputs[i].second, SIGHASH_ALL));
+        }
+        return CTransaction(mtx);
+    };
+
+    // 1. With -mempoolfullrbf=0, a final tx (SEQUENCE_FINAL) cannot be replaced
+    mapArgs["-mempoolfullrbf"] = "0";
+    const CTransaction txFinal = makeTx({{fundOut1, 50 * COIN}}, 50 * COIN - 20000, CTxIn::SEQUENCE_FINAL);
+    {
+        LOCK(cs_main);
+        CValidationState state;
+        BOOST_REQUIRE(AcceptToMemoryPool(mempool, state, txFinal, false, nullptr));
+    }
+    const CTransaction txFinalBump = makeTx({{fundOut1, 50 * COIN}}, 50 * COIN - 100000, CTxIn::SEQUENCE_FINAL);
+    {
+        LOCK(cs_main);
+        CValidationState state;
+        BOOST_CHECK(!AcceptToMemoryPool(mempool, state, txFinalBump, false, nullptr));
+        BOOST_CHECK_EQUAL(state.GetRejectReason(), "txn-mempool-conflict");
+    }
+
+    // 2. Switching to -mempoolfullrbf=1 allows replacing final tx when BIP-125 fee rules hold
+    mapArgs["-mempoolfullrbf"] = "1";
+    // Reject if fee bump < incrementalRelayFee or feerate doesn't strictly exceed
+    const CTransaction txLowBump = makeTx({{fundOut1, 50 * COIN}}, 50 * COIN - 20050, CTxIn::SEQUENCE_FINAL);
+    {
+        LOCK(cs_main);
+        CValidationState state;
+        BOOST_CHECK(!AcceptToMemoryPool(mempool, state, txLowBump, false, nullptr));
+        BOOST_CHECK_EQUAL(state.GetRejectReason(), "insufficient fee");
+    }
+    {
+        LOCK(cs_main);
+        CValidationState state;
+        BOOST_REQUIRE(AcceptToMemoryPool(mempool, state, txFinalBump, false, nullptr));
+        BOOST_CHECK(!mempool.exists(txFinal.GetHash()));
+        BOOST_CHECK(mempool.exists(txFinalBump.GetHash()));
+    }
+
+    // 3. Opt-in tx works even with -mempoolfullrbf=0
+    mapArgs["-mempoolfullrbf"] = "0";
+    const CTransaction txOptIn = makeTx({{fundOut2, 50 * COIN}}, 50 * COIN - 20000, MAX_BIP125_RBF_SEQUENCE);
+    {
+        LOCK(cs_main);
+        CValidationState state;
+        BOOST_REQUIRE(AcceptToMemoryPool(mempool, state, txOptIn, false, nullptr));
+    }
+    // Unconfirmed parent tx3 cannot be added as a new unconfirmed input by a replacement (BIP-125 rule #2)
+    const CTransaction txUnconf = makeTx({{fundOut3, 50 * COIN}}, 50 * COIN - 20000, MAX_BIP125_RBF_SEQUENCE);
+    {
+        LOCK(cs_main);
+        CValidationState state;
+        BOOST_REQUIRE(AcceptToMemoryPool(mempool, state, txUnconf, false, nullptr));
+    }
+    const CTransaction txRule2Bad = makeTx({{fundOut2, 50 * COIN}, {COutPoint(txUnconf.GetHash(), 0), 50 * COIN - 20000}},
+                                           100 * COIN - 220000, MAX_BIP125_RBF_SEQUENCE);
+    {
+        LOCK(cs_main);
+        CValidationState state;
+        BOOST_CHECK(!AcceptToMemoryPool(mempool, state, txRule2Bad, false, nullptr));
+        BOOST_CHECK_EQUAL(state.GetRejectReason(), "replacement-adds-unconfirmed");
+    }
+
+    const CTransaction txOptInBump = makeTx({{fundOut2, 50 * COIN}}, 50 * COIN - 120000, MAX_BIP125_RBF_SEQUENCE);
+    {
+        LOCK(cs_main);
+        CValidationState state;
+        BOOST_REQUIRE(AcceptToMemoryPool(mempool, state, txOptInBump, false, nullptr));
+        BOOST_CHECK(!mempool.exists(txOptIn.GetHash()));
+        BOOST_CHECK(mempool.exists(txOptInBump.GetHash()));
+    }
+
+    // 4. Zero-Coin PoW registration shape is never replaceable
+    CMutableTransaction mtxZero;
+    mtxZero.nVersion = 2;
+    mtxZero.vin.resize(1);
+    mtxZero.vin[0].prevout = COutPoint(uint256S("0000000000000000000000000000000000000000000000000000000000000001"), 0);
+    mtxZero.vin[0].nSequence = 0;
+    const CScript zeroPoWScript = CScript()
+        << std::vector<unsigned char>{1, 2, 3, 4}
+        << ToByteVector(uint256S("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
+        << ToByteVector(key.GetPubKey())
+        << OP_DROP << OP_DROP << OP_DROP
+        << CScriptNum(100) << OP_CHECKLOCKTIMEVERIFY << OP_DROP
+        << OP_DUP << OP_HASH160 << ToByteVector(key.GetPubKey().GetID()) << OP_EQUALVERIFY << OP_CHECKSIG;
+    mtxZero.vout.emplace_back(0, zeroPoWScript);
+    const CTransaction txZero(mtxZero);
+    BOOST_REQUIRE(IsZeroCoinPoWTransaction(txZero));
+    BOOST_CHECK(!IsReplaceableByPolicy(txZero, mempool, true));
+
+    if (hadFullRbf) {
+        mapArgs["-mempoolfullrbf"] = prevFullRbf;
+    } else {
+        mapArgs.erase("-mempoolfullrbf");
+    }
+    mempool.clear();
+    {
+        LOCK(cs_main);
+        pcoinsTip->SpendCoin(fundOut1);
+        pcoinsTip->SpendCoin(fundOut2);
+        pcoinsTip->SpendCoin(fundOut3);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(truc_v3_and_sibling_eviction)
+{
+    BOOST_CHECK_EQUAL(static_cast<int32_t>(CTransaction::CURRENT_VERSION), 2);
+    BOOST_CHECK_EQUAL(static_cast<int32_t>(TRUC_VERSION), 3);
+    mempool.clear();
+
+    CKey key;
+    key.MakeNewKey(true);
+    CBasicKeyStore keystore;
+    BOOST_REQUIRE(keystore.AddKey(key));
+    const CScript spk = GetScriptForDestination(key.GetPubKey().GetID());
+
+    const COutPoint fundOut(GetRandHash(), 0);
+    {
+        LOCK(cs_main);
+        pcoinsTip->AddCoin(fundOut, Coin(CTxOut(50 * COIN, spk), 1, false, false), true);
+    }
+
+    // 1. v3 parent P with 2 spendable outputs
+    CMutableTransaction mtxP;
+    mtxP.nVersion = TRUC_VERSION;
+    mtxP.vin.emplace_back(fundOut, CScript(), MAX_BIP125_RBF_SEQUENCE);
+    mtxP.vout.emplace_back(25 * COIN, spk);
+    mtxP.vout.emplace_back(25 * COIN - 20000, spk);
+    BOOST_REQUIRE(SignSignature(keystore, spk, mtxP, 0, 50 * COIN, SIGHASH_ALL));
+    const CTransaction txP(mtxP);
+    {
+        LOCK(cs_main);
+        CValidationState state;
+        BOOST_REQUIRE(AcceptToMemoryPool(mempool, state, txP, false, nullptr));
+    }
+
+    // 2. Non-v3 child cannot spend v3 parent
+    CMutableTransaction mtxNonV3;
+    mtxNonV3.nVersion = 2;
+    mtxNonV3.vin.emplace_back(COutPoint(txP.GetHash(), 0));
+    mtxNonV3.vout.emplace_back(25 * COIN - 20000, spk);
+    BOOST_REQUIRE(SignSignature(keystore, spk, mtxNonV3, 0, 25 * COIN, SIGHASH_ALL));
+    {
+        LOCK(cs_main);
+        CValidationState state;
+        BOOST_CHECK(!AcceptToMemoryPool(mempool, state, CTransaction(mtxNonV3), false, nullptr));
+        BOOST_CHECK(state.GetRejectReason().find("TRUC-violation") != std::string::npos);
+    }
+
+    // 3. Oversize v3 child (> 4000 WU) is rejected
+    CMutableTransaction mtxHugeChild;
+    mtxHugeChild.nVersion = TRUC_VERSION;
+    mtxHugeChild.vin.emplace_back(COutPoint(txP.GetHash(), 0), CScript(), MAX_BIP125_RBF_SEQUENCE);
+    for (int i = 0; i < 36; ++i) {
+        mtxHugeChild.vout.emplace_back(0.5 * COIN, spk);
+    }
+    BOOST_REQUIRE(SignSignature(keystore, spk, mtxHugeChild, 0, 25 * COIN, SIGHASH_ALL));
+    BOOST_REQUIRE_GT(GetTransactionWeight(CTransaction(mtxHugeChild)), TRUC_CHILD_MAX_WEIGHT);
+    {
+        LOCK(cs_main);
+        CValidationState state;
+        BOOST_CHECK(!AcceptToMemoryPool(mempool, state, CTransaction(mtxHugeChild), false, nullptr));
+        BOOST_CHECK(state.GetRejectReason().find("TRUC-violation") != std::string::npos);
+    }
+
+    // 4. Valid v3 child C1 spending P:0
+    CMutableTransaction mtxC1;
+    mtxC1.nVersion = TRUC_VERSION;
+    mtxC1.vin.emplace_back(COutPoint(txP.GetHash(), 0), CScript(), MAX_BIP125_RBF_SEQUENCE);
+    mtxC1.vout.emplace_back(25 * COIN - 20000, spk);
+    BOOST_REQUIRE(SignSignature(keystore, spk, mtxC1, 0, 25 * COIN, SIGHASH_ALL));
+    const CTransaction txC1(mtxC1);
+    {
+        LOCK(cs_main);
+        CValidationState state;
+        BOOST_REQUIRE(AcceptToMemoryPool(mempool, state, txC1, false, nullptr));
+    }
+
+    // 5. v3 grandchild GC spending C1:0 exceeds TRUC depth limit (2)
+    CMutableTransaction mtxGC;
+    mtxGC.nVersion = TRUC_VERSION;
+    mtxGC.vin.emplace_back(COutPoint(txC1.GetHash(), 0), CScript(), MAX_BIP125_RBF_SEQUENCE);
+    mtxGC.vout.emplace_back(25 * COIN - 40000, spk);
+    BOOST_REQUIRE(SignSignature(keystore, spk, mtxGC, 0, 25 * COIN - 20000, SIGHASH_ALL));
+    {
+        LOCK(cs_main);
+        CValidationState state;
+        BOOST_CHECK(!AcceptToMemoryPool(mempool, state, CTransaction(mtxGC), false, nullptr));
+        BOOST_CHECK(state.GetRejectReason().find("TRUC-violation") != std::string::npos);
+    }
+
+    // 6. TRUC sibling eviction: C2 spends P:1 (disjoint from C1's input P:0) with higher fee -> evicts C1
+    CMutableTransaction mtxC2;
+    mtxC2.nVersion = TRUC_VERSION;
+    mtxC2.vin.emplace_back(COutPoint(txP.GetHash(), 1), CScript(), MAX_BIP125_RBF_SEQUENCE);
+    mtxC2.vout.emplace_back(25 * COIN - 120000, spk);
+    BOOST_REQUIRE(SignSignature(keystore, spk, mtxC2, 0, 25 * COIN - 20000, SIGHASH_ALL));
+    const CTransaction txC2(mtxC2);
+    {
+        LOCK(cs_main);
+        CValidationState state;
+        BOOST_REQUIRE(AcceptToMemoryPool(mempool, state, txC2, false, nullptr));
+        BOOST_CHECK(mempool.exists(txP.GetHash()));
+        BOOST_CHECK(!mempool.exists(txC1.GetHash()));
+        BOOST_CHECK(mempool.exists(txC2.GetHash()));
+    }
+
+    mempool.clear();
+    {
+        LOCK(cs_main);
+        pcoinsTip->SpendCoin(fundOut);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(package_1p1c_and_ephemeral_anchors)
+{
+    mempool.clear();
+
+    const CScript anchorScript = GetPayToAnchorScript();
+    BOOST_CHECK(anchorScript.IsPayToAnchor());
+    BOOST_CHECK_EQUAL(anchorScript.size(), 4U);
+    BOOST_CHECK_EQUAL(CTxOut(0, anchorScript).GetDustThreshold(CFeeRate(1000)), 240);
+    BOOST_CHECK(!CTxOut(240, anchorScript).IsDust(CFeeRate(1000)));
+    BOOST_CHECK(CTxOut(0, anchorScript).IsDust(CFeeRate(1000)));
+
+    CKey key;
+    key.MakeNewKey(true);
+    CBasicKeyStore keystore;
+    BOOST_REQUIRE(keystore.AddKey(key));
+    const CScript spk = GetScriptForDestination(key.GetPubKey().GetID());
+
+    const COutPoint fundParent(GetRandHash(), 0);
+    const COutPoint fundChildFee(GetRandHash(), 0);
+    {
+        LOCK(cs_main);
+        pcoinsTip->AddCoin(fundParent, Coin(CTxOut(50 * COIN, spk), 1, false, false), true);
+        pcoinsTip->AddCoin(fundChildFee, Coin(CTxOut(10 * COIN, spk), 1, false, false), true);
+    }
+
+    // 0-fee v3 parent with 0-sat P2A anchor output
+    CMutableTransaction mtxP;
+    mtxP.nVersion = TRUC_VERSION;
+    mtxP.vin.emplace_back(fundParent, CScript(), MAX_BIP125_RBF_SEQUENCE);
+    mtxP.vout.emplace_back(50 * COIN, spk);
+    mtxP.vout.emplace_back(0, anchorScript);
+    BOOST_REQUIRE(SignSignature(keystore, spk, mtxP, 0, 50 * COIN, SIGHASH_ALL));
+    const CTransaction txP(mtxP);
+
+    // Standalone acceptance fails because of ephemeral dust / 0-fee
+    {
+        LOCK(cs_main);
+        CValidationState state;
+        BOOST_CHECK(!AcceptToMemoryPool(mempool, state, txP, false, nullptr));
+    }
+
+    // Child spending P:0 without spending P:1 (ephemeral anchor) must fail with missing-ephemeral-spends
+    CMutableTransaction mtxChildMissingAnchor;
+    mtxChildMissingAnchor.nVersion = TRUC_VERSION;
+    mtxChildMissingAnchor.vin.emplace_back(COutPoint(txP.GetHash(), 0), CScript(), MAX_BIP125_RBF_SEQUENCE);
+    mtxChildMissingAnchor.vout.emplace_back(50 * COIN - 50000, spk);
+    BOOST_REQUIRE(SignSignature(keystore, spk, mtxChildMissingAnchor, 0, 50 * COIN, SIGHASH_ALL));
+    {
+        LOCK(cs_main);
+        PackageMempoolAcceptResult res;
+        BOOST_CHECK(!AcceptPackage(mempool, {txP, CTransaction(mtxChildMissingAnchor)}, res, false));
+        BOOST_REQUIRE_EQUAL(res.txResults.size(), 1U);
+        BOOST_CHECK_EQUAL(res.txResults[0].rejectReason, "missing-ephemeral-spends");
+    }
+
+    // Non-zero fee parent with ephemeral dust must fail with ephemeral-dust-nonzero-fee
+    CMutableTransaction mtxNonZeroP = mtxP;
+    mtxNonZeroP.vout[0].nValue = 50 * COIN - 1000;
+    BOOST_REQUIRE(SignSignature(keystore, spk, mtxNonZeroP, 0, 50 * COIN, SIGHASH_ALL));
+    const CTransaction txNonZeroP(mtxNonZeroP);
+    CMutableTransaction mtxChildNonZeroP;
+    mtxChildNonZeroP.nVersion = TRUC_VERSION;
+    mtxChildNonZeroP.vin.emplace_back(COutPoint(txNonZeroP.GetHash(), 1), CScript(), MAX_BIP125_RBF_SEQUENCE); // P2A anchor
+    mtxChildNonZeroP.vin.emplace_back(fundChildFee, CScript(), MAX_BIP125_RBF_SEQUENCE);
+    mtxChildNonZeroP.vout.emplace_back(10 * COIN - 50000, spk);
+    BOOST_REQUIRE(SignSignature(keystore, spk, mtxChildNonZeroP, 1, 10 * COIN, SIGHASH_ALL));
+    {
+        LOCK(cs_main);
+        PackageMempoolAcceptResult res;
+        BOOST_CHECK(!AcceptPackage(mempool, {txNonZeroP, CTransaction(mtxChildNonZeroP)}, res, false));
+        BOOST_REQUIRE_EQUAL(res.txResults.size(), 1U);
+        BOOST_CHECK_EQUAL(res.txResults[0].rejectReason, "ephemeral-dust-nonzero-fee");
+    }
+
+    // Valid 1P1C with 0-fee v3 parent + child spending P2A anchor + fee-bumping input succeeds atomically
+    CMutableTransaction mtxC;
+    mtxC.nVersion = TRUC_VERSION;
+    mtxC.vin.emplace_back(COutPoint(txP.GetHash(), 1), CScript(), MAX_BIP125_RBF_SEQUENCE); // keyless P2A anchor
+    mtxC.vin.emplace_back(fundChildFee, CScript(), MAX_BIP125_RBF_SEQUENCE);
+    mtxC.vout.emplace_back(10 * COIN - 50000, spk);
+    BOOST_REQUIRE(SignSignature(keystore, spk, mtxC, 1, 10 * COIN, SIGHASH_ALL));
+    const CTransaction txC(mtxC);
+    {
+        LOCK(cs_main);
+        PackageMempoolAcceptResult res;
+        std::vector<CTransaction> accepted;
+        BOOST_REQUIRE(AcceptPackage(mempool, {txP, txC}, res, false, CFeeRate(0), &accepted));
+        BOOST_CHECK(res.fSuccess);
+        BOOST_CHECK_EQUAL(res.packageMsg, "success");
+        BOOST_CHECK_EQUAL(res.txResults.size(), 2U);
+        BOOST_CHECK_EQUAL(accepted.size(), 2U);
+        BOOST_CHECK(mempool.exists(txP.GetHash()));
+        BOOST_CHECK(mempool.exists(txC.GetHash()));
+    }
+
+    mempool.clear();
+    {
+        LOCK(cs_main);
+        pcoinsTip->SpendCoin(fundParent);
+        pcoinsTip->SpendCoin(fundChildFee);
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

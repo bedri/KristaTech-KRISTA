@@ -41,6 +41,7 @@
 #include "net.h"
 #include "netmessagemaker.h"
 #include "netbase.h"
+#include "policy/packages.h"
 #include "policy/policy.h"
 #include "pow.h"
 #include "txdb.h"
@@ -2090,12 +2091,63 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         } else if (fMissingInputs) {
             g_txorphanage.AddTx(tx, pfrom->GetId());
 
+            if (!IsZeroCoinPoWTransaction(tx)) {
+                std::set<uint256> missingParents;
+                for (const CTxIn& txin : tx.vin) {
+                    if (!mempool.exists(txin.prevout.hash) &&
+                        (!pcoinsTip || !pcoinsTip->HaveCoin(txin.prevout))) {
+                        missingParents.insert(txin.prevout.hash);
+                    }
+                }
+                if (missingParents.size() == 1 && !g_txorphanage.HaveTxFromTxid(*missingParents.begin())) {
+                    pfrom->AskFor(CInv(MSG_TX, *missingParents.begin()));
+                }
+            }
+
             // DoS prevention: do not allow orphanage to grow unbounded
             unsigned int nMaxOrphanTx = (unsigned int)std::max((int64_t)0, GetArg("-maxorphantx", DEFAULT_MAX_ORPHAN_TRANSACTIONS));
             unsigned int nEvicted = g_txorphanage.LimitOrphans(nMaxOrphanTx);
             if (nEvicted > 0)
                 LogPrint(BCLog::MEMPOOL, "TxOrphanage overflow, removed %u tx\n", nEvicted);
         } else {
+            // Opportunistic 1P1C package evaluation: if solo parent failed for low/zero fee or ephemeral dust,
+            // pair it with a waiting orphan child and attempt atomic package acceptance.
+            int nPreDoS = 0;
+            const std::string& strRej = state.GetRejectReason();
+            if (!mempool.exists(txid) && state.IsInvalid(nPreDoS) && nPreDoS == 0 &&
+                (strRej == "insufficient fee" || strRej == "mempool min fee not met" ||
+                 strRej == "zero-fee" || strRej == "dust")) {
+                std::set<uint256> orphanWork;
+                g_txorphanage.AddChildrenToWorkSet(tx, orphanWork);
+                unsigned int nAttempts = 0;
+                for (const uint256& orphanWtxid : orphanWork) {
+                    if (nAttempts >= 4) {
+                        break;
+                    }
+                    CTransaction orphanTx;
+                    NodeId fromPeer = -1;
+                    if (!g_txorphanage.GetTx(orphanWtxid, orphanTx, fromPeer)) {
+                        continue;
+                    }
+                    const std::vector<CTransaction> pkg{tx, orphanTx};
+                    if (!IsChildWithParents(pkg)) {
+                        continue;
+                    }
+                    ++nAttempts;
+                    PackageMempoolAcceptResult pkgRes;
+                    std::vector<CTransaction> vAccepted;
+                    if (AcceptPackage(mempool, pkg, pkgRes, false, CFeeRate(0), &vAccepted)) {
+                        g_txorphanage.EraseTx(orphanWtxid);
+                        for (const CTransaction& acceptedTx : vAccepted) {
+                            RelayTransaction(acceptedTx, connman);
+                        }
+                        mempool.check(pcoinsTip);
+                        FlushStateToDisk(state, FLUSH_STATE_PERIODIC);
+                        return true;
+                    }
+                }
+            }
+
             // AcceptToMemoryPool() returned false, possibly because the tx is
             // already in the mempool; if the tx isn't in the mempool that
             // means it was rejected and we shouldn't ask for it again.

@@ -246,6 +246,7 @@ extern UniValue utxoupdatepsbt(const JSONRPCRequest& request);
 extern UniValue analyzepsbt(const JSONRPCRequest& request);
 extern UniValue sendrawtransaction(const JSONRPCRequest& request);
 extern UniValue testmempoolaccept(const JSONRPCRequest& request);
+extern UniValue submitpackage(const JSONRPCRequest& request);
 
 extern UniValue getblockcount(const JSONRPCRequest& request);
 extern UniValue getbestblockhash(const JSONRPCRequest& request);

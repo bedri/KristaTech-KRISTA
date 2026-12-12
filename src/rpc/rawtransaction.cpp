@@ -14,6 +14,7 @@
 #include "keystore.h"
 #include "main.h"
 #include "net.h"
+#include "policy/packages.h"
 #include "policy/policy.h"
 #include "primitives/transaction.h"
 #include "psbt.h"
@@ -1842,4 +1843,119 @@ UniValue testmempoolaccept(const JSONRPCRequest& request)
     }
 
     return results;
+}
+
+UniValue submitpackage(const JSONRPCRequest& request)
+{
+    if (request.fHelp || request.params.size() < 1 || request.params.size() > 2)
+        throw std::runtime_error(
+            "submitpackage [\"rawtx\",...] ( maxfeerate )\n"
+            "\nSubmit a package of raw transactions (serialized, hex-encoded) to local node and network (BIP-331 / 1P1C / TRUC / P2A).\n"
+            "\nArguments:\n"
+            "1. package         (array, required) An array of hex strings of raw transactions (topologically sorted parents-before-children).\n"
+            "2. maxfeerate      (numeric, optional, default=0.10) Reject packages/transactions whose fee rate is higher than this value (in " + CURRENCY_UNIT + "/kB). Set to 0 to disable cap.\n"
+            "\nResult:\n"
+            "{\n"
+            "  \"package_msg\": \"str\",            (string) Package validation status (\"success\" or error reason)\n"
+            "  \"tx-results\": {\n"
+            "    \"wtxid\": {\n"
+            "      \"txid\": \"hex\",               (string) Transaction id\n"
+            "      \"vsize\": n,                  (numeric, optional) Virtual transaction size\n"
+            "      \"fees\": {                    (object, optional)\n"
+            "        \"base\": n.nnnnnnnn,        (numeric) Base fee in " + CURRENCY_UNIT + "\n"
+            "        \"effective-feerate\": n,    (numeric) Effective package/tx feerate in " + CURRENCY_UNIT + "/kB\n"
+            "        \"effective-includes\": []   (array) wtxids sharing this effective feerate\n"
+            "      },\n"
+            "      \"error\": \"str\"               (string, optional) Rejection reason\n"
+            "    }\n"
+            "  },\n"
+            "  \"replaced-transactions\": [\"txid\", ...] (array) Evicted conflicting txids\n"
+            "}\n"
+            "\nExamples:\n"
+            + HelpExampleCli("submitpackage", "\"[\\\"parenthex\\\",\\\"childhex\\\"]\"")
+            + HelpExampleRpc("submitpackage", "[\"parenthex\",\"childhex\"]"));
+
+    RPCTypeCheck(request.params, boost::assign::list_of(UniValue::VARR)(UniValue::VNUM), true);
+    const UniValue& rawtxs = request.params[0].get_array();
+    if (rawtxs.empty()) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "package must be a non-empty array");
+    }
+
+    CAmount maxFeeRateAmount = COIN / 10; // default 0.10 KRISTA/kB
+    if (request.params.size() > 1 && !request.params[1].isNull()) {
+        maxFeeRateAmount = AmountFromValue(request.params[1]);
+        if (maxFeeRateAmount < 0) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "maxfeerate cannot be negative");
+        }
+    }
+    const CFeeRate maxFeeRate(maxFeeRateAmount);
+
+    std::vector<CTransaction> txns;
+    txns.reserve(rawtxs.size());
+    for (unsigned int i = 0; i < rawtxs.size(); ++i) {
+        if (!rawtxs[i].isStr()) {
+            throw JSONRPCError(RPC_TYPE_ERROR, "Expected hex string in package array");
+        }
+        CTransaction tx;
+        if (!DecodeHexTx(tx, rawtxs[i].get_str())) {
+            throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "TX decode failed");
+        }
+        txns.push_back(std::move(tx));
+    }
+
+    PackageMempoolAcceptResult pkgRes;
+    std::vector<CTransaction> vAccepted;
+    {
+        LOCK(cs_main);
+        if (!pcoinsTip) {
+            throw JSONRPCError(RPC_INTERNAL_ERROR, "Coins view not available");
+        }
+        AcceptPackage(mempool, txns, pkgRes, false, maxFeeRate, &vAccepted);
+    }
+
+    if (g_connman) {
+        for (const CTransaction& acceptedTx : vAccepted) {
+            const uint256& txid = acceptedTx.GetHash();
+            const uint256& wtxid = acceptedTx.GetWitnessHash();
+            g_connman->ForEachNode([&txid, &wtxid](CNode* pnode) {
+                pnode->PushTxInventory(txid, wtxid);
+            });
+        }
+    }
+
+    UniValue txResultsObj(UniValue::VOBJ);
+    for (const PackageTxResult& r : pkgRes.txResults) {
+        UniValue entry(UniValue::VOBJ);
+        entry.pushKV("txid", r.txid.GetHex());
+        if (r.accepted) {
+            entry.pushKV("vsize", static_cast<int64_t>(r.vsize));
+            UniValue feesObj(UniValue::VOBJ);
+            feesObj.pushKV("base", ValueFromAmount(r.baseFee));
+            feesObj.pushKV("effective-feerate", ValueFromAmount(r.effectiveFeeRate.GetFeePerK()));
+            UniValue includesArr(UniValue::VARR);
+            if (!r.effectiveIncludes.empty()) {
+                for (const uint256& wid : r.effectiveIncludes) {
+                    includesArr.push_back(wid.GetHex());
+                }
+            } else {
+                includesArr.push_back(r.wtxid.GetHex());
+            }
+            feesObj.pushKV("effective-includes", includesArr);
+            entry.pushKV("fees", feesObj);
+        } else {
+            entry.pushKV("error", r.rejectReason);
+        }
+        txResultsObj.pushKV(r.wtxid.GetHex(), entry);
+    }
+
+    UniValue replacedArr(UniValue::VARR);
+    for (const uint256& repTxid : pkgRes.replacedTxids) {
+        replacedArr.push_back(repTxid.GetHex());
+    }
+
+    UniValue ret(UniValue::VOBJ);
+    ret.pushKV("package_msg", pkgRes.packageMsg);
+    ret.pushKV("tx-results", txResultsObj);
+    ret.pushKV("replaced-transactions", replacedArr);
+    return ret;
 }

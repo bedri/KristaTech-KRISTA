@@ -103,18 +103,20 @@ private:
     // For each bucket X, track the number of transactions in the mempool
     // that are unconfirmed for each possible confirmation value Y
     std::vector<std::vector<int> > unconfTxs;  //unconfTxs[Y][X]
-    // transactions still unconfirmed after MAX_CONFIRMS for each bucket
+    // Transactions still unconfirmed after MAX_CONFIRMS for each bucket
     std::vector<int> oldUnconfTxs;
+    unsigned int scale{1};
 
 public:
     /**
-     * Initialize the data structures.  This is called by BlockPolicyEstimator's
+     * Initialize the data structures. This is called by BlockPolicyEstimator's
      * constructor with default values.
      * @param defaultBuckets contains the upper limits for the bucket boundaries
-     * @param maxConfirms max number of confirms to track
+     * @param maxPeriods max number of periods to track
      * @param decay how much to decay the historical moving average per block
+     * @param scale number of blocks per tracked period (1 for short/med, 24 for long)
      */
-    void Initialize(std::vector<double>& defaultBuckets, unsigned int maxConfirms, double decay);
+    void Initialize(std::vector<double>& defaultBuckets, unsigned int maxPeriods, double decay, unsigned int _scale = 1);
 
     /** Clear the state of the curBlock variables to start counting for the new block */
     void ClearCurrent(unsigned int nBlockHeight);
@@ -150,25 +152,34 @@ public:
      * @param nBlockHeight the current block height
      */
     double EstimateMedianVal(int confTarget, double sufficientTxVal,
-                             double minSuccess, bool requireGreater, unsigned int nBlockHeight);
+                             double minSuccess, bool requireGreater, unsigned int nBlockHeight) const;
 
-    /** Return the max number of confirms we're tracking */
-    unsigned int GetMaxConfirms() { return confAvg.size(); }
+    /** Return the max number of confirms we're tracking (periods * scale). */
+    unsigned int GetMaxConfirms() const { return static_cast<unsigned int>(confAvg.size()) * scale; }
+    unsigned int GetScale() const { return scale; }
 
     /** Write state of estimation data to a file*/
-    void Write(CAutoFile& fileout);
+    void Write(CAutoFile& fileout) const;
 
     /**
      * Read saved state of estimation data from a file and replace all internal data structures and
      * variables with this state.
      */
-    void Read(CAutoFile& filein);
+    void Read(CAutoFile& filein, unsigned int _scale = 1);
 };
 
 
 
-/** Track confirm delays up to 25 blocks, can't estimate beyond that */
+/** Track confirm delays up to 25 blocks on medium horizon */
 static const unsigned int MAX_BLOCK_CONFIRMS = 25;
+/** Short horizon: 12 blocks (scale 1) for fast reaction to sudden fee spikes */
+static const unsigned int SHORT_BLOCK_PERIODS = 12;
+static const unsigned int SHORT_SCALE = 1;
+static const double SHORT_DECAY = 0.962;
+/** Long horizon: 42 periods * 24 blocks = 1008 blocks */
+static const unsigned int LONG_BLOCK_PERIODS = 42;
+static const unsigned int LONG_SCALE = 24;
+static const double LONG_DECAY = 0.99931;
 
 /** Decay of .998 is a half-life of 346 blocks or about 2.4 days */
 static const double DEFAULT_DECAY = .998;
@@ -176,9 +187,21 @@ static const double DEFAULT_DECAY = .998;
 /** Require greater than 95% of X feerate transactions to be confirmed within Y blocks for X to be big enough */
 static const double MIN_SUCCESS_PCT = .95;
 static const double UNLIKELY_PCT = .5;
+static const double SUCCESS_PCT = .85;
+static const double HALF_SUCCESS_PCT = .60;
+static const double DOUBLE_SUCCESS_PCT = .95;
 
 /** Require an avg of 1 tx in the combined feerate bucket per block to have stat significance */
 static const double SUFFICIENT_FEETXS = 1;
+static const double SUFFICIENT_TXS_SHORT = 0.5;
+static const double SUFFICIENT_TXS_LONG = 0.25;
+
+struct FeeCalculation
+{
+    int returnedTarget{0};
+    double desiredSuccess{0.0};
+    bool conservative{true};
+};
 
 // Minimum and Maximum values for tracking feerates
 static const double MIN_FEERATE = 10;
@@ -226,6 +249,9 @@ public:
      */
     CFeeRate estimateSmartFee(int confTarget, int *answerFoundAtTarget, const CTxMemPool& pool);
 
+    /** 3-horizon smart fee estimate supporting targets 1..1008 and conservative/economical modes. */
+    CFeeRate estimateSmartFee(int confTarget, FeeCalculation* feeCalc, bool conservative, const CTxMemPool& pool);
+
     /** Return a priority estimate.
      *  DEPRECATED
      *  Returns -1
@@ -259,7 +285,11 @@ private:
     // map of txids to information about that transaction
     std::map<uint256, TxStatsInfo> mapMemPoolTxs;
 
-    /** Classes to track historical data on transaction confirmations */
+    /** Classes to track historical data on transaction confirmations across 3 horizons */
+    TxConfirmStats shortStats;
     TxConfirmStats feeStats;
+    TxConfirmStats longStats;
+
+    double estimateCombinedFee(unsigned int confTarget, double sufficientTxs, double successBreakPoint, unsigned int nBlockHeight, FeeCalculation* feeCalc, bool longOnly = false) const;
 };
 #endif /*BITCOIN_POLICYESTIMATOR_H */

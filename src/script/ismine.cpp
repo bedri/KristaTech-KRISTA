@@ -119,6 +119,7 @@ isminetype IsMine(const CKeyStore& keystore, const CScript& scriptPubKey)
         }
         break;
     }
+    case TX_WITNESS_V1_ANCHOR:
     case TX_WITNESS_UNKNOWN:
         break;
     case TX_WITNESS_V1_TAPROOT: {

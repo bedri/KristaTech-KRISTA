@@ -24,6 +24,7 @@
 #include "key_io.h"
 #include "llmq.h"
 #include "net.h"
+#include "policy/fees.h"
 #include "pow.h"
 #include "netmessagemaker.h"
 #include "rpc/server.h"
@@ -1446,37 +1447,76 @@ UniValue estimatefee(const JSONRPCRequest& request)
 
 UniValue estimatesmartfee(const JSONRPCRequest& request)
 {
-    if (request.fHelp || request.params.size() != 1)
+    if (request.fHelp || request.params.size() < 1 || request.params.size() > 2)
         throw std::runtime_error(
-                "estimatesmartfee nblocks\n"
-                "\nDEPRECATED. WARNING: This interface is unstable and may disappear or change!\n"
+                "estimatesmartfee conf_target ( \"estimate_mode\" )\n"
                 "\nEstimates the approximate fee per kilobyte needed for a transaction to begin\n"
-                "confirmation within nblocks blocks if possible and return the number of blocks\n"
-                "for which the estimate is valid.\n"
+                "confirmation within conf_target blocks if possible and return the number of blocks\n"
+                "for which the estimate is valid. Uses virtual transaction size as defined in BIP 141.\n"
                 "\nArguments:\n"
-                "1. nblocks     (numeric)\n"
+                "1. conf_target     (numeric) Confirmation target in blocks (1 - 1008)\n"
+                "2. estimate_mode   (string, optional, default=CONSERVATIVE) The fee estimate mode.\n"
+                "                   Whether to return a more conservative estimate which also satisfies\n"
+                "                   a longer history. A conservative estimate potentially returns a\n"
+                "                   higher feerate and is more likely to be sufficient for the desired\n"
+                "                   target, but is not as responsive to short term drops in the\n"
+                "                   prevailing fee market. Must be one of:\n"
+                "       \"UNSET\"\n"
+                "       \"ECONOMICAL\"\n"
+                "       \"CONSERVATIVE\"\n"
                 "\nResult:\n"
                 "{\n"
-                "  \"feerate\" : x.x,     (numeric) estimate fee-per-kilobyte (in BTC)\n"
+                "  \"feerate\" : x.x,     (numeric, optional) estimate fee rate in " + CURRENCY_UNIT + "/kB\n"
+                "  \"errors\": [ str... ] (json array of strings, optional) Errors encountered during processing\n"
                 "  \"blocks\" : n         (numeric) block number where estimate was found\n"
                 "}\n"
-                "\n"
-                "A negative value is returned if not enough transactions and blocks\n"
-                "have been observed to make an estimate for any number of blocks.\n"
-                "However it will not return a value below the mempool reject fee.\n"
                 "\nExample:\n"
                 + HelpExampleCli("estimatesmartfee", "6")
+                + HelpExampleRpc("estimatesmartfee", "6, \"ECONOMICAL\"")
         );
 
-    RPCTypeCheck(request.params, boost::assign::list_of(UniValue::VNUM));
+    RPCTypeCheck(request.params, {UniValue::VNUM, UniValue::VSTR}, true);
+    if (request.params[0].isNull() || !request.params[0].isNum()) {
+        throw JSONRPCError(RPC_TYPE_ERROR, "Invalid type for conf_target, expected number");
+    }
 
+    int maxTarget = static_cast<int>(LONG_BLOCK_PERIODS * LONG_SCALE);
     int nBlocks = request.params[0].get_int();
+    if (nBlocks < 1 || nBlocks > maxTarget) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Invalid conf_target, must be between 1 and %d", maxTarget));
+    }
+
+    bool conservative = true;
+    if (request.params.size() > 1 && !request.params[1].isNull()) {
+        std::string mode = request.params[1].get_str();
+        for (char& ch : mode) {
+            if (ch >= 'a' && ch <= 'z') {
+                ch = static_cast<char>(ch - 'a' + 'A');
+            }
+        }
+        if (mode == "CONSERVATIVE" || mode == "UNSET") {
+            conservative = true;
+        } else if (mode == "ECONOMICAL") {
+            conservative = false;
+        } else {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid estimate_mode parameter, must be one of UNSET, ECONOMICAL, CONSERVATIVE");
+        }
+    }
 
     UniValue result(UniValue::VOBJ);
-    int answerFound;
-    CFeeRate feeRate = mempool.estimateSmartFee(nBlocks, &answerFound);
-    result.push_back(Pair("feerate", feeRate == CFeeRate(0) ? -1.0 : ValueFromAmount(feeRate.GetFeePerK())));
-    result.push_back(Pair("blocks", answerFound));
+    FeeCalculation feeCalc;
+    CFeeRate feeRate = mempool.estimateSmartFee(nBlocks, &feeCalc, conservative);
+    UniValue errors(UniValue::VARR);
+    if (feeRate == CFeeRate(0)) {
+        errors.push_back("Insufficient data or no feerate found");
+        result.pushKV("feerate", -1.0);
+    } else {
+        result.pushKV("feerate", ValueFromAmount(feeRate.GetFeePerK()));
+    }
+    if (!errors.empty()) {
+        result.pushKV("errors", errors);
+    }
+    result.pushKV("blocks", feeCalc.returnedTarget);
     return result;
 }
 

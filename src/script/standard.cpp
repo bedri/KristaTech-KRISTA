@@ -40,6 +40,7 @@ const char* GetTxnOutputType(txnouttype t)
     case TX_WITNESS_V0_SCRIPTHASH: return "witness_v0_scripthash";
     case TX_WITNESS_V0_KEYHASH: return "witness_v0_keyhash";
     case TX_WITNESS_V1_TAPROOT: return "witness_v1_taproot";
+    case TX_WITNESS_V1_ANCHOR: return "anchor";
     case TX_WITNESS_UNKNOWN: return "witness_unknown";
     case TX_CONTRACT_PUBLISH: return "contractpublish";
     case TX_CONTRACT_RUN: return "contractrun";
@@ -412,6 +413,11 @@ bool Solver(const CScript& scriptPubKey, txnouttype& typeRet, std::vector<std::v
             vSolutionsRet.push_back(std::move(witnessprogram));
             return true;
         }
+        if (witnessversion == 1 && witnessprogram.size() == 2 && witnessprogram[0] == 0x4e && witnessprogram[1] == 0x73) {
+            typeRet = TX_WITNESS_V1_ANCHOR;
+            vSolutionsRet.clear();
+            return true;
+        }
         if (witnessversion != 0) {
             typeRet = TX_WITNESS_UNKNOWN;
             vSolutionsRet.push_back(std::vector<unsigned char>{(unsigned char)witnessversion});
@@ -532,6 +538,7 @@ int ScriptSigArgsExpected(txnouttype t, const std::vector<std::vector<unsigned c
     case TX_WITNESS_V0_KEYHASH:
     case TX_WITNESS_V0_SCRIPTHASH:
     case TX_WITNESS_V1_TAPROOT:
+    case TX_WITNESS_V1_ANCHOR:
     case TX_WITNESS_UNKNOWN:
         return 0;
     }
@@ -592,7 +599,7 @@ bool ExtractDestinations(const CScript& scriptPubKey, txnouttype& typeRet, std::
     std::vector<valtype> vSolutions;
     if (!Solver(scriptPubKey, typeRet, vSolutions))
         return false;
-    if (typeRet == TX_NULL_DATA || typeRet == TX_MESCAL_CONTRACT ||
+    if (typeRet == TX_NULL_DATA || typeRet == TX_WITNESS_V1_ANCHOR || typeRet == TX_MESCAL_CONTRACT ||
         typeRet == TX_CONTRACT_PUBLISH || typeRet == TX_CONTRACT_RUN || typeRet == TX_CONTRACT_STATUS) {
         // Data / contract scripts do not map to spendable destinations
         return false;

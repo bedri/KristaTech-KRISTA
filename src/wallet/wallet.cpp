@@ -24,6 +24,7 @@
 #include "masternode-payments.h"
 #include "netbase.h"
 #include "policy/policy.h"
+#include "policy/rbf.h"
 #include "script/mescal.h"
 #include "script/sign.h"
 #include "script/standard.h"
@@ -818,7 +819,19 @@ void CWallet::SyncMetaData(std::pair<TxSpends::iterator, TxSpends::iterator> ran
             copyFrom->IsCoinBase() || copyTo->IsCoinBase() ||
             IsZeroCoinPoWTransaction(*copyFrom) || IsZeroCoinPoWTransaction(*copyTo)) continue;
         //if (!copyFrom->IsEquivalentTo(*copyTo)) continue;
+        const auto itReplaces = copyTo->mapValue.find("replaces_txid");
+        const auto itReplacedBy = copyTo->mapValue.find("replaced_by_txid");
+        const std::string savedReplaces = (itReplaces != copyTo->mapValue.end()) ? itReplaces->second : "";
+        const std::string savedReplacedBy = (itReplacedBy != copyTo->mapValue.end()) ? itReplacedBy->second : "";
         copyTo->mapValue = copyFrom->mapValue;
+        copyTo->mapValue.erase("replaces_txid");
+        copyTo->mapValue.erase("replaced_by_txid");
+        if (!savedReplaces.empty()) {
+            copyTo->mapValue["replaces_txid"] = savedReplaces;
+        }
+        if (!savedReplacedBy.empty()) {
+            copyTo->mapValue["replaced_by_txid"] = savedReplacedBy;
+        }
         copyTo->vOrderForm = copyFrom->vOrderForm;
         // fTimeReceivedIsTxTime not copied on purpose
         // nTimeReceived not copied on purpose
@@ -3268,7 +3281,8 @@ bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend,
                 } else
                     reservekey.ReturnKey();
 
-                // Fill vin (set non-final nSequence and nLockTime for BIP-65 CLTV inputs)
+                // Fill vin (signal BIP-125 RBF when -walletrbf is enabled, keeping CLTV compatibility)
+                const uint32_t defaultSequence = GetBoolArg("-walletrbf", DEFAULT_WALLET_RBF) ? MAX_BIP125_RBF_SEQUENCE : CTxIn::SEQUENCE_FINAL;
                 bool fHasHeightLock = false;
                 bool fHasTimeLock = false;
                 int64_t nMaxHeightLock = 0;
@@ -3288,9 +3302,10 @@ bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend,
                                 nMaxTimeLock = requiredLockTime;
                             }
                         }
-                        txNew.vin.push_back(CTxIn(coin.first->GetHash(), coin.second, CScript(), CTxIn::SEQUENCE_FINAL - 1));
+                        const uint32_t cltvSeq = std::min<uint32_t>(defaultSequence, CTxIn::SEQUENCE_FINAL - 1);
+                        txNew.vin.push_back(CTxIn(coin.first->GetHash(), coin.second, CScript(), cltvSeq));
                     } else {
-                        txNew.vin.push_back(CTxIn(coin.first->GetHash(), coin.second));
+                        txNew.vin.push_back(CTxIn(coin.first->GetHash(), coin.second, CScript(), defaultSequence));
                     }
                 }
                 if (fHasHeightLock && fHasTimeLock) {
@@ -4526,6 +4541,7 @@ std::string CWallet::GetWalletHelpString(bool showDebug)
     strUsage += HelpMessageOpt("-upgradewallet", _("Upgrade wallet to latest format") + " " + _("on startup"));
     strUsage += HelpMessageOpt("-wallet=<file>", _("Specify wallet file (within data directory)") + " " + strprintf(_("(default: %s)"), DEFAULT_WALLET_DAT));
     strUsage += HelpMessageOpt("-walletnotify=<cmd>", _("Execute command when a wallet transaction changes (%s in cmd is replaced by TxID)"));
+    strUsage += HelpMessageOpt("-walletrbf", strprintf(_("Send transactions with full-RBF opt-in signaling (BIP-125, default: %u)"), DEFAULT_WALLET_RBF ? 1 : 0));
     strUsage += HelpMessageOpt("-zapwallettxes=<mode>", _("Delete all wallet transactions and only recover those parts of the blockchain through -rescan on startup") +
         " " + _("(1 = keep tx meta data e.g. account owner and payment request information, 2 = drop tx meta data)"));
     strUsage += HelpMessageGroup(_("Mining/Staking options:"));
