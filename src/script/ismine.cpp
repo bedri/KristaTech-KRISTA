@@ -124,6 +124,18 @@ isminetype IsMine(const CKeyStore& keystore, const CScript& scriptPubKey)
         break;
     case TX_WITNESS_V1_TAPROOT: {
         if (vSolutions.size() == 1 && vSolutions[0].size() == 32) {
+            const CXOnlyPubKey qXOnly(vSolutions[0].data(), 32);
+            TaprootSpendInfo tapInfo;
+            if (keystore.GetTaprootSpendInfo(qXOnly, tapInfo)) {
+                if (!tapInfo.internalKeyID.IsNull() && keystore.HaveKey(tapInfo.internalKeyID)) {
+                    return ISMINE_SPENDABLE;
+                }
+                for (const auto& leafKv : tapInfo.tapLeafScripts) {
+                    if (IsMine(keystore, leafKv.second.first) & ISMINE_SPENDABLE) {
+                        return ISMINE_SPENDABLE;
+                    }
+                }
+            }
             for (unsigned char prefix : {0x02, 0x03}) {
                 std::vector<unsigned char> vchCompressed(33);
                 vchCompressed[0] = prefix;

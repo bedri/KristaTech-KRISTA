@@ -94,7 +94,9 @@ BITCOIN_TESTS =\
   test/sha256compress_tests.cpp \
   test/upgrades_tests.cpp \
   test/blockencodings_tests.cpp \
+  test/bip322_tests.cpp \
   test/bip324_tests.cpp \
+  test/descriptor_tests.cpp \
   test/psbt_tests.cpp \
   test/consensus_chaos_tests.cpp
 
@@ -116,7 +118,7 @@ if ENABLE_WALLET
 test_test_kristatech_LDADD += $(LIBBITCOIN_WALLET)
 endif
 
-test_test_kristatech_LDADD += $(LIBBITCOIN_SERVER) $(LIBBITCOIN_COMMON)
+test_test_kristatech_LDADD += $(LIBBITCOIN_SERVER) $(LIBBITCOIN_COMMON) $(LIBUNIVALUE) $(LIBBITCOIN_UTIL) $(LIBSECP256K1)
 
 test_test_kristatech_CXXFLAGS = $(AM_CXXFLAGS) $(PIE_FLAGS)
 

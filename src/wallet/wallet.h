@@ -311,6 +311,12 @@ public:
     CryptedBLSKeyMap mapCryptedBLSKeys;
     std::set<CKeyID> setLegacyUnencryptedBLSKeys;
 
+    //! BIP-380..390 Output Script Descriptors & encrypted extended private keys
+    std::map<uint256, WalletDescriptorRecord> mapDescriptors;
+    std::map<uint256, std::vector<CExtKey>> mapDescriptorExtKeys;
+    std::map<uint256, std::vector<unsigned char>> mapCryptedDescriptorExtKeys;
+    std::set<uint256> setLegacyUnencryptedDescExtKeys;
+
     typedef std::map<unsigned int, CMasterKey> MasterKeyMap;
     MasterKeyMap mapMasterKeys;
     unsigned int nMasterKeyMaxID;
@@ -424,6 +430,34 @@ public:
     bool AddBLSKey(const CKeyID& keyid, const CBLSSecretKey& blsKey);
     bool LoadBLSKey(const CKeyID& keyid, const CBLSSecretKey& blsKey);
     bool LoadCryptedBLSKey(const CKeyID& keyid, const std::vector<unsigned char>& vchCryptedSecret);
+
+    //! Descriptor wallet management
+    bool LoadDescriptor(const uint256& id, const WalletDescriptorRecord& rec);
+    bool LoadDescExtKeys(const uint256& id, const std::vector<CExtKey>& extKeys);
+    bool LoadCryptedDescExtKey(const uint256& id, const std::vector<unsigned char>& vchCryptedSecret);
+    bool AddDescriptorExtKeys(const uint256& id, const std::vector<CExtKey>& extKeys, CWalletDB* pwalletdbIn = nullptr);
+    bool GetDescriptorExtKeys(const uint256& id, std::vector<CExtKey>& extKeysOut) const;
+    bool ImportDescriptorRecord(const std::string& descStr,
+                                bool active,
+                                int32_t rangeStart,
+                                int32_t rangeEnd,
+                                int32_t nextIndex,
+                                uint64_t creationTime,
+                                bool internal,
+                                const std::string& label,
+                                std::vector<std::string>& warningsOut,
+                                std::string& errOut);
+    bool SetupDefaultDescriptors(bool deactivateExisting = false);
+    bool GetNewDescriptorDestination(const std::string& addressType,
+                                     bool internal,
+                                     CTxDestination& destOut,
+                                     std::string& errOut,
+                                     const std::string& label = "");
+    void PopulateDescriptorCaches();
+    bool FindDescriptorForScript(const CScript& script,
+                                 std::string& concreteDescOut,
+                                 std::string& fingerprintOut,
+                                 int32_t maxProbeRange = 2000) const;
 
     //! Adds a key to the store, and saves it to disk.
     bool AddKeyPubKey(const CKey& key, const CPubKey& pubkey);

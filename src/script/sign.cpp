@@ -37,7 +37,18 @@ bool TransactionSignatureCreator::CreateSig(std::vector<unsigned char>& vchSig, 
         if (!ComputeTaprootSighash(*txTo, nIn, nHashType, SIGVERSION_TAPROOT, *precom, hash)) {
             return false;
         }
-        if (!key.SignSchnorr(hash, vchSig)) {
+        bool fSigned = false;
+        if (scriptCode.size() == 34 && scriptCode[0] == OP_1 && scriptCode[1] == 32) {
+            const CXOnlyPubKey qXOnly(&scriptCode[2], 32);
+            TaprootSpendInfo tapInfo;
+            if (keystore->GetTaprootSpendInfo(qXOnly, tapInfo) && tapInfo.internalKeyID == address) {
+                if (!key.SignTaprootKeyPath(hash, vchSig, tapInfo.hasMerkleRoot ? &tapInfo.merkleRoot : nullptr)) {
+                    return false;
+                }
+                fSigned = true;
+            }
+        }
+        if (!fSigned && !key.SignSchnorr(hash, vchSig)) {
             return false;
         }
         if (nHashType != 0) {
@@ -157,6 +168,14 @@ static bool SignStep(const BaseSignatureCreator& creator, const CScript& scriptP
         return false;
     case TX_WITNESS_V1_TAPROOT:
         if (vSolutions.size() == 1 && vSolutions[0].size() == 32) {
+            const CXOnlyPubKey qXOnly(vSolutions[0].data(), 32);
+            TaprootSpendInfo tapInfo;
+            if (creator.KeyStore().GetTaprootSpendInfo(qXOnly, tapInfo) &&
+                !tapInfo.internalKeyID.IsNull()) {
+                if (Sign1(tapInfo.internalKeyID, creator, scriptPubKey, ret, SIGVERSION_TAPROOT)) {
+                    return true;
+                }
+            }
             std::vector<unsigned char> cand(33, 0x02);
             std::memcpy(cand.data() + 1, vSolutions[0].data(), 32);
             const CKeyID evenId = CPubKey(cand).GetID();

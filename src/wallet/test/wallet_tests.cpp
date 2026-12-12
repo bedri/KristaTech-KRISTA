@@ -7,10 +7,12 @@
 
 #include "wallet/wallet.h"
 #include "adam.h"
+#include "base58.h"
 #include "coincontrol.h"
 #include "consensus/merkle.h"
 #include "consensus/tx_verify.h"
 #include "crypto/musig2.h"
+#include "external_signer.h"
 #include "interface/wallet.h"
 #include "key_io.h"
 #include "policy/policy.h"
@@ -18,13 +20,20 @@
 #include "psbt.h"
 #include "random.h"
 #include "rpc/protocol.h"
+#include "rpc/server.h"
+#include "script/descriptor.h"
 #include "script/interpreter.h"
 #include "script/mescal.h"
+#include "script/sign.h"
+#include "util.h"
+#include "util/bip322.h"
+#include "utilstrencodings.h"
 #include "wallet/feebumper.h"
 #include "wallet/sqlite.h"
 #include "wallet/walletdb.h"
 #include "wallet/walletmanager.h"
 
+#include <fstream>
 #include <set>
 #include <stdint.h>
 #include <univalue.h>
@@ -1689,6 +1698,581 @@ BOOST_AUTO_TEST_CASE(migratewallet_bdb_to_sqlite_unencrypted_and_encrypted)
     fs::remove(bakEnc, ecClean);
     fs::remove_all(plainPath.parent_path(), ecClean);
     fs::remove_all(encPath.parent_path(), ecClean);
+}
+
+static UniValue CallWalletTestRPCRaw(const std::string& method, const UniValue& params, const std::string& uri = "")
+{
+    JSONRPCRequest req;
+    req.strMethod = method;
+    req.params = params;
+    req.URI = uri;
+    req.fHelp = false;
+    BOOST_REQUIRE(tableRPC[method]);
+    return (*tableRPC[method]->actor)(req);
+}
+
+static UniValue CallWalletTestRPC(const std::string& method, const UniValue& params, const std::string& uri = "")
+{
+    try {
+        return CallWalletTestRPCRaw(method, params, uri);
+    } catch (const UniValue& objErr) {
+        throw std::runtime_error(method + " failed: " + objErr.write());
+    }
+}
+
+struct SignerArgResetGuard {
+    bool hadArg{false};
+    std::string prevVal;
+    SignerArgResetGuard()
+    {
+        hadArg = mapArgs.count("-signer") > 0;
+        if (hadArg) prevVal = mapArgs["-signer"];
+    }
+    ~SignerArgResetGuard()
+    {
+        if (hadArg) mapArgs["-signer"] = prevVal;
+        else mapArgs.erase("-signer");
+    }
+};
+
+BOOST_AUTO_TEST_CASE(wallet_descriptor_lifecycle_and_encryption)
+{
+    if (pwalletMain) {
+        if (!g_wallet_manager.HasPointer(pwalletMain)) {
+            UnregisterValidationInterface(pwalletMain);
+            delete pwalletMain;
+        }
+        pwalletMain = nullptr;
+    }
+    g_wallet_manager.UnloadAllWallets();
+    bitdb.Flush(true);
+    bitdb.Reset();
+    g_sqlitedb.Flush(true);
+    g_sqlitedb.Reset();
+
+    const std::string wName = "desc_lifecycle";
+    const std::string uri = "/wallet/" + wName;
+    boost::system::error_code ecClean;
+    fs::remove_all(WalletManager::GetWalletDir() / "wallets" / wName, ecClean);
+
+    // 1. Create descriptor wallet via RPC
+    {
+        UniValue p(UniValue::VARR);
+        p.push_back(wName);
+        p.push_back(false); // disable_private_keys
+        p.push_back(false); // blank
+        p.push_back(NullUniValue); // passphrase
+        p.push_back(false); // avoid_reuse
+        p.push_back(true);  // descriptors
+        const UniValue res = CallWalletTestRPC("createwallet", p);
+        BOOST_CHECK_EQUAL(find_value(res, "name").get_str(), wName);
+        BOOST_CHECK_EQUAL(find_value(res, "format").get_str(), "sqlite");
+    }
+
+    const UniValue wInfo = CallWalletTestRPC("getwalletinfo", UniValue(UniValue::VARR), uri);
+    BOOST_CHECK_EQUAL(find_value(wInfo, "descriptors").get_bool(), true);
+    BOOST_CHECK_EQUAL(find_value(wInfo, "private_keys_enabled").get_bool(), true);
+
+    // 2. listdescriptors (public vs private)
+    {
+        const UniValue pubList = CallWalletTestRPC("listdescriptors", UniValue(UniValue::VARR), uri);
+        const UniValue& descs = find_value(pubList, "descriptors");
+        BOOST_REQUIRE(descs.isArray());
+        BOOST_CHECK_EQUAL(descs.size(), 8U); // 4 receive + 4 internal (44/49/84/86)
+        for (size_t i = 0; i < descs.size(); ++i) {
+            const std::string d = find_value(descs[i], "desc").get_str();
+            std::string perr;
+            auto parsed = ParseDescriptor(d, perr, true);
+            BOOST_REQUIRE_MESSAGE(parsed != nullptr, perr);
+            BOOST_CHECK(!parsed->HasPrivateKeys());
+        }
+
+        UniValue pPriv(UniValue::VARR);
+        pPriv.push_back(true);
+        const UniValue privList = CallWalletTestRPC("listdescriptors", pPriv, uri);
+        const UniValue& privDescs = find_value(privList, "descriptors");
+        BOOST_REQUIRE_EQUAL(privDescs.size(), 8U);
+        bool sawPrivKey = false;
+        for (size_t i = 0; i < privDescs.size(); ++i) {
+            std::string perr;
+            auto parsed = ParseDescriptor(find_value(privDescs[i], "desc").get_str(), perr, true);
+            BOOST_REQUIRE_MESSAGE(parsed != nullptr, perr);
+            if (parsed->HasPrivateKeys()) {
+                sawPrivKey = true;
+            }
+        }
+        BOOST_CHECK(sawPrivKey);
+    }
+
+    // 3. getnewaddress + getaddressinfo for legacy, p2sh-segwit, bech32, bech32m
+    std::string trAddr;
+    for (const std::string& addrType : {"legacy", "p2sh-segwit", "bech32", "bech32m"}) {
+        UniValue ga(UniValue::VARR);
+        ga.push_back("lbl_" + addrType);
+        ga.push_back(addrType);
+        const std::string addr = CallWalletTestRPC("getnewaddress", ga, uri).get_str();
+        if (addrType == "bech32m") trAddr = addr;
+
+        UniValue gi(UniValue::VARR);
+        gi.push_back(addr);
+        const UniValue info = CallWalletTestRPC("getaddressinfo", gi, uri);
+        BOOST_CHECK_EQUAL(find_value(info, "ismine").get_bool(), true);
+        BOOST_CHECK(info.exists("desc"));
+        BOOST_CHECK(!find_value(info, "desc").get_str().empty());
+        BOOST_CHECK(info.exists("hdkeypath"));
+    }
+
+    // 4. importdescriptors (single static wpkh key)
+    CKey impKey;
+    impKey.MakeNewKey(true);
+    {
+        UniValue reqArr(UniValue::VARR);
+        UniValue item(UniValue::VOBJ);
+        item.pushKV("desc", AddDescriptorChecksum("wpkh(" + KeyIO::EncodeSecret(impKey) + ")"));
+        item.pushKV("timestamp", "now");
+        item.pushKV("active", false);
+        item.pushKV("label", "imported_wpkh");
+        reqArr.push_back(item);
+        UniValue impParams(UniValue::VARR);
+        impParams.push_back(reqArr);
+        const UniValue impRes = CallWalletTestRPC("importdescriptors", impParams, uri);
+        BOOST_REQUIRE_EQUAL(impRes.size(), 1U);
+        BOOST_CHECK_EQUAL(find_value(impRes[0], "success").get_bool(), true);
+
+        UniValue gi(UniValue::VARR);
+        gi.push_back(EncodeDestination(WitnessV0KeyHash(impKey.GetPubKey().GetID())));
+        const UniValue info = CallWalletTestRPC("getaddressinfo", gi, uri);
+        BOOST_CHECK_EQUAL(find_value(info, "ismine").get_bool(), true);
+    }
+
+    // 5. EncryptWallet -> locked descriptor wallet preserves BIP-86 ISMINE_SPENDABLE and blocks private listing until unlocked
+    {
+        UniValue encP(UniValue::VARR);
+        encP.push_back("Desc#Pass2026!");
+        BOOST_CHECK_NO_THROW(CallWalletTestRPC("encryptwallet", encP, uri));
+    }
+
+    // Unload & reload from disk
+    {
+        UniValue unP(UniValue::VARR);
+        CallWalletTestRPC("unloadwallet", unP, uri);
+        UniValue ldP(UniValue::VARR);
+        ldP.push_back(wName);
+        CallWalletTestRPC("loadwallet", ldP);
+    }
+
+    // Private descriptor export must fail while locked
+    {
+        UniValue pPriv(UniValue::VARR);
+        pPriv.push_back(true);
+        BOOST_CHECK_THROW(CallWalletTestRPCRaw("listdescriptors", pPriv, uri), UniValue);
+    }
+
+    // Locked encrypted descriptor wallet must still recognize BIP-86 Taproot address as spendable
+    {
+        std::shared_ptr<CWallet> pw = g_wallet_manager.GetWallet(wName);
+        BOOST_REQUIRE(pw != nullptr);
+        LOCK(pw->cs_wallet);
+        BOOST_CHECK(pw->IsCrypted() && pw->IsLocked());
+        const CTxDestination dTr = DecodeDestination(trAddr);
+        BOOST_CHECK_EQUAL(IsMine(*pw, dTr), ISMINE_SPENDABLE);
+    }
+
+    // Unlock allows private descriptor listing and deriving new addresses
+    {
+        {
+            std::shared_ptr<CWallet> pw = g_wallet_manager.GetWallet(wName);
+            BOOST_REQUIRE(pw != nullptr);
+            LOCK(pw->cs_wallet);
+            BOOST_REQUIRE(pw->Unlock(SecureString("Desc#Pass2026!")));
+        }
+
+        UniValue pPriv(UniValue::VARR);
+        pPriv.push_back(true);
+        const UniValue privList = CallWalletTestRPC("listdescriptors", pPriv, uri);
+        const UniValue& privDescs = find_value(privList, "descriptors");
+        BOOST_CHECK_GE(privDescs.size(), 9U);
+        bool sawUnlockedPriv = false;
+        for (size_t i = 0; i < privDescs.size(); ++i) {
+            std::string perr;
+            auto parsed = ParseDescriptor(find_value(privDescs[i], "desc").get_str(), perr, true);
+            if (parsed && parsed->HasPrivateKeys()) {
+                sawUnlockedPriv = true;
+            }
+        }
+        BOOST_CHECK(sawUnlockedPriv);
+
+        UniValue ga(UniValue::VARR);
+        ga.push_back("after_unlock");
+        ga.push_back("bech32m");
+        const std::string nextTr = CallWalletTestRPC("getnewaddress", ga, uri).get_str();
+        BOOST_CHECK(nextTr != trAddr);
+        const CTxDestination nextDest = DecodeDestination(nextTr);
+        BOOST_CHECK(boost::get<WitnessV1Taproot>(&nextDest) != nullptr);
+    }
+
+    g_wallet_manager.UnloadAllWallets();
+    bitdb.Flush(true);
+    bitdb.Reset();
+    g_sqlitedb.Flush(true);
+    g_sqlitedb.Reset();
+    fs::remove_all(WalletManager::GetWalletDir() / "wallets" / wName, ecClean);
+}
+
+BOOST_AUTO_TEST_CASE(wallet_bip86_taproot_spendability_and_tx)
+{
+    mempool.clear();
+    CWallet& wallet = *pwalletMain;
+    CTxDestination trRecvDest, destOut;
+    {
+        LOCK2(cs_main, wallet.cs_wallet);
+        wallet.SetMinVersion(FEATURE_PRE_SPLIT_KEYPOOL);
+        wallet.SetupSPKM(false);
+
+        CPubKey recvPub;
+        BOOST_REQUIRE(wallet.GetKeyFromPool(recvPub, HDChain::ChangeType::EXTERNAL));
+        const CXOnlyPubKey intX(recvPub);
+        const CXOnlyPubKey outX(intX.CreateTapTweak(nullptr, nullptr));
+        trRecvDest = WitnessV1Taproot(outX);
+        BOOST_CHECK_EQUAL(IsMine(wallet, trRecvDest), ISMINE_SPENDABLE);
+
+        BOOST_REQUIRE(wallet.getNewAddress(destOut, "tr_out").result);
+
+        // Encrypt & lock wallet: BIP-86 output must remain ISMINE_SPENDABLE via AddCryptedKey -> RegisterKeyPathTaprootLocked
+        const SecureString pass("TapPass2026!");
+        BOOST_REQUIRE(wallet.EncryptWallet(pass));
+        BOOST_CHECK(wallet.IsCrypted() && wallet.IsLocked());
+        BOOST_CHECK_EQUAL(IsMine(wallet, trRecvDest), ISMINE_SPENDABLE);
+
+        CWalletTx& wtxFund = ReceiveBalanceWith({CTxOut(50 * COIN, GetScriptForDestination(trRecvDest))}, wallet);
+        SimpleFakeMine(wtxFund, chainActive.Tip());
+
+        // Unlock to sign and spend the BIP-86 Taproot UTXO cleanly
+        BOOST_REQUIRE(wallet.Unlock(pass));
+
+        CWalletTx wtxSpend(&wallet);
+        CReserveKey reserveKey(&wallet);
+        CAmount fee = 0;
+        int changePos = -1;
+        std::string failReason;
+        std::vector<CRecipient> vecSend = {{GetScriptForDestination(destOut), 20 * COIN, false}};
+        BOOST_REQUIRE_MESSAGE(wallet.CreateTransaction(vecSend, wtxSpend, reserveKey, fee, changePos, failReason), failReason);
+
+        // Verify the created Taproot-spending transaction passes consensus VerifyScript with STANDARD_SCRIPT_VERIFY_FLAGS
+        const CTransaction txConst(wtxSpend);
+        BOOST_REQUIRE_EQUAL(txConst.vin.size(), 1U);
+        const CScript& prevSpk = wtxFund.vout[0].scriptPubKey;
+        PrecomputedTransactionData precom(txConst);
+        precom.Init(txConst, {CTxOut(50 * COIN, prevSpk)});
+        ScriptError serror = SCRIPT_ERR_UNKNOWN_ERROR;
+        BOOST_CHECK_MESSAGE(
+            VerifyScript(txConst.vin[0].scriptSig,
+                         prevSpk,
+                         &txConst.vin[0].scriptWitness,
+                         STANDARD_SCRIPT_VERIFY_FLAGS,
+                         TransactionSignatureChecker(&txConst, 0, 50 * COIN, precom),
+                         &serror),
+            ScriptErrorString(serror));
+
+        // Also test walletprocesspsbt on a Taproot input (unsigned metadata population + signing)
+        CMutableTransaction mtxPsbt;
+        mtxPsbt.nVersion = 2;
+        mtxPsbt.vin.emplace_back(COutPoint(wtxFund.GetHash(), 0));
+        mtxPsbt.vout.emplace_back(49 * COIN, GetScriptForDestination(destOut));
+        PartiallySignedTransaction psbt(mtxPsbt);
+        psbt.inputs[0].witness_utxo = wtxFund.vout[0];
+
+        UniValue metaParams(UniValue::VARR);
+        metaParams.push_back(EncodeBase64PSBT(psbt));
+        metaParams.push_back(false);
+        metaParams.push_back("ALL");
+        metaParams.push_back(true); // bip32derivs -> populate tap_internal_key prior to finalization
+        const UniValue metaRes = CallWalletTestRPC("walletprocesspsbt", metaParams);
+        BOOST_CHECK_EQUAL(find_value(metaRes, "complete").get_bool(), false);
+        PartiallySignedTransaction metaPsbt;
+        std::string decErr;
+        BOOST_REQUIRE(DecodeBase64PSBT(metaPsbt, find_value(metaRes, "psbt").get_str(), decErr));
+        BOOST_CHECK(!metaPsbt.inputs[0].tap_internal_key.IsNull());
+
+        UniValue psbtParams(UniValue::VARR);
+        psbtParams.push_back(EncodeBase64PSBT(psbt));
+        psbtParams.push_back(true);
+        const UniValue pRes = CallWalletTestRPC("walletprocesspsbt", psbtParams);
+        BOOST_CHECK_EQUAL(find_value(pRes, "complete").get_bool(), true);
+
+        PartiallySignedTransaction signedPsbt;
+        BOOST_REQUIRE(DecodeBase64PSBT(signedPsbt, find_value(pRes, "psbt").get_str(), decErr));
+        BOOST_CHECK(!signedPsbt.inputs[0].final_script_witness.IsNull());
+
+        CMutableTransaction finalTx;
+        BOOST_REQUIRE(FinalizeAndExtractPSBT(signedPsbt, finalTx));
+        const CTransaction finalConst(finalTx);
+        PrecomputedTransactionData finalPrecom(finalConst);
+        finalPrecom.Init(finalConst, {CTxOut(50 * COIN, prevSpk)});
+        BOOST_CHECK(VerifyScript(finalConst.vin[0].scriptSig,
+                                 prevSpk,
+                                 &finalConst.vin[0].scriptWitness,
+                                 STANDARD_SCRIPT_VERIFY_FLAGS,
+                                 TransactionSignatureChecker(&finalConst, 0, 50 * COIN, finalPrecom),
+                                 &serror));
+    }
+}
+
+BOOST_AUTO_TEST_CASE(wallet_external_signer_hwi_end_to_end)
+{
+    if (pwalletMain) {
+        if (!g_wallet_manager.HasPointer(pwalletMain)) {
+            UnregisterValidationInterface(pwalletMain);
+            delete pwalletMain;
+        }
+        pwalletMain = nullptr;
+    }
+    g_wallet_manager.UnloadAllWallets();
+    bitdb.Flush(true);
+    bitdb.Reset();
+    g_sqlitedb.Flush(true);
+    g_sqlitedb.Reset();
+
+    SignerArgResetGuard argGuard;
+    const fs::path tmpDir = GetDataDir() / ("mock_hwi_" + fs::unique_path().string());
+    fs::create_directories(tmpDir);
+    struct DirCleanup {
+        fs::path p;
+        ~DirCleanup()
+        {
+            boost::system::error_code ec;
+            fs::remove_all(p, ec);
+        }
+    } dirCleanup{tmpDir};
+
+    // 1. Verify shell-metacharacter rejection in ParseCommandArgv
+    {
+        std::vector<std::string> argvOut;
+        std::string parseErr;
+        BOOST_CHECK(!ExternalSigner::ParseCommandArgv("/usr/bin/hwi; id", argvOut, parseErr));
+        BOOST_CHECK(!ExternalSigner::ParseCommandArgv("/usr/bin/hwi | cat", argvOut, parseErr));
+        BOOST_CHECK(!ExternalSigner::ParseCommandArgv("/usr/bin/hwi $(id)", argvOut, parseErr));
+        BOOST_CHECK(ExternalSigner::ParseCommandArgv("/usr/bin/python3 /tmp/hwi.py", argvOut, parseErr));
+    }
+
+    // 2. Derive real deterministic keys for the mock external signer (BIP-84 + BIP-86)
+    std::vector<unsigned char> seed(32, 0x5A);
+    CExtKey master;
+    master.SetSeed(seed.data(), seed.size());
+    const CKeyID rootId = master.Neuter().pubkey.GetID();
+    const std::string fp = HexStr(rootId.begin(), rootId.begin() + 4);
+
+    CExtKey acct84, acct86;
+    BOOST_REQUIRE(master.Derive(acct84, 84 | 0x80000000U));
+    BOOST_REQUIRE(master.Derive(acct86, 86 | 0x80000000U));
+    const std::string xpub84 = KeyIO::EncodeExtPubKey(acct84.Neuter());
+    const std::string xpub86 = KeyIO::EncodeExtPubKey(acct86.Neuter());
+
+    const std::string descWpkhRecv = AddDescriptorChecksum("wpkh([" + fp + "/84h]" + xpub84 + "/0/*)");
+    const std::string descWpkhInt = AddDescriptorChecksum("wpkh([" + fp + "/84h]" + xpub84 + "/1/*)");
+    const std::string descTrRecv = AddDescriptorChecksum("tr([" + fp + "/86h]" + xpub86 + "/0/*)");
+    const std::string descTrInt = AddDescriptorChecksum("tr([" + fp + "/86h]" + xpub86 + "/1/*)");
+
+    // Build mock HWI Python executable & state file inside tmpDir
+    const fs::path scriptPath = tmpDir / "mock_hwi.py";
+    const fs::path cfgPath = tmpDir / "mock_cfg.json";
+    {
+        std::ofstream py(scriptPath.string());
+        py << "#!/usr/bin/env python3\n"
+           << "import json, sys\n"
+           << "with open(" << UniValue(cfgPath.string()).write() << ", 'r') as f:\n"
+           << "    cfg = json.load(f)\n"
+           << "args = sys.argv[1:]\n"
+           << "cmd = None\n"
+           << "for a in args:\n"
+           << "    if a in ('enumerate', 'getdescriptors', 'displayaddress', 'signtx'):\n"
+           << "        cmd = a\n"
+           << "        break\n"
+           << "if cmd == 'enumerate':\n"
+           << "    print(json.dumps([{'fingerprint': cfg['fp'], 'type': 'trezor', 'model': 'trezor_t', 'label': 'MockHWI'}]))\n"
+           << "elif cmd == 'getdescriptors':\n"
+           << "    print(json.dumps({'receive': cfg['receive'], 'internal': cfg['internal']}))\n"
+           << "elif cmd == 'displayaddress':\n"
+           << "    idx = args.index('--desc')\n"
+           << "    desc = args[idx + 1]\n"
+           << "    if cfg.get('force_bad_addr'):\n"
+           << "        print(json.dumps({'address': cfg['bad_addr']}))\n"
+           << "    else:\n"
+           << "        print(json.dumps({'address': cfg['display_map'][desc]}))\n"
+           << "elif cmd == 'signtx':\n"
+           << "    if cfg.get('force_mutate_tx'):\n"
+           << "        print(json.dumps({'psbt': cfg['mutated_psbt']}))\n"
+           << "    else:\n"
+           << "        print(json.dumps({'psbt': cfg['signed_psbt']}))\n"
+           << "else:\n"
+           << "    sys.exit(2)\n";
+    }
+#ifndef WIN32
+    BOOST_REQUIRE_EQUAL(::chmod(scriptPath.string().c_str(), 0755), 0);
+#endif
+
+    auto writeCfg = [&](const UniValue& cfg) {
+        std::ofstream out(cfgPath.string());
+        out << cfg.write(2);
+    };
+
+    UniValue cfg(UniValue::VOBJ);
+    cfg.pushKV("fp", fp);
+    UniValue recArr(UniValue::VARR), intArr(UniValue::VARR);
+    recArr.push_back(descWpkhRecv);
+    recArr.push_back(descTrRecv);
+    intArr.push_back(descWpkhInt);
+    intArr.push_back(descTrInt);
+    cfg.pushKV("receive", recArr);
+    cfg.pushKV("internal", intArr);
+    cfg.pushKV("display_map", UniValue(UniValue::VOBJ));
+    cfg.pushKV("bad_addr", EncodeDestination(WitnessV0KeyHash(rootId)));
+    cfg.pushKV("force_bad_addr", false);
+    cfg.pushKV("force_mutate_tx", false);
+    cfg.pushKV("signed_psbt", "");
+    cfg.pushKV("mutated_psbt", "");
+    writeCfg(cfg);
+
+    mapArgs["-signer"] = scriptPath.string();
+
+    // 3. enumeratesigners RPC
+    {
+        const UniValue res = CallWalletTestRPC("enumeratesigners", UniValue(UniValue::VARR));
+        const UniValue& signers = find_value(res, "signers");
+        BOOST_REQUIRE_EQUAL(signers.size(), 1U);
+        BOOST_CHECK_EQUAL(find_value(signers[0], "fingerprint").get_str(), fp);
+    }
+
+    // 4. createwallet with external_signer=true
+    const std::string extName = "hwi_watch";
+    const std::string extUri = "/wallet/" + extName;
+    boost::system::error_code ecClean;
+    fs::remove_all(WalletManager::GetWalletDir() / "wallets" / extName, ecClean);
+    {
+        UniValue p(UniValue::VARR);
+        p.push_back(extName);
+        p.push_back(true);         // disable_private_keys
+        p.push_back(false);        // blank
+        p.push_back(NullUniValue); // passphrase
+        p.push_back(false);        // avoid_reuse
+        p.push_back(true);         // descriptors
+        p.push_back(true);         // external_signer
+        const UniValue res = CallWalletTestRPC("createwallet", p);
+        BOOST_CHECK_EQUAL(find_value(res, "name").get_str(), extName);
+    }
+
+    const UniValue extInfo = CallWalletTestRPC("getwalletinfo", UniValue(UniValue::VARR), extUri);
+    BOOST_CHECK_EQUAL(find_value(extInfo, "descriptors").get_bool(), true);
+    BOOST_CHECK_EQUAL(find_value(extInfo, "external_signer").get_bool(), true);
+    BOOST_CHECK_EQUAL(find_value(extInfo, "private_keys_enabled").get_bool(), false);
+
+    // 5. Derive bech32m Taproot address from external-signer wallet & verify walletdisplayaddress + mismatch guard
+    UniValue ga(UniValue::VARR);
+    ga.push_back("hw_tr");
+    ga.push_back("bech32m");
+    const std::string hwTrAddr = CallWalletTestRPC("getnewaddress", ga, extUri).get_str();
+    const CTxDestination hwDest = DecodeDestination(hwTrAddr);
+    BOOST_REQUIRE(boost::get<WitnessV1Taproot>(&hwDest) != nullptr);
+
+    std::shared_ptr<CWallet> pExtWallet = g_wallet_manager.GetWallet(extName);
+    BOOST_REQUIRE(pExtWallet != nullptr);
+    std::string concreteDesc, outFp;
+    BOOST_REQUIRE(pExtWallet->FindDescriptorForScript(GetScriptForDestination(hwDest), concreteDesc, outFp));
+    BOOST_CHECK_EQUAL(outFp, fp);
+
+    {
+        UniValue dMap(UniValue::VOBJ);
+        dMap.pushKV(concreteDesc, hwTrAddr);
+        cfg.pushKV("display_map", dMap);
+        writeCfg(cfg);
+
+        UniValue da(UniValue::VARR);
+        da.push_back(hwTrAddr);
+        const UniValue dispRes = CallWalletTestRPC("walletdisplayaddress", da, extUri);
+        BOOST_CHECK_EQUAL(find_value(dispRes, "address").get_str(), hwTrAddr);
+
+        // MITM mismatched address from hardware wallet must fail cleanly
+        cfg.pushKV("force_bad_addr", true);
+        writeCfg(cfg);
+        BOOST_CHECK_THROW(CallWalletTestRPCRaw("walletdisplayaddress", da, extUri), UniValue);
+        cfg.pushKV("force_bad_addr", false);
+    }
+
+    // 6. External PSBT signing + transaction-mutation guard
+    CExtKey chain0, child0;
+    BOOST_REQUIRE(acct86.Derive(chain0, 0));
+    BOOST_REQUIRE(chain0.Derive(child0, 0));
+    CBasicKeyStore hwPrivStore;
+    BOOST_REQUIRE(hwPrivStore.AddKey(child0.key));
+
+    const CScript utxoSpk = GetScriptForDestination(hwDest);
+    CMutableTransaction mtxPsbt;
+    mtxPsbt.nVersion = 2;
+    mtxPsbt.vin.emplace_back(COutPoint(GetRandHash(), 0));
+    mtxPsbt.vout.emplace_back(9 * COIN, utxoSpk);
+    PartiallySignedTransaction unsignedPsbt(mtxPsbt);
+    unsignedPsbt.inputs[0].witness_utxo = CTxOut(10 * COIN, utxoSpk);
+
+    PartiallySignedTransaction signedPsbt = unsignedPsbt;
+    {
+        LOCK(cs_main);
+        // Wallet populates BIP-341 tap_internal_key / tap_bip32_paths via walletprocesspsbt(..., sign=false)
+        UniValue ppMeta(UniValue::VARR);
+        ppMeta.push_back(EncodeBase64PSBT(unsignedPsbt));
+        ppMeta.push_back(false);
+        const UniValue metaRes = CallWalletTestRPC("walletprocesspsbt", ppMeta, extUri);
+        std::string dErr;
+        BOOST_REQUIRE(DecodeBase64PSBT(signedPsbt, find_value(metaRes, "psbt").get_str(), dErr));
+    }
+    BOOST_REQUIRE(SignPSBTInput(hwPrivStore, signedPsbt, 0));
+    BOOST_REQUIRE(FinalizePSBT(signedPsbt));
+
+    // Also build a mutated-output PSBT to verify ExternalSigner::SignTransaction rejects topology/hash tampering
+    CMutableTransaction mtxMut = mtxPsbt;
+    mtxMut.vout[0].nValue -= 1000;
+    PartiallySignedTransaction mutatedPsbt(mtxMut);
+    mutatedPsbt.inputs[0].witness_utxo = CTxOut(10 * COIN, utxoSpk);
+
+    cfg.pushKV("signed_psbt", EncodeBase64PSBT(signedPsbt));
+    cfg.pushKV("mutated_psbt", EncodeBase64PSBT(mutatedPsbt));
+    writeCfg(cfg);
+
+    {
+        UniValue ppSign(UniValue::VARR);
+        ppSign.push_back(EncodeBase64PSBT(unsignedPsbt));
+        ppSign.push_back(true);
+        const UniValue signRes = CallWalletTestRPC("walletprocesspsbt", ppSign, extUri);
+        BOOST_CHECK_EQUAL(find_value(signRes, "complete").get_bool(), true);
+
+        PartiallySignedTransaction merged;
+        std::string decErr;
+        BOOST_REQUIRE(DecodeBase64PSBT(merged, find_value(signRes, "psbt").get_str(), decErr));
+        CMutableTransaction finalTx;
+        BOOST_REQUIRE(FinalizeAndExtractPSBT(merged, finalTx));
+        const CTransaction finalConst(finalTx);
+        PrecomputedTransactionData precom(finalConst);
+        precom.Init(finalConst, {CTxOut(10 * COIN, utxoSpk)});
+        ScriptError serror = SCRIPT_ERR_UNKNOWN_ERROR;
+        BOOST_CHECK(VerifyScript(finalConst.vin[0].scriptSig,
+                                 utxoSpk,
+                                 &finalConst.vin[0].scriptWitness,
+                                 STANDARD_SCRIPT_VERIFY_FLAGS,
+                                 TransactionSignatureChecker(&finalConst, 0, 10 * COIN, precom),
+                                 &serror));
+
+        // Mutated tx returned by rogue signer must be rejected
+        cfg.pushKV("force_mutate_tx", true);
+        writeCfg(cfg);
+        BOOST_CHECK_THROW(CallWalletTestRPCRaw("walletprocesspsbt", ppSign, extUri), UniValue);
+    }
+
+    pExtWallet.reset();
+    g_wallet_manager.UnloadAllWallets();
+    bitdb.Flush(true);
+    bitdb.Reset();
+    g_sqlitedb.Flush(true);
+    g_sqlitedb.Reset();
+    fs::remove_all(WalletManager::GetWalletDir() / "wallets" / extName, ecClean);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

@@ -9,6 +9,7 @@
 
 #include "base58.h"
 #include "clientversion.h"
+#include "external_signer.h"
 #include "httpserver.h"
 #include "init.h"
 #include "main.h"
@@ -17,10 +18,12 @@
 #include "netbase.h"
 #include "policy/policy.h"
 #include "rpc/server.h"
+#include "script/descriptor.h"
 #include "script/ismine.h"
 #include "script/standard.h"
 #include "timedata.h"
 #include "util.h"
+#include "util/bip322.h"
 #ifdef ENABLE_WALLET
 #include "wallet/wallet.h"
 #include "wallet/walletdb.h"
@@ -555,7 +558,7 @@ UniValue verifymessage(const JSONRPCRequest& request)
     if (request.fHelp || request.params.size() != 3)
         throw std::runtime_error(
             "verifymessage \"KRISTAaddress\" \"signature\" \"message\"\n"
-            "\nVerify a signed message\n"
+            "\nVerify a signed message (supports Legacy P2PKH and BIP-322 simple/full proofs)\n"
 
             "\nArguments:\n"
             "1. \"KRISTAaddress\"  (string, required) The KRISTA address to use for the signature.\n"
@@ -585,10 +588,8 @@ UniValue verifymessage(const JSONRPCRequest& request)
     if (!IsValidDestination(destination))
         throw JSONRPCError(RPC_TYPE_ERROR, "Invalid address");
 
-    const CKeyID* keyID = boost::get<CKeyID>(&destination);
-    if (!keyID) {
-        throw JSONRPCError(RPC_TYPE_ERROR, "Address does not refer to key");
-    }
+    if (strSign.find('\0') != std::string::npos)
+        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Malformed base64 encoding");
 
     bool fInvalid = false;
     std::vector<unsigned char> vchSig = DecodeBase64(strSign.c_str(), &fInvalid);
@@ -596,15 +597,291 @@ UniValue verifymessage(const JSONRPCRequest& request)
     if (fInvalid)
         throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Malformed base64 encoding");
 
-    CHashWriter ss(SER_GETHASH, 0);
-    ss << strMessageMagic;
-    ss << strMessage;
+    const CKeyID* keyID = boost::get<CKeyID>(&destination);
+    if (keyID && vchSig.size() == 65) {
+        CHashWriter ss(SER_GETHASH, 0);
+        ss << strMessageMagic;
+        ss << strMessage;
 
-    CPubKey pubkey;
-    if (!pubkey.RecoverCompact(ss.GetHash(), vchSig))
-        return false;
+        CPubKey pubkey;
+        if (pubkey.RecoverCompact(ss.GetHash(), vchSig) && pubkey.GetID() == *keyID) {
+            return true;
+        }
+    }
 
-    return (pubkey.GetID() == *keyID);
+    const CScript scriptPubKey = GetScriptForDestination(destination);
+    return VerifyMessageBIP322(scriptPubKey, strSign, strMessage);
+}
+
+UniValue createmusig2bip322(const JSONRPCRequest& request)
+{
+    if (request.fHelp || request.params.size() < 3 || request.params.size() > 4)
+        throw std::runtime_error(
+            "createmusig2bip322 \"prepare|finalize\" \"taproot_address\" \"message\" ( \"signature_hex\" )\n"
+            "\nPrepare or finalize a BIP-322 simple signature proof for a MuSig2 Taproot (bech32m) address.\n"
+            "\nArguments:\n"
+            "1. \"mode\"             (string, required) 'prepare' or 'finalize'\n"
+            "2. \"taproot_address\"  (string, required) Target P2TR (bech32m) address\n"
+            "3. \"message\"          (string, required) Message to sign/prove\n"
+            "4. \"signature_hex\"    (string, required for finalize) 64-byte aggregate BIP-340 Schnorr signature hex\n"
+            "\nResult (prepare):\n"
+            "{\n"
+            "  \"address\" : \"...\",\n"
+            "  \"scriptPubKey\" : \"...\",\n"
+            "  \"message_hash\" : \"...\",\n"
+            "  \"to_spend_txid\" : \"...\",\n"
+            "  \"sighash\" : \"...\",\n"
+            "  \"sighash_uint256\" : \"...\"\n"
+            "}\n"
+            "\nResult (finalize):\n"
+            "{\n"
+            "  \"address\" : \"...\",\n"
+            "  \"signature\" : \"base64\",\n"
+            "  \"verified\" : true\n"
+            "}\n");
+
+    const std::string mode = request.params[0].get_str();
+    const std::string addrStr = request.params[1].get_str();
+    const std::string message = request.params[2].get_str();
+
+    CTxDestination dest = DecodeDestination(addrStr);
+    if (!IsValidDestination(dest)) {
+        throw JSONRPCError(RPC_TYPE_ERROR, "Invalid address");
+    }
+    const WitnessV1Taproot* taproot = boost::get<WitnessV1Taproot>(&dest);
+    if (!taproot) {
+        throw JSONRPCError(RPC_TYPE_ERROR, "Address must be a P2TR (bech32m) Taproot address");
+    }
+
+    const CScript scriptPubKey = GetScriptForDestination(dest);
+
+    if (mode == "prepare") {
+        if (request.params.size() != 3) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "'prepare' expects exactly 3 parameters");
+        }
+        uint256 toSpendTxid;
+        uint256 sighash;
+        std::string err;
+        if (!CreateMuSig2BIP322Sighash(scriptPubKey, message, toSpendTxid, sighash, err)) {
+            throw JSONRPCError(RPC_MISC_ERROR, err.empty() ? "Failed to prepare BIP-322 MuSig2 sighash" : err);
+        }
+        const uint256 msgHash = BIP322MessageHash(message);
+
+        UniValue res(UniValue::VOBJ);
+        res.pushKV("address", EncodeDestination(dest));
+        res.pushKV("scriptPubKey", HexStr(scriptPubKey.begin(), scriptPubKey.end()));
+        res.pushKV("message_hash", HexStr(msgHash.begin(), msgHash.end()));
+        res.pushKV("to_spend_txid", toSpendTxid.GetHex());
+        res.pushKV("sighash", HexStr(sighash.begin(), sighash.end()));
+        res.pushKV("sighash_uint256", sighash.GetHex());
+        return res;
+    }
+
+    if (mode == "finalize") {
+        if (request.params.size() != 4) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "'finalize' expects exactly 4 parameters");
+        }
+        const std::string sigHex = request.params[3].get_str();
+        if (!IsHex(sigHex)) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "signature_hex must be valid hex");
+        }
+        const std::vector<unsigned char> sigBytes = ParseHex(sigHex);
+        if (sigBytes.size() != 64) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "signature_hex must be exactly 64 bytes (128 hex chars)");
+        }
+        std::string sigBase64;
+        std::string err;
+        if (!FinalizeMuSig2BIP322(scriptPubKey, message, sigBytes, sigBase64, err)) {
+            throw JSONRPCError(RPC_VERIFY_ERROR, err.empty() ? "BIP-322 finalization/verification failed" : err);
+        }
+        UniValue res(UniValue::VOBJ);
+        res.pushKV("address", EncodeDestination(dest));
+        res.pushKV("signature", sigBase64);
+        res.pushKV("verified", true);
+        return res;
+    }
+
+    throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid mode; expected 'prepare' or 'finalize'");
+}
+
+UniValue getdescriptorinfo(const JSONRPCRequest& request)
+{
+    if (request.fHelp || request.params.size() != 1)
+        throw std::runtime_error(
+            "getdescriptorinfo \"descriptor\"\n"
+            "\nAnalyses a descriptor.\n"
+            "\nArguments:\n"
+            "1. descriptor    (string, required) The descriptor.\n"
+            "\nResult:\n"
+            "{\n"
+            "  \"descriptor\" : \"desc\",         (string) The descriptor in canonical form, without private keys\n"
+            "  \"checksum\" : \"checksum\",       (string) The checksum for the input descriptor\n"
+            "  \"isrange\" : true|false,          (boolean) Whether the descriptor is ranged\n"
+            "  \"issolvable\" : true|false,       (boolean) Whether the descriptor is solvable\n"
+            "  \"hasprivatekeys\" : true|false    (boolean) Whether the input descriptor contained at least one private key\n"
+            "}\n");
+
+    RPCTypeCheck(request.params, boost::assign::list_of(UniValue::VSTR));
+    const std::string descStr = request.params[0].get_str();
+
+    std::string stripped;
+    std::string csumErr;
+    if (!CheckDescriptorChecksum(descStr, stripped, csumErr, false)) {
+        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, csumErr);
+    }
+    const std::string inputChecksum = DescriptorChecksum(stripped);
+    if (inputChecksum.empty()) {
+        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid character in descriptor");
+    }
+
+    std::vector<std::unique_ptr<Descriptor>> parsed;
+    std::string parseErr;
+    if (!ParseDescriptors(descStr, parsed, parseErr, false) || parsed.empty()) {
+        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, parseErr.empty() ? "Invalid descriptor" : parseErr);
+    }
+
+    bool isRange = false;
+    bool isSolvable = true;
+    bool hasPrivateKeys = false;
+    for (const auto& d : parsed) {
+        if (d->IsRange()) isRange = true;
+        if (!d->IsSolvable()) isSolvable = false;
+        if (d->HasPrivateKeys()) hasPrivateKeys = true;
+    }
+
+    // Reconstruct canonical public descriptor (keeping multipath tuple if multi-branch)
+    std::string canonicalDesc;
+    if (parsed.size() == 1) {
+        canonicalDesc = parsed[0]->ToString();
+    } else {
+        // Check if input itself used multipath; preserve checksummed normalized form
+        canonicalDesc = AddDescriptorChecksum(stripped);
+    }
+
+    UniValue ret(UniValue::VOBJ);
+    ret.pushKV("descriptor", canonicalDesc);
+    ret.pushKV("checksum", inputChecksum);
+    ret.pushKV("isrange", isRange);
+    ret.pushKV("issolvable", isSolvable);
+    ret.pushKV("hasprivatekeys", hasPrivateKeys);
+    return ret;
+}
+
+UniValue deriveaddresses(const JSONRPCRequest& request)
+{
+    if (request.fHelp || request.params.size() < 1 || request.params.size() > 2)
+        throw std::runtime_error(
+            "deriveaddresses \"descriptor\" ( range )\n"
+            "\nDerives one or more addresses corresponding to an output descriptor.\n"
+            "\nArguments:\n"
+            "1. descriptor    (string, required) The descriptor.\n"
+            "2. range         (numeric or array, optional) Derivation index range (n -> [0, n], or [begin, end]).\n"
+            "\nResult:\n"
+            "[ \"address\", ... ]\n");
+
+    RPCTypeCheck(request.params, boost::assign::list_of(UniValue::VSTR), true);
+    const std::string descStr = request.params[0].get_str();
+
+    std::vector<std::unique_ptr<Descriptor>> parsed;
+    std::string parseErr;
+    if (!ParseDescriptors(descStr, parsed, parseErr, false) || parsed.empty()) {
+        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, parseErr);
+    }
+
+    bool anyRange = false;
+    for (const auto& d : parsed) {
+        if (d->IsRange()) anyRange = true;
+    }
+
+    int64_t rangeBegin = 0;
+    int64_t rangeEnd = 0;
+    const bool hasRangeArg = (request.params.size() > 1 && !request.params[1].isNull());
+    if (anyRange) {
+        if (!hasRangeArg) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "Range must be specified for a ranged descriptor");
+        }
+        const UniValue& rv = request.params[1];
+        if (rv.isNum()) {
+            rangeEnd = rv.get_int64();
+            if (rangeEnd < 0 || rangeEnd > 10000) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "Range end out of bounds [0, 10000]");
+            }
+        } else if (rv.isArray() && rv.size() == 2 && rv[0].isNum() && rv[1].isNum()) {
+            rangeBegin = rv[0].get_int64();
+            rangeEnd = rv[1].get_int64();
+            if (rangeBegin < 0 || rangeEnd < rangeBegin || (rangeEnd - rangeBegin) > 10000) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "Range should be greater or equal than 0 and span <= 10000");
+            }
+        } else {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "Range must be integer or [begin, end] array");
+        }
+    } else if (hasRangeArg) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Range should not be specified for an un-ranged descriptor");
+    }
+
+    UniValue addresses(UniValue::VARR);
+    for (const auto& d : parsed) {
+        for (int64_t pos = rangeBegin; pos <= rangeEnd; ++pos) {
+            FlatSigningProvider provider;
+            std::vector<CScript> scripts;
+            std::string expErr;
+            if (!d->Expand(static_cast<int>(pos), nullptr, scripts, provider, expErr)) {
+                throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, expErr);
+            }
+            for (const CScript& spk : scripts) {
+                CTxDestination dest;
+                if (!ExtractDestination(spk, dest)) {
+                    throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Descriptor does not have a corresponding address");
+                }
+                const std::string addr = EncodeDestination(dest);
+                if (addr.empty()) {
+                    throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Cannot encode destination address");
+                }
+                addresses.push_back(addr);
+            }
+        }
+    }
+    return addresses;
+}
+
+UniValue enumeratesigners(const JSONRPCRequest& request)
+{
+    if (request.fHelp || request.params.size() != 0)
+        throw std::runtime_error(
+            "enumeratesigners\n"
+            "\nReturns a list of external signers from -signer.\n"
+            "\nResult:\n"
+            "{\n"
+            "  \"signers\": [\n"
+            "    {\n"
+            "      \"fingerprint\": \"hex\",\n"
+            "      \"name\": \"str\"\n"
+            "    }, ...\n"
+            "  ]\n"
+            "}\n");
+
+    const std::string signerCmd = GetArg("-signer", "");
+    if (signerCmd.empty()) {
+        throw JSONRPCError(RPC_MISC_ERROR, "Error: restart kristatechd with -signer=<cmd>");
+    }
+
+    std::vector<ExternalSigner> signers;
+    std::string err;
+    if (!ExternalSigner::Enumerate(signerCmd, signers, ExternalSigner::NetworkChainName(), err)) {
+        throw JSONRPCError(RPC_MISC_ERROR, err.empty() ? "External signer enumeration failed" : err);
+    }
+
+    UniValue arr(UniValue::VARR);
+    for (const ExternalSigner& s : signers) {
+        UniValue entry(UniValue::VOBJ);
+        entry.pushKV("fingerprint", s.m_fingerprint);
+        entry.pushKV("name", s.m_name);
+        arr.push_back(entry);
+    }
+
+    UniValue ret(UniValue::VOBJ);
+    ret.pushKV("signers", arr);
+    return ret;
 }
 
 UniValue setmocktime(const JSONRPCRequest& request)

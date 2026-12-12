@@ -7,6 +7,7 @@
 
 #include "crypto/common.h"
 #include "crypto/sha256.h"
+#include "external_signer.h"
 #include "init.h"
 #include "main.h"
 #include "rpc/protocol.h"
@@ -583,15 +584,17 @@ std::shared_ptr<CWallet> WalletManager::CreateWallet(
     errOut.clear();
     rpcErrCodeOut = RPC_WALLET_ERROR;
 
-    if (descriptors) {
-        rpcErrCodeOut = RPC_INVALID_PARAMETER;
-        errOut = "Descriptor wallets are scheduled for Faz 4.2 and are not yet enabled";
-        return nullptr;
-    }
     if (externalSigner) {
-        rpcErrCodeOut = RPC_INVALID_PARAMETER;
-        errOut = "External signer wallets are scheduled for Faz 4.2 and are not yet enabled";
-        return nullptr;
+        if (!disablePrivateKeys || !descriptors) {
+            rpcErrCodeOut = RPC_INVALID_PARAMETER;
+            errOut = "External signer wallets require disable_private_keys=true and descriptors=true";
+            return nullptr;
+        }
+        if (!passphrase.empty()) {
+            rpcErrCodeOut = RPC_INVALID_PARAMETER;
+            errOut = "Passphrase provided for an external signer wallet";
+            return nullptr;
+        }
     }
     if (disablePrivateKeys && !passphrase.empty()) {
         rpcErrCodeOut = RPC_INVALID_PARAMETER;
@@ -655,11 +658,83 @@ std::shared_ptr<CWallet> WalletManager::CreateWallet(
         if (disablePrivateKeys) walletFlags |= WALLET_FLAG_DISABLE_PRIVATE_KEYS;
         if (blank) walletFlags |= WALLET_FLAG_BLANK_WALLET;
         if (avoidReuse) walletFlags |= WALLET_FLAG_AVOID_REUSE;
+        if (descriptors) walletFlags |= WALLET_FLAG_DESCRIPTORS;
+        if (externalSigner) walletFlags |= WALLET_FLAG_EXTERNAL_SIGNER;
         pwallet->SetWalletFlag(walletFlags);
 
         if (!disablePrivateKeys && !blank) {
-            if (!pwallet->SetupSPKM(true) || !pwallet->TopUpKeyPool()) {
-                errOut = "Unable to generate initial HD seed and keypool";
+            if (descriptors) {
+                if (!pwallet->SetupSPKM(false) || (passphrase.empty() && !pwallet->SetupDefaultDescriptors())) {
+                    errOut = "Unable to generate initial descriptor wallet seed and default descriptors";
+                    g_sqlitedb.CloseDb(dbKey);
+                    g_sqlitedb.ClearBackendRegistration(dbKey);
+                    boost::system::error_code ec;
+                    fs::remove(absPath, ec);
+                    if (fCreatedParent) fs::remove(parentDir, ec);
+                    return nullptr;
+                }
+            } else {
+                if (!pwallet->SetupSPKM(true) || !pwallet->TopUpKeyPool()) {
+                    errOut = "Unable to generate initial HD seed and keypool";
+                    g_sqlitedb.CloseDb(dbKey);
+                    g_sqlitedb.ClearBackendRegistration(dbKey);
+                    boost::system::error_code ec;
+                    fs::remove(absPath, ec);
+                    if (fCreatedParent) fs::remove(parentDir, ec);
+                    return nullptr;
+                }
+            }
+        }
+        if (externalSigner && !blank) {
+            const std::string signerCmd = GetArg("-signer", "");
+            if (signerCmd.empty()) {
+                errOut = "External signer command (-signer) is required when creating a non-blank external signer wallet";
+                g_sqlitedb.CloseDb(dbKey);
+                g_sqlitedb.ClearBackendRegistration(dbKey);
+                boost::system::error_code ec;
+                fs::remove(absPath, ec);
+                if (fCreatedParent) fs::remove(parentDir, ec);
+                return nullptr;
+            }
+            std::vector<ExternalSigner> signers;
+            std::string signerErr;
+            if (!ExternalSigner::Enumerate(signerCmd, signers, ExternalSigner::NetworkChainName(), signerErr) || signers.size() != 1) {
+                errOut = signerErr.empty()
+                    ? strprintf("Expected 1 connected external signer, found %u", static_cast<unsigned>(signers.size()))
+                    : signerErr;
+                g_sqlitedb.CloseDb(dbKey);
+                g_sqlitedb.ClearBackendRegistration(dbKey);
+                boost::system::error_code ec;
+                fs::remove(absPath, ec);
+                if (fCreatedParent) fs::remove(parentDir, ec);
+                return nullptr;
+            }
+            UniValue descObj;
+            if (!signers[0].GetDescriptors(0, descObj, signerErr) || !descObj.isObject()) {
+                errOut = signerErr.empty() ? "External signer returned invalid descriptors" : signerErr;
+                g_sqlitedb.CloseDb(dbKey);
+                g_sqlitedb.ClearBackendRegistration(dbKey);
+                boost::system::error_code ec;
+                fs::remove(absPath, ec);
+                if (fCreatedParent) fs::remove(parentDir, ec);
+                return nullptr;
+            }
+            const uint64_t now = static_cast<uint64_t>(GetTime());
+            auto importSide = [&](const char* field, bool isInternal) -> bool {
+                if (!descObj.exists(field) || !descObj[field].isArray()) return true;
+                const UniValue& arr = descObj[field];
+                for (size_t i = 0; i < arr.size(); ++i) {
+                    if (!arr[i].isStr()) continue;
+                    std::vector<std::string> warnings;
+                    std::string impErr;
+                    if (!pwallet->ImportDescriptorRecord(arr[i].get_str(), /*active=*/true, 0, 19, 0, now, isInternal, "", warnings, impErr)) {
+                        errOut = strprintf("Failed importing external signer %s descriptor: %s", field, impErr);
+                        return false;
+                    }
+                }
+                return true;
+            };
+            if (!importSide("receive", false) || !importSide("internal", true)) {
                 g_sqlitedb.CloseDb(dbKey);
                 g_sqlitedb.ClearBackendRegistration(dbKey);
                 boost::system::error_code ec;

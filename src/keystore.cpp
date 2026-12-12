@@ -37,10 +37,68 @@ bool CBasicKeyStore::GetPubKey(const CKeyID &address, CPubKey &vchPubKeyOut) con
     return true;
 }
 
+void CBasicKeyStore::RegisterKeyPathTaprootLocked(const CPubKey& pubkey)
+{
+    if (!pubkey.IsCompressed() || !pubkey.IsValid()) {
+        return;
+    }
+    const CXOnlyPubKey internal(pubkey.begin() + 1, 32);
+    if (!internal.IsFullyValid()) {
+        return;
+    }
+    const CPubKey tweaked = internal.CreateTapTweak(nullptr, nullptr);
+    if (!tweaked.IsCompressed() || !tweaked.IsValid()) {
+        return;
+    }
+    const CXOnlyPubKey outKey(tweaked.begin() + 1, 32);
+    auto it = mapTaprootSpendInfo.find(outKey);
+    if (it != mapTaprootSpendInfo.end() && (it->second.hasMerkleRoot || !it->second.tapLeafScripts.empty())) {
+        return;
+    }
+    TaprootSpendInfo info;
+    info.internalKeyID = pubkey.GetID();
+    info.internalPubKey = internal;
+    info.merkleRoot = uint256();
+    info.hasMerkleRoot = false;
+    mapTaprootSpendInfo[outKey] = std::move(info);
+}
+
 bool CBasicKeyStore::AddKeyPubKey(const CKey& key, const CPubKey& pubkey)
 {
     LOCK(cs_KeyStore);
     mapKeys[pubkey.GetID()] = key;
+    RegisterKeyPathTaprootLocked(pubkey);
+    return true;
+}
+
+bool CBasicKeyStore::AddTaprootSpendInfo(const CXOnlyPubKey& outputKey, const TaprootSpendInfo& info)
+{
+    if (!outputKey.IsFullyValid()) {
+        return false;
+    }
+    LOCK(cs_KeyStore);
+    auto it = mapTaprootSpendInfo.find(outputKey);
+    if (it != mapTaprootSpendInfo.end() &&
+        (it->second.hasMerkleRoot || !it->second.tapLeafScripts.empty()) &&
+        !info.hasMerkleRoot && info.tapLeafScripts.empty()) {
+        // Keep existing script-tree commitment metadata, updating internal key linkage if missing
+        if (it->second.internalKeyID.IsNull() && !info.internalKeyID.IsNull()) {
+            it->second.internalKeyID = info.internalKeyID;
+        }
+        return true;
+    }
+    mapTaprootSpendInfo[outputKey] = info;
+    return true;
+}
+
+bool CBasicKeyStore::GetTaprootSpendInfo(const CXOnlyPubKey& outputKey, TaprootSpendInfo& infoOut) const
+{
+    LOCK(cs_KeyStore);
+    auto it = mapTaprootSpendInfo.find(outputKey);
+    if (it == mapTaprootSpendInfo.end()) {
+        return false;
+    }
+    infoOut = it->second;
     return true;
 }
 

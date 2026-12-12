@@ -98,6 +98,10 @@ public:
     //! Generate a new key
     CPubKey GenerateNewKey(CWalletDB& batch, const uint8_t& type = HDChain::ChangeType::EXTERNAL);
 
+    //! Derive BIP-44/49/84/86 child key for a specific BIP purpose on unlocked HD wallet
+    bool DerivePurposeNewKey(CWalletDB& batch, uint32_t purpose, uint8_t changeType, CPubKey& pubkeyOut);
+    void LoadPurposeCounter(uint32_t purpose, uint8_t changeType, uint32_t counter);
+
 
     //! Fetches a key from the keypool
     bool GetKeyFromPool(CPubKey &key, const uint8_t& changeType = HDChain::ChangeType::EXTERNAL);
@@ -144,6 +148,7 @@ private:
     std::map<CKeyID, int64_t> m_pool_key_to_index;
     // Tracks keypool indexes to CKeyIDs of keys that have been taken out of the keypool but may be returned to it
     std::map<int64_t, CKeyID> m_index_to_reserved_key;
+    std::map<std::pair<uint32_t, uint8_t>, uint32_t> m_purpose_counters;
 
     /* */
     bool AddKeyPubKeyInner(const CKey& key, const CPubKey &pubkey);

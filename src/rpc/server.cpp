@@ -322,6 +322,7 @@ static const CRPCCommand vRPCCommands[] =
         {"blockchain", "getrawmempool", &getrawmempool, true },
         {"blockchain", "gettxout", &gettxout, true },
         {"blockchain", "gettxoutsetinfo", &gettxoutsetinfo, true },
+        {"blockchain", "scantxoutset", &scantxoutset, true },
         {"blockchain", "invalidateblock", &invalidateblock, true },
         {"blockchain", "reconsiderblock", &reconsiderblock, true },
         {"blockchain", "verifychain", &verifychain, true },
@@ -367,6 +368,10 @@ static const CRPCCommand vRPCCommands[] =
 
         /* Utility functions */
         {"util", "createmultisig", &createmultisig, true },
+        {"util", "createmusig2bip322", &createmusig2bip322, true },
+        {"util", "deriveaddresses", &deriveaddresses, true },
+        {"util", "enumeratesigners", &enumeratesigners, true },
+        {"util", "getdescriptorinfo", &getdescriptorinfo, true },
         {"util", "logging", &logging, true },
         {"util", "validateaddress", &validateaddress, true }, /* uses wallet if enabled */
         {"util", "verifymessage", &verifymessage, true },

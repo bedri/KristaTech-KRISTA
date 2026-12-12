@@ -15,12 +15,14 @@
 #include "consensus/upgrades.h"
 #include "evo/deterministicmns.h"
 #include "evo/rewardledger.h"
+#include "init.h"
 #include "kernel.h"
 #include "llmq.h"
 #include "main.h"
 #include "masternode-payments.h"
 #include "policy/policy.h"
 #include "rpc/server.h"
+#include "script/descriptor.h"
 #include "sync.h"
 #include "txdb.h"
 #include "util.h"
@@ -30,6 +32,7 @@
 #include "wallet/wallet.h"
 
 #include <algorithm>
+#include <atomic>
 #include <limits>
 #include <stdint.h>
 #include <fstream>
@@ -1937,5 +1940,234 @@ UniValue getaccruedreward(const JSONRPCRequest& request)
         }
     }
     return obj;
+}
+
+namespace {
+std::atomic<bool> g_scantxoutset_in_progress{false};
+std::atomic<bool> g_scantxoutset_abort{false};
+std::atomic<int> g_scantxoutset_progress_x100{0};
+
+struct ScanTxOutSetGuard {
+    bool active{false};
+    ~ScanTxOutSetGuard() {
+        if (active) {
+            g_scantxoutset_abort.store(false);
+            g_scantxoutset_progress_x100.store(0);
+            g_scantxoutset_in_progress.store(false);
+        }
+    }
+};
+} // namespace
+
+UniValue scantxoutset(const JSONRPCRequest& request)
+{
+    if (request.fHelp || request.params.size() < 1 || request.params.size() > 2)
+        throw std::runtime_error(
+            "scantxoutset \"action\" ( [scanobjects,...] )\n"
+            "\nScans the unspent transaction output set for entries that match certain output descriptors.\n"
+            "\nArguments:\n"
+            "1. action                        (string, required) The action to execute\n"
+            "                                 \"start\" for starting a scan\n"
+            "                                 \"abort\" for aborting the scan (returns true when aborted)\n"
+            "                                 \"status\" for progress report (in %) of the current scan\n"
+            "2. scanobjects                   (array, optional) Array of scan objects. Required for \"start\" action\n"
+            "   [\n"
+            "     \"descriptor\",             (string) An output descriptor\n"
+            "     {\n"
+            "       \"desc\": \"descriptor\", (string, required) An output descriptor\n"
+            "       \"range\": n | [begin,end] (numeric or array, optional) Range for ranged descriptors (default=[0, 1000])\n"
+            "     }, ...\n"
+            "   ]\n"
+            "\nResult:\n"
+            "{\n"
+            "  \"success\": true|false,\n"
+            "  \"txouts\": n,\n"
+            "  \"bogosize\": n,\n"
+            "  \"total_amount\": x.xxx,\n"
+            "  \"height\": n,\n"
+            "  \"bestblock\": \"hex\",\n"
+            "  \"unspents\": [...]\n"
+            "}\n");
+
+    const std::string action = request.params[0].get_str();
+    if (action == "status") {
+        if (request.params.size() != 1) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "scantxoutset status takes no extra arguments");
+        }
+        if (!g_scantxoutset_in_progress.load()) {
+            return NullUniValue;
+        }
+        UniValue ret(UniValue::VOBJ);
+        ret.pushKV("progress", static_cast<double>(g_scantxoutset_progress_x100.load()) / 100.0);
+        return ret;
+    }
+    if (action == "abort") {
+        if (request.params.size() != 1) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "scantxoutset abort takes no extra arguments");
+        }
+        if (g_scantxoutset_in_progress.load()) {
+            g_scantxoutset_abort.store(true);
+            return true;
+        }
+        return false;
+    }
+    if (action != "start") {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid action: must be \"start\", \"abort\", or \"status\"");
+    }
+    if (request.params.size() != 2 || !request.params[1].isArray() || request.params[1].empty()) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "scanobjects must be a non-empty array for \"start\" action");
+    }
+
+    static constexpr size_t MAX_SCAN_SCRIPTS = 100000;
+    std::map<CScript, std::string> needles;
+    const UniValue& scanObjects = request.params[1];
+    for (size_t i = 0; i < scanObjects.size(); ++i) {
+        const UniValue& item = scanObjects[i];
+        std::string descStr;
+        int64_t rangeBegin = 0;
+        int64_t rangeEnd = 1000;
+        bool hasExplicitRange = false;
+        if (item.isStr()) {
+            descStr = item.get_str();
+        } else if (item.isObject()) {
+            if (!item.exists("desc") || !item["desc"].isStr()) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "Scan object missing required string field 'desc'");
+            }
+            descStr = item["desc"].get_str();
+            if (item.exists("range") && !item["range"].isNull()) {
+                hasExplicitRange = true;
+                const UniValue& rv = item["range"];
+                if (rv.isNum()) {
+                    rangeEnd = rv.get_int64();
+                    if (rangeEnd < 0 || rangeEnd > static_cast<int64_t>(MAX_SCAN_SCRIPTS)) {
+                        throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid range end");
+                    }
+                } else if (rv.isArray() && rv.size() == 2 && rv[0].isNum() && rv[1].isNum()) {
+                    rangeBegin = rv[0].get_int64();
+                    rangeEnd = rv[1].get_int64();
+                    if (rangeBegin < 0 || rangeEnd < rangeBegin || (rangeEnd - rangeBegin) > static_cast<int64_t>(MAX_SCAN_SCRIPTS)) {
+                        throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid range [begin, end]");
+                    }
+                } else {
+                    throw JSONRPCError(RPC_INVALID_PARAMETER, "range must be numeric or [begin, end] array");
+                }
+            }
+        } else {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "scanobjects entries must be descriptor strings or objects");
+        }
+
+        std::vector<std::unique_ptr<Descriptor>> parsed;
+        std::string parseErr;
+        if (!ParseDescriptors(descStr, parsed, parseErr, false) || parsed.empty()) {
+            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, parseErr.empty() ? "Invalid descriptor" : parseErr);
+        }
+        for (const auto& d : parsed) {
+            const int64_t startPos = d->IsRange() ? rangeBegin : 0;
+            const int64_t endPos = d->IsRange() ? rangeEnd : 0;
+            if (!d->IsRange() && hasExplicitRange) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "range should not be specified for an un-ranged descriptor");
+            }
+            for (int64_t pos = startPos; pos <= endPos; ++pos) {
+                if (needles.size() >= MAX_SCAN_SCRIPTS) {
+                    throw JSONRPCError(RPC_INVALID_PARAMETER, "Total expanded scan scripts exceeds limit (100000)");
+                }
+                FlatSigningProvider prov;
+                std::vector<CScript> scripts;
+                std::string expErr;
+                if (!d->Expand(static_cast<int>(pos), nullptr, scripts, prov, expErr)) {
+                    throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, expErr);
+                }
+                for (const CScript& spk : scripts) {
+                    needles[spk] = d->ToString();
+                }
+            }
+        }
+    }
+
+    bool expected = false;
+    if (!g_scantxoutset_in_progress.compare_exchange_strong(expected, true)) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Scan already in progress");
+    }
+    ScanTxOutSetGuard guard{true};
+    g_scantxoutset_abort.store(false);
+    g_scantxoutset_progress_x100.store(0);
+
+    UniValue unspents(UniValue::VARR);
+    CAmount totalAmount = 0;
+    uint64_t txouts = 0;
+    uint64_t bogosize = 0;
+    uint256 bestBlockHash;
+    int tipHeight = 0;
+    bool aborted = false;
+
+    {
+        LOCK(cs_main);
+        if (!pcoinsTip) {
+            throw JSONRPCError(RPC_INTERNAL_ERROR, "UTXO set database not initialized");
+        }
+        if (pblocktree) {
+            FlushStateToDisk();
+        } else {
+            pcoinsTip->Flush();
+        }
+
+        std::unique_ptr<CCoinsViewCursor> pcursor(pcoinsTip->Cursor());
+        if (!pcursor) {
+            throw JSONRPCError(RPC_INTERNAL_ERROR, "Unable to open UTXO set cursor");
+        }
+        bestBlockHash = pcursor->GetBestBlock();
+        auto itBlock = mapBlockIndex.find(bestBlockHash);
+        if (itBlock != mapBlockIndex.end() && itBlock->second) {
+            tipHeight = itBlock->second->nHeight;
+        } else {
+            tipHeight = chainActive.Height();
+        }
+
+        const uint64_t estTotal = std::max<uint64_t>(1, static_cast<uint64_t>(pcoinsTip->EstimateSize()) / 48ULL);
+        while (pcursor->Valid()) {
+            boost::this_thread::interruption_point();
+            if (g_scantxoutset_abort.load() || ShutdownRequested()) {
+                aborted = true;
+                break;
+            }
+            COutPoint key;
+            Coin coin;
+            if (pcursor->GetKey(key) && pcursor->GetValue(coin)) {
+                ++txouts;
+                bogosize += 50ULL + static_cast<uint64_t>(coin.out.scriptPubKey.size());
+                if ((txouts & 0xFFULL) == 0) {
+                    const int pct = static_cast<int>(std::min<uint64_t>(9999, (txouts * 10000ULL) / estTotal));
+                    g_scantxoutset_progress_x100.store(pct);
+                }
+                auto itMatch = needles.find(coin.out.scriptPubKey);
+                if (itMatch != needles.end()) {
+                    UniValue entry(UniValue::VOBJ);
+                    entry.pushKV("txid", key.hash.GetHex());
+                    entry.pushKV("vout", static_cast<int64_t>(key.n));
+                    entry.pushKV("scriptPubKey", HexStr(coin.out.scriptPubKey.begin(), coin.out.scriptPubKey.end()));
+                    entry.pushKV("desc", itMatch->second);
+                    entry.pushKV("amount", ValueFromAmount(coin.out.nValue));
+                    entry.pushKV("coinbase", static_cast<bool>(coin.fCoinBase));
+                    entry.pushKV("height", static_cast<int64_t>(coin.nHeight));
+                    unspents.push_back(entry);
+                    totalAmount += coin.out.nValue;
+                }
+            }
+            pcursor->Next();
+        }
+    }
+
+    g_scantxoutset_progress_x100.store(aborted ? g_scantxoutset_progress_x100.load() : 10000);
+
+    UniValue ret(UniValue::VOBJ);
+    ret.pushKV("success", !aborted);
+    ret.pushKV("searched_items", static_cast<int64_t>(needles.size()));
+    ret.pushKV("txouts", static_cast<int64_t>(txouts));
+    ret.pushKV("bogosize", static_cast<int64_t>(bogosize));
+    ret.pushKV("height", static_cast<int64_t>(tipHeight));
+    ret.pushKV("bestblock", bestBlockHash.GetHex());
+    ret.pushKV("unspents", unspents);
+    ret.pushKV("total_amount", ValueFromAmount(totalAmount));
+    return ret;
 }
 

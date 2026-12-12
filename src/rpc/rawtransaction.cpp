@@ -663,7 +663,7 @@ UniValue fundrawtransaction(const JSONRPCRequest& request)
             "   {\n"
             "     \"changeAddress\"     (string, optional, default pool address) The KRISTA address to receive the change\n"
             "     \"changePosition\"    (numeric, optional, default random) The index of the change output\n"
-            "     \"change_type\"       (string, optional, default=\"legacy\") The output type to use. Options are \"legacy\", \"p2sh-segwit\", and \"bech32\".\n"
+            "     \"change_type\"       (string, optional, default=\"legacy\") The output type to use. Options are \"legacy\", \"p2sh-segwit\", \"bech32\", and \"bech32m\".\n"
             "     \"includeWatching\"   (boolean, optional, default false) Also select inputs which are watch only\n"
             "     \"lockUnspents\"      (boolean, optional, default false) Lock selected unspent outputs\n"
             "     \"feeRate\"           (numeric, optional, default 0=estimate) Set a specific feerate (KRISTA per KB)\n"
@@ -716,7 +716,7 @@ UniValue fundrawtransaction(const JSONRPCRequest& request)
 
         if (options.exists("change_type")) {
             changeType = options["change_type"].get_str();
-            if (changeType != "legacy" && changeType != "p2sh-segwit" && changeType != "bech32") {
+            if (changeType != "legacy" && changeType != "p2sh-segwit" && changeType != "bech32" && changeType != "bech32m") {
                 throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Unknown change type '%s'", changeType));
             }
         }
@@ -785,6 +785,9 @@ public:
     bool GetWitnessScript(const uint256& hash, CScript& witnessScriptOut) const override { return first.GetWitnessScript(hash, witnessScriptOut) || second.GetWitnessScript(hash, witnessScriptOut); }
     bool HaveWatchOnly(const CScript& dest) const override { return first.HaveWatchOnly(dest) || second.HaveWatchOnly(dest); }
     bool HaveWatchOnly() const override { return first.HaveWatchOnly() || second.HaveWatchOnly(); }
+    bool GetTaprootSpendInfo(const CXOnlyPubKey& outputKey, TaprootSpendInfo& infoOut) const override {
+        return first.GetTaprootSpendInfo(outputKey, infoOut) || second.GetTaprootSpendInfo(outputKey, infoOut);
+    }
 };
 
 UniValue signrawtransaction(const JSONRPCRequest& request)

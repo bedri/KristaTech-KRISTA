@@ -1255,6 +1255,19 @@ bool SignPSBTInput(const CKeyStore& keystore, PartiallySignedTransaction& psbt, 
     if (fIsTaproot) {
         if (!txdata.m_spent_outputs_ready) return false;
         const CXOnlyPubKey qXOnly(utxo.scriptPubKey.data() + 2, 32);
+        TaprootSpendInfo tapInfo;
+        const bool haveTapInfo = keystore.GetTaprootSpendInfo(qXOnly, tapInfo);
+        if (haveTapInfo) {
+            if (input.tap_internal_key.IsNull() && tapInfo.internalPubKey.IsValid()) {
+                std::memcpy(input.tap_internal_key.begin(), tapInfo.internalPubKey.begin(), 32);
+            }
+            if (input.m_tap_merkle_root.IsNull() && tapInfo.hasMerkleRoot) {
+                input.m_tap_merkle_root = tapInfo.merkleRoot;
+            }
+            if (input.m_tap_leaf_scripts.empty() && !tapInfo.tapLeafScripts.empty()) {
+                input.m_tap_leaf_scripts = tapInfo.tapLeafScripts;
+            }
+        }
         const uint256* pMerkle = input.m_tap_merkle_root.IsNull() ? nullptr : &input.m_tap_merkle_root;
         uint256 tapSighash;
         if (!ComputeTaprootSighash(tx_const, static_cast<unsigned int>(index), use_sighash, SIGVERSION_TAPROOT, txdata, tapSighash)) {

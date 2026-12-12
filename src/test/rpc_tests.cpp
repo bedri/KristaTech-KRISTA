@@ -3081,14 +3081,12 @@ BOOST_AUTO_TEST_CASE(multiwallet_create_load_unload_routing_and_traversal)
         checkErrorCode("createwallet", p, "", RPC_INVALID_PARAMETER);
     }
     {
-        UniValue pDesc(UniValue::VARR);
-        pDesc.push_back("w_desc");
-        pDesc.push_back(false);
-        pDesc.push_back(false);
-        pDesc.push_back(NullUniValue);
-        pDesc.push_back(false);
-        pDesc.push_back(true); // descriptors
-        checkErrorCode("createwallet", pDesc, "", RPC_INVALID_PARAMETER);
+        UniValue pBadPass(UniValue::VARR);
+        pBadPass.push_back("w_watch_pass");
+        pBadPass.push_back(true);         // disable_private_keys
+        pBadPass.push_back(false);        // blank
+        pBadPass.push_back("secret");     // passphrase disallowed when disable_private_keys=true
+        checkErrorCode("createwallet", pBadPass, "", RPC_INVALID_PARAMETER);
     }
     {
         UniValue pExt(UniValue::VARR);

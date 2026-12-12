@@ -20,12 +20,14 @@
 #include "init.h"
 #include "guiinterfaceutil.h"
 #include "kernel.h"
+#include "key_io.h"
 #include "llmq.h"
 #include "masternode.h"
 #include "masternode-payments.h"
 #include "netbase.h"
 #include "policy/policy.h"
 #include "policy/rbf.h"
+#include "script/descriptor.h"
 #include "script/mescal.h"
 #include "script/sign.h"
 #include "script/standard.h"
@@ -136,6 +138,17 @@ PairResult CWallet::getNewAddress(CTxDestination& ret, const std::string address
 {
     LOCK(cs_wallet);
 
+    if (IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS)) {
+        std::string err;
+        std::string addrTypeStr = GetArg("-addresstype", "legacy");
+        if (!GetNewDescriptorDestination(addrTypeStr, false, ret, err, addressLabel)) {
+            return PairResult(false, new std::string(err));
+        }
+        if (!SetAddressBook(ret, addressLabel, purpose))
+            throw std::runtime_error("CWallet::getNewAddress() : SetAddressBook failed");
+        return PairResult(true);
+    }
+
     // Refill keypool if wallet is unlocked
     if (!IsLocked())
         TopUpKeyPool();
@@ -200,6 +213,11 @@ int64_t CWallet::GetKeyCreationTime(const CTxDestination& address)
         keyID = *k;
     } else if (const WitnessV0KeyHash* wk = boost::get<WitnessV0KeyHash>(&address)) {
         keyID = CKeyID(*wk);
+    } else if (const WitnessV1Taproot* tr = boost::get<WitnessV1Taproot>(&address)) {
+        TaprootSpendInfo tapInfo;
+        if (GetTaprootSpendInfo(*tr, tapInfo)) {
+            keyID = tapInfo.internalKeyID;
+        }
     } else if (const CScriptID* sid = boost::get<CScriptID>(&address)) {
         CScript subscript;
         txnouttype whichType;
@@ -223,6 +241,643 @@ static uint256 GetBLSKeyIV(const CKeyID& keyid)
     CHashWriter ss(SER_GETHASH, 0);
     ss << std::string("blskey") << keyid;
     return ss.GetHash();
+}
+
+static uint256 GetDescKeyIV(const uint256& id)
+{
+    CHashWriter ss(SER_GETHASH, 0);
+    ss << std::string("desckey") << id;
+    return ss.GetHash();
+}
+
+static std::vector<unsigned char> SerializeExtKeyList(const std::vector<CExtKey>& extKeys)
+{
+    std::vector<unsigned char> raw(extKeys.size() * BIP32_EXTKEY_SIZE);
+    for (size_t i = 0; i < extKeys.size(); ++i) {
+        extKeys[i].Encode(raw.data() + i * BIP32_EXTKEY_SIZE);
+    }
+    return raw;
+}
+
+static bool UnserializeExtKeyList(const std::vector<unsigned char>& raw, std::vector<CExtKey>& extKeysOut)
+{
+    extKeysOut.clear();
+    if (raw.empty() || (raw.size() % BIP32_EXTKEY_SIZE) != 0) {
+        return false;
+    }
+    extKeysOut.reserve(raw.size() / BIP32_EXTKEY_SIZE);
+    for (size_t off = 0; off < raw.size(); off += BIP32_EXTKEY_SIZE) {
+        CExtKey ek;
+        ek.Decode(raw.data() + off);
+        if (!ek.key.IsValid()) {
+            extKeysOut.clear();
+            return false;
+        }
+        extKeysOut.push_back(std::move(ek));
+    }
+    return true;
+}
+
+static uint256 ComputeDescriptorId(const std::string& canonicalPublicDesc)
+{
+    return Hash(canonicalPublicDesc.begin(), canonicalPublicDesc.end());
+}
+
+static bool ApplyProviderAtPos(CWallet* pwallet,
+                               const FlatSigningProvider& provider,
+                               const std::vector<CScript>& scripts,
+                               uint64_t timestamp,
+                               bool allowWatchOnlyImport,
+                               bool writeDb,
+                               std::string& errOut)
+{
+    AssertLockHeld(pwallet->cs_wallet);
+    std::set<CKeyID> addedKeys;
+    for (const auto& kv : provider.keys) {
+        const CKeyID& kid = kv.first;
+        const CKey& priv = kv.second;
+        if (pwallet->IsPrivateKeysDisabled()) continue;
+        auto itPk = provider.pubkeys.find(kid);
+        if (itPk == provider.pubkeys.end()) continue;
+        const CPubKey& pk = itPk->second;
+
+        auto& meta = pwallet->mapKeyMetadata[kid];
+        if (meta.nCreateTime == 0 && timestamp > 0) {
+            meta.nCreateTime = static_cast<int64_t>(timestamp);
+        } else if (meta.nCreateTime == 0) {
+            meta.nCreateTime = GetTime();
+        }
+        auto itOrig = provider.origins.find(kid);
+        if (itOrig != provider.origins.end()) {
+            meta.key_origin = itOrig->second;
+        }
+
+        if (!pwallet->HaveKey(kid)) {
+            if (pwallet->IsLocked()) {
+                errOut = "Cannot import private keys while wallet is locked";
+                return false;
+            }
+            if (!pwallet->AddKeyPubKey(priv, pk)) {
+                errOut = "Failed storing derived private key in wallet";
+                return false;
+            }
+        } else if (writeDb && pwallet->fFileBacked) {
+            CWalletDB(pwallet->strWalletFile).WriteKeyMetadata(pk, meta);
+        }
+        addedKeys.insert(kid);
+    }
+
+    for (const auto& kv : provider.pubkeys) {
+        const CKeyID& kid = kv.first;
+        const CPubKey& pk = kv.second;
+        auto& meta = pwallet->mapKeyMetadata[kid];
+        if (meta.nCreateTime == 0 && timestamp > 0) {
+            meta.nCreateTime = static_cast<int64_t>(timestamp);
+        }
+        auto itOrig = provider.origins.find(kid);
+        if (itOrig != provider.origins.end()) {
+            meta.key_origin = itOrig->second;
+        }
+        if (writeDb && pwallet->fFileBacked && !addedKeys.count(kid)) {
+            CWalletDB(pwallet->strWalletFile).WriteKeyMetadata(pk, meta);
+        }
+        if (!pwallet->HaveKey(kid)) {
+            // Expose watch/external-signer pubkeys in keystore so GetPubKey & BIP32 derivs resolve
+            pwallet->LoadWatchOnly(GetScriptForRawPubKey(pk));
+        }
+    }
+
+    for (const auto& kv : provider.scripts) {
+        if (!pwallet->HaveCScript(kv.first)) {
+            if (writeDb) {
+                pwallet->AddCScript(kv.second);
+            } else {
+                pwallet->LoadCScript(kv.second);
+            }
+        }
+    }
+    for (const auto& kv : provider.witness_scripts) {
+        CScript existing;
+        if (!pwallet->GetWitnessScript(kv.first, existing)) {
+            if (writeDb) {
+                pwallet->AddWitnessScript(kv.second);
+            } else {
+                pwallet->LoadCScript(kv.second);
+            }
+        }
+    }
+    for (const auto& kv : provider.taproot_spend_info) {
+        pwallet->AddTaprootSpendInfo(kv.first, kv.second);
+    }
+
+    if (allowWatchOnlyImport) {
+        for (const CScript& spk : scripts) {
+            const isminetype mine = ::IsMine(*pwallet, spk);
+            if (!(mine & ISMINE_SPENDABLE) && !pwallet->HaveWatchOnly(spk)) {
+                if (writeDb) {
+                    pwallet->AddWatchOnly(spk);
+                } else {
+                    pwallet->LoadWatchOnly(spk);
+                }
+            }
+        }
+    }
+    return true;
+}
+
+bool CWallet::LoadDescriptor(const uint256& id, const WalletDescriptorRecord& rec)
+{
+    AssertLockHeld(cs_wallet);
+    mapDescriptors[id] = rec;
+    return true;
+}
+
+bool CWallet::LoadDescExtKeys(const uint256& id, const std::vector<CExtKey>& extKeys)
+{
+    AssertLockHeld(cs_wallet);
+    mapDescriptorExtKeys[id] = extKeys;
+    return true;
+}
+
+bool CWallet::LoadCryptedDescExtKey(const uint256& id, const std::vector<unsigned char>& vchCryptedSecret)
+{
+    AssertLockHeld(cs_wallet);
+    mapCryptedDescriptorExtKeys[id] = vchCryptedSecret;
+    return true;
+}
+
+bool CWallet::AddDescriptorExtKeys(const uint256& id, const std::vector<CExtKey>& extKeys, CWalletDB* pwalletdbIn)
+{
+    AssertLockHeld(cs_wallet);
+    if (extKeys.empty()) return true;
+
+    std::vector<unsigned char> raw = SerializeExtKeyList(extKeys);
+    CKeyingMaterial plain(raw.begin(), raw.end());
+    memory_cleanse(raw.data(), raw.size());
+
+    if (IsCrypted()) {
+        LOCK(cs_KeyStore);
+        if (IsLocked() || vMasterKey.empty()) {
+            return false;
+        }
+        std::vector<unsigned char> vchCrypted;
+        if (!EncryptSecret(vMasterKey, plain, GetDescKeyIV(id), vchCrypted)) {
+            return false;
+        }
+        if (fFileBacked) {
+            bool ok = pwalletdbIn
+                ? pwalletdbIn->WriteCryptedDescExtKey(id, vchCrypted)
+                : CWalletDB(strWalletFile).WriteCryptedDescExtKey(id, vchCrypted);
+            if (!ok) return false;
+        }
+        mapCryptedDescriptorExtKeys[id] = std::move(vchCrypted);
+        setLegacyUnencryptedDescExtKeys.erase(id);
+        mapDescriptorExtKeys[id] = extKeys;
+        return true;
+    }
+
+    if (fFileBacked) {
+        std::vector<unsigned char> diskBytes(plain.begin(), plain.end());
+        bool ok = pwalletdbIn
+            ? pwalletdbIn->WriteDescExtKey(id, diskBytes)
+            : CWalletDB(strWalletFile).WriteDescExtKey(id, diskBytes);
+        memory_cleanse(diskBytes.data(), diskBytes.size());
+        if (!ok) return false;
+    }
+    mapDescriptorExtKeys[id] = extKeys;
+    return true;
+}
+
+bool CWallet::GetDescriptorExtKeys(const uint256& id, std::vector<CExtKey>& extKeysOut) const
+{
+    LOCK2(cs_wallet, cs_KeyStore);
+    if (IsCrypted() && IsLocked()) {
+        return false;
+    }
+    auto it = mapDescriptorExtKeys.find(id);
+    if (it != mapDescriptorExtKeys.end() && !it->second.empty()) {
+        extKeysOut = it->second;
+        return true;
+    }
+    if (IsCrypted() && !IsLocked() && !vMasterKey.empty()) {
+        auto itEnc = mapCryptedDescriptorExtKeys.find(id);
+        if (itEnc != mapCryptedDescriptorExtKeys.end()) {
+            CKeyingMaterial plain;
+            if (DecryptSecret(vMasterKey, itEnc->second, GetDescKeyIV(id), plain)) {
+                std::vector<unsigned char> raw(plain.begin(), plain.end());
+                std::vector<CExtKey> decoded;
+                const bool ok = UnserializeExtKeyList(raw, decoded);
+                memory_cleanse(raw.data(), raw.size());
+                if (ok) {
+                    extKeysOut = decoded;
+                    const_cast<CWallet*>(this)->mapDescriptorExtKeys[id] = std::move(decoded);
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+void CWallet::PopulateDescriptorCaches()
+{
+    AssertLockHeld(cs_wallet);
+    for (const auto& kv : mapDescriptors) {
+        const WalletDescriptorRecord& rec = kv.second;
+        std::string err;
+        auto parsed = ParseDescriptor(rec.descriptor, err, false);
+        if (!parsed) continue;
+        const int32_t start = parsed->IsRange() ? std::max<int32_t>(0, rec.range_start) : 0;
+        const int32_t end = parsed->IsRange() ? std::min<int32_t>(start + 10000, std::max(rec.range_end, rec.next_index)) : 0;
+        for (int32_t pos = start; pos <= end; ++pos) {
+            std::vector<CScript> scripts;
+            FlatSigningProvider provider;
+            if (!parsed->Expand(pos, this, scripts, provider, err)) {
+                break;
+            }
+            for (const auto& pkKv : provider.pubkeys) {
+                auto& meta = mapKeyMetadata[pkKv.first];
+                auto itO = provider.origins.find(pkKv.first);
+                if (itO != provider.origins.end()) {
+                    meta.key_origin = itO->second;
+                }
+                if (!HaveKey(pkKv.first)) {
+                    LoadWatchOnly(GetScriptForRawPubKey(pkKv.second));
+                }
+            }
+            for (const auto& sKv : provider.scripts) {
+                if (!HaveCScript(sKv.first)) {
+                    LoadCScript(sKv.second);
+                }
+            }
+            for (const auto& wKv : provider.witness_scripts) {
+                CScript dummy;
+                if (!GetWitnessScript(wKv.first, dummy)) {
+                    LoadCScript(wKv.second);
+                }
+            }
+            for (const auto& tKv : provider.taproot_spend_info) {
+                AddTaprootSpendInfo(tKv.first, tKv.second);
+            }
+        }
+    }
+}
+
+bool CWallet::ImportDescriptorRecord(const std::string& descStr,
+                                     bool active,
+                                     int32_t rangeStart,
+                                     int32_t rangeEnd,
+                                     int32_t nextIndex,
+                                     uint64_t creationTime,
+                                     bool internal,
+                                     const std::string& label,
+                                     std::vector<std::string>& warningsOut,
+                                     std::string& errOut)
+{
+    AssertLockHeld(cs_wallet);
+    warningsOut.clear();
+    errOut.clear();
+
+    std::string stripped;
+    if (!CheckDescriptorChecksum(descStr, stripped, errOut, false)) {
+        return false;
+    }
+    if (descStr.find('#') == std::string::npos) {
+        warningsOut.push_back("Descriptor has no checksum; normalized checksum added automatically");
+    }
+
+    auto parsed = ParseDescriptor(descStr, errOut, false);
+    if (!parsed) {
+        return false;
+    }
+
+    const bool hasPrivate = parsed->HasPrivateKeys();
+    if (hasPrivate && IsPrivateKeysDisabled()) {
+        errOut = "Cannot import private keys to a wallet with private keys disabled";
+        return false;
+    }
+    if (!hasPrivate && !IsPrivateKeysDisabled() && active) {
+        errOut = "Cannot set an active descriptor without private keys in a private-key-enabled wallet";
+        return false;
+    }
+    if ((hasPrivate || active) && IsLocked()) {
+        errOut = "Wallet is locked; unlock before importing private or active descriptors";
+        return false;
+    }
+
+    int32_t effStart = 0;
+    int32_t effEnd = 0;
+    int32_t effNext = 0;
+    if (parsed->IsRange()) {
+        if (rangeStart < 0 || rangeEnd < rangeStart || (rangeEnd - rangeStart) > 10000) {
+            errOut = "Invalid descriptor range (must satisfy 0 <= start <= end and span <= 10000)";
+            return false;
+        }
+        effStart = rangeStart;
+        effEnd = rangeEnd;
+        effNext = std::max(rangeStart, std::min(nextIndex, rangeEnd));
+    }
+
+    const std::string canonicalPublic = parsed->ToString();
+    const uint256 id = ComputeDescriptorId(canonicalPublic);
+
+    // For active descriptors matching same type & internal flag, deactivate earlier ones cleanly
+    if (active) {
+        const std::string myType = parsed->GetDescriptorType();
+        for (auto& kv : mapDescriptors) {
+            if (kv.first == id || !kv.second.active || kv.second.internal != internal) continue;
+            std::string dummyErr;
+            auto other = ParseDescriptor(kv.second.descriptor, dummyErr, false);
+            if (other && other->GetDescriptorType() == myType) {
+                kv.second.active = false;
+                if (fFileBacked) {
+                    CWalletDB(strWalletFile).WriteDescriptor(kv.first, kv.second);
+                }
+            }
+        }
+    }
+
+    const std::vector<CExtKey> descExtKeys = parsed->GetExtKeys();
+    for (int32_t pos = effStart; pos <= effEnd; ++pos) {
+        FlatSigningProvider provider;
+        std::vector<CScript> scripts;
+        if (!parsed->Expand(pos, this, scripts, provider, errOut, descExtKeys.empty() ? nullptr : &descExtKeys)) {
+            return false;
+        }
+        if (!ApplyProviderAtPos(this, provider, scripts, creationTime, /*allowWatchOnly=*/!hasPrivate, /*writeDb=*/true, errOut)) {
+            return false;
+        }
+        if (!internal && !label.empty() && !parsed->IsRange()) {
+            for (const CScript& spk : scripts) {
+                CTxDestination dest;
+                if (ExtractDestination(spk, dest)) {
+                    SetAddressBook(dest, label, AddressBook::AddressBookPurpose::RECEIVE);
+                }
+            }
+        }
+    }
+
+    // Also store bare single WIF keys if any were present
+    if (!descExtKeys.empty()) {
+        if (!AddDescriptorExtKeys(id, descExtKeys)) {
+            errOut = "Failed persisting descriptor extended keys";
+            return false;
+        }
+    }
+
+    WalletDescriptorRecord rec;
+    rec.nVersion = WalletDescriptorRecord::CURRENT_VERSION;
+    rec.descriptor = canonicalPublic;
+    rec.creation_time = creationTime > 0 ? creationTime : static_cast<uint64_t>(GetTime());
+    rec.range_start = effStart;
+    rec.range_end = effEnd;
+    rec.next_index = effNext;
+    rec.active = active;
+    rec.internal = internal;
+    rec.label = label;
+
+    mapDescriptors[id] = rec;
+    if (fFileBacked && !CWalletDB(strWalletFile).WriteDescriptor(id, rec)) {
+        errOut = "Failed writing descriptor to wallet database";
+        return false;
+    }
+    if (rec.creation_time > 0) {
+        m_spk_man->UpdateTimeFirstKey(static_cast<int64_t>(rec.creation_time));
+    }
+    return true;
+}
+
+bool CWallet::SetupDefaultDescriptors(bool deactivateExisting)
+{
+    AssertLockHeld(cs_wallet);
+    if (IsPrivateKeysDisabled() || IsLocked()) {
+        return false;
+    }
+    if (!m_spk_man || !m_spk_man->IsHDEnabled()) {
+        return false;
+    }
+
+    if (deactivateExisting) {
+        for (auto& kv : mapDescriptors) {
+            if (kv.second.active) {
+                kv.second.active = false;
+                if (fFileBacked) {
+                    CWalletDB(strWalletFile).WriteDescriptor(kv.first, kv.second);
+                }
+            }
+        }
+    }
+
+    CKey seed;
+    if (!GetKey(m_spk_man->GetHDChain().GetID(), seed)) {
+        return false;
+    }
+    CExtKey masterKey;
+    masterKey.SetSeed(seed.begin(), seed.size());
+    const CKeyID masterId = masterKey.key.GetPubKey().GetID();
+    const std::string masterFp = HexStr(masterId.begin(), masterId.begin() + 4);
+    const uint64_t now = static_cast<uint64_t>(GetTime());
+
+    const struct PurposeSpec {
+        uint32_t purpose;
+        const char* prefix;
+        const char* suffix;
+    } specs[] = {
+        {44, "pkh(", ")"},
+        {49, "sh(wpkh(", "))"},
+        {84, "wpkh(", ")"},
+        {86, "tr(", ")"},
+    };
+
+    for (const auto& spec : specs) {
+        CExtKey pKey, cKey, acctKey;
+        if (!masterKey.Derive(pKey, spec.purpose | BIP32_HARDENED_KEY_LIMIT) ||
+            !pKey.Derive(cKey, BIP32_HDCHAIN | BIP32_HARDENED_KEY_LIMIT) ||
+            !cKey.Derive(acctKey, 0 | BIP32_HARDENED_KEY_LIMIT)) {
+            return false;
+        }
+        const std::string originStr = strprintf("[%s/%uh/%uh/0h]", masterFp, spec.purpose, BIP32_HDCHAIN);
+        const std::string xprvStr = KeyIO::EncodeExtKey(acctKey);
+        for (int chainIdx = 0; chainIdx <= 1; ++chainIdx) {
+            const std::string expr = strprintf("%s%s%s/%d/*%s", spec.prefix, originStr, xprvStr, chainIdx, spec.suffix);
+            std::vector<std::string> warnings;
+            std::string err;
+            if (!ImportDescriptorRecord(expr, /*active=*/true, 0, 19, 0, now, /*internal=*/(chainIdx == 1), "", warnings, err)) {
+                LogPrintf("CWallet::SetupDefaultDescriptors: failed %s: %s\n", expr, err);
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool CWallet::GetNewDescriptorDestination(const std::string& addressType,
+                                         bool internal,
+                                         CTxDestination& destOut,
+                                         std::string& errOut,
+                                         const std::string& label)
+{
+    AssertLockHeld(cs_wallet);
+    std::string targetFunc;
+    if (addressType == "legacy") targetFunc = "pkh";
+    else if (addressType == "p2sh-segwit") targetFunc = "sh";
+    else if (addressType == "bech32") targetFunc = "wpkh";
+    else if (addressType == "bech32m") targetFunc = "tr";
+    else {
+        errOut = strprintf("Unknown address type '%s'", addressType);
+        return false;
+    }
+
+    uint256 matchedId;
+    WalletDescriptorRecord* matchedRec = nullptr;
+    std::unique_ptr<Descriptor> matchedParsed;
+    for (auto& kv : mapDescriptors) {
+        if (!kv.second.active || kv.second.internal != internal) continue;
+        std::string parseErr;
+        auto parsed = ParseDescriptor(kv.second.descriptor, parseErr, false);
+        if (!parsed) continue;
+        if (parsed->GetDescriptorType() == targetFunc) {
+            matchedId = kv.first;
+            matchedRec = &kv.second;
+            matchedParsed = std::move(parsed);
+            break;
+        }
+    }
+    if (!matchedRec || !matchedParsed) {
+        errOut = strprintf("No active %s descriptor found for '%s'", internal ? "internal" : "receive", addressType);
+        return false;
+    }
+
+    const int32_t idx = matchedParsed->IsRange() ? matchedRec->next_index : 0;
+    std::vector<CExtKey> extKeys;
+    (void)GetDescriptorExtKeys(matchedId, extKeys);
+
+    FlatSigningProvider provider;
+    std::vector<CScript> scripts;
+    if (!matchedParsed->Expand(idx, this, scripts, provider, errOut, extKeys.empty() ? nullptr : &extKeys) || scripts.empty()) {
+        if (errOut.empty()) errOut = "Failed expanding active descriptor";
+        return false;
+    }
+
+    // If unlocked & private keys exist for this index, ensure they are stored in DB/keystore
+    if (!IsLocked() && !IsPrivateKeysDisabled()) {
+        std::string applyErr;
+        if (!ApplyProviderAtPos(this, provider, scripts, GetTime(), /*allowWatchOnly=*/false, /*writeDb=*/true, applyErr)) {
+            errOut = applyErr;
+            return false;
+        }
+    } else {
+        // Watch-only / external signer / locked lookahead: ensure watch key, Taproot spend info, and redeemScript are active
+        for (const auto& pkKv : provider.pubkeys) {
+            auto& meta = mapKeyMetadata[pkKv.first];
+            if (meta.nCreateTime == 0) meta.nCreateTime = GetTime();
+            auto itO = provider.origins.find(pkKv.first);
+            if (itO != provider.origins.end()) meta.key_origin = itO->second;
+            if (!HaveKey(pkKv.first)) {
+                LoadWatchOnly(GetScriptForRawPubKey(pkKv.second));
+            }
+        }
+        for (const auto& sKv : provider.scripts) {
+            if (!HaveCScript(sKv.first)) LoadCScript(sKv.second);
+        }
+        for (const auto& wKv : provider.witness_scripts) {
+            CScript dummy;
+            if (!GetWitnessScript(wKv.first, dummy)) LoadCScript(wKv.second);
+        }
+        for (const auto& tKv : provider.taproot_spend_info) {
+            AddTaprootSpendInfo(tKv.first, tKv.second);
+        }
+        if (IsPrivateKeysDisabled()) {
+            for (const CScript& spk : scripts) {
+                if (!HaveWatchOnly(spk)) AddWatchOnly(spk);
+            }
+        }
+    }
+
+    if (!ExtractDestination(scripts[0], destOut)) {
+        errOut = "Descriptor script does not represent a standard destination";
+        return false;
+    }
+
+    if (matchedParsed->IsRange()) {
+        matchedRec->next_index = idx + 1;
+        // Top up keypool range lookahead if unlocked
+        if (matchedRec->next_index + 5 > matchedRec->range_end && !IsLocked() && !IsPrivateKeysDisabled() && !extKeys.empty()) {
+            const int32_t newEnd = matchedRec->range_end + 20;
+            for (int32_t p = matchedRec->range_end + 1; p <= newEnd; ++p) {
+                FlatSigningProvider topProv;
+                std::vector<CScript> topScripts;
+                std::string topErr;
+                if (!matchedParsed->Expand(p, this, topScripts, topProv, topErr, &extKeys)) break;
+                ApplyProviderAtPos(this, topProv, topScripts, GetTime(), false, true, topErr);
+            }
+            matchedRec->range_end = newEnd;
+        }
+    }
+    if (fFileBacked) {
+        CWalletDB(strWalletFile).WriteDescriptor(matchedId, *matchedRec);
+    }
+    if (!internal) {
+        const std::string effLabel = !label.empty() ? label : matchedRec->label;
+        SetAddressBook(destOut, effLabel, AddressBook::AddressBookPurpose::RECEIVE);
+    }
+    return true;
+}
+
+bool CWallet::FindDescriptorForScript(const CScript& script,
+                                      std::string& concreteDescOut,
+                                      std::string& fingerprintOut,
+                                      int32_t maxProbeRange) const
+{
+    LOCK(cs_wallet);
+    concreteDescOut.clear();
+    fingerprintOut.clear();
+
+    for (const auto& kv : mapDescriptors) {
+        const WalletDescriptorRecord& rec = kv.second;
+        std::string err;
+        auto parsed = ParseDescriptor(rec.descriptor, err, false);
+        if (!parsed) continue;
+        const int32_t start = parsed->IsRange() ? std::max<int32_t>(0, rec.range_start) : 0;
+        const int32_t limit = parsed->IsRange() ? std::min<int32_t>(start + maxProbeRange, std::max(rec.range_end, rec.next_index) + 20) : 0;
+        for (int32_t pos = start; pos <= limit; ++pos) {
+            std::vector<CScript> scripts;
+            FlatSigningProvider prov;
+            if (!parsed->Expand(pos, this, scripts, prov, err)) break;
+            for (const CScript& spk : scripts) {
+                if (spk == script) {
+                    if (!parsed->IsRange()) {
+                        concreteDescOut = parsed->ToString();
+                    } else {
+                        std::string noCsum = parsed->ToStringNoChecksum();
+                        std::string concrete;
+                        size_t cur = 0;
+                        while (true) {
+                            const size_t star = noCsum.find("/*", cur);
+                            if (star == std::string::npos) {
+                                concrete.append(noCsum, cur, noCsum.size() - cur);
+                                break;
+                            }
+                            concrete.append(noCsum, cur, star - cur);
+                            concrete += "/";
+                            concrete += std::to_string(pos);
+                            cur = star + 2;
+                        }
+                        concreteDescOut = AddDescriptorChecksum(concrete);
+                    }
+                    const auto origins = parsed->GetOrigins();
+                    if (!origins.empty()) {
+                        fingerprintOut = HexStr(origins[0].fingerprint, origins[0].fingerprint + 4);
+                    } else if (!prov.origins.empty()) {
+                        const KeyOriginInfo& orig = prov.origins.begin()->second;
+                        fingerprintOut = HexStr(orig.fingerprint, orig.fingerprint + 4);
+                    }
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
 }
 
 bool CWallet::AddBLSKey(const CKeyID& keyid, const CBLSSecretKey& blsKey)
@@ -364,6 +1019,14 @@ bool CWallet::AddKeyPubKey(const CKey& secret, const CPubKey& pubkey)
         CScript p2shWitnessScript = GetScriptForDestination(CScriptID(witnessScript));
         if (HaveWatchOnly(p2shWitnessScript)) {
             RemoveWatchOnly(p2shWitnessScript);
+        }
+        const CXOnlyPubKey internal(pubkey.begin() + 1, 32);
+        const CPubKey tweaked = internal.CreateTapTweak(nullptr, nullptr);
+        if (tweaked.IsCompressed() && tweaked.IsValid()) {
+            CScript tapScript = GetScriptForDestination(WitnessV1Taproot(CXOnlyPubKey(tweaked.begin() + 1, 32)));
+            if (HaveWatchOnly(tapScript)) {
+                RemoveWatchOnly(tapScript);
+            }
         }
     }
 
@@ -539,6 +1202,7 @@ bool CWallet::Lock()
             kv.second.Reset();
         }
         mapBLSKeys.clear();
+        mapDescriptorExtKeys.clear();
     }
 
     musig2::ClearActiveMuSig2SecNonces();
@@ -602,6 +1266,20 @@ bool CWallet::Unlock(const CKeyingMaterial& vMasterKeyIn)
                 memory_cleanse(vchPlaintext.data(), vchPlaintext.size());
             }
         }
+        for (const auto& kv : mapCryptedDescriptorExtKeys) {
+            CKeyingMaterial vchPlaintext;
+            if (DecryptSecret(vMasterKeyIn, kv.second, GetDescKeyIV(kv.first), vchPlaintext)) {
+                std::vector<unsigned char> raw(vchPlaintext.begin(), vchPlaintext.end());
+                std::vector<CExtKey> decoded;
+                if (UnserializeExtKeyList(raw, decoded)) {
+                    mapDescriptorExtKeys[kv.first] = std::move(decoded);
+                }
+                if (!raw.empty()) memory_cleanse(raw.data(), raw.size());
+            }
+            if (!vchPlaintext.empty()) {
+                memory_cleanse(vchPlaintext.data(), vchPlaintext.size());
+            }
+        }
     }
 
     bool fMigratedAny = false;
@@ -653,6 +1331,34 @@ bool CWallet::Unlock(const CKeyingMaterial& vMasterKeyIn)
                         walletdb.TxnAbort();
                         LogPrintf("CWallet::Unlock(): TxnCommit failed during legacy BLS migration\n");
                     }
+                }
+            }
+        }
+        if (fFileBacked && !setLegacyUnencryptedDescExtKeys.empty()) {
+            CWalletDB walletdb(strWalletFile);
+            if (walletdb.TxnBegin()) {
+                std::vector<std::pair<uint256, std::vector<unsigned char>>> migratedDesc;
+                for (const uint256& did : setLegacyUnencryptedDescExtKeys) {
+                    std::vector<unsigned char> rawExt;
+                    if (walletdb.ReadDescExtKey(did, rawExt) && !rawExt.empty()) {
+                        CKeyingMaterial plain(rawExt.begin(), rawExt.end());
+                        memory_cleanse(rawExt.data(), rawExt.size());
+                        std::vector<unsigned char> enc;
+                        if (EncryptSecret(vMasterKeyIn, plain, GetDescKeyIV(did), enc) &&
+                            walletdb.WriteCryptedDescExtKey(did, enc)) {
+                            migratedDesc.emplace_back(did, std::move(enc));
+                        }
+                    }
+                }
+                if (walletdb.TxnCommit() && !migratedDesc.empty()) {
+                    fMigratedAny = true;
+                    LOCK(cs_KeyStore);
+                    for (auto& kv : migratedDesc) {
+                        mapCryptedDescriptorExtKeys[kv.first] = std::move(kv.second);
+                        setLegacyUnencryptedDescExtKeys.erase(kv.first);
+                    }
+                } else if (migratedDesc.empty()) {
+                    walletdb.TxnAbort();
                 }
             }
         }
@@ -893,6 +1599,19 @@ bool CWallet::ParameterInteraction()
     bdisableSystemnotifications = GetBoolArg("-disablesystemnotifications", false);
     fSendFreeTransactions = GetBoolArg("-sendfreetransactions", DEFAULT_SEND_FREE_TRANSACTIONS);
 
+    if (mapArgs.count("-addresstype")) {
+        const std::string addrType = GetArg("-addresstype", "");
+        if (addrType != "legacy" && addrType != "p2sh-segwit" && addrType != "bech32" && addrType != "bech32m") {
+            return UIError(strprintf(_("Unknown address type '%s' for -addresstype"), addrType));
+        }
+    }
+    if (mapArgs.count("-changetype")) {
+        const std::string changeType = GetArg("-changetype", "");
+        if (changeType != "legacy" && changeType != "p2sh-segwit" && changeType != "bech32" && changeType != "bech32m") {
+            return UIError(strprintf(_("Unknown change type '%s' for -changetype"), changeType));
+        }
+    }
+
     return true;
 }
 
@@ -1069,6 +1788,26 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
         mapBLSKeys.clear();
         setLegacyUnencryptedBLSKeys.clear();
 
+        for (const auto& kv : mapDescriptorExtKeys) {
+            if (kv.second.empty()) continue;
+            std::vector<unsigned char> raw = SerializeExtKeyList(kv.second);
+            CKeyingMaterial vchPlaintext(raw.begin(), raw.end());
+            memory_cleanse(raw.data(), raw.size());
+            std::vector<unsigned char> vchCryptedSecret;
+            const bool fEncOk = EncryptSecret(vMasterKey, vchPlaintext, GetDescKeyIV(kv.first), vchCryptedSecret);
+            if (!fEncOk || (fFileBacked && !pwalletdbEncryption->WriteCryptedDescExtKey(kv.first, vchCryptedSecret))) {
+                if (fFileBacked) {
+                    pwalletdbEncryption->TxnAbort();
+                    delete pwalletdbEncryption;
+                    pwalletdbEncryption = NULL;
+                }
+                assert(false);
+            }
+            mapCryptedDescriptorExtKeys[kv.first] = std::move(vchCryptedSecret);
+        }
+        mapDescriptorExtKeys.clear();
+        setLegacyUnencryptedDescExtKeys.clear();
+
         // Encryption was introduced in version 0.4.0
         SetMinVersion(FEATURE_WALLETCRYPT, pwalletdbEncryption, true);
 
@@ -1087,8 +1826,14 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
         Unlock(strWalletPassphrase);
         // if we are using HD, replace the HD seed with a new one
         if (m_spk_man->IsHDEnabled()) {
-            if (!m_spk_man->SetupGeneration(true, true)) {
+            const bool useNewKeypool = !IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS);
+            if (!m_spk_man->SetupGeneration(useNewKeypool, true)) {
                 fOk = false;
+            }
+            if (fOk && IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS)) {
+                if (!SetupDefaultDescriptors(!mapDescriptors.empty())) {
+                    fOk = false;
+                }
             }
         }
         Lock();
@@ -3279,27 +4024,43 @@ bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend,
 
                     // no coin control: send change to newly generated address
                     else {
-                        // Note: We use a new key here to keep it from being obvious which side is the change.
-                        //  The drawback is that by not reusing a previous key, the change may be lost if a
-                        //  backup is restored, if the backup doesn't have the new private key for the change.
-                        //  If we reused the old key, it would be possible to add code to look for and
-                        //  rediscover unknown transactions that were written with keys of ours to recover
-                        //  post-backup change.
-
-                        // Reserve a new key pair from key pool. If it fails, provide a dummy
-                        CPubKey vchPubKey;
-                        if (!reservekey.GetReservedKey(vchPubKey, true)) {
-                            strFailReason = _("Can't generate a change-address key. Please call keypoolrefill first.");
-                            scriptChange = CScript();
-                        } else {
-                            const std::string changeType = coinControl ? coinControl->strChangeType : "";
-                            if (changeType == "bech32" && vchPubKey.IsCompressed()) {
-                                scriptChange = GetScriptForDestination(WitnessV0KeyHash(vchPubKey.GetID()));
-                            } else if (changeType == "p2sh-segwit" && vchPubKey.IsCompressed()) {
-                                LearnRelatedScripts(vchPubKey);
-                                scriptChange = GetScriptForDestination(CScriptID(GetScriptForDestination(WitnessV0KeyHash(vchPubKey.GetID()))));
+                        std::string changeType = coinControl ? coinControl->strChangeType : "";
+                        if (changeType.empty()) {
+                            changeType = GetArg("-changetype", GetArg("-addresstype", "legacy"));
+                        }
+                        if (IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS)) {
+                            reservekey.ReturnKey();
+                            CTxDestination descChangeDest;
+                            std::string descErr;
+                            if (!GetNewDescriptorDestination(changeType, /*internal=*/true, descChangeDest, descErr)) {
+                                strFailReason = descErr;
+                                scriptChange = CScript();
                             } else {
-                                scriptChange = GetScriptForDestination(vchPubKey.GetID());
+                                scriptChange = GetScriptForDestination(descChangeDest);
+                            }
+                        } else {
+                            // Reserve a new key pair from key pool. If it fails, provide a dummy
+                            CPubKey vchPubKey;
+                            if (!reservekey.GetReservedKey(vchPubKey, true)) {
+                                strFailReason = _("Can't generate a change-address key. Please call keypoolrefill first.");
+                                scriptChange = CScript();
+                            } else {
+                                if (changeType == "bech32m" && vchPubKey.IsCompressed()) {
+                                    const CXOnlyPubKey internal(vchPubKey.begin() + 1, 32);
+                                    const CPubKey tweaked = internal.CreateTapTweak(nullptr, nullptr);
+                                    if (tweaked.IsCompressed() && tweaked.IsValid()) {
+                                        scriptChange = GetScriptForDestination(WitnessV1Taproot(CXOnlyPubKey(tweaked.begin() + 1, 32)));
+                                    } else {
+                                        scriptChange = GetScriptForDestination(vchPubKey.GetID());
+                                    }
+                                } else if (changeType == "bech32" && vchPubKey.IsCompressed()) {
+                                    scriptChange = GetScriptForDestination(WitnessV0KeyHash(vchPubKey.GetID()));
+                                } else if (changeType == "p2sh-segwit" && vchPubKey.IsCompressed()) {
+                                    LearnRelatedScripts(vchPubKey);
+                                    scriptChange = GetScriptForDestination(CScriptID(GetScriptForDestination(WitnessV0KeyHash(vchPubKey.GetID()))));
+                                } else {
+                                    scriptChange = GetScriptForDestination(vchPubKey.GetID());
+                                }
                             }
                         }
                     }
@@ -3918,10 +4679,14 @@ DBErrors CWallet::LoadWallet(bool& fFirstRunRet)
     }
 
     // This wallet is in its first run if all of these are empty
-    fFirstRunRet = mapKeys.empty() && mapCryptedKeys.empty() && mapMasterKeys.empty() && setWatchOnly.empty() && mapScripts.empty();
+    fFirstRunRet = mapKeys.empty() && mapCryptedKeys.empty() && mapMasterKeys.empty() && setWatchOnly.empty() && mapScripts.empty() && mapDescriptors.empty();
 
     if (nLoadWalletRet != DB_LOAD_OK)
         return nLoadWalletRet;
+
+    if (!mapDescriptors.empty()) {
+        PopulateDescriptorCaches();
+    }
 
     uiInterface.LoadWallet(this);
 
@@ -4573,7 +5338,10 @@ void CWallet::AutoCombineDust(CConnman* connman)
 std::string CWallet::GetWalletHelpString(bool showDebug)
 {
     std::string strUsage = HelpMessageGroup(_("Wallet options:"));
+    strUsage += HelpMessageOpt("-addresstype=<type>", _("What type of addresses to use (\"legacy\", \"p2sh-segwit\", \"bech32\", or \"bech32m\", default: \"legacy\")"));
     strUsage += HelpMessageOpt("-backuppath=<dir|file>", _("Specify custom backup path to add a copy of any wallet backup. If set as dir, every backup generates a timestamped file. If set as file, will rewrite to that file every backup."));
+    strUsage += HelpMessageOpt("-changetype=<type>", _("What type of change to use (\"legacy\", \"p2sh-segwit\", \"bech32\", or \"bech32m\", default: fallback to -addresstype)"));
+    strUsage += HelpMessageOpt("-signer=<cmd>", _("External signing tool, see doc/external-signer.md"));
     strUsage += HelpMessageOpt("-createwalletbackups=<n>", strprintf(_("Number of automatic wallet backups (default: %d)"), DEFAULT_CREATEWALLETBACKUPS));
     strUsage += HelpMessageOpt("-custombackupthreshold=<n>", strprintf(_("Number of custom location backups to retain (default: %d)"), DEFAULT_CUSTOMBACKUPTHRESHOLD));
     strUsage += HelpMessageOpt("-disablewallet", _("Do not load the wallet and disable wallet RPC calls"));
@@ -5044,6 +5812,10 @@ void CWallet::SetNull()
     nAutoCombineThreshold = 0;
 
     mapMasternodeMeta.clear();
+    mapDescriptors.clear();
+    mapDescriptorExtKeys.clear();
+    mapCryptedDescriptorExtKeys.clear();
+    setLegacyUnencryptedDescExtKeys.clear();
 }
 
 bool CWallet::CanSupportFeature(enum WalletFeature wf)

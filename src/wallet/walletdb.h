@@ -168,6 +168,41 @@ public:
     }
 };
 
+/**
+ * Persistent descriptor record stored in wallet DB ("desc" key).
+ * `descriptor` ALWAYS stores canonical public descriptor + checksum (never plaintext xprv/WIF).
+ */
+struct WalletDescriptorRecord
+{
+    static const int CURRENT_VERSION = 1;
+
+    int nVersion{CURRENT_VERSION};
+    std::string descriptor;
+    uint64_t creation_time{0};
+    int32_t range_start{0};
+    int32_t range_end{0};
+    int32_t next_index{0};
+    bool active{false};
+    bool internal{false};
+    std::string label;
+
+    ADD_SERIALIZE_METHODS;
+
+    template <typename Stream, typename Operation>
+    inline void SerializationOp(Stream& s, Operation ser_action)
+    {
+        READWRITE(nVersion);
+        READWRITE(LIMITED_STRING(descriptor, 16384));
+        READWRITE(creation_time);
+        READWRITE(range_start);
+        READWRITE(range_end);
+        READWRITE(next_index);
+        READWRITE(active);
+        READWRITE(internal);
+        READWRITE(LIMITED_STRING(label, 256));
+    }
+};
+
 /** Access to the wallet database */
 class CWalletDB : public CDB
 {
@@ -230,6 +265,15 @@ public:
 
     //! write the hdchain model (external/internal chain child index counter)
     bool WriteHDChain(const CHDChain& chain);
+    bool WriteHDPurposeCounter(uint32_t purpose, uint8_t changeType, uint32_t counter);
+
+    //! Output Script Descriptor records & encrypted extended key payloads
+    bool WriteDescriptor(const uint256& id, const WalletDescriptorRecord& rec);
+    bool EraseDescriptor(const uint256& id);
+    bool WriteDescExtKey(const uint256& id, const std::vector<unsigned char>& extKeyBytes);
+    bool WriteCryptedDescExtKey(const uint256& id, const std::vector<unsigned char>& vchCryptedSecret);
+    bool ReadDescExtKey(const uint256& id, std::vector<unsigned char>& extKeyBytesOut);
+    bool EraseDescExtKey(const uint256& id);
 
     /// Write destination data key,value tuple to database
     bool WriteDestData(const std::string& address, const std::string& key, const std::string& value);

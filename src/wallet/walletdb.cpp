@@ -271,6 +271,51 @@ bool CWalletDB::WriteHDChain(const CHDChain& chain)
     return Write(key, chain);
 }
 
+bool CWalletDB::WriteHDPurposeCounter(uint32_t purpose, uint8_t changeType, uint32_t counter)
+{
+    nWalletDBUpdateCounter++;
+    return Write(std::make_pair(std::string("hdpurpose"), std::make_pair(purpose, changeType)), counter);
+}
+
+bool CWalletDB::WriteDescriptor(const uint256& id, const WalletDescriptorRecord& rec)
+{
+    nWalletDBUpdateCounter++;
+    return Write(std::make_pair(std::string("desc"), id), rec);
+}
+
+bool CWalletDB::EraseDescriptor(const uint256& id)
+{
+    nWalletDBUpdateCounter++;
+    return Erase(std::make_pair(std::string("desc"), id));
+}
+
+bool CWalletDB::WriteDescExtKey(const uint256& id, const std::vector<unsigned char>& extKeyBytes)
+{
+    nWalletDBUpdateCounter++;
+    return Write(std::make_pair(std::string("desckey"), id), extKeyBytes, true);
+}
+
+bool CWalletDB::WriteCryptedDescExtKey(const uint256& id, const std::vector<unsigned char>& vchCryptedSecret)
+{
+    nWalletDBUpdateCounter++;
+    if (!Write(std::make_pair(std::string("cdesckey"), id), vchCryptedSecret, true)) {
+        return false;
+    }
+    Erase(std::make_pair(std::string("desckey"), id));
+    return true;
+}
+
+bool CWalletDB::ReadDescExtKey(const uint256& id, std::vector<unsigned char>& extKeyBytesOut)
+{
+    return Read(std::make_pair(std::string("desckey"), id), extKeyBytesOut);
+}
+
+bool CWalletDB::EraseDescExtKey(const uint256& id)
+{
+    nWalletDBUpdateCounter++;
+    return Erase(std::make_pair(std::string("desckey"), id));
+}
+
 bool CWalletDB::ReadAccount(const std::string& strAccount, CAccount& account)
 {
     account.SetNull();
@@ -671,6 +716,49 @@ bool ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue, CW
             CHDChain chain;
             ssValue >> chain;
             pwallet->GetScriptPubKeyMan()->SetHDChain(chain, true);
+        } else if (strType == "hdpurpose") {
+            std::pair<uint32_t, uint8_t> pkey;
+            uint32_t counter = 0;
+            ssKey >> pkey;
+            ssValue >> counter;
+            pwallet->GetScriptPubKeyMan()->LoadPurposeCounter(pkey.first, pkey.second, counter);
+        } else if (strType == "desc") {
+            uint256 id;
+            WalletDescriptorRecord rec;
+            ssKey >> id;
+            ssValue >> rec;
+            pwallet->LoadDescriptor(id, rec);
+        } else if (strType == "desckey") {
+            uint256 id;
+            std::vector<unsigned char> rawExt;
+            ssKey >> id;
+            ssValue >> rawExt;
+            if (rawExt.empty() || (rawExt.size() % BIP32_EXTKEY_SIZE) != 0) {
+                if (!rawExt.empty()) memory_cleanse(rawExt.data(), rawExt.size());
+                strErr = "Error reading wallet database: desckey corrupt";
+                return false;
+            }
+            std::vector<CExtKey> extKeys;
+            extKeys.reserve(rawExt.size() / BIP32_EXTKEY_SIZE);
+            for (size_t off = 0; off < rawExt.size(); off += BIP32_EXTKEY_SIZE) {
+                CExtKey ek;
+                ek.Decode(rawExt.data() + off);
+                if (!ek.key.IsValid()) {
+                    memory_cleanse(rawExt.data(), rawExt.size());
+                    strErr = "Error reading wallet database: desckey contains invalid key";
+                    return false;
+                }
+                extKeys.push_back(std::move(ek));
+            }
+            memory_cleanse(rawExt.data(), rawExt.size());
+            pwallet->LoadDescExtKeys(id, extKeys);
+        } else if (strType == "cdesckey") {
+            uint256 id;
+            std::vector<unsigned char> encExt;
+            ssKey >> id;
+            ssValue >> encExt;
+            pwallet->LoadCryptedDescExtKey(id, encExt);
+            wss.fIsEncrypted = true;
         } else if (strType == "mnmeta") {
             COutPoint outpoint;
             ssKey >> outpoint;
@@ -696,6 +784,7 @@ static bool IsKeyType(std::string strType)
     return (strType == "key" || strType == "wkey" ||
             strType == "mkey" || strType == "ckey" ||
             strType == "blskey" || strType == "cblskey" ||
+            strType == "desckey" || strType == "cdesckey" ||
             strType == "sapzkey" || strType == "csapzkey");
 }
 
@@ -763,11 +852,12 @@ DBErrors CWalletDB::LoadWallet(CWallet* pwallet)
         result = DB_NONCRITICAL_ERROR;
 
     // For encrypted wallets (including upgrades from v1.5.8.0 where BLS keys were stored
-    // as plaintext "blskey"), never keep unencrypted BLS keys in RAM while locked.
-    // Remove duplicate plaintext "blskey" entries if "cblskey" already exists (only when DB_LOAD_OK),
+    // as plaintext "blskey"), never keep unencrypted BLS/descriptor ext keys in RAM while locked.
+    // Remove duplicate plaintext entries if encrypted version already exists (only when DB_LOAD_OK),
     // and ALWAYS purge plaintext RAM entries and mark legacy keys for migration on first Unlock().
     const bool fWalletEncrypted = wss.fIsEncrypted || (wss.nCKeys > 0) || pwallet->IsCrypted() ||
-                                  !pwallet->mapMasterKeys.empty() || !pwallet->mapCryptedBLSKeys.empty();
+                                  !pwallet->mapMasterKeys.empty() || !pwallet->mapCryptedBLSKeys.empty() ||
+                                  !pwallet->mapCryptedDescriptorExtKeys.empty();
     if (fWalletEncrypted && !pwallet->mapBLSKeys.empty()) {
         std::vector<CKeyID> vDuplicatePlain;
         for (auto& kv : pwallet->mapBLSKeys) {
@@ -782,6 +872,22 @@ DBErrors CWalletDB::LoadWallet(CWallet* pwallet)
         if (result == DB_LOAD_OK) {
             for (const CKeyID& dupId : vDuplicatePlain) {
                 EraseBLSKey(dupId);
+            }
+        }
+    }
+    if (fWalletEncrypted && !pwallet->mapDescriptorExtKeys.empty()) {
+        std::vector<uint256> vDupDesc;
+        for (const auto& kv : pwallet->mapDescriptorExtKeys) {
+            if (pwallet->mapCryptedDescriptorExtKeys.count(kv.first) > 0) {
+                vDupDesc.push_back(kv.first);
+            } else {
+                pwallet->setLegacyUnencryptedDescExtKeys.insert(kv.first);
+            }
+        }
+        pwallet->mapDescriptorExtKeys.clear();
+        if (result == DB_LOAD_OK) {
+            for (const uint256& dupId : vDupDesc) {
+                EraseDescExtKey(dupId);
             }
         }
     }

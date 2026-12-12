@@ -262,6 +262,7 @@ extern UniValue getblock(const JSONRPCRequest& request);
 extern UniValue getblockheader(const JSONRPCRequest& request);
 extern UniValue getfeeinfo(const JSONRPCRequest& request);
 extern UniValue gettxoutsetinfo(const JSONRPCRequest& request);
+extern UniValue scantxoutset(const JSONRPCRequest& request);
 extern UniValue gettxout(const JSONRPCRequest& request);
 extern UniValue verifychain(const JSONRPCRequest& request);
 extern UniValue getchaintips(const JSONRPCRequest& request);
@@ -297,6 +298,10 @@ extern UniValue validateaddress(const JSONRPCRequest& request);
 extern UniValue DescribeAddress(const CTxDestination& dest, unsigned int mine);
 extern UniValue createmultisig(const JSONRPCRequest& request);
 extern UniValue verifymessage(const JSONRPCRequest& request);
+extern UniValue createmusig2bip322(const JSONRPCRequest& request);
+extern UniValue getdescriptorinfo(const JSONRPCRequest& request);
+extern UniValue deriveaddresses(const JSONRPCRequest& request);
+extern UniValue enumeratesigners(const JSONRPCRequest& request);
 extern UniValue setmocktime(const JSONRPCRequest& request);
 extern UniValue getstakingstatus(const JSONRPCRequest& request);
 

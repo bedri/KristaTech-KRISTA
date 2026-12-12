@@ -13,13 +13,16 @@
 #include "coincontrol.h"
 #include "core_io.h"
 #include "evo/rewardledger.h"
+#include "external_signer.h"
 #include "init.h"
 #include "key_io.h"
 #include "net.h"
 #include "psbt.h"
 #include "rpc/server.h"
+#include "script/descriptor.h"
 #include "timedata.h"
 #include "util.h"
+#include "util/bip322.h"
 #include "utilmoneystr.h"
 #include "wallet/feebumper.h"
 #include "wallet/rpcwallet.h"
@@ -278,6 +281,19 @@ UniValue getaddressinfo(const JSONRPCRequest& request)
     ret.pushKV("iswatchonly", bool(mine & ISMINE_WATCH_ONLY));
     ret.pushKVs(DescribeAddress(dest, static_cast<unsigned int>(mine)));
 
+    if (!pwallet->mapKeyMetadata.empty() || !pwallet->mapDescriptors.empty()) {
+        std::map<CKeyID, KeyOriginInfo> origins;
+        for (const auto& kv : pwallet->mapKeyMetadata) {
+            if (kv.second.HasKeyOrigin()) {
+                origins[kv.first] = kv.second.key_origin;
+            }
+        }
+        const std::string inferred = InferDescriptor(scriptPubKey, *pwallet, &origins);
+        if (!inferred.empty()) {
+            ret.pushKV("desc", inferred);
+        }
+    }
+
     // Return label field if existing. Currently only one label can be
     // associated with an address, so the label should be equivalent to the
     // value of the name key/value pair in the labels array below.
@@ -298,6 +314,11 @@ UniValue getaddressinfo(const JSONRPCRequest& request)
             keyID = *k;
         } else if (const WitnessV0KeyHash* wk = boost::get<WitnessV0KeyHash>(&dest)) {
             keyID = CKeyID(*wk);
+        } else if (const WitnessV1Taproot* tr = boost::get<WitnessV1Taproot>(&dest)) {
+            TaprootSpendInfo tapInfo;
+            if (pwallet->GetTaprootSpendInfo(*tr, tapInfo)) {
+                keyID = tapInfo.internalKeyID;
+            }
         } else if (const CScriptID* sid = boost::get<CScriptID>(&dest)) {
             CScript subscript;
             txnouttype whichType;
@@ -312,9 +333,13 @@ UniValue getaddressinfo(const JSONRPCRequest& request)
             if(it != pwallet->mapKeyMetadata.end()) {
                 const CKeyMetadata& meta = it->second;
                 ret.pushKV("timestamp", meta.nCreateTime);
-                if (meta.HasKeyOrigin()) {
+                const bool nonzeroFp = (meta.key_origin.fingerprint[0] | meta.key_origin.fingerprint[1] |
+                                        meta.key_origin.fingerprint[2] | meta.key_origin.fingerprint[3]) != 0;
+                if (meta.HasKeyOrigin() && (nonzeroFp || !meta.key_origin.path.empty())) {
                     ret.pushKV("hdkeypath", meta.key_origin.pathToString());
-                    ret.pushKV("hdseedid", meta.hd_seed_id.GetHex());
+                    if (!meta.hd_seed_id.IsNull()) {
+                        ret.pushKV("hdseedid", meta.hd_seed_id.GetHex());
+                    }
                     ret.pushKV("hdmasterfingerprint", HexStr(meta.key_origin.fingerprint, meta.key_origin.fingerprint + 4));
                 }
             }
@@ -554,7 +579,7 @@ UniValue getnewaddress(const JSONRPCRequest& request)
 
             "\nArguments:\n"
             "1. \"label\"        (string, optional) The label name for the address to be linked to. if not provided, the default label \"\" is used. It can also be set to the empty string \"\" to represent the default label. The label does not need to exist, it will be created if there is no label by the given name.\n"
-            "2. \"address_type\" (string, optional, default=\"legacy\") The address type to use. Options are \"legacy\", \"p2sh-segwit\", and \"bech32\".\n"
+            "2. \"address_type\" (string, optional, default=\"legacy\") The address type to use. Options are \"legacy\", \"p2sh-segwit\", \"bech32\", and \"bech32m\".\n"
 
             "\nResult:\n"
             "\"KRISTAaddress\"    (string) The new KRISTA address\n"
@@ -563,18 +588,16 @@ UniValue getnewaddress(const JSONRPCRequest& request)
             HelpExampleCli("getnewaddress", "") + HelpExampleRpc("getnewaddress", ""));
 
     std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
-    EnsurePrivateKeysEnabled(pwallet.get());
+    if (!pwallet->IsWalletFlagSet(WALLET_FLAG_EXTERNAL_SIGNER)) {
+        EnsurePrivateKeysEnabled(pwallet.get());
+    }
 
-    std::string addressType = "legacy";
+    std::string addressType = GetArg("-addresstype", "legacy");
     if (request.params.size() > 1 && !request.params[1].isNull()) {
         addressType = request.params[1].get_str();
     }
-    if (addressType != "legacy" && addressType != "p2sh-segwit" && addressType != "bech32") {
+    if (addressType != "legacy" && addressType != "p2sh-segwit" && addressType != "bech32" && addressType != "bech32m") {
         throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Unknown address type '%s'", addressType));
-    }
-
-    if (addressType == "legacy") {
-        return EncodeDestination(GetNewAddressFromLabel(pwallet.get(), AddressBook::AddressBookPurpose::RECEIVE, request.params));
     }
 
     LOCK2(cs_main, pwallet->cs_wallet);
@@ -583,26 +606,59 @@ UniValue getnewaddress(const JSONRPCRequest& request)
         label = LabelFromValue(request.params[0]);
     }
 
+    if (pwallet->IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS)) {
+        CTxDestination descDest;
+        std::string err;
+        if (!pwallet->GetNewDescriptorDestination(addressType, /*internal=*/false, descDest, err, label)) {
+            throw JSONRPCError(RPC_WALLET_KEYPOOL_RAN_OUT, err);
+        }
+        return EncodeDestination(descDest);
+    }
+
+    if (addressType == "legacy") {
+        return EncodeDestination(GetNewAddressFromLabel(pwallet.get(), AddressBook::AddressBookPurpose::RECEIVE, request.params));
+    }
+
     if (!pwallet->IsLocked()) {
         pwallet->TopUpKeyPool();
     }
 
     CPubKey newKey;
-    if (!pwallet->GetKeyFromPool(newKey, HDChain::ChangeType::EXTERNAL)) {
-        throw JSONRPCError(RPC_WALLET_KEYPOOL_RAN_OUT, "Error: Keypool ran out, please call keypoolrefill first, or unlock the wallet.");
+    bool derivedPurposeKey = false;
+    if (addressType == "bech32" || addressType == "bech32m") {
+        ScriptPubKeyMan* spk = pwallet->GetScriptPubKeyMan();
+        if (spk && spk->IsHDEnabled() && !pwallet->IsLocked()) {
+            CWalletDB batch(pwallet->strWalletFile);
+            const uint32_t purpose = (addressType == "bech32m") ? 86U : 84U;
+            derivedPurposeKey = spk->DerivePurposeNewKey(batch, purpose, HDChain::ChangeType::EXTERNAL, newKey);
+        }
+    }
+    if (!derivedPurposeKey) {
+        if (!pwallet->GetKeyFromPool(newKey, HDChain::ChangeType::EXTERNAL)) {
+            throw JSONRPCError(RPC_WALLET_KEYPOOL_RAN_OUT, "Error: Keypool ran out, please call keypoolrefill first, or unlock the wallet.");
+        }
     }
     if (!newKey.IsCompressed()) {
-        throw JSONRPCError(RPC_WALLET_ERROR, "SegWit addresses require compressed public keys");
+        throw JSONRPCError(RPC_WALLET_ERROR, "SegWit/Taproot addresses require compressed public keys");
     }
 
     const CKeyID keyID = newKey.GetID();
-    pwallet->mapKeyMetadata[keyID].nCreateTime = GetTime();
-    if (pwallet->fFileBacked) {
-        CWalletDB(pwallet->strWalletFile).WriteKeyMetadata(newKey, pwallet->mapKeyMetadata[keyID]);
+    if (!derivedPurposeKey) {
+        pwallet->mapKeyMetadata[keyID].nCreateTime = GetTime();
+        if (pwallet->fFileBacked) {
+            CWalletDB(pwallet->strWalletFile).WriteKeyMetadata(newKey, pwallet->mapKeyMetadata[keyID]);
+        }
     }
 
     CTxDestination dest;
-    if (addressType == "bech32") {
+    if (addressType == "bech32m") {
+        const CXOnlyPubKey internal(newKey.begin() + 1, 32);
+        const CPubKey tweaked = internal.CreateTapTweak(nullptr, nullptr);
+        if (!tweaked.IsCompressed() || !tweaked.IsValid()) {
+            throw JSONRPCError(RPC_WALLET_ERROR, "Failed creating Taproot output key");
+        }
+        dest = WitnessV1Taproot(CXOnlyPubKey(tweaked.begin() + 1, 32));
+    } else if (addressType == "bech32") {
         dest = WitnessV0KeyHash(keyID);
     } else {
         pwallet->LearnRelatedScripts(newKey);
@@ -687,7 +743,7 @@ UniValue getrawchangeaddress(const JSONRPCRequest& request)
             "This is for use with raw transactions, NOT normal use.\n"
 
             "\nArguments:\n"
-            "1. \"address_type\"  (string, optional, default=\"legacy\") The address type to use. Options are \"legacy\", \"p2sh-segwit\", and \"bech32\".\n"
+            "1. \"address_type\"  (string, optional, default=\"legacy\") The address type to use. Options are \"legacy\", \"p2sh-segwit\", \"bech32\", and \"bech32m\".\n"
 
             "\nResult:\n"
             "\"address\"    (string) The address\n"
@@ -696,33 +752,63 @@ UniValue getrawchangeaddress(const JSONRPCRequest& request)
             HelpExampleCli("getrawchangeaddress", "") + HelpExampleRpc("getrawchangeaddress", ""));
 
     std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
-    EnsurePrivateKeysEnabled(pwallet.get());
+    if (!pwallet->IsWalletFlagSet(WALLET_FLAG_EXTERNAL_SIGNER)) {
+        EnsurePrivateKeysEnabled(pwallet.get());
+    }
 
-    std::string addressType = "legacy";
+    std::string addressType = GetArg("-changetype", GetArg("-addresstype", "legacy"));
     if (request.params.size() > 0 && !request.params[0].isNull()) {
         addressType = request.params[0].get_str();
     }
-    if (addressType != "legacy" && addressType != "p2sh-segwit" && addressType != "bech32") {
+    if (addressType != "legacy" && addressType != "p2sh-segwit" && addressType != "bech32" && addressType != "bech32m") {
         throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Unknown address type '%s'", addressType));
     }
 
     LOCK2(cs_main, pwallet->cs_wallet);
 
+    if (pwallet->IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS)) {
+        CTxDestination descDest;
+        std::string err;
+        if (!pwallet->GetNewDescriptorDestination(addressType, /*internal=*/true, descDest, err)) {
+            throw JSONRPCError(RPC_WALLET_KEYPOOL_RAN_OUT, err);
+        }
+        return EncodeDestination(descDest);
+    }
+
     if (!pwallet->IsLocked())
         pwallet->TopUpKeyPool();
 
-    CReserveKey reservekey(pwallet.get());
     CPubKey vchPubKey;
-    if (!reservekey.GetReservedKey(vchPubKey, true))
-        throw JSONRPCError(RPC_WALLET_KEYPOOL_RAN_OUT, "Error: Keypool ran out, please call keypoolrefill first");
-
-    if (addressType != "legacy" && !vchPubKey.IsCompressed()) {
-        throw JSONRPCError(RPC_WALLET_ERROR, "SegWit addresses require compressed public keys");
+    bool derivedPurposeKey = false;
+    if (addressType == "bech32" || addressType == "bech32m") {
+        ScriptPubKeyMan* spk = pwallet->GetScriptPubKeyMan();
+        if (spk && spk->IsHDEnabled() && !pwallet->IsLocked()) {
+            CWalletDB batch(pwallet->strWalletFile);
+            const uint32_t purpose = (addressType == "bech32m") ? 86U : 84U;
+            derivedPurposeKey = spk->DerivePurposeNewKey(batch, purpose, HDChain::ChangeType::INTERNAL, vchPubKey);
+        }
+    }
+    CReserveKey reservekey(pwallet.get());
+    if (!derivedPurposeKey) {
+        if (!reservekey.GetReservedKey(vchPubKey, true))
+            throw JSONRPCError(RPC_WALLET_KEYPOOL_RAN_OUT, "Error: Keypool ran out, please call keypoolrefill first");
+        if (addressType != "legacy" && !vchPubKey.IsCompressed()) {
+            throw JSONRPCError(RPC_WALLET_ERROR, "SegWit/Taproot addresses require compressed public keys");
+        }
+        reservekey.KeepKey();
+    } else if (!vchPubKey.IsCompressed()) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "SegWit/Taproot addresses require compressed public keys");
     }
 
-    reservekey.KeepKey();
-
     CKeyID keyID = vchPubKey.GetID();
+    if (addressType == "bech32m") {
+        const CXOnlyPubKey internal(vchPubKey.begin() + 1, 32);
+        const CPubKey tweaked = internal.CreateTapTweak(nullptr, nullptr);
+        if (!tweaked.IsCompressed() || !tweaked.IsValid()) {
+            throw JSONRPCError(RPC_WALLET_ERROR, "Failed creating Taproot output key");
+        }
+        return EncodeDestination(WitnessV1Taproot(CXOnlyPubKey(tweaked.begin() + 1, 32)));
+    }
     if (addressType == "bech32") {
         return EncodeDestination(WitnessV0KeyHash(keyID));
     }
@@ -1104,15 +1190,16 @@ UniValue listaddressgroupings(const JSONRPCRequest& request)
 
 UniValue signmessage(const JSONRPCRequest& request)
 {
-    if (request.fHelp || request.params.size() != 2)
+    if (request.fHelp || request.params.size() < 2 || request.params.size() > 3)
         throw std::runtime_error(
-            "signmessage \"KRISTAaddress\" \"message\"\n"
-            "\nSign a message with the private key of an address" +
+            "signmessage \"KRISTAaddress\" \"message\" ( \"mode\" )\n"
+            "\nSign a message with the private key of an address (supports Legacy P2PKH and BIP-322 for SegWit/Taproot/P2SH)" +
             HelpRequiringPassphraseForRequest(request) + "\n"
 
             "\nArguments:\n"
             "1. \"KRISTAaddress\"  (string, required) The KRISTA address to use for the private key.\n"
             "2. \"message\"         (string, required) The message to create a signature of.\n"
+            "3. \"mode\"            (string, optional, default=\"auto\") Signing format: 'auto' (legacy on P2PKH, bip322-simple on native SegWit/Taproot, bip322-full on P2SH), 'legacy', 'bip322-simple', or 'bip322-full'.\n"
 
             "\nResult:\n"
             "\"signature\"          (string) The signature of the message encoded in base 64\n"
@@ -1136,28 +1223,68 @@ UniValue signmessage(const JSONRPCRequest& request)
 
     std::string strAddress = request.params[0].get_str();
     std::string strMessage = request.params[1].get_str();
+    std::string strMode = "auto";
+    if (request.params.size() >= 3 && !request.params[2].isNull()) {
+        strMode = request.params[2].get_str();
+    }
+
+    if (strMode != "auto" && strMode != "legacy" && strMode != "bip322-simple" && strMode != "bip322-full") {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid mode; must be 'auto', 'legacy', 'bip322-simple', or 'bip322-full'");
+    }
 
     CTxDestination dest = DecodeDestination(strAddress);
     if (!IsValidDestination(dest))
         throw JSONRPCError(RPC_TYPE_ERROR, "Invalid address");
 
-    CKeyID* keyID = boost::get<CKeyID>(&dest);
-    if (!keyID)
-        throw JSONRPCError(RPC_TYPE_ERROR, "Address does not refer to key");
+    const CKeyID* keyID = boost::get<CKeyID>(&dest);
+    const bool isNativeWitness =
+        (boost::get<WitnessV0KeyHash>(&dest) != nullptr) ||
+        (boost::get<WitnessV0ScriptHash>(&dest) != nullptr) ||
+        (boost::get<WitnessV1Taproot>(&dest) != nullptr);
+    const bool isScriptHash = (boost::get<CScriptID>(&dest) != nullptr);
 
-    CKey key;
-    if (!pwallet->GetKey(*keyID, key))
-        throw JSONRPCError(RPC_WALLET_ERROR, "Private key not available");
+    if (strMode == "legacy" || (strMode == "auto" && keyID != nullptr)) {
+        if (!keyID)
+            throw JSONRPCError(RPC_TYPE_ERROR, "Legacy message signing only supports P2PKH addresses");
 
-    CHashWriter ss(SER_GETHASH, 0);
-    ss << strMessageMagic;
-    ss << strMessage;
+        CKey key;
+        if (!pwallet->GetKey(*keyID, key))
+            throw JSONRPCError(RPC_WALLET_ERROR, "Private key not available");
 
-    std::vector<unsigned char> vchSig;
-    if (!key.SignCompact(ss.GetHash(), vchSig))
-        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Sign failed");
+        CHashWriter ss(SER_GETHASH, 0);
+        ss << strMessageMagic;
+        ss << strMessage;
 
-    return EncodeBase64(&vchSig[0], vchSig.size());
+        std::vector<unsigned char> vchSig;
+        if (!key.SignCompact(ss.GetHash(), vchSig))
+            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Sign failed");
+
+        return EncodeBase64(&vchSig[0], vchSig.size());
+    }
+
+    BIP322Mode bip322Mode = BIP322Mode::FULL;
+    if (strMode == "bip322-simple") {
+        if (!isNativeWitness)
+            throw JSONRPCError(RPC_TYPE_ERROR, "bip322-simple mode requires a native SegWit or Taproot address");
+        bip322Mode = BIP322Mode::SIMPLE;
+    } else if (strMode == "auto") {
+        if (isNativeWitness) {
+            bip322Mode = BIP322Mode::SIMPLE;
+        } else if (isScriptHash) {
+            bip322Mode = BIP322Mode::FULL;
+        } else {
+            throw JSONRPCError(RPC_TYPE_ERROR, "Address does not support signing");
+        }
+    }
+
+    const CScript scriptPubKey = GetScriptForDestination(dest);
+    std::string sigOut;
+    std::string errOut;
+    if (!SignMessageBIP322(*pwallet, scriptPubKey, strMessage, bip322Mode, sigOut, errOut)) {
+        throw JSONRPCError(RPC_WALLET_ERROR, errOut.empty() ? "BIP-322 signing failed" : errOut);
+    }
+
+    return sigOut;
 }
 
 UniValue getreceivedbyaddress(const JSONRPCRequest& request)
@@ -3460,11 +3587,15 @@ UniValue walletprocesspsbt(const JSONRPCRequest& request)
         }
     }
 
-    if (sign) {
+    const bool fExternalSigner = pwallet->IsWalletFlagSet(WALLET_FLAG_EXTERNAL_SIGNER);
+    const bool bip32derivs = (request.params.size() > 3 && !request.params[3].isNull()) ? request.params[3].get_bool() : false;
+    const bool includeBip32Derivs = bip32derivs || fExternalSigner;
+
+    if (sign && !fExternalSigner) {
         EnsurePrivateKeysEnabled(pwallet.get());
     }
     LOCK2(cs_main, pwallet->cs_wallet);
-    if (sign) {
+    if (sign && !fExternalSigner) {
         EnsureWalletIsUnlocked(pwallet.get());
     }
 
@@ -3553,34 +3684,126 @@ UniValue walletprocesspsbt(const JSONRPCRequest& request)
                         }
                     }
                 }
+                if (includeBip32Derivs) {
+                    auto addKeyPath = [&](const CPubKey& pk) {
+                        if (!pk.IsValid()) return;
+                        auto itMeta = pwallet->mapKeyMetadata.find(pk.GetID());
+                        if (itMeta != pwallet->mapKeyMetadata.end() && itMeta->second.HasKeyOrigin()) {
+                            psbt.inputs[i].hd_keypaths[pk.GetID()] = std::make_pair(pk, itMeta->second.key_origin);
+                        }
+                    };
+                    txnouttype leafType = utxoType;
+                    std::vector<std::vector<unsigned char>> leafSol = vSolutions;
+                    if (!psbt.inputs[i].witness_script.empty()) {
+                        Solver(psbt.inputs[i].witness_script, leafType, leafSol);
+                    } else if (utxoType == TX_SCRIPTHASH && !psbt.inputs[i].redeem_script.empty()) {
+                        Solver(psbt.inputs[i].redeem_script, leafType, leafSol);
+                    }
+                    if (leafType == TX_PUBKEY && leafSol.size() == 1) {
+                        addKeyPath(CPubKey(leafSol[0]));
+                    } else if ((leafType == TX_PUBKEYHASH || leafType == TX_WITNESS_V0_KEYHASH) && leafSol.size() == 1) {
+                        CPubKey pk;
+                        if (pwallet->GetPubKey(CKeyID(uint160(leafSol[0])), pk)) {
+                            addKeyPath(pk);
+                        }
+                    } else if (leafType == TX_MULTISIG && leafSol.size() >= 3) {
+                        for (size_t k = 1; k + 1 < leafSol.size(); ++k) {
+                            addKeyPath(CPubKey(leafSol[k]));
+                        }
+                    } else if (utxoType == TX_WITNESS_V1_TAPROOT && vSolutions.size() == 1 && vSolutions[0].size() == 32) {
+                        const CXOnlyPubKey qXOnly(vSolutions[0].data(), 32);
+                        TaprootSpendInfo tapInfo;
+                        if (pwallet->GetTaprootSpendInfo(qXOnly, tapInfo)) {
+                            if (psbt.inputs[i].tap_internal_key.IsNull() && tapInfo.internalPubKey.IsValid()) {
+                                std::memcpy(psbt.inputs[i].tap_internal_key.begin(), tapInfo.internalPubKey.begin(), 32);
+                            }
+                            if (psbt.inputs[i].m_tap_merkle_root.IsNull() && tapInfo.hasMerkleRoot) {
+                                psbt.inputs[i].m_tap_merkle_root = tapInfo.merkleRoot;
+                            }
+                            if (!tapInfo.internalKeyID.IsNull() && tapInfo.internalPubKey.IsValid()) {
+                                auto itMeta = pwallet->mapKeyMetadata.find(tapInfo.internalKeyID);
+                                if (itMeta != pwallet->mapKeyMetadata.end() && itMeta->second.HasKeyOrigin()) {
+                                    psbt.inputs[i].m_tap_bip32_paths[tapInfo.internalPubKey] =
+                                        std::make_pair(std::set<uint256>{}, itMeta->second.key_origin);
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 
     // Pass 2: Sign inputs now that all spent outputs and scripts are populated.
     bool complete = true;
-    for (size_t i = 0; i < psbt.inputs.size(); ++i) {
-        if (sign) {
+    if (sign && fExternalSigner) {
+        for (size_t i = 0; i < psbt.inputs.size(); ++i) {
             const COutPoint& prevout = psbt.tx.vin[i].prevout;
             const bool shouldSignInput = !hasSignInputsFilter ||
                 allowedIndices.count(i) > 0 ||
                 allowedOutpoints.count(prevout) > 0;
-            if (!shouldSignInput) {
-                if (psbt.inputs[i].final_script_sig.empty() && psbt.inputs[i].final_script_witness.IsNull()) {
-                    complete = false;
-                }
-                continue;
-            }
-            if (pwallet->IsLockedCoin(prevout.hash, prevout.n)) {
+            if (shouldSignInput && pwallet->IsLockedCoin(prevout.hash, prevout.n)) {
                 throw JSONRPCError(RPC_WALLET_ERROR,
                     strprintf("Refusing to sign locked UTXO %s:%u (unlock via lockunspent first if intentional)",
                               prevout.hash.ToString(), prevout.n));
             }
-            if (!SignPSBTInput(*pwallet, psbt, i, nHashType)) {
+        }
+        const std::string signerCmd = GetArg("-signer", "");
+        if (signerCmd.empty()) {
+            throw JSONRPCError(RPC_WALLET_ERROR, "External signer command (-signer) is not configured");
+        }
+        std::vector<ExternalSigner> signers;
+        std::string signerErr;
+        if (!ExternalSigner::Enumerate(signerCmd, signers, ExternalSigner::NetworkChainName(), signerErr) || signers.empty()) {
+            throw JSONRPCError(RPC_WALLET_ERROR, signerErr.empty() ? "No connected external signer found" : signerErr);
+        }
+        std::set<std::string> walletFps;
+        for (const auto& kv : pwallet->mapDescriptors) {
+            std::string parseErr;
+            auto parsed = ParseDescriptor(kv.second.descriptor, parseErr, false);
+            if (!parsed) continue;
+            for (const KeyOriginInfo& orig : parsed->GetOrigins()) {
+                walletFps.insert(HexStr(orig.fingerprint, orig.fingerprint + 4));
+            }
+        }
+        const ExternalSigner* chosen = nullptr;
+        for (const ExternalSigner& s : signers) {
+            if (walletFps.empty() || walletFps.count(s.m_fingerprint)) {
+                chosen = &s;
+                break;
+            }
+        }
+        if (!chosen) {
+            throw JSONRPCError(RPC_WALLET_ERROR, "Connected external signer fingerprint does not match wallet descriptors");
+        }
+        if (!chosen->SignTransaction(psbt, signerErr)) {
+            throw JSONRPCError(RPC_WALLET_ERROR, signerErr.empty() ? "External signer failed signing PSBT" : signerErr);
+        }
+        complete = FinalizePSBT(psbt);
+    } else {
+        for (size_t i = 0; i < psbt.inputs.size(); ++i) {
+            if (sign) {
+                const COutPoint& prevout = psbt.tx.vin[i].prevout;
+                const bool shouldSignInput = !hasSignInputsFilter ||
+                    allowedIndices.count(i) > 0 ||
+                    allowedOutpoints.count(prevout) > 0;
+                if (!shouldSignInput) {
+                    if (psbt.inputs[i].final_script_sig.empty() && psbt.inputs[i].final_script_witness.IsNull()) {
+                        complete = false;
+                    }
+                    continue;
+                }
+                if (pwallet->IsLockedCoin(prevout.hash, prevout.n)) {
+                    throw JSONRPCError(RPC_WALLET_ERROR,
+                        strprintf("Refusing to sign locked UTXO %s:%u (unlock via lockunspent first if intentional)",
+                                  prevout.hash.ToString(), prevout.n));
+                }
+                if (!SignPSBTInput(*pwallet, psbt, i, nHashType)) {
+                    complete = false;
+                }
+            } else if (psbt.inputs[i].final_script_sig.empty() && psbt.inputs[i].final_script_witness.IsNull()) {
                 complete = false;
             }
-        } else if (psbt.inputs[i].final_script_sig.empty() && psbt.inputs[i].final_script_witness.IsNull()) {
-            complete = false;
         }
     }
 
@@ -4222,6 +4445,295 @@ extern UniValue importpubkey(const JSONRPCRequest& request);
 extern UniValue dumpwallet(const JSONRPCRequest& request);
 extern UniValue importwallet(const JSONRPCRequest& request);
 
+UniValue importdescriptors(const JSONRPCRequest& request)
+{
+    if (request.fHelp || request.params.size() != 1)
+        throw std::runtime_error(
+            "importdescriptors \"requests\"\n"
+            "\nImport descriptors into a descriptor wallet.\n"
+            + HelpRequiringPassphraseForRequest(request) + "\n"
+            "\nArguments:\n"
+            "1. requests     (array, required) Data to be imported\n"
+            "   [\n"
+            "     {\n"
+            "       \"desc\": \"str\",            (string, required) Descriptor to import\n"
+            "       \"active\": bool,             (boolean, optional, default=false) Set descriptor to be used to generate new addresses\n"
+            "       \"range\": n or [begin, end], (numeric or array, optional) If ranged descriptor, derivation index range (default=[0, 1000])\n"
+            "       \"next_index\": n,            (numeric, optional) Starting index for address derivation\n"
+            "       \"timestamp\": \"now\" or n,  (integer/string, optional) Creation time (UNIX epoch or \"now\")\n"
+            "       \"internal\": bool,           (boolean, optional, default=false) True if matching change outputs\n"
+            "       \"label\": \"str\"            (string, optional, default=\"\") Label for non-internal imported addresses\n"
+            "     }, ...\n"
+            "   ]\n"
+            "\nResult:\n"
+            "[\n"
+            "  {\n"
+            "    \"success\": true|false,\n"
+            "    \"warnings\": [ \"str\", ... ],\n"
+            "    \"error\": { \"code\": n, \"message\": \"str\" }\n"
+            "  }, ...\n"
+            "]\n");
+
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+    if (!pwallet->IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS)) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "importdescriptors is only available for descriptor wallets");
+    }
+
+    RPCTypeCheck(request.params, boost::assign::list_of(UniValue::VARR));
+    const UniValue& requests = request.params[0];
+
+    LOCK2(cs_main, pwallet->cs_wallet);
+    UniValue response(UniValue::VARR);
+    for (size_t i = 0; i < requests.size(); ++i) {
+        UniValue res(UniValue::VOBJ);
+        const UniValue& item = requests[i];
+        if (!item.isObject() || !item.exists("desc") || !item["desc"].isStr()) {
+            res.pushKV("success", false);
+            UniValue err(UniValue::VOBJ);
+            err.pushKV("code", static_cast<int>(RPC_INVALID_PARAMETER));
+            err.pushKV("message", "Missing or invalid 'desc' string field");
+            res.pushKV("error", err);
+            response.push_back(res);
+            continue;
+        }
+
+        const std::string descStr = item["desc"].get_str();
+        const bool active = item.exists("active") ? item["active"].get_bool() : false;
+        const bool internal = item.exists("internal") ? item["internal"].get_bool() : false;
+        const std::string label = item.exists("label") ? item["label"].get_str() : "";
+        int32_t rangeStart = 0;
+        int32_t rangeEnd = 1000;
+        bool badParams = false;
+        std::string paramErr;
+        if (item.exists("range") && !item["range"].isNull()) {
+            const UniValue& rv = item["range"];
+            if (rv.isNum()) {
+                int64_t end64 = rv.get_int64();
+                if (end64 < 0 || end64 > 10000) {
+                    badParams = true;
+                    paramErr = "range must be between 0 and 10000";
+                } else {
+                    rangeEnd = static_cast<int32_t>(end64);
+                }
+            } else if (rv.isArray() && rv.size() == 2 && rv[0].isNum() && rv[1].isNum()) {
+                int64_t s64 = rv[0].get_int64();
+                int64_t e64 = rv[1].get_int64();
+                if (s64 < 0 || e64 < s64 || (e64 - s64) > 10000) {
+                    badParams = true;
+                    paramErr = "Invalid range [start, end]";
+                } else {
+                    rangeStart = static_cast<int32_t>(s64);
+                    rangeEnd = static_cast<int32_t>(e64);
+                }
+            } else {
+                badParams = true;
+                paramErr = "range must be non-negative integer or [start, end] array";
+            }
+        }
+        int32_t nextIndex = rangeStart;
+        if (!badParams && item.exists("next_index") && !item["next_index"].isNull()) {
+            if (!item["next_index"].isNum()) {
+                badParams = true;
+                paramErr = "next_index must be numeric";
+            } else {
+                int64_t ni64 = item["next_index"].get_int64();
+                if (ni64 < rangeStart || ni64 > rangeEnd) {
+                    badParams = true;
+                    paramErr = "next_index out of range";
+                } else {
+                    nextIndex = static_cast<int32_t>(ni64);
+                }
+            }
+        }
+        uint64_t creationTime = static_cast<uint64_t>(GetTime());
+        if (!badParams && item.exists("timestamp") && !item["timestamp"].isNull()) {
+            if (item["timestamp"].isStr() && item["timestamp"].get_str() == "now") {
+                creationTime = static_cast<uint64_t>(GetTime());
+            } else if (item["timestamp"].isNum() && item["timestamp"].get_int64() >= 0) {
+                creationTime = static_cast<uint64_t>(item["timestamp"].get_int64());
+            } else {
+                badParams = true;
+                paramErr = "timestamp must be non-negative integer or \"now\"";
+            }
+        }
+        if (internal && !label.empty()) {
+            badParams = true;
+            paramErr = "Internal descriptors should not have a label";
+        }
+        if (badParams) {
+            res.pushKV("success", false);
+            UniValue err(UniValue::VOBJ);
+            err.pushKV("code", static_cast<int>(RPC_INVALID_PARAMETER));
+            err.pushKV("message", paramErr);
+            res.pushKV("error", err);
+            response.push_back(res);
+            continue;
+        }
+
+        std::vector<std::string> warnings;
+        std::string errMsg;
+        const bool ok = pwallet->ImportDescriptorRecord(
+            descStr, active, rangeStart, rangeEnd, nextIndex, creationTime, internal, label, warnings, errMsg);
+        res.pushKV("success", ok);
+        if (!warnings.empty()) {
+            UniValue warnArr(UniValue::VARR);
+            for (const auto& w : warnings) warnArr.push_back(w);
+            res.pushKV("warnings", warnArr);
+        }
+        if (!ok) {
+            UniValue err(UniValue::VOBJ);
+            err.pushKV("code", static_cast<int>(RPC_WALLET_ERROR));
+            err.pushKV("message", errMsg);
+            res.pushKV("error", err);
+        }
+        response.push_back(res);
+    }
+    return response;
+}
+
+UniValue listdescriptors(const JSONRPCRequest& request)
+{
+    if (request.fHelp || request.params.size() > 1)
+        throw std::runtime_error(
+            "listdescriptors ( private )\n"
+            "\nList descriptors imported into a descriptor-enabled wallet.\n"
+            + HelpRequiringPassphraseForRequest(request) + "\n"
+            "\nArguments:\n"
+            "1. private    (boolean, optional, default=false) Show private descriptors\n"
+            "\nResult:\n"
+            "{\n"
+            "  \"wallet_name\": \"name\",\n"
+            "  \"descriptors\": [\n"
+            "    {\n"
+            "      \"desc\": \"str\",\n"
+            "      \"timestamp\": n,\n"
+            "      \"active\": true|false,\n"
+            "      \"internal\": true|false,\n"
+            "      \"range\": [ start, end ],\n"
+            "      \"next\": n\n"
+            "    }, ...\n"
+            "  ]\n"
+            "}\n");
+
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+    if (!pwallet->IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS)) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "listdescriptors is only available for descriptor wallets");
+    }
+
+    const bool showPrivate = (request.params.size() > 0 && !request.params[0].isNull()) ? request.params[0].get_bool() : false;
+    if (showPrivate) {
+        EnsurePrivateKeysEnabled(pwallet.get());
+        EnsureWalletIsUnlocked(pwallet.get());
+    }
+
+    LOCK(pwallet->cs_wallet);
+    UniValue descriptorsArr(UniValue::VARR);
+    for (const auto& kv : pwallet->mapDescriptors) {
+        const WalletDescriptorRecord& rec = kv.second;
+        UniValue entry(UniValue::VOBJ);
+        std::string descStr = rec.descriptor;
+        bool isRange = false;
+        std::string err;
+        auto parsed = ParseDescriptor(rec.descriptor, err, false);
+        if (parsed) {
+            isRange = parsed->IsRange();
+            if (showPrivate) {
+                std::vector<CExtKey> extKeys;
+                (void)pwallet->GetDescriptorExtKeys(kv.first, extKeys);
+                std::string privStr;
+                if (parsed->ToPrivateString(*pwallet, privStr, extKeys.empty() ? nullptr : &extKeys)) {
+                    descStr = privStr;
+                }
+            }
+        }
+        entry.pushKV("desc", descStr);
+        entry.pushKV("timestamp", static_cast<int64_t>(rec.creation_time));
+        entry.pushKV("active", rec.active);
+        entry.pushKV("internal", rec.internal);
+        if (isRange) {
+            UniValue rng(UniValue::VARR);
+            rng.push_back(static_cast<int64_t>(rec.range_start));
+            rng.push_back(static_cast<int64_t>(rec.range_end));
+            entry.pushKV("range", rng);
+            entry.pushKV("next", static_cast<int64_t>(rec.next_index));
+        }
+        descriptorsArr.push_back(entry);
+    }
+
+    UniValue ret(UniValue::VOBJ);
+    ret.pushKV("wallet_name", pwallet->GetName());
+    ret.pushKV("descriptors", descriptorsArr);
+    return ret;
+}
+
+UniValue walletdisplayaddress(const JSONRPCRequest& request)
+{
+    if (request.fHelp || request.params.size() != 1)
+        throw std::runtime_error(
+            "walletdisplayaddress \"address\"\n"
+            "\nDisplay address on an external signer for verification.\n"
+            "\nArguments:\n"
+            "1. address    (string, required) KRISTA address to display\n"
+            "\nResult:\n"
+            "{\n"
+            "  \"address\": \"addr\"    (string) The address as confirmed by the signer\n"
+            "}\n");
+
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+    if (!pwallet->IsWalletFlagSet(WALLET_FLAG_EXTERNAL_SIGNER)) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "walletdisplayaddress is only enabled for external signer wallets");
+    }
+    const std::string signerCmd = GetArg("-signer", "");
+    if (signerCmd.empty()) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "External signer command (-signer) is not configured");
+    }
+
+    const std::string addrStr = request.params[0].get_str();
+    const CTxDestination dest = DecodeDestination(addrStr);
+    if (!IsValidDestination(dest)) {
+        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid KRISTA address");
+    }
+    const CScript targetScript = GetScriptForDestination(dest);
+
+    std::string concreteDesc;
+    std::string expectedFp;
+    if (!pwallet->FindDescriptorForScript(targetScript, concreteDesc, expectedFp)) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "Address does not belong to any descriptor in this wallet");
+    }
+
+    std::vector<ExternalSigner> signers;
+    std::string err;
+    if (!ExternalSigner::Enumerate(signerCmd, signers, ExternalSigner::NetworkChainName(), err) || signers.empty()) {
+        throw JSONRPCError(RPC_WALLET_ERROR, err.empty() ? "No connected external signer found" : err);
+    }
+    const ExternalSigner* chosen = nullptr;
+    for (const ExternalSigner& s : signers) {
+        if (expectedFp.empty() || s.m_fingerprint == expectedFp) {
+            chosen = &s;
+            break;
+        }
+    }
+    if (!chosen) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "Connected external signer fingerprint does not match descriptor origin");
+    }
+
+    UniValue displayRes;
+    if (!chosen->DisplayAddress(concreteDesc, displayRes, err)) {
+        throw JSONRPCError(RPC_WALLET_ERROR, err.empty() ? "External signer failed displaying address" : err);
+    }
+    if (!displayRes.isObject() || !displayRes.exists("address") || !displayRes["address"].isStr()) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "External signer returned malformed displayaddress response");
+    }
+    const std::string returnedAddr = displayRes["address"].get_str();
+    if (returnedAddr != addrStr) {
+        throw JSONRPCError(RPC_WALLET_ERROR, strprintf("Address returned by signer (%s) does not match requested address (%s)", returnedAddr, addrStr));
+    }
+
+    UniValue ret(UniValue::VOBJ);
+    ret.pushKV("address", returnedAddr);
+    return ret;
+}
+
 const CRPCCommand vWalletRPCCommands[] =
 {       //  category              name                        actor (function)           okSafeMode
         //  --------------------- ------------------------    -----------------------    ----------
@@ -4250,7 +4762,9 @@ const CRPCCommand vWalletRPCCommands[] =
         { "wallet",             "importwallet",             &importwallet,             true  },
         { "wallet",             "importaddress",            &importaddress,            true  },
         { "wallet",             "importpubkey",             &importpubkey,             true  },
+        { "wallet",             "importdescriptors",        &importdescriptors,        true  },
         { "wallet",             "keypoolrefill",            &keypoolrefill,            true  },
+        { "wallet",             "listdescriptors",          &listdescriptors,          true  },
         { "wallet",             "listaddressgroupings",     &listaddressgroupings,     false },
         { "wallet",             "listlockunspent",          &listlockunspent,          false },
         { "wallet",             "listreceivedbyaddress",    &listreceivedbyaddress,    false },
@@ -4271,6 +4785,7 @@ const CRPCCommand vWalletRPCCommands[] =
         { "wallet",             "walletlock",               &walletlock,               true  },
         { "wallet",             "walletpassphrasechange",   &walletpassphrasechange,   true  },
         { "wallet",             "walletpassphrase",         &walletpassphrase,         true  },
+        { "wallet",             "walletdisplayaddress",     &walletdisplayaddress,     true  },
 
         /** Account functions (deprecated) */
         { "wallet",             "getaccountaddress",        &getaccountaddress,        true  },

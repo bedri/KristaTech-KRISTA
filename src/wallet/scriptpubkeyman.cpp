@@ -526,6 +526,74 @@ void ScriptPubKeyMan::DeriveNewChildKey(CWalletDB &batch, CKeyMetadata& metadata
         throw std::runtime_error(std::string(__func__) + ": Writing HD chain model failed");
 }
 
+void ScriptPubKeyMan::LoadPurposeCounter(uint32_t purpose, uint8_t changeType, uint32_t counter)
+{
+    m_purpose_counters[std::make_pair(purpose, changeType)] = counter;
+}
+
+bool ScriptPubKeyMan::DerivePurposeNewKey(CWalletDB& batch, uint32_t purpose, uint8_t changeType, CPubKey& pubkeyOut)
+{
+    AssertLockHeld(wallet->cs_wallet);
+    if (!IsHDEnabled() || wallet->IsLocked()) {
+        return false;
+    }
+
+    CKey seed;
+    if (!wallet->GetKey(hdChain.GetID(), seed)) {
+        return false;
+    }
+
+    CExtKey masterKey;
+    masterKey.SetSeed(seed.begin(), seed.size());
+    memory_cleanse(const_cast<unsigned char*>(seed.begin()), seed.size());
+
+    CExtKey purposeKey, coinTypeKey, accountKey, changeKey, childKey;
+    const uint32_t nAccountNumber = 0;
+    if (!masterKey.Derive(purposeKey, purpose | BIP32_HARDENED_KEY_LIMIT) ||
+        !purposeKey.Derive(coinTypeKey, BIP32_HDCHAIN | BIP32_HARDENED_KEY_LIMIT) ||
+        !coinTypeKey.Derive(accountKey, nAccountNumber | BIP32_HARDENED_KEY_LIMIT) ||
+        !accountKey.Derive(changeKey, changeType | BIP32_HARDENED_KEY_LIMIT)) {
+        return false;
+    }
+
+    uint32_t& counter = m_purpose_counters[std::make_pair(purpose, changeType)];
+    CKeyMetadata metadata(GetTime());
+    const CKeyID masterId = masterKey.key.GetPubKey().GetID();
+    std::copy(masterId.begin(), masterId.begin() + 4, metadata.key_origin.fingerprint);
+    metadata.hd_seed_id = hdChain.GetID();
+
+    do {
+        metadata.key_origin.path.clear();
+        metadata.key_origin.path.push_back(purpose | BIP32_HARDENED_KEY_LIMIT);
+        metadata.key_origin.path.push_back(BIP32_HDCHAIN | BIP32_HARDENED_KEY_LIMIT);
+        metadata.key_origin.path.push_back(nAccountNumber | BIP32_HARDENED_KEY_LIMIT);
+        metadata.key_origin.path.push_back(changeType | BIP32_HARDENED_KEY_LIMIT);
+        const uint32_t childIdx = counter++;
+        if (!changeKey.Derive(childKey, childIdx | BIP32_HARDENED_KEY_LIMIT)) {
+            return false;
+        }
+        metadata.key_origin.path.push_back(childIdx | BIP32_HARDENED_KEY_LIMIT);
+    } while (wallet->HaveKey(childKey.key.GetPubKey().GetID()));
+
+    const CPubKey pubkey = childKey.key.GetPubKey();
+    if (!pubkey.IsCompressed() || !childKey.key.VerifyPubKey(pubkey)) {
+        return false;
+    }
+
+    wallet->SetMinVersion(FEATURE_COMPRPUBKEY);
+    wallet->mapKeyMetadata[pubkey.GetID()] = metadata;
+    UpdateTimeFirstKey(metadata.nCreateTime);
+
+    if (!AddKeyPubKeyWithDB(batch, childKey.key, pubkey)) {
+        return false;
+    }
+    if (!batch.WriteHDPurposeCounter(purpose, changeType, counter)) {
+        return false;
+    }
+    pubkeyOut = pubkey;
+    return true;
+}
+
 void ScriptPubKeyMan::LoadKeyPool(int64_t nIndex, const CKeyPool &keypool)
 {
     AssertLockHeld(wallet->cs_wallet);

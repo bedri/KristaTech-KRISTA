@@ -11,13 +11,27 @@
 
 #include "key.h"
 #include "pubkey.h"
+#include "script/script.h"
 #include "sync.h"
+#include "uint256.h"
 
 #include <boost/signals2/signal.hpp>
 
-class CScript;
+#include <map>
+#include <set>
+#include <utility>
+#include <vector>
+
 class CScriptID;
-class uint256;
+
+struct TaprootSpendInfo
+{
+    CKeyID internalKeyID;
+    CXOnlyPubKey internalPubKey;
+    uint256 merkleRoot;
+    bool hasMerkleRoot{false};
+    std::map<std::vector<unsigned char>, std::pair<CScript, uint8_t>> tapLeafScripts;
+};
 
 /** A virtual base class for key stores */
 class CKeyStore
@@ -50,6 +64,10 @@ public:
     virtual bool RemoveWatchOnly(const CScript& dest) = 0;
     virtual bool HaveWatchOnly(const CScript& dest) const = 0;
     virtual bool HaveWatchOnly() const = 0;
+
+    //! Support for Taproot spend metadata (tweaked key-path & script trees)
+    virtual bool AddTaprootSpendInfo(const CXOnlyPubKey& outputKey, const TaprootSpendInfo& info) { return false; }
+    virtual bool GetTaprootSpendInfo(const CXOnlyPubKey& outputKey, TaprootSpendInfo& infoOut) const { return false; }
 };
 
 typedef std::map<CKeyID, CKey> KeyMap;
@@ -57,6 +75,7 @@ typedef std::map<CKeyID, CPubKey> WatchKeyMap;
 typedef std::map<CScriptID, CScript> ScriptMap;
 typedef std::map<uint256, CScript> WitnessScriptMap;
 typedef std::set<CScript> WatchOnlySet;
+typedef std::map<CXOnlyPubKey, TaprootSpendInfo> TaprootSpendInfoMap;
 
 /** Basic key store, that keeps keys in an address->secret map */
 class CBasicKeyStore : public CKeyStore
@@ -67,6 +86,9 @@ protected:
     ScriptMap mapScripts;
     WitnessScriptMap mapWitnessScripts;
     WatchOnlySet setWatchOnly;
+    TaprootSpendInfoMap mapTaprootSpendInfo;
+
+    void RegisterKeyPathTaprootLocked(const CPubKey& pubkey);
 
 public:
 
@@ -86,6 +108,9 @@ public:
     virtual bool RemoveWatchOnly(const CScript& dest);
     virtual bool HaveWatchOnly(const CScript& dest) const;
     virtual bool HaveWatchOnly() const;
+
+    bool AddTaprootSpendInfo(const CXOnlyPubKey& outputKey, const TaprootSpendInfo& info) override;
+    bool GetTaprootSpendInfo(const CXOnlyPubKey& outputKey, TaprootSpendInfo& infoOut) const override;
 };
 
 typedef std::vector<unsigned char, secure_allocator<unsigned char> > CKeyingMaterial;

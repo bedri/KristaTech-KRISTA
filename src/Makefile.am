@@ -142,6 +142,7 @@ BITCOIN_CORE_H = \
   pairresult.h \
   addressbook.h \
   wallet/db.h \
+  external_signer.h \
   fs.h \
   hash.h \
   httprpc.h \
@@ -191,6 +192,7 @@ BITCOIN_CORE_H = \
   scheduler.h \
   script/interpreter.h \
   script/keyorigin.h \
+  script/descriptor.h \
   script/script.h \
   script/mescal.h \
   script/sigcache.h \
@@ -221,6 +223,7 @@ BITCOIN_CORE_H = \
   util/memory.h \
   util.h \
   util/asmap.h \
+  util/bip322.h \
   util/macros.h \
   util/threadnames.h \
   utilstrencodings.h \
@@ -446,6 +449,7 @@ libbitcoin_common_a_SOURCES = \
   crypto/musig2.cpp \
   consensus/merkle.cpp \
   blockencodings.cpp \
+  external_signer.cpp \
   primitives/block.cpp \
   primitives/transaction.cpp \
   psbt.cpp \
@@ -460,12 +464,14 @@ libbitcoin_common_a_SOURCES = \
   protocol.cpp \
   pubkey.cpp \
   scheduler.cpp \
+  script/descriptor.cpp \
   script/interpreter.cpp \
   script/script.cpp \
   script/mescal.cpp \
   script/sign.cpp \
   script/standard.cpp \
   script/script_error.cpp \
+  util/bip322.cpp \
   $(BITCOIN_CORE_H)
 
 # util: shared between all executables.

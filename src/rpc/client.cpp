@@ -165,6 +165,10 @@ static const CRPCConvertParam vRPCConvertParams[] =
         {"getserials", 2},
         {"getfeeinfo", 0},
         {"getburnaddresses", 0},
+        {"deriveaddresses", 1},
+        {"importdescriptors", 0},
+        {"listdescriptors", 0},
+        {"scantxoutset", 1},
     };
 
 class CRPCConvertTable
