@@ -21,6 +21,7 @@ FUZZ_SOURCES = \
   test/fuzz/p2p_messages.cpp \
   test/fuzz/psbt.cpp \
   test/fuzz/script_and_tx.cpp \
+  test/fuzz/silentpayments.cpp \
   test/fuzz/FuzzedDataProvider.h \
   test/fuzz/fuzz.h
 

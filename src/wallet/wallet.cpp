@@ -31,6 +31,7 @@
 #include "script/mescal.h"
 #include "script/sign.h"
 #include "script/standard.h"
+#include "support/cleanse.h"
 #include "timedata.h"
 #include "util.h"
 #include "utilmoneystr.h"
@@ -2016,7 +2017,7 @@ bool CWallet::LoadToWallet(const CWalletTx& wtxIn)
  * pblock is optional, but should be provided if the transaction is known to be in a block.
  * If fUpdate is true, existing transactions will be updated.
  */
-bool CWallet::AddToWalletIfInvolvingMe(const CTransaction& tx, const CBlockIndex* pIndex, int posInBlock, bool fUpdate)
+bool CWallet::AddToWalletIfInvolvingMe(const CTransaction& tx, const CBlockIndex* pIndex, int posInBlock, bool fUpdate, const std::vector<CTxOut>* pPrevouts)
 {
     {
         AssertLockHeld(cs_wallet);
@@ -2036,7 +2037,11 @@ bool CWallet::AddToWalletIfInvolvingMe(const CTransaction& tx, const CBlockIndex
 
         bool fExisted = mapWallet.count(tx.GetHash()) != 0;
         if (fExisted && !fUpdate) return false;
+        const bool fSPDetected = ScanTransactionSilentPayments(tx, pPrevouts, pIndex, posInBlock);
         if (fExisted || IsMine(tx) || IsFromMe(tx)) {
+            if (fSPDetected && fExisted) {
+                mapWallet[tx.GetHash()].MarkDirty();
+            }
 
             /* Check if any keys in the wallet keypool that were supposed to be unused
              * have appeared in a new transaction. If so, remove those keys from the keypool.
@@ -2594,9 +2599,28 @@ int CWallet::ScanForWalletTransactions(CBlockIndex* pindexStart, bool fUpdate, b
 
             CBlock block;
             if (ReadBlockFromDisk(block, pindex)) {
+                CBlockUndo blockUndo;
+                bool fHasUndo = false;
+                if (IsSilentPaymentsEnabled() && !IsLocked() &&
+                    pindex->pprev != nullptr && (pindex->nStatus & BLOCK_HAVE_UNDO) &&
+                    !pindex->GetUndoPos().IsNull()) {
+                    fHasUndo = UndoReadFromDisk(blockUndo, pindex->GetUndoPos(), pindex->pprev->GetBlockHash());
+                }
                 int posInBlock;
                 for (posInBlock = 0; posInBlock < (int)block.vtx.size(); posInBlock++) {
-                    if (AddToWalletIfInvolvingMe(block.vtx[posInBlock], pindex, posInBlock, fUpdate))
+                    std::vector<CTxOut> txPrevouts;
+                    const std::vector<CTxOut>* pTxPrevouts = nullptr;
+                    if (fHasUndo && posInBlock > 0 && static_cast<size_t>(posInBlock - 1) < blockUndo.vtxundo.size()) {
+                        const CTxUndo& txUndo = blockUndo.vtxundo[posInBlock - 1];
+                        if (txUndo.vprevout.size() == block.vtx[posInBlock].vin.size()) {
+                            txPrevouts.reserve(txUndo.vprevout.size());
+                            for (const Coin& c : txUndo.vprevout) {
+                                txPrevouts.push_back(c.out);
+                            }
+                            pTxPrevouts = &txPrevouts;
+                        }
+                    }
+                    if (AddToWalletIfInvolvingMe(block.vtx[posInBlock], pindex, posInBlock, fUpdate, pTxPrevouts))
                         ret++;
                 }
             }
@@ -5832,6 +5856,8 @@ void CWallet::SetNull()
     nAutoCombineThreshold = 0;
 
     mapMasternodeMeta.clear();
+    m_sp_meta.SetNull();
+    mapSPLabels.clear();
     mapDescriptors.clear();
     mapDescriptorExtKeys.clear();
     mapCryptedDescriptorExtKeys.clear();
@@ -6522,5 +6548,817 @@ bool MigrateLegacyMasternodeConfToWallet(CWallet* pwallet, const fs::path& legac
     }
     LogPrintf("MigrateLegacyMasternodeConfToWallet: Successfully migrated %u masternode entry(s) to wallet.dat ('mnmeta') and archived %s -> %s (secrets redacted, chmod 0600).\n",
               nMigrated, legacyPath.string(), migratedPath.string());
+    return true;
+}
+
+namespace {
+
+void CleanseSilentPaymentLabelMap(std::map<CPubKey, silentpayments::SilentPaymentLabelEntry>& labelMap)
+{
+    for (auto& kv : labelMap) {
+        memory_cleanse(kv.second.labelTweak.data(), kv.second.labelTweak.size());
+    }
+    labelMap.clear();
+}
+
+void CleanseSilentPaymentKeyList(std::vector<std::array<unsigned char, 32>>& keys)
+{
+    for (auto& k : keys) {
+        memory_cleanse(k.data(), k.size());
+    }
+    keys.clear();
+}
+
+bool ExtractEligibleSilentPaymentInputKey(const CWallet& wallet,
+                                          const CScript& scriptPubKey,
+                                          std::array<unsigned char, 32>& privKeyOut)
+{
+    txnouttype whichType;
+    std::vector<std::vector<unsigned char>> vSolutions;
+    if (!Solver(scriptPubKey, whichType, vSolutions)) {
+        return false;
+    }
+
+    if (whichType == TX_PUBKEYHASH || whichType == TX_WITNESS_V0_KEYHASH) {
+        if (vSolutions.size() != 1 || vSolutions[0].size() != 20) {
+            return false;
+        }
+        const CKeyID keyID{uint160(vSolutions[0])};
+        CKey key;
+        if (!wallet.GetKey(keyID, key) || !key.IsCompressed() || !key.IsValid()) {
+            return false;
+        }
+        std::memcpy(privKeyOut.data(), key.begin(), 32);
+        return true;
+    }
+
+    if (whichType == TX_SCRIPTHASH) {
+        if (vSolutions.size() != 1 || vSolutions[0].size() != 20) {
+            return false;
+        }
+        const CScriptID scriptID{uint160(vSolutions[0])};
+        CScript redeemScript;
+        if (!wallet.GetCScript(scriptID, redeemScript)) {
+            return false;
+        }
+        txnouttype subType;
+        std::vector<std::vector<unsigned char>> subSolutions;
+        if (!Solver(redeemScript, subType, subSolutions) ||
+            subType != TX_WITNESS_V0_KEYHASH ||
+            subSolutions.size() != 1 || subSolutions[0].size() != 20) {
+            return false;
+        }
+        const CKeyID keyID{uint160(subSolutions[0])};
+        CKey key;
+        if (!wallet.GetKey(keyID, key) || !key.IsCompressed() || !key.IsValid()) {
+            return false;
+        }
+        std::memcpy(privKeyOut.data(), key.begin(), 32);
+        return true;
+    }
+
+    if (whichType == TX_WITNESS_V1_TAPROOT) {
+        if (vSolutions.size() != 1 || vSolutions[0].size() != 32) {
+            return false;
+        }
+        const CXOnlyPubKey qXOnly(vSolutions[0].data(), 32);
+        TaprootSpendInfo tapInfo;
+        if (!wallet.GetTaprootSpendInfo(qXOnly, tapInfo) || tapInfo.internalKeyID.IsNull()) {
+            return false;
+        }
+        CKey key;
+        if (!wallet.GetKey(tapInfo.internalKeyID, key) || !key.IsValid()) {
+            return false;
+        }
+        return silentpayments::PrepareSilentPaymentTaprootInputKey(
+            key,
+            tapInfo.untweakedOutputKey,
+            tapInfo.hasMerkleRoot ? &tapInfo.merkleRoot : nullptr,
+            qXOnly,
+            privKeyOut);
+    }
+
+    return false;
+}
+
+} // namespace
+
+bool CWallet::InitSilentPaymentKeys(std::string& errOut)
+{
+    errOut.clear();
+    LOCK2(cs_wallet, cs_KeyStore);
+
+    if (IsSilentPaymentsEnabled()) {
+        return true;
+    }
+    if (IsPrivateKeysDisabled()) {
+        errOut = "Cannot initialize Silent Payments in a watch-only / private-key-disabled wallet";
+        return false;
+    }
+    if (IsLocked()) {
+        errOut = "Wallet is locked; unlock wallet first to initialize Silent Payments";
+        return false;
+    }
+
+    CKey scanKey;
+    CKey spendKey;
+    CKeyMetadata scanMeta(GetTime());
+    CKeyMetadata spendMeta(GetTime());
+
+    bool fDerivedHD = false;
+    if (IsHDEnabled() && m_spk_man != nullptr) {
+        CKey seed;
+        const CKeyID seedID = m_spk_man->GetHDChain().GetID();
+        if (GetKey(seedID, seed)) {
+            CExtKey masterKey;
+            masterKey.SetSeed(seed.begin(), seed.size());
+            memory_cleanse(const_cast<unsigned char*>(seed.begin()), seed.size());
+
+            CExtKey purposeKey, coinKey, acctKey, scanChainKey, spendChainKey, scanChild, spendChild;
+            if (masterKey.Derive(purposeKey, 352U | BIP32_HARDENED_KEY_LIMIT) &&
+                purposeKey.Derive(coinKey, BIP32_HDCHAIN | BIP32_HARDENED_KEY_LIMIT) &&
+                coinKey.Derive(acctKey, 0U | BIP32_HARDENED_KEY_LIMIT) &&
+                acctKey.Derive(scanChainKey, 1U | BIP32_HARDENED_KEY_LIMIT) &&
+                acctKey.Derive(spendChainKey, 0U | BIP32_HARDENED_KEY_LIMIT) &&
+                scanChainKey.Derive(scanChild, 0U) &&
+                spendChainKey.Derive(spendChild, 0U) &&
+                scanChild.key.IsValid() && spendChild.key.IsValid()) {
+                scanKey = scanChild.key;
+                spendKey = spendChild.key;
+                const CKeyID masterId = masterKey.key.GetPubKey().GetID();
+
+                scanMeta.hd_seed_id = seedID;
+                std::copy(masterId.begin(), masterId.begin() + 4, scanMeta.key_origin.fingerprint);
+                scanMeta.key_origin.path = {
+                    352U | BIP32_HARDENED_KEY_LIMIT,
+                    BIP32_HDCHAIN | BIP32_HARDENED_KEY_LIMIT,
+                    0U | BIP32_HARDENED_KEY_LIMIT,
+                    1U | BIP32_HARDENED_KEY_LIMIT,
+                    0U
+                };
+
+                spendMeta.hd_seed_id = seedID;
+                std::copy(masterId.begin(), masterId.begin() + 4, spendMeta.key_origin.fingerprint);
+                spendMeta.key_origin.path = {
+                    352U | BIP32_HARDENED_KEY_LIMIT,
+                    BIP32_HDCHAIN | BIP32_HARDENED_KEY_LIMIT,
+                    0U | BIP32_HARDENED_KEY_LIMIT,
+                    0U | BIP32_HARDENED_KEY_LIMIT,
+                    0U
+                };
+                fDerivedHD = true;
+            }
+        }
+    }
+
+    if (!fDerivedHD) {
+        scanKey.MakeNewKey(true);
+        spendKey.MakeNewKey(true);
+    }
+
+    const CPubKey scanPub = scanKey.GetPubKey();
+    const CPubKey spendPub = spendKey.GetPubKey();
+    if (!scanPub.IsCompressed() || !scanPub.IsFullyValid() ||
+        !spendPub.IsCompressed() || !spendPub.IsFullyValid()) {
+        errOut = "Generated invalid Silent Payment key pair";
+        return false;
+    }
+
+    SetMinVersion(FEATURE_COMPRPUBKEY);
+    mapKeyMetadata[scanPub.GetID()] = scanMeta;
+    mapKeyMetadata[spendPub.GetID()] = spendMeta;
+    if (m_spk_man) {
+        m_spk_man->UpdateTimeFirstKey(scanMeta.nCreateTime);
+    }
+
+    if (!AddKeyPubKey(scanKey, scanPub) || !AddKeyPubKey(spendKey, spendPub)) {
+        errOut = "Failed to persist Silent Payment keys to wallet";
+        return false;
+    }
+
+    m_sp_meta.nVersion = SilentPaymentWalletMeta::CURRENT_VERSION;
+    m_sp_meta.enabled = true;
+    m_sp_meta.scanKeyID = scanPub.GetID();
+    m_sp_meta.spendKeyID = spendPub.GetID();
+    m_sp_meta.scanPubKey = scanPub;
+    m_sp_meta.spendPubKey = spendPub;
+    m_sp_meta.birthdayHeight = std::max(0, chainActive.Height());
+    if (mapSPLabels.find(0) == mapSPLabels.end()) {
+        mapSPLabels[0] = "change";
+    }
+
+    if (fFileBacked) {
+        CWalletDB walletdb(strWalletFile);
+        if (!walletdb.WriteSilentPaymentMeta(m_sp_meta) ||
+            !walletdb.WriteSilentPaymentLabel(0, mapSPLabels[0])) {
+            errOut = "Failed to write Silent Payment metadata to wallet database";
+            return false;
+        }
+    }
+
+    return true;
+}
+
+bool CWallet::GetSilentPaymentAddress(bool useLabel,
+                                      uint32_t labelIndex,
+                                      const std::string& labelName,
+                                      std::string& addrOut,
+                                      silentpayments::SilentPaymentAddress& parsedOut,
+                                      std::string& errOut)
+{
+    errOut.clear();
+    addrOut.clear();
+    LOCK(cs_wallet);
+
+    if (!IsSilentPaymentsEnabled() && !InitSilentPaymentKeys(errOut)) {
+        return false;
+    }
+
+    const std::string hrp = Params().SilentPaymentHRP();
+    if (!useLabel) {
+        parsedOut.version = silentpayments::SILENT_PAYMENT_ADDRESS_VERSION;
+        parsedOut.scanPubKey = m_sp_meta.scanPubKey;
+        parsedOut.spendPubKey = m_sp_meta.spendPubKey;
+        addrOut = silentpayments::EncodeSilentPaymentAddress(parsedOut, hrp);
+        if (addrOut.empty()) {
+            errOut = "Failed to encode Silent Payment address";
+            return false;
+        }
+        return true;
+    }
+
+    if (IsLocked()) {
+        errOut = "Wallet is locked; unlock wallet first to derive labeled Silent Payment address";
+        return false;
+    }
+
+    CKey scanKey;
+    if (!GetKey(m_sp_meta.scanKeyID, scanKey)) {
+        errOut = "Silent Payment scan key missing from wallet";
+        return false;
+    }
+
+    CPubKey labelPub, labeledSpendPub;
+    std::array<unsigned char, 32> labelTweak{};
+    const bool ok = silentpayments::ComputeSilentPaymentLabel(
+        scanKey, m_sp_meta.spendPubKey, labelIndex, labelPub, labelTweak, labeledSpendPub);
+    memory_cleanse(labelTweak.data(), labelTweak.size());
+    if (!ok) {
+        errOut = "Failed to derive BIP-352 labeled spend public key";
+        return false;
+    }
+
+    const std::string effectiveLabel = (labelIndex == 0 && labelName.empty()) ? "change" : labelName;
+    mapSPLabels[labelIndex] = effectiveLabel;
+    if (fFileBacked) {
+        CWalletDB(strWalletFile).WriteSilentPaymentLabel(labelIndex, effectiveLabel);
+    }
+
+    parsedOut.version = silentpayments::SILENT_PAYMENT_ADDRESS_VERSION;
+    parsedOut.scanPubKey = m_sp_meta.scanPubKey;
+    parsedOut.spendPubKey = labeledSpendPub;
+    addrOut = silentpayments::EncodeSilentPaymentAddress(parsedOut, hrp);
+    if (addrOut.empty()) {
+        errOut = "Failed to encode labeled Silent Payment address";
+        return false;
+    }
+    return true;
+}
+
+void CWallet::LoadSilentPaymentMeta(const SilentPaymentWalletMeta& meta)
+{
+    AssertLockHeld(cs_wallet);
+    m_sp_meta = meta;
+    if (mapSPLabels.find(0) == mapSPLabels.end()) {
+        mapSPLabels[0] = "change";
+    }
+}
+
+void CWallet::LoadSilentPaymentLabel(uint32_t labelIndex, const std::string& labelName)
+{
+    AssertLockHeld(cs_wallet);
+    mapSPLabels[labelIndex] = labelName;
+}
+
+void CWallet::LoadSilentPaymentOutputKey(const CXOnlyPubKey& outputXOnly, const CKeyID& keyID)
+{
+    AssertLockHeld(cs_wallet);
+    TaprootSpendInfo info;
+    info.internalKeyID = keyID;
+    info.internalPubKey = outputXOnly;
+    info.merkleRoot = uint256();
+    info.hasMerkleRoot = false;
+    info.untweakedOutputKey = true;
+    AddTaprootSpendInfo(outputXOnly, info);
+}
+
+bool CWallet::AddSilentPaymentOutputKey(const CKey& derivedSpendKey,
+                                        const CXOnlyPubKey& outputXOnly,
+                                        bool hasLabel,
+                                        uint32_t labelIndex)
+{
+    AssertLockHeld(cs_wallet);
+    if (IsPrivateKeysDisabled() || IsLocked() || !derivedSpendKey.IsValid()) {
+        return false;
+    }
+
+    const CPubKey derivedPub = derivedSpendKey.GetPubKey();
+    if (!derivedPub.IsCompressed() || CXOnlyPubKey(derivedPub.begin() + 1, 32) != outputXOnly) {
+        return false;
+    }
+
+    const CKeyID keyID = derivedPub.GetID();
+    TaprootSpendInfo existing;
+    if (HaveKey(keyID) && GetTaprootSpendInfo(outputXOnly, existing) &&
+        existing.untweakedOutputKey && existing.internalKeyID == keyID) {
+        return true;
+    }
+
+    if (!HaveKey(keyID)) {
+        SetMinVersion(FEATURE_COMPRPUBKEY);
+        CKeyMetadata meta(GetTime());
+        mapKeyMetadata[keyID] = meta;
+        if (m_spk_man) {
+            m_spk_man->UpdateTimeFirstKey(meta.nCreateTime);
+        }
+        if (!AddKeyPubKey(derivedSpendKey, derivedPub)) {
+            return false;
+        }
+    }
+
+    TaprootSpendInfo info;
+    info.internalKeyID = keyID;
+    info.internalPubKey = outputXOnly;
+    info.merkleRoot = uint256();
+    info.hasMerkleRoot = false;
+    info.untweakedOutputKey = true;
+    if (!AddTaprootSpendInfo(outputXOnly, info)) {
+        return false;
+    }
+
+    if (fFileBacked && !CWalletDB(strWalletFile).WriteSilentPaymentOutputKey(outputXOnly, keyID)) {
+        return false;
+    }
+
+    // Reserve label 0 as internal change (excluded from address book so IsChange() returns true).
+    if (!hasLabel || labelIndex != 0) {
+        std::string labelStr;
+        if (hasLabel) {
+            auto itLabel = mapSPLabels.find(labelIndex);
+            if (itLabel != mapSPLabels.end()) {
+                labelStr = itLabel->second;
+            }
+        }
+        const CTxDestination dest = WitnessV1Taproot(outputXOnly);
+        if (!HasAddressBook(dest)) {
+            SetAddressBook(dest, labelStr, AddressBook::AddressBookPurpose::RECEIVE);
+        }
+    }
+    return true;
+}
+
+bool CWallet::BuildSilentPaymentLabelMap(std::map<CPubKey, silentpayments::SilentPaymentLabelEntry>& labelMapOut) const
+{
+    AssertLockHeld(cs_wallet);
+    labelMapOut.clear();
+    if (!IsSilentPaymentsEnabled() || IsLocked()) {
+        return false;
+    }
+
+    CKey scanKey;
+    if (!GetKey(m_sp_meta.scanKeyID, scanKey)) {
+        return false;
+    }
+
+    std::set<uint32_t> indices;
+    indices.insert(0);
+    for (const auto& kv : mapSPLabels) {
+        indices.insert(kv.first);
+    }
+
+    for (uint32_t idx : indices) {
+        CPubKey labelPub, labeledSpend;
+        std::array<unsigned char, 32> labelTweak{};
+        if (silentpayments::ComputeSilentPaymentLabel(
+                scanKey, m_sp_meta.spendPubKey, idx, labelPub, labelTweak, labeledSpend)) {
+            silentpayments::SilentPaymentLabelEntry entry;
+            entry.labelIndex = idx;
+            entry.labelTweak = labelTweak;
+            labelMapOut[labelPub] = entry;
+            memory_cleanse(labelTweak.data(), labelTweak.size());
+        }
+    }
+    return true;
+}
+
+bool CWallet::ScanTransactionSilentPayments(const CTransaction& tx,
+                                            const std::vector<CTxOut>* pPrevouts,
+                                            const CBlockIndex* pIndex,
+                                            int posInBlock,
+                                            size_t* pOutputsFound,
+                                            CAmount* pAmountFound)
+{
+    AssertLockHeld(cs_wallet);
+    if (pOutputsFound != nullptr) *pOutputsFound = 0;
+    if (pAmountFound != nullptr) *pAmountFound = 0;
+
+    if (!IsSilentPaymentsEnabled() || IsLocked() || IsPrivateKeysDisabled() ||
+        tx.IsCoinBase() || IsZeroCoinPoWTransaction(tx) || tx.vin.empty()) {
+        return false;
+    }
+
+    bool fHasP2TROut = false;
+    for (const CTxOut& txout : tx.vout) {
+        if (txout.scriptPubKey.size() == 34 && txout.scriptPubKey[0] == OP_1 && txout.scriptPubKey[1] == 32) {
+            fHasP2TROut = true;
+            break;
+        }
+    }
+    if (!fHasP2TROut) {
+        return false;
+    }
+
+    std::vector<CTxOut> resolvedPrevouts;
+    const std::vector<CTxOut>* pUsePrevouts = nullptr;
+    if (pPrevouts != nullptr && pPrevouts->size() == tx.vin.size()) {
+        pUsePrevouts = pPrevouts;
+    } else if (pIndex != nullptr && posInBlock > 0 && pIndex->pprev != nullptr &&
+               (pIndex->nStatus & BLOCK_HAVE_UNDO) && !pIndex->GetUndoPos().IsNull()) {
+        CBlockUndo blockUndo;
+        if (UndoReadFromDisk(blockUndo, pIndex->GetUndoPos(), pIndex->pprev->GetBlockHash()) &&
+            static_cast<size_t>(posInBlock - 1) < blockUndo.vtxundo.size()) {
+            const CTxUndo& txUndo = blockUndo.vtxundo[posInBlock - 1];
+            if (txUndo.vprevout.size() == tx.vin.size()) {
+                resolvedPrevouts.reserve(txUndo.vprevout.size());
+                for (const Coin& c : txUndo.vprevout) {
+                    resolvedPrevouts.push_back(c.out);
+                }
+                pUsePrevouts = &resolvedPrevouts;
+            }
+        }
+    } else {
+        resolvedPrevouts.reserve(tx.vin.size());
+        bool fAllResolved = true;
+        TRY_LOCK(cs_main, lockMain);
+        for (const CTxIn& txin : tx.vin) {
+            bool fResolvedOne = false;
+            auto wIt = mapWallet.find(txin.prevout.hash);
+            if (wIt != mapWallet.end() && txin.prevout.n < wIt->second.vout.size()) {
+                resolvedPrevouts.push_back(wIt->second.vout[txin.prevout.n]);
+                fResolvedOne = true;
+            }
+            if (!fResolvedOne) {
+                CTransaction memTx;
+                if (mempool.lookup(txin.prevout.hash, memTx) && txin.prevout.n < memTx.vout.size()) {
+                    resolvedPrevouts.push_back(memTx.vout[txin.prevout.n]);
+                    fResolvedOne = true;
+                }
+            }
+            if (!fResolvedOne && lockMain && pcoinsTip != nullptr) {
+                Coin coin;
+                if (pcoinsTip->GetCoin(txin.prevout, coin)) {
+                    resolvedPrevouts.push_back(coin.out);
+                    fResolvedOne = true;
+                }
+            }
+            if (!fResolvedOne) {
+                fAllResolved = false;
+                break;
+            }
+        }
+        if (fAllResolved && resolvedPrevouts.size() == tx.vin.size()) {
+            pUsePrevouts = &resolvedPrevouts;
+        }
+    }
+
+    if (pUsePrevouts == nullptr) {
+        return false;
+    }
+
+    CKey scanKey, spendKey;
+    if (!GetKey(m_sp_meta.scanKeyID, scanKey) || !GetKey(m_sp_meta.spendKeyID, spendKey)) {
+        return false;
+    }
+
+    std::map<CPubKey, silentpayments::SilentPaymentLabelEntry> labelMap;
+    BuildSilentPaymentLabelMap(labelMap);
+
+    std::vector<silentpayments::SilentPaymentDetectedOutput> detected;
+    const bool fMatched = silentpayments::ScanTransactionForSilentPayments(
+        tx, *pUsePrevouts, scanKey, m_sp_meta.spendPubKey, &spendKey, labelMap, detected);
+    CleanseSilentPaymentLabelMap(labelMap);
+    if (!fMatched || detected.empty()) {
+        return false;
+    }
+
+    size_t addedCount = 0;
+    CAmount addedAmount = 0;
+    for (const auto& det : detected) {
+        if (AddSilentPaymentOutputKey(det.derivedSpendKey, det.outputXOnly, det.hasLabel, det.labelIndex)) {
+            ++addedCount;
+            addedAmount += det.amount;
+        }
+    }
+
+    if (pOutputsFound != nullptr) *pOutputsFound = addedCount;
+    if (pAmountFound != nullptr) *pAmountFound = addedAmount;
+    return addedCount > 0;
+}
+
+bool CWallet::ScanBlockRangeForSilentPayments(int startHeight,
+                                              int stopHeight,
+                                              SilentPaymentScanResult& resOut,
+                                              std::string& errOut)
+{
+    errOut.clear();
+    resOut = SilentPaymentScanResult();
+    LOCK2(cs_main, cs_wallet);
+
+    if (IsPrivateKeysDisabled()) {
+        errOut = "Silent Payments unavailable on watch-only wallet";
+        return false;
+    }
+    if (IsLocked()) {
+        errOut = "Wallet is locked; unlock wallet first to scan Silent Payments";
+        return false;
+    }
+    if (!IsSilentPaymentsEnabled() && !InitSilentPaymentKeys(errOut)) {
+        return false;
+    }
+
+    const int tipHeight = chainActive.Height();
+    if (tipHeight < 0) {
+        resOut.startHeight = 0;
+        resOut.stopHeight = -1;
+        return true;
+    }
+    if (startHeight < 0 || stopHeight < startHeight || stopHeight > tipHeight) {
+        errOut = strprintf("Invalid block height range [%d, %d] (tip height %d)", startHeight, stopHeight, tipHeight);
+        return false;
+    }
+
+    resOut.startHeight = startHeight;
+    resOut.stopHeight = stopHeight;
+
+    for (int h = startHeight; h <= stopHeight; ++h) {
+        CBlockIndex* pindex = chainActive[h];
+        if (!pindex || !(pindex->nStatus & BLOCK_HAVE_DATA)) {
+            resOut.blocksSkippedPruned++;
+            continue;
+        }
+        if (h > 0 && (!(pindex->nStatus & BLOCK_HAVE_UNDO) || pindex->GetUndoPos().IsNull() || pindex->pprev == nullptr)) {
+            resOut.blocksSkippedPruned++;
+            continue;
+        }
+
+        CBlock block;
+        if (!ReadBlockFromDisk(block, pindex)) {
+            resOut.blocksSkippedPruned++;
+            continue;
+        }
+
+        CBlockUndo blockUndo;
+        if (h > 0 && !UndoReadFromDisk(blockUndo, pindex->GetUndoPos(), pindex->pprev->GetBlockHash())) {
+            resOut.blocksSkippedPruned++;
+            continue;
+        }
+
+        resOut.blocksScanned++;
+        for (int pos = 1; pos < static_cast<int>(block.vtx.size()); ++pos) {
+            const CTransaction& tx = block.vtx[pos];
+            if (tx.IsCoinBase() || IsZeroCoinPoWTransaction(tx)) {
+                continue;
+            }
+            if (static_cast<size_t>(pos - 1) >= blockUndo.vtxundo.size()) {
+                continue;
+            }
+            const CTxUndo& txUndo = blockUndo.vtxundo[pos - 1];
+            if (txUndo.vprevout.size() != tx.vin.size()) {
+                continue;
+            }
+            std::vector<CTxOut> prevouts;
+            prevouts.reserve(txUndo.vprevout.size());
+            for (const Coin& c : txUndo.vprevout) {
+                prevouts.push_back(c.out);
+            }
+
+            resOut.txsScanned++;
+            size_t foundInTx = 0;
+            CAmount amountInTx = 0;
+            if (ScanTransactionSilentPayments(tx, &prevouts, pindex, pos, &foundInTx, &amountInTx) && foundInTx > 0) {
+                AddToWalletIfInvolvingMe(tx, pindex, pos, true, &prevouts);
+                resOut.outputsFound += static_cast<int>(foundInTx);
+                resOut.totalAmount += amountInTx;
+            }
+        }
+    }
+
+    return true;
+}
+
+bool CWallet::SendSilentPayment(const silentpayments::SilentPaymentAddress& recipientAddr,
+                                CAmount nAmount,
+                                bool fSubtractFeeFromAmount,
+                                const std::string& strComment,
+                                const std::string& strCommentTo,
+                                CConnman* connman,
+                                CWalletTx& wtxNew,
+                                CScript& derivedScriptOut,
+                                CAmount& nFeeRet,
+                                std::string& errOut)
+{
+    errOut.clear();
+    derivedScriptOut.clear();
+    nFeeRet = 0;
+
+    LOCK2(cs_main, cs_wallet);
+    if (IsPrivateKeysDisabled()) {
+        errOut = "Cannot send Silent Payments from a private-key-disabled wallet";
+        return false;
+    }
+    if (IsLocked()) {
+        errOut = "Wallet is locked; unlock wallet first";
+        return false;
+    }
+    if (!recipientAddr.IsValid()) {
+        errOut = "Invalid BIP-352 Silent Payment recipient address";
+        return false;
+    }
+    const Consensus::Params& consensus = Params().GetConsensus();
+    if (nAmount <= 0 || !consensus.MoneyRange(nAmount)) {
+        errOut = "Invalid send amount";
+        return false;
+    }
+
+    std::vector<COutput> vAvailableCoins;
+    AvailableCoins(&vAvailableCoins, nullptr, ALL_COINS, true);
+
+    std::vector<COutput> vEligibleCoins;
+    vEligibleCoins.reserve(vAvailableCoins.size());
+    CAmount totalEligible = 0;
+    std::array<unsigned char, 32> dummyPriv{};
+    for (const COutput& out : vAvailableCoins) {
+        if (!out.fSpendable) {
+            continue;
+        }
+        const CScript& spk = out.tx->vout[out.i].scriptPubKey;
+        if (ExtractEligibleSilentPaymentInputKey(*this, spk, dummyPriv)) {
+            vEligibleCoins.push_back(out);
+            totalEligible += out.tx->vout[out.i].nValue;
+        }
+    }
+    memory_cleanse(dummyPriv.data(), dummyPriv.size());
+
+    if (vEligibleCoins.empty()) {
+        errOut = "No BIP-352 eligible inputs available in wallet (P2PKH/P2WPKH/P2SH-P2WPKH/P2TR UTXOs required)";
+        return false;
+    }
+    if (totalEligible < nAmount) {
+        errOut = "Insufficient BIP-352 eligible funds";
+        return false;
+    }
+
+    CAmount estFee = std::max<CAmount>(CWallet::minTxFee.GetFee(250), 1000);
+    if (fSubtractFeeFromAmount && nAmount <= estFee && totalEligible <= estFee) {
+        errOut = "Transaction amount is too small to cover minimum fee";
+        return false;
+    }
+
+    CWalletTx candidateWtx;
+    if (!strComment.empty()) {
+        candidateWtx.mapValue["comment"] = strComment;
+    }
+    if (!strCommentTo.empty()) {
+        candidateWtx.mapValue["to"] = strCommentTo;
+    }
+
+    CScript finalDerivedScript;
+    CAmount finalFee = 0;
+    bool converged = false;
+
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        CAmount curSendAmount = nAmount;
+        if (fSubtractFeeFromAmount) {
+            if (nAmount <= estFee) {
+                errOut = "Amount after subtracting fee is non-positive";
+                return false;
+            }
+            curSendAmount = nAmount - estFee;
+        }
+
+        const CAmount selectionTarget = fSubtractFeeFromAmount ? nAmount : (nAmount + estFee);
+        std::set<std::pair<const CWalletTx*, unsigned int>> setCoins;
+        CAmount nValueIn = 0;
+        if (!SelectCoinsToSpend(vEligibleCoins, selectionTarget, setCoins, nValueIn, nullptr) || setCoins.empty()) {
+            errOut = "Insufficient BIP-352 eligible funds for amount plus fee";
+            return false;
+        }
+
+        CCoinControl coinControl;
+        coinControl.fAllowOtherInputs = false;
+        std::vector<CTxIn> txVin;
+        std::vector<std::array<unsigned char, 32>> inputPrivKeys;
+        std::set<COutPoint> expectedPinned;
+        txVin.reserve(setCoins.size());
+        inputPrivKeys.reserve(setCoins.size());
+
+        for (const auto& coin : setCoins) {
+            const COutPoint op(coin.first->GetHash(), coin.second);
+            coinControl.Select(op);
+            expectedPinned.insert(op);
+            txVin.emplace_back(op);
+
+            std::array<unsigned char, 32> keyScalar{};
+            if (!ExtractEligibleSilentPaymentInputKey(*this, coin.first->vout[coin.second].scriptPubKey, keyScalar)) {
+                CleanseSilentPaymentKeyList(inputPrivKeys);
+                errOut = "Selected input key became unavailable during BIP-352 derivation";
+                return false;
+            }
+            inputPrivKeys.push_back(keyScalar);
+            memory_cleanse(keyScalar.data(), keyScalar.size());
+        }
+
+        std::vector<silentpayments::SilentPaymentRecipient> recipients = {{recipientAddr, curSendAmount}};
+        std::vector<silentpayments::SilentPaymentDerivedOutput> derivedOutputs;
+        std::string spErr;
+        const bool okDerived = silentpayments::CreateSilentPaymentOutputs(
+            txVin, inputPrivKeys, recipients, derivedOutputs, spErr);
+        CleanseSilentPaymentKeyList(inputPrivKeys);
+        if (!okDerived || derivedOutputs.size() != 1) {
+            errOut = spErr.empty() ? "Failed to derive BIP-352 Silent Payment output" : spErr;
+            return false;
+        }
+
+        const CTxOut checkOut(curSendAmount, derivedOutputs[0].scriptPubKey);
+        if (checkOut.IsDust(::minRelayTxFee)) {
+            errOut = "Silent payment output amount is dust";
+            return false;
+        }
+
+        candidateWtx = CWalletTx(this);
+        if (!strComment.empty()) {
+            candidateWtx.mapValue["comment"] = strComment;
+        }
+        if (!strCommentTo.empty()) {
+            candidateWtx.mapValue["to"] = strCommentTo;
+        }
+        CReserveKey reservekey(this);
+        std::vector<CRecipient> vecSend;
+        vecSend.emplace_back(derivedOutputs[0].scriptPubKey, curSendAmount, false);
+
+        CAmount curFee = 0;
+        int nChangePos = -1;
+        std::string failReason;
+        if (!CreateTransaction(vecSend, candidateWtx, reservekey, curFee, nChangePos, failReason, &coinControl, ALL_COINS, true)) {
+            if (fSubtractFeeFromAmount && curFee > estFee && nAmount > curFee) {
+                estFee = curFee;
+                continue;
+            }
+            if (!fSubtractFeeFromAmount && curFee > estFee && nValueIn >= nAmount + curFee) {
+                estFee = curFee;
+                continue;
+            }
+            if (!fSubtractFeeFromAmount && totalEligible >= nAmount + std::max<CAmount>(estFee * 2, curFee + 10000)) {
+                estFee = std::max<CAmount>(estFee * 2, curFee + 10000);
+                continue;
+            }
+            errOut = failReason.empty() ? "CreateTransaction failed for Silent Payment" : failReason;
+            return false;
+        }
+
+        if (fSubtractFeeFromAmount && curFee != estFee) {
+            estFee = curFee;
+            continue;
+        }
+
+        std::set<COutPoint> actualPinned;
+        for (const CTxIn& vin : candidateWtx.vin) {
+            actualPinned.insert(vin.prevout);
+        }
+        if (actualPinned != expectedPinned) {
+            errOut = "Pinned input mismatch between BIP-352 derivation and CreateTransaction";
+            return false;
+        }
+
+        const CommitResult commitRes = CommitTransaction(candidateWtx, reservekey, connman);
+        if (commitRes.status != CommitStatus::OK) {
+            errOut = commitRes.ToString();
+            return false;
+        }
+
+        finalDerivedScript = derivedOutputs[0].scriptPubKey;
+        finalFee = curFee;
+        converged = true;
+        break;
+    }
+
+    if (!converged) {
+        errOut = "Fee estimation did not converge for Silent Payment transaction";
+        return false;
+    }
+
+    wtxNew = candidateWtx;
+    derivedScriptOut = finalDerivedScript;
+    nFeeRet = finalFee;
     return true;
 }

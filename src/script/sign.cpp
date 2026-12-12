@@ -42,8 +42,14 @@ bool TransactionSignatureCreator::CreateSig(std::vector<unsigned char>& vchSig, 
             const CXOnlyPubKey qXOnly(&scriptCode[2], 32);
             TaprootSpendInfo tapInfo;
             if (keystore->GetTaprootSpendInfo(qXOnly, tapInfo) && tapInfo.internalKeyID == address) {
-                if (!key.SignTaprootKeyPath(hash, vchSig, tapInfo.hasMerkleRoot ? &tapInfo.merkleRoot : nullptr)) {
-                    return false;
+                if (tapInfo.untweakedOutputKey) {
+                    if (!key.SignSchnorr(hash, vchSig)) {
+                        return false;
+                    }
+                } else {
+                    if (!key.SignTaprootKeyPath(hash, vchSig, tapInfo.hasMerkleRoot ? &tapInfo.merkleRoot : nullptr)) {
+                        return false;
+                    }
                 }
                 fSigned = true;
             }

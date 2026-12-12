@@ -78,6 +78,11 @@ public:
         if (networkID == CBaseChainParams::TESTNET) return "tk";
         return "ktrt";
     }
+    std::string SilentPaymentHRP() const {
+        if (networkID == CBaseChainParams::MAIN) return "ktsp";
+        if (networkID == CBaseChainParams::TESTNET) return "tksp";
+        return "ktrtsp";
+    }
     const std::vector<SeedSpec6>& FixedSeeds() const { return vFixedSeeds; }
     virtual const Checkpoints::CCheckpointData& Checkpoints() const = 0;
 

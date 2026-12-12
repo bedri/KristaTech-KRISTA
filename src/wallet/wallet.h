@@ -23,6 +23,7 @@
 #include "pairresult.h"
 #include "primitives/block.h"
 #include "primitives/transaction.h"
+#include "silentpayments.h"
 #include "guiinterface.h"
 #include "util.h"
 #include "util/memory.h"
@@ -355,6 +356,10 @@ public:
     std::set<COutPoint> setLockedCoins;
     std::map<COutPoint, CMasternodeWalletRecord> mapMasternodeMeta;
 
+    //! BIP-352 Silent Payments state
+    SilentPaymentWalletMeta m_sp_meta;
+    std::map<uint32_t, std::string> mapSPLabels;
+
     int64_t nTimeFirstKey;
 
     const CWalletTx* GetWalletTx(const uint256& hash) const;
@@ -418,6 +423,58 @@ public:
     bool GetMasternodeOperatorKeys(const COutPoint& outpoint, CKey& ecdsaKeyOut, CBLSSecretKey& blsKeyOut) const;
     bool StoreMasternodeOperatorKeyPair(const CKey& ecdsaKey, CKeyID& keyIDOut, std::string& strBlsPubKeyOut);
     std::vector<CMasternodeWalletRecord> GetAllMasternodeMeta() const;
+
+    //! BIP-352 Silent Payments lifecycle, scanning & sending
+    struct SilentPaymentScanResult
+    {
+        int startHeight{0};
+        int stopHeight{0};
+        int blocksScanned{0};
+        int blocksSkippedPruned{0};
+        int txsScanned{0};
+        int outputsFound{0};
+        CAmount totalAmount{0};
+    };
+
+    bool IsSilentPaymentsEnabled() const
+    {
+        return m_sp_meta.enabled && m_sp_meta.scanPubKey.IsCompressed() && m_sp_meta.spendPubKey.IsCompressed();
+    }
+    bool InitSilentPaymentKeys(std::string& errOut);
+    bool GetSilentPaymentAddress(bool useLabel,
+                                 uint32_t labelIndex,
+                                 const std::string& labelName,
+                                 std::string& addrOut,
+                                 silentpayments::SilentPaymentAddress& parsedOut,
+                                 std::string& errOut);
+    void LoadSilentPaymentMeta(const SilentPaymentWalletMeta& meta);
+    void LoadSilentPaymentLabel(uint32_t labelIndex, const std::string& labelName);
+    void LoadSilentPaymentOutputKey(const CXOnlyPubKey& outputXOnly, const CKeyID& keyID);
+    bool AddSilentPaymentOutputKey(const CKey& derivedSpendKey,
+                                   const CXOnlyPubKey& outputXOnly,
+                                   bool hasLabel,
+                                   uint32_t labelIndex);
+    bool BuildSilentPaymentLabelMap(std::map<CPubKey, silentpayments::SilentPaymentLabelEntry>& labelMapOut) const;
+    bool ScanTransactionSilentPayments(const CTransaction& tx,
+                                       const std::vector<CTxOut>* pPrevouts,
+                                       const CBlockIndex* pIndex,
+                                       int posInBlock,
+                                       size_t* pOutputsFound = nullptr,
+                                       CAmount* pAmountFound = nullptr);
+    bool ScanBlockRangeForSilentPayments(int startHeight,
+                                         int stopHeight,
+                                         SilentPaymentScanResult& resOut,
+                                         std::string& errOut);
+    bool SendSilentPayment(const silentpayments::SilentPaymentAddress& recipientAddr,
+                           CAmount nAmount,
+                           bool fSubtractFeeFromAmount,
+                           const std::string& strComment,
+                           const std::string& strCommentTo,
+                           CConnman* connman,
+                           CWalletTx& wtxNew,
+                           CScript& derivedScriptOut,
+                           CAmount& nFeeRet,
+                           std::string& errOut);
 
     //  keystore implementation
     PairResult getNewAddress(CTxDestination& ret, const std::string addressLabel, const std::string purpose,
@@ -511,7 +568,7 @@ public:
     bool AddToWallet(const CWalletTx& wtxIn, bool fFlushOnClose = true);
     bool LoadToWallet(const CWalletTx& wtxIn);
     void SyncTransaction(const CTransaction& tx, const CBlockIndex *pindex, int posInBlock);
-    bool AddToWalletIfInvolvingMe(const CTransaction& tx, const CBlockIndex* pIndex, int posInBlock, bool fUpdate);
+    bool AddToWalletIfInvolvingMe(const CTransaction& tx, const CBlockIndex* pIndex, int posInBlock, bool fUpdate, const std::vector<CTxOut>* pPrevouts = nullptr);
     void EraseFromWallet(const uint256& hash);
 
     /**

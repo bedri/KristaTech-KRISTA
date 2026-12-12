@@ -203,6 +203,48 @@ struct WalletDescriptorRecord
     }
 };
 
+/**
+ * Persistent BIP-352 Silent Payment wallet metadata ("spmeta" key).
+ * Stores public keys and key IDs only (private keys reside encrypted/unencrypted in key/ckey records).
+ */
+struct SilentPaymentWalletMeta
+{
+    static const int CURRENT_VERSION = 1;
+
+    int nVersion{CURRENT_VERSION};
+    bool enabled{false};
+    CKeyID scanKeyID;
+    CKeyID spendKeyID;
+    CPubKey scanPubKey;
+    CPubKey spendPubKey;
+    int32_t birthdayHeight{0};
+
+    void SetNull()
+    {
+        nVersion = CURRENT_VERSION;
+        enabled = false;
+        scanKeyID.SetNull();
+        spendKeyID.SetNull();
+        scanPubKey = CPubKey();
+        spendPubKey = CPubKey();
+        birthdayHeight = 0;
+    }
+
+    ADD_SERIALIZE_METHODS;
+
+    template <typename Stream, typename Operation>
+    inline void SerializationOp(Stream& s, Operation ser_action)
+    {
+        READWRITE(nVersion);
+        READWRITE(enabled);
+        READWRITE(scanKeyID);
+        READWRITE(spendKeyID);
+        READWRITE(scanPubKey);
+        READWRITE(spendPubKey);
+        READWRITE(birthdayHeight);
+    }
+};
+
 /** Access to the wallet database */
 class CWalletDB : public CDB
 {
@@ -283,6 +325,11 @@ public:
     /// Write / erase local Masternode controller metadata keyed by collateral outpoint
     bool WriteMasternodeMeta(const COutPoint& outpoint, const CMasternodeWalletRecord& record);
     bool EraseMasternodeMeta(const COutPoint& outpoint);
+
+    /// Write BIP-352 Silent Payment metadata, labels, and untweaked Taproot output key links
+    bool WriteSilentPaymentMeta(const SilentPaymentWalletMeta& meta);
+    bool WriteSilentPaymentLabel(uint32_t labelIndex, const std::string& labelName);
+    bool WriteSilentPaymentOutputKey(const CXOnlyPubKey& outputXOnly, const CKeyID& keyID);
 
     CAmount GetAccountCreditDebit(const std::string& strAccount);
     void ListAccountCreditDebit(const std::string& strAccount, std::list<CAccountingEntry>& acentries);

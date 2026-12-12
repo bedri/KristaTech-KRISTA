@@ -30,6 +30,7 @@ struct TaprootSpendInfo
     CXOnlyPubKey internalPubKey;
     uint256 merkleRoot;
     bool hasMerkleRoot{false};
+    bool untweakedOutputKey{false};
     std::map<std::vector<unsigned char>, std::pair<CScript, uint8_t>> tapLeafScripts;
 };
 

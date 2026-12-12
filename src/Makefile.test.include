@@ -103,6 +103,7 @@ BITCOIN_TESTS =\
   test/bip324_tests.cpp \
   test/descriptor_tests.cpp \
   test/psbt_tests.cpp \
+  test/silentpayments_tests.cpp \
   test/consensus_chaos_tests.cpp
 
 if ENABLE_WALLET

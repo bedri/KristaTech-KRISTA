@@ -171,6 +171,11 @@ static const CRPCConvertParam vRPCConvertParams[] =
         {"pruneblockchain", 0},
         {"gettxoutsetinfo", 2},
         {"scantxoutset", 1},
+        {"getsilentpaymentaddress", 0},
+        {"sendsilentpayment", 1},
+        {"sendsilentpayment", 4},
+        {"scansilentpayments", 0},
+        {"scansilentpayments", 1},
     };
 
 class CRPCConvertTable

@@ -374,6 +374,7 @@ static const CRPCCommand vRPCCommands[] =
 
         /* Utility functions */
         {"util", "createmultisig", &createmultisig, true },
+        {"util", "decodesilentpaymentaddress", &decodesilentpaymentaddress, true },
         {"util", "createmusig2bip322", &createmusig2bip322, true },
         {"util", "deriveaddresses", &deriveaddresses, true },
         {"util", "enumeratesigners", &enumeratesigners, true },

@@ -4734,6 +4734,216 @@ UniValue walletdisplayaddress(const JSONRPCRequest& request)
     return ret;
 }
 
+UniValue getsilentpaymentaddress(const JSONRPCRequest& request)
+{
+    if (request.fHelp || request.params.size() > 2)
+        throw std::runtime_error(
+            "getsilentpaymentaddress ( label_index \"label_name\" )\n"
+            "\nReturn this wallet's static BIP-352 Silent Payment address, optionally derived for a label index.\n"
+            "\nArguments:\n"
+            "1. label_index     (numeric, optional) Optional label index (0 reserved for change, >=1 for labeled addresses).\n"
+            "2. \"label_name\"  (string, optional) Optional local label name associated with label_index.\n"
+            "\nResult:\n"
+            "{\n"
+            "  \"address\": \"ktsp1q...\",\n"
+            "  \"hrp\": \"ktsp\",\n"
+            "  \"version\": 0,\n"
+            "  \"scan_pubkey\": \"hex\",\n"
+            "  \"spend_pubkey\": \"hex\",\n"
+            "  \"labeled\": true|false\n"
+            "}\n"
+            "\nExamples:\n" +
+            HelpExampleCli("getsilentpaymentaddress", "") +
+            HelpExampleCli("getsilentpaymentaddress", "1 \"donations\""));
+
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+    LOCK2(cs_main, pwallet->cs_wallet);
+    EnsurePrivateKeysEnabled(pwallet.get());
+
+    bool useLabel = false;
+    uint32_t labelIndex = 0;
+    std::string labelName;
+    if (request.params.size() > 0 && !request.params[0].isNull()) {
+        const int64_t idx64 = request.params[0].get_int64();
+        if (idx64 < 0 || idx64 > 0xFFFFFFFFLL) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "label_index must be a uint32 (>= 0)");
+        }
+        useLabel = true;
+        labelIndex = static_cast<uint32_t>(idx64);
+    }
+    if (request.params.size() > 1 && !request.params[1].isNull()) {
+        labelName = request.params[1].get_str();
+        if (!useLabel) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "label_index is required when providing label_name");
+        }
+    }
+
+    if (!pwallet->IsSilentPaymentsEnabled() || useLabel) {
+        EnsureWalletIsUnlocked(pwallet.get());
+    }
+
+    std::string addrStr, err;
+    silentpayments::SilentPaymentAddress parsed;
+    if (!pwallet->GetSilentPaymentAddress(useLabel, labelIndex, labelName, addrStr, parsed, err)) {
+        throw JSONRPCError(RPC_WALLET_ERROR, err.empty() ? "Failed to get Silent Payment address" : err);
+    }
+
+    UniValue ret(UniValue::VOBJ);
+    ret.pushKV("address", addrStr);
+    ret.pushKV("hrp", Params().SilentPaymentHRP());
+    ret.pushKV("version", static_cast<int>(parsed.version));
+    ret.pushKV("scan_pubkey", HexStr(parsed.scanPubKey));
+    ret.pushKV("spend_pubkey", HexStr(parsed.spendPubKey));
+    ret.pushKV("labeled", useLabel);
+    if (useLabel) {
+        ret.pushKV("label_index", static_cast<uint64_t>(labelIndex));
+        auto itLbl = pwallet->mapSPLabels.find(labelIndex);
+        ret.pushKV("label", itLbl != pwallet->mapSPLabels.end() ? itLbl->second : labelName);
+    }
+    return ret;
+}
+
+UniValue sendsilentpayment(const JSONRPCRequest& request)
+{
+    if (request.fHelp || request.params.size() < 2 || request.params.size() > 5)
+        throw std::runtime_error(
+            "sendsilentpayment \"sp_address\" amount ( \"comment\" \"comment_to\" subtractfeefromamount )\n"
+            "\nDerive a fresh BIP-352 Taproot output for the Silent Payment recipient and send funds.\n" +
+            HelpRequiringPassphraseForRequest(request) + "\n"
+            "\nArguments:\n"
+            "1. \"sp_address\"           (string, required) Recipient BIP-352 Silent Payment address.\n"
+            "2. amount                   (numeric, required) Amount in KRISTA to send.\n"
+            "3. \"comment\"              (string, optional) Local wallet comment.\n"
+            "4. \"comment_to\"           (string, optional) Local recipient description.\n"
+            "5. subtractfeefromamount    (boolean, optional, default=false) Deduct fee from the sent amount.\n"
+            "\nResult:\n"
+            "{\n"
+            "  \"txid\": \"hex\",\n"
+            "  \"output_address\": \"kt1p...\",\n"
+            "  \"output_script\": \"hex\",\n"
+            "  \"amount\": x.xxxxxxxx,\n"
+            "  \"fee\": x.xxxxxxxx\n"
+            "}\n"
+            "\nExamples:\n" +
+            HelpExampleCli("sendsilentpayment", "\"ktsp1q...\" 1.5"));
+
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+    LOCK2(cs_main, pwallet->cs_wallet);
+    EnsurePrivateKeysEnabled(pwallet.get());
+
+    const std::string addrStr = request.params[0].get_str();
+    silentpayments::SilentPaymentAddress recipientAddr;
+    std::string decodeErr;
+    if (!silentpayments::DecodeSilentPaymentAddress(addrStr, Params().SilentPaymentHRP(), recipientAddr, decodeErr)) {
+        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, decodeErr);
+    }
+
+    const CAmount nAmount = AmountFromValue(request.params[1]);
+    if (nAmount <= 0) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid amount");
+    }
+
+    std::string comment, commentTo;
+    if (request.params.size() > 2 && !request.params[2].isNull()) {
+        comment = request.params[2].get_str();
+    }
+    if (request.params.size() > 3 && !request.params[3].isNull()) {
+        commentTo = request.params[3].get_str();
+    }
+    bool fSubtractFee = false;
+    if (request.params.size() > 4 && !request.params[4].isNull()) {
+        fSubtractFee = request.params[4].get_bool();
+    }
+
+    EnsureWalletIsUnlocked(pwallet.get());
+
+    CWalletTx wtxNew;
+    CScript derivedScript;
+    CAmount nFee = 0;
+    std::string err;
+    if (!pwallet->SendSilentPayment(recipientAddr, nAmount, fSubtractFee, comment, commentTo,
+                                    g_connman.get(), wtxNew, derivedScript, nFee, err)) {
+        throw JSONRPCError(RPC_WALLET_ERROR, err.empty() ? "SendSilentPayment failed" : err);
+    }
+
+    CTxDestination outDest;
+    std::string outAddr;
+    if (ExtractDestination(derivedScript, outDest)) {
+        outAddr = EncodeDestination(outDest);
+    }
+    CAmount sentOutAmount = fSubtractFee ? (nAmount - nFee) : nAmount;
+    for (const CTxOut& txout : wtxNew.vout) {
+        if (txout.scriptPubKey == derivedScript) {
+            sentOutAmount = txout.nValue;
+            break;
+        }
+    }
+
+    UniValue ret(UniValue::VOBJ);
+    ret.pushKV("txid", wtxNew.GetHash().GetHex());
+    ret.pushKV("output_address", outAddr);
+    ret.pushKV("output_script", HexStr(derivedScript.begin(), derivedScript.end()));
+    ret.pushKV("amount", ValueFromAmount(sentOutAmount));
+    ret.pushKV("fee", ValueFromAmount(nFee));
+    return ret;
+}
+
+UniValue scansilentpayments(const JSONRPCRequest& request)
+{
+    if (request.fHelp || request.params.size() > 2)
+        throw std::runtime_error(
+            "scansilentpayments ( start_height stop_height )\n"
+            "\nScan historical blockchain blocks and undo data for incoming BIP-352 Silent Payments.\n" +
+            HelpRequiringPassphraseForRequest(request) + "\n"
+            "\nArguments:\n"
+            "1. start_height  (numeric, optional) Starting block height (defaults to wallet SP birthday or 0).\n"
+            "2. stop_height   (numeric, optional) Ending block height (defaults to current chain tip).\n"
+            "\nResult:\n"
+            "{\n"
+            "  \"start_height\": n,\n"
+            "  \"stop_height\": n,\n"
+            "  \"blocks_scanned\": n,\n"
+            "  \"blocks_skipped_pruned\": n,\n"
+            "  \"txs_scanned\": n,\n"
+            "  \"outputs_found\": n,\n"
+            "  \"total_amount\": x.xxxxxxxx\n"
+            "}\n"
+            "\nExamples:\n" +
+            HelpExampleCli("scansilentpayments", "") +
+            HelpExampleCli("scansilentpayments", "1 500"));
+
+    std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+    LOCK2(cs_main, pwallet->cs_wallet);
+    EnsurePrivateKeysEnabled(pwallet.get());
+    EnsureWalletIsUnlocked(pwallet.get());
+
+    const int tipHeight = chainActive.Height();
+    int startHeight = pwallet->IsSilentPaymentsEnabled() ? pwallet->m_sp_meta.birthdayHeight : 0;
+    int stopHeight = std::max(0, tipHeight);
+    if (request.params.size() > 0 && !request.params[0].isNull()) {
+        startHeight = request.params[0].get_int();
+    }
+    if (request.params.size() > 1 && !request.params[1].isNull()) {
+        stopHeight = request.params[1].get_int();
+    }
+
+    CWallet::SilentPaymentScanResult res;
+    std::string err;
+    if (!pwallet->ScanBlockRangeForSilentPayments(startHeight, stopHeight, res, err)) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, err.empty() ? "scansilentpayments failed" : err);
+    }
+
+    UniValue ret(UniValue::VOBJ);
+    ret.pushKV("start_height", res.startHeight);
+    ret.pushKV("stop_height", res.stopHeight);
+    ret.pushKV("blocks_scanned", res.blocksScanned);
+    ret.pushKV("blocks_skipped_pruned", res.blocksSkippedPruned);
+    ret.pushKV("txs_scanned", res.txsScanned);
+    ret.pushKV("outputs_found", res.outputsFound);
+    ret.pushKV("total_amount", ValueFromAmount(res.totalAmount));
+    return ret;
+}
+
 const CRPCCommand vWalletRPCCommands[] =
 {       //  category              name                        actor (function)           okSafeMode
         //  --------------------- ------------------------    -----------------------    ----------
@@ -4779,6 +4989,9 @@ const CRPCCommand vWalletRPCCommands[] =
         { "wallet",             "sendmany",                 &sendmany,                 false },
         { "wallet",             "sendtoaddress",            &sendtoaddress,            false },
         { "wallet",             "settxfee",                 &settxfee,                 true  },
+        { "wallet",             "getsilentpaymentaddress",  &getsilentpaymentaddress,  true  },
+        { "wallet",             "sendsilentpayment",        &sendsilentpayment,        false },
+        { "wallet",             "scansilentpayments",       &scansilentpayments,       true  },
         { "wallet",             "setstakesplitthreshold",   &setstakesplitthreshold,   false },
         { "wallet",             "signmessage",              &signmessage,              true  },
         { "wallet",             "unloadwallet",             &unloadwallet,             true  },

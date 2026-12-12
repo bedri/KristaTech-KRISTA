@@ -21,6 +21,7 @@
 #include "script/descriptor.h"
 #include "script/ismine.h"
 #include "script/standard.h"
+#include "silentpayments.h"
 #include "timedata.h"
 #include "util.h"
 #include "util/bip322.h"
@@ -560,6 +561,46 @@ UniValue createmultisig(const JSONRPCRequest& request)
     result.push_back(Pair("redeemScript", HexStr(inner.begin(), inner.end())));
 
     return result;
+}
+
+UniValue decodesilentpaymentaddress(const JSONRPCRequest& request)
+{
+    if (request.fHelp || request.params.size() != 1)
+        throw std::runtime_error(
+            "decodesilentpaymentaddress \"sp_address\"\n"
+            "\nDecode and validate a BIP-352 Silent Payment Bech32m address.\n"
+            "\nArguments:\n"
+            "1. \"sp_address\"  (string, required) The BIP-352 Silent Payment address (e.g. ktsp1q...)\n"
+            "\nResult:\n"
+            "{\n"
+            "  \"isvalid\": true|false,\n"
+            "  \"hrp\": \"ktsp\",\n"
+            "  \"network_match\": true|false,\n"
+            "  \"version\": 0,\n"
+            "  \"scan_pubkey\": \"hex\",\n"
+            "  \"spend_pubkey\": \"hex\"\n"
+            "}\n"
+            "\nExamples:\n" +
+            HelpExampleCli("decodesilentpaymentaddress", "\"ktsp1qq...\"") +
+            HelpExampleRpc("decodesilentpaymentaddress", "\"ktsp1qq...\""));
+
+    const std::string addrStr = request.params[0].get_str();
+    silentpayments::SilentPaymentAddress spAddr;
+    std::string err, hrp;
+    UniValue ret(UniValue::VOBJ);
+    if (!silentpayments::DecodeSilentPaymentAddress(addrStr, "", spAddr, err, &hrp)) {
+        ret.pushKV("isvalid", false);
+        ret.pushKV("error", err);
+        return ret;
+    }
+
+    ret.pushKV("isvalid", true);
+    ret.pushKV("hrp", hrp);
+    ret.pushKV("network_match", hrp == Params().SilentPaymentHRP());
+    ret.pushKV("version", static_cast<int>(spAddr.version));
+    ret.pushKV("scan_pubkey", HexStr(spAddr.scanPubKey));
+    ret.pushKV("spend_pubkey", HexStr(spAddr.spendPubKey));
+    return ret;
 }
 
 UniValue verifymessage(const JSONRPCRequest& request)

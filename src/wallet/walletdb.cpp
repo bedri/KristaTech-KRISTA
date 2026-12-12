@@ -768,6 +768,22 @@ bool ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue, CW
                 record.collateralOutpoint = outpoint;
             }
             pwallet->LoadMasternodeMeta(outpoint, record);
+        } else if (strType == "spmeta") {
+            SilentPaymentWalletMeta meta;
+            ssValue >> meta;
+            pwallet->LoadSilentPaymentMeta(meta);
+        } else if (strType == "splabel") {
+            uint32_t labelIdx = 0;
+            std::string labelName;
+            ssKey >> labelIdx;
+            ssValue >> labelName;
+            pwallet->LoadSilentPaymentLabel(labelIdx, labelName);
+        } else if (strType == "spkey") {
+            CXOnlyPubKey outputXOnly;
+            CKeyID keyID;
+            ssKey >> outputXOnly;
+            ssValue >> keyID;
+            pwallet->LoadSilentPaymentOutputKey(outputXOnly, keyID);
         } else if (strType == "flags") {
             uint64_t nFlags = 0;
             ssValue >> nFlags;
@@ -785,6 +801,7 @@ static bool IsKeyType(std::string strType)
             strType == "mkey" || strType == "ckey" ||
             strType == "blskey" || strType == "cblskey" ||
             strType == "desckey" || strType == "cdesckey" ||
+            strType == "spmeta" || strType == "spkey" ||
             strType == "sapzkey" || strType == "csapzkey");
 }
 
@@ -1519,6 +1536,24 @@ bool CWalletDB::EraseMasternodeMeta(const COutPoint& outpoint)
 {
     nWalletDBUpdateCounter++;
     return Erase(std::make_pair(std::string("mnmeta"), outpoint));
+}
+
+bool CWalletDB::WriteSilentPaymentMeta(const SilentPaymentWalletMeta& meta)
+{
+    nWalletDBUpdateCounter++;
+    return Write(std::string("spmeta"), meta);
+}
+
+bool CWalletDB::WriteSilentPaymentLabel(uint32_t labelIndex, const std::string& labelName)
+{
+    nWalletDBUpdateCounter++;
+    return Write(std::make_pair(std::string("splabel"), labelIndex), labelName);
+}
+
+bool CWalletDB::WriteSilentPaymentOutputKey(const CXOnlyPubKey& outputXOnly, const CKeyID& keyID)
+{
+    nWalletDBUpdateCounter++;
+    return Write(std::make_pair(std::string("spkey"), outputXOnly), keyID);
 }
 
 void CWalletDB::IncrementUpdateCounter()

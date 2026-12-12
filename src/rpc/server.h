@@ -303,6 +303,7 @@ extern UniValue mnsync(const JSONRPCRequest& request);
 extern UniValue validateaddress(const JSONRPCRequest& request);
 extern UniValue DescribeAddress(const CTxDestination& dest, unsigned int mine);
 extern UniValue createmultisig(const JSONRPCRequest& request);
+extern UniValue decodesilentpaymentaddress(const JSONRPCRequest& request);
 extern UniValue verifymessage(const JSONRPCRequest& request);
 extern UniValue createmusig2bip322(const JSONRPCRequest& request);
 extern UniValue getdescriptorinfo(const JSONRPCRequest& request);

@@ -205,6 +205,7 @@ BITCOIN_CORE_H = \
   script/script_error.h \
   script/scriptdb.h \
   serialize.h \
+  silentpayments.h \
   stakeinput.h \
   script/ismine.h \
   streams.h \
@@ -485,6 +486,7 @@ libbitcoin_common_a_SOURCES = \
   script/sign.cpp \
   script/standard.cpp \
   script/script_error.cpp \
+  silentpayments.cpp \
   util/bip322.cpp \
   $(BITCOIN_CORE_H)
 
