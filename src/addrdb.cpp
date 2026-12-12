@@ -216,3 +216,98 @@ bool CAddrDB::Read(CAddrMan& addr, CDataStream& ssPeers)
 
     return true;
 }
+
+bool DumpAnchors(const fs::path& anchors_file_path, const std::vector<CAddress>& anchors)
+{
+    static constexpr size_t MAX_ANCHORS = 2;
+    std::vector<CAddress> capped = anchors;
+    if (capped.size() > MAX_ANCHORS) {
+        capped.resize(MAX_ANCHORS);
+    }
+
+    unsigned short randv = 0;
+    GetRandBytes((unsigned char*)&randv, sizeof(randv));
+    const fs::path pathTmp(anchors_file_path.string() + strprintf(".%04x", randv));
+
+    CDataStream ssAnchors(SER_DISK, CLIENT_VERSION);
+    ssAnchors << FLATDATA(Params().MessageStart());
+    ssAnchors << capped;
+    const uint256 hash = Hash(ssAnchors.begin(), ssAnchors.end());
+    ssAnchors << hash;
+
+    FILE* file = fsbridge::fopen(pathTmp, "wb");
+    CAutoFile fileout(file, SER_DISK, CLIENT_VERSION);
+    if (fileout.IsNull()) {
+        return error("%s: Failed to open file %s", __func__, pathTmp.string());
+    }
+
+    try {
+        fileout << ssAnchors;
+    } catch (const std::exception& e) {
+        return error("%s: Serialize or I/O error - %s", __func__, e.what());
+    }
+    FileCommit(fileout.Get());
+    fileout.fclose();
+
+    if (!RenameOver(pathTmp, anchors_file_path)) {
+        return error("%s: Rename-into-place failed", __func__);
+    }
+
+    LogPrint(BCLog::NET, "Dumped %u anchor(s) to %s\n", static_cast<unsigned int>(capped.size()), anchors_file_path.string());
+    return true;
+}
+
+std::vector<CAddress> ReadAnchors(const fs::path& anchors_file_path)
+{
+    static constexpr size_t MAX_ANCHORS = 2;
+    std::vector<CAddress> anchors;
+
+    if (!fs::exists(anchors_file_path)) {
+        return anchors;
+    }
+
+    FILE* file = fsbridge::fopen(anchors_file_path, "rb");
+    CAutoFile filein(file, SER_DISK, CLIENT_VERSION);
+    if (!filein.IsNull()) {
+        try {
+            const uint64_t fileSize = fs::file_size(anchors_file_path);
+            if (fileSize >= sizeof(uint256) && fileSize <= 1024 * 1024) {
+                const uint64_t dataSize = fileSize - sizeof(uint256);
+                std::vector<unsigned char> vchData(dataSize);
+                if (dataSize > 0) {
+                    filein.read(reinterpret_cast<char*>(vchData.data()), dataSize);
+                }
+                uint256 hashIn;
+                filein >> hashIn;
+                filein.fclose();
+
+                CDataStream ssAnchors(vchData, SER_DISK, CLIENT_VERSION);
+                const uint256 hashTmp = Hash(ssAnchors.begin(), ssAnchors.end());
+                if (hashIn == hashTmp) {
+                    unsigned char pchMsgTmp[4];
+                    ssAnchors >> FLATDATA(pchMsgTmp);
+                    if (memcmp(pchMsgTmp, Params().MessageStart(), sizeof(pchMsgTmp)) == 0) {
+                        ssAnchors >> anchors;
+                        if (anchors.size() > MAX_ANCHORS) {
+                            anchors.resize(MAX_ANCHORS);
+                        }
+                    } else {
+                        error("%s: Invalid network magic number in %s", __func__, anchors_file_path.string());
+                    }
+                } else {
+                    error("%s: Checksum mismatch in %s", __func__, anchors_file_path.string());
+                }
+            }
+        } catch (const std::exception& e) {
+            error("%s: Deserialize or I/O error - %s", __func__, e.what());
+            anchors.clear();
+        }
+        filein.fclose();
+    }
+
+    // Delete file after attempting to read so stale anchors aren't reused across crashes
+    boost::system::error_code ec;
+    fs::remove(anchors_file_path, ec);
+
+    return anchors;
+}

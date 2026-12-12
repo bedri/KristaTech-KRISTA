@@ -20,7 +20,7 @@ LIBUNIVALUE = $(UNIVALUE_LIBS)
 endif
 
 BITCOIN_CONFIG_INCLUDES=-I$(builddir)/config
-BITCOIN_INCLUDES=-I$(builddir) -I$(builddir)/obj $(BDB_CPPFLAGS) $(BOOST_CPPFLAGS) $(LEVELDB_CPPFLAGS) $(CRYPTO_CFLAGS) $(SSL_CFLAGS)
+BITCOIN_INCLUDES=-I$(builddir) -I$(builddir)/obj $(BDB_CPPFLAGS) $(BOOST_CPPFLAGS) $(LEVELDB_CPPFLAGS)
 
 BITCOIN_INCLUDES += -I$(srcdir)/secp256k1/include
 BITCOIN_INCLUDES += $(UNIVALUE_CFLAGS)
@@ -216,6 +216,7 @@ BITCOIN_CORE_H = \
   undo.h \
   util/memory.h \
   util.h \
+  util/asmap.h \
   util/macros.h \
   util/threadnames.h \
   utilstrencodings.h \
@@ -474,6 +475,7 @@ libbitcoin_util_a_SOURCES = \
   uint256.cpp \
   blob_uint256.cpp \
   util.cpp \
+  util/asmap.cpp \
   utilmoneystr.cpp \
   util/threadnames.cpp \
   utilstrencodings.cpp \
@@ -521,7 +523,7 @@ kristatechd_LDADD = \
   $(LIBMEMENV) \
   $(LIBSECP256K1)
 
-kristatechd_LDADD += $(BOOST_LIBS) $(BDB_LIBS) $(SSL_LIBS) $(CRYPTO_LIBS) $(MINIUPNPC_LIBS) $(EVENT_PTHREADS_LIBS) $(EVENT_LIBS) $(ZMQ_LIBS) -lblst
+kristatechd_LDADD += $(BOOST_LIBS) $(BDB_LIBS) $(MINIUPNPC_LIBS) $(EVENT_PTHREADS_LIBS) $(EVENT_LIBS) $(ZMQ_LIBS) -lblst
 
 # kristatech-cli binary #
 kristatech_cli_SOURCES = kristatech-cli.cpp compat/pthread_yield_stub.cpp
@@ -540,7 +542,7 @@ kristatech_cli_LDADD = \
   $(LIBBITCOIN_UTIL) \
   $(LIBBITCOIN_CRYPTO)
 
-kristatech_cli_LDADD += $(BOOST_LIBS) $(SSL_LIBS) $(CRYPTO_LIBS) $(EVENT_LIBS) -lblst
+kristatech_cli_LDADD += $(BOOST_LIBS) $(EVENT_LIBS) -lblst
 #
 
 # kristatech-tx binary #
@@ -560,7 +562,7 @@ kristatech_tx_LDADD = \
   $(LIBBITCOIN_CRYPTO) \
   $(LIBSECP256K1)
 
-kristatech_tx_LDADD += $(BOOST_LIBS) $(CRYPTO_LIBS) -lblst
+kristatech_tx_LDADD += $(BOOST_LIBS) -lblst
 #
 
 # bitcoinconsensus library #
@@ -661,6 +663,7 @@ endif
 
 if ENABLE_TESTS
 include Makefile.test.include
+include Makefile.fuzz.include
 endif
 
 if ENABLE_BENCH

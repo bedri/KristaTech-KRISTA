@@ -90,15 +90,15 @@ public:
     }
 
     //! Calculate in which "tried" bucket this entry belongs
-    int GetTriedBucket(const uint256& nKey) const;
+    int GetTriedBucket(const uint256& nKey, const std::vector<bool>& asmap = {}) const;
 
     //! Calculate in which "new" bucket this entry belongs, given a certain source
-    int GetNewBucket(const uint256& nKey, const CNetAddr& src) const;
+    int GetNewBucket(const uint256& nKey, const CNetAddr& src, const std::vector<bool>& asmap = {}) const;
 
     //! Calculate in which "new" bucket this entry belongs, using its default source
-    int GetNewBucket(const uint256& nKey) const
+    int GetNewBucket(const uint256& nKey, const std::vector<bool>& asmap = {}) const
     {
-        return GetNewBucket(nKey, source);
+        return GetNewBucket(nKey, source, asmap);
     }
 
     //! Calculate in which position of a bucket to store this entry.
@@ -222,6 +222,9 @@ private:
 
     //! Holds addrs inserted into tried table that collide with existing entries. Test-before-evict discpline used to resolve these collisions.
     std::set<int> m_tried_collisions;
+
+    //! Compressed ASMap bit-stream used to map IP prefixes to ASN groups
+    std::vector<bool> m_asmap;
 
 protected:
     //! secret key to randomize bucket select with
@@ -385,6 +388,8 @@ public:
             nUBuckets ^= (1 << 30);
         }
 
+        const bool fRebucketNew = (nVersion != 1 || nUBuckets != ADDRMAN_NEW_BUCKET_COUNT || !m_asmap.empty());
+
         // Deserialize entries from the new table.
         for (int n = 0; n < nNew; n++) {
             CAddrInfo& info = mapInfo[n];
@@ -392,10 +397,10 @@ public:
             mapAddr[info] = n;
             info.nRandomPos = vRandom.size();
             vRandom.push_back(n);
-            if (nVersion != 1 || nUBuckets != ADDRMAN_NEW_BUCKET_COUNT) {
-                // In case the new table data cannot be used (nVersion unknown, or bucket count wrong),
-                // immediately try to give them a reference based on their primary source address.
-                int nUBucket = info.GetNewBucket(nKey);
+            if (fRebucketNew) {
+                // In case the new table data cannot be used (nVersion unknown, bucket count wrong,
+                // or ASMap grouping changed), place them based on their primary source address.
+                int nUBucket = info.GetNewBucket(nKey, m_asmap);
                 int nUBucketPos = info.GetBucketPosition(nKey, true, nUBucket);
                 if (vvNew[nUBucket][nUBucketPos] == -1) {
                     vvNew[nUBucket][nUBucketPos] = n;
@@ -410,7 +415,7 @@ public:
         for (int n = 0; n < nTried; n++) {
             CAddrInfo info;
             s >> info;
-            int nKBucket = info.GetTriedBucket(nKey);
+            int nKBucket = info.GetTriedBucket(nKey, m_asmap);
             int nKBucketPos = info.GetBucketPosition(nKey, false, nKBucket);
             if (vvTried[nKBucket][nKBucketPos] == -1) {
                 info.nRandomPos = vRandom.size();
@@ -436,7 +441,7 @@ public:
                 if (nIndex >= 0 && nIndex < nNew) {
                     CAddrInfo& info = mapInfo[nIndex];
                     int nUBucketPos = info.GetBucketPosition(nKey, true, bucket);
-                    if (nVersion == 1 && nUBuckets == ADDRMAN_NEW_BUCKET_COUNT && vvNew[bucket][nUBucketPos] == -1 && info.nRefCount < ADDRMAN_NEW_BUCKETS_PER_ADDRESS) {
+                    if (!fRebucketNew && vvNew[bucket][nUBucketPos] == -1 && info.nRefCount < ADDRMAN_NEW_BUCKETS_PER_ADDRESS) {
                         info.nRefCount++;
                         vvNew[bucket][nUBucketPos] = nIndex;
                     }
@@ -627,6 +632,23 @@ public:
         Check();
         SetServices_(addr, nServices);
         Check();
+    }
+
+    void SetAsmap(std::vector<bool> asmap)
+    {
+        LOCK(cs);
+        m_asmap = std::move(asmap);
+    }
+
+    const std::vector<bool>& GetAsmap() const
+    {
+        return m_asmap;
+    }
+
+    uint32_t GetMappedAS(const CNetAddr& addr) const
+    {
+        LOCK(cs);
+        return addr.GetMappedAS(m_asmap);
     }
 };
 

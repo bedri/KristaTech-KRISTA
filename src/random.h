@@ -15,11 +15,16 @@
 
 #include <stdint.h>
 
-/* Seed OpenSSL PRNG with additional entropy data */
+/* Seed CSPRNG with additional entropy data */
 void RandAddSeed();
 
 /**
- * Functions to gather random data via the OpenSSL PRNG
+ * Add a seed value from a UI/OS event to the CSPRNG state.
+ */
+void RandAddEvent(const uint32_t event_info);
+
+/**
+ * Functions to gather random data via the internal CSPRNG
  */
 void GetRandBytes(unsigned char* buf, int num);
 uint64_t GetRand(uint64_t nMax);
@@ -27,7 +32,7 @@ int GetRandInt(int nMax);
 uint256 GetRandHash();
 
 /**
- * Add a little bit of randomness to the output of GetStrongRangBytes.
+ * Add a little bit of randomness to the output of GetStrongRandBytes.
  * This sleeps for a millisecond, so should only be called when there is
  * no other work to be done.
  */
@@ -35,7 +40,7 @@ void RandAddSeedSleep();
 
 /**
  * Function to gather random data from multiple sources, failing whenever any
- * of those source fail to provide a result.
+ * of those sources fail to provide a result.
  */
 void GetStrongRandBytes(unsigned char* buf, int num);
 

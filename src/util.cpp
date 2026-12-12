@@ -81,9 +81,6 @@
 #include <boost/program_options/detail/config_file.hpp>
 #include <boost/program_options/parsers.hpp>
 #include <boost/thread.hpp>
-#include <openssl/conf.h>
-#include <openssl/crypto.h>
-#include <openssl/rand.h>
 
 const char * const KRISTATECH_CONF_FILENAME = "kristatech.conf";
 const char * const KRISTATECH_PID_FILENAME = "kristatech.pid";
@@ -103,62 +100,16 @@ std::map<std::string, std::vector<std::string> > mapMultiArgs;
 bool fDaemon = false;
 std::string strMiscWarning;
 
-#if OPENSSL_VERSION_NUMBER < 0x10100000L
-/** Init OpenSSL library multithreading support */
-static RecursiveMutex** ppmutexOpenSSL;
-void locking_callback(int mode, int i, const char* file, int line) NO_THREAD_SAFETY_ANALYSIS
-{
-    if (mode & CRYPTO_LOCK) {
-        ENTER_CRITICAL_SECTION(*ppmutexOpenSSL[i]);
-    } else {
-        LEAVE_CRITICAL_SECTION(*ppmutexOpenSSL[i]);
-    }
-}
-#endif
-
 // Init
 class CInit
 {
 public:
     CInit()
     {
-#if OPENSSL_VERSION_NUMBER < 0x10100000L
-        // Init OpenSSL library multithreading support
-        ppmutexOpenSSL = (RecursiveMutex**)OPENSSL_malloc(CRYPTO_num_locks() * sizeof(RecursiveMutex*));
-        for (int i = 0; i < CRYPTO_num_locks(); i++)
-            ppmutexOpenSSL[i] = new RecursiveMutex();
-        CRYPTO_set_locking_callback(locking_callback);
-
-        // OpenSSL can optionally load a config file which lists optional loadable modules and engines.
-        // We don't use them so we don't require the config. However some of our libs may call functions
-        // which attempt to load the config file, possibly resulting in an exit() or crash if it is missing
-        // or corrupt. Explicitly tell OpenSSL not to try to load the file. The result for our libs will be
-        // that the config appears to have been loaded and there are no modules/engines available.
-        OPENSSL_no_config();
-
-#ifdef WIN32
-        // Seed OpenSSL PRNG with current contents of the screen
-        RAND_screen();
-#endif
-#else
-        OPENSSL_init_crypto(OPENSSL_INIT_NO_LOAD_CONFIG, nullptr);
-#endif
-
-        // Seed OpenSSL PRNG with performance counter
+        // Seed internal CSPRNG with performance counter
         RandAddSeed();
     }
-    ~CInit()
-    {
-#if OPENSSL_VERSION_NUMBER < 0x10100000L
-        // Securely erase the memory used by the PRNG
-        RAND_cleanup();
-        // Shutdown OpenSSL library multithreading support
-        CRYPTO_set_locking_callback(NULL);
-        for (int i = 0; i < CRYPTO_num_locks(); i++)
-            delete ppmutexOpenSSL[i];
-        OPENSSL_free(ppmutexOpenSSL);
-#endif
-    }
+    ~CInit() = default;
 } instance_of_cinit;
 
 

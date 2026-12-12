@@ -66,4 +66,34 @@ BOOST_AUTO_TEST_CASE(fastrandom_randbits)
     }
 }
 
+BOOST_AUTO_TEST_CASE(csprng_sizes_and_strong_rand_tests)
+{
+    RandAddSeed();
+    RandAddEvent(0x12345678u);
+    RandAddSeedSleep();
+
+    // Zero-length GetRandBytes / GetStrongRandBytes must be safe (even with nullptr)
+    GetRandBytes(nullptr, 0);
+    GetStrongRandBytes(nullptr, 0);
+
+    // Exercise both direct SHA-512 (<= 32 bytes) and ChaCha20 streaming (> 32 bytes) paths
+    for (int sz : {1, 16, 32, 33, 64, 256, 1024}) {
+        std::vector<unsigned char> a(sz, 0), b(sz, 0);
+        GetRandBytes(a.data(), sz);
+        GetRandBytes(b.data(), sz);
+        if (sz >= 8) {
+            BOOST_CHECK(a != b);
+            BOOST_CHECK(a != std::vector<unsigned char>(sz, 0));
+        }
+    }
+
+    for (int sz : {16, 32}) {
+        std::vector<unsigned char> a(sz, 0), b(sz, 0);
+        GetStrongRandBytes(a.data(), sz);
+        GetStrongRandBytes(b.data(), sz);
+        BOOST_CHECK(a != b);
+        BOOST_CHECK(a != std::vector<unsigned char>(sz, 0));
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()

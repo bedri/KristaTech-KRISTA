@@ -8,6 +8,7 @@
 
 #include "random.h"
 
+#include "crypto/chacha20.h"
 #include "crypto/sha512.h"
 #include "support/cleanse.h"
 #ifdef WIN32
@@ -17,13 +18,22 @@
 #include "util.h"             // for LogPrint()
 #include "utilstrencodings.h" // for GetTime()
 
-#include <stdlib.h>
-#include <limits>
+#include <assert.h>
+#include <atomic>
 #include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <functional>
+#include <limits>
+#include <mutex>
 #include <thread>
 
 #ifndef WIN32
+#include <errno.h>
+#include <fcntl.h>
 #include <sys/time.h>
+#include <unistd.h>
 #endif
 
 #ifdef HAVE_SYS_GETRANDOM
@@ -40,19 +50,17 @@
 #include <sys/sysctl.h>
 #endif
 
-#include <mutex>
-
 #if defined(__x86_64__) || defined(__amd64__) || defined(__i386__)
-#include <atomic>
 #include <cpuid.h>
 #endif
 
-#include <openssl/err.h>
-#include <openssl/rand.h>
-
 [[noreturn]] static void RandFailure()
 {
-    LogPrintf("Failed to read randomness, aborting\n");
+    if (g_logger) {
+        LogPrintf("Failed to read randomness, aborting\n");
+    } else {
+        std::fprintf(stderr, "Failed to read randomness, aborting\n");
+    }
     std::abort();
 }
 
@@ -78,17 +86,17 @@ static inline int64_t GetPerformanceCounter()
 
 
 #if defined(__x86_64__) || defined(__amd64__) || defined(__i386__)
-static std::atomic<bool> hwrand_initialized{false};
+static std::once_flag hwrand_init_flag;
 static bool rdrand_supported = false;
 static constexpr uint32_t CPUID_F1_ECX_RDRAND = 0x40000000;
 static void RDRandInit()
 {
-    uint32_t eax, ebx, ecx, edx;
-    if (__get_cpuid(1, &eax, &ebx, &ecx, &edx) && (ecx & CPUID_F1_ECX_RDRAND)) {
-        LogPrintf("Using RdRand as an additional entropy source\n");
-        rdrand_supported = true;
-    }
-    hwrand_initialized.store(true);
+    std::call_once(hwrand_init_flag, []() {
+        uint32_t eax, ebx, ecx, edx;
+        if (__get_cpuid(1, &eax, &ebx, &ecx, &edx) && (ecx & CPUID_F1_ECX_RDRAND)) {
+            rdrand_supported = true;
+        }
+    });
 }
 #else
 static void RDRandInit() {}
@@ -96,7 +104,7 @@ static void RDRandInit() {}
 
 static bool GetHWRand(unsigned char* ent32) {
 #if defined(__x86_64__) || defined(__amd64__) || defined(__i386__)
-    assert(hwrand_initialized.load(std::memory_order_relaxed));
+    RDRandInit();
     if (rdrand_supported) {
         uint8_t ok;
         // Not all assemblers support the rdrand instruction, write it in hex.
@@ -131,12 +139,24 @@ static bool GetHWRand(unsigned char* ent32) {
     return false;
 }
 
+static void AddDataToRng(const void* data, size_t len);
+
 void RandAddSeed()
 {
     // Seed with CPU performance counter
     int64_t nCounter = GetPerformanceCounter();
-    RAND_add(&nCounter, sizeof(nCounter), 1.5);
+    AddDataToRng(&nCounter, sizeof(nCounter));
     memory_cleanse((void*)&nCounter, sizeof(nCounter));
+}
+
+void RandAddEvent(const uint32_t event_info)
+{
+    struct {
+        uint32_t event;
+        int64_t counter;
+    } data{event_info, GetPerformanceCounter()};
+    AddDataToRng(&data, sizeof(data));
+    memory_cleanse(&data, sizeof(data));
 }
 
 static void RandAddSeedPerfmon()
@@ -144,7 +164,6 @@ static void RandAddSeedPerfmon()
     RandAddSeed();
 
 #ifdef WIN32
-    // Don't need this on Linux, OpenSSL automatically uses /dev/urandom
     // Seed with the entire set of perfmon data
 
     // This can take up to 2 seconds, so only do it every 10 minutes
@@ -166,13 +185,17 @@ static void RandAddSeedPerfmon()
     }
     RegCloseKey(HKEY_PERFORMANCE_DATA);
     if (ret == ERROR_SUCCESS) {
-        RAND_add(vData.data(), nSize, nSize / 100.0);
+        AddDataToRng(vData.data(), nSize);
         memory_cleanse(vData.data(), nSize);
-        LogPrint(BCLog::RAND, "%s: %lu bytes\n", __func__, nSize);
+        if (g_logger) {
+            LogPrint(BCLog::RAND, "%s: %lu bytes\n", __func__, nSize);
+        }
     } else {
         static bool warned = false; // Warn only once
         if (!warned) {
-            LogPrintf("%s: Warning: RegQueryValueExA(HKEY_PERFORMANCE_DATA) failed with code %i\n", __func__, ret);
+            if (g_logger) {
+                LogPrintf("%s: Warning: RegQueryValueExA(HKEY_PERFORMANCE_DATA) failed with code %i\n", __func__, ret);
+            }
             warned = true;
         }
     }
@@ -274,14 +297,134 @@ void GetOSRand(unsigned char *ent32)
 #endif
 }
 
-void GetRandBytes(unsigned char* buf, int num)
+static std::mutex cs_rng_state;
+static unsigned char rng_state[32] = {0};
+static uint64_t rng_counter = 0;
+static bool rng_seeded = false;
+static int64_t rng_last_os_seed_us = 0;
+
+static void SeedStartupLocked(CSHA512& hasher)
 {
-    if (RAND_bytes(buf, num) != 1) {
-        RandFailure();
+    unsigned char ent32[NUM_OS_RANDOM_BYTES];
+    GetOSRand(ent32);
+    hasher.Write(ent32, sizeof(ent32));
+
+    if (GetHWRand(ent32)) {
+        hasher.Write(ent32, 32);
     }
+
+    const int64_t perf = GetPerformanceCounter();
+    const int64_t steady_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    const size_t tid_hash = std::hash<std::thread::id>{}(std::this_thread::get_id());
+    const uintptr_t stack_addr = reinterpret_cast<uintptr_t>(&ent32);
+    const uintptr_t state_addr = reinterpret_cast<uintptr_t>(rng_state);
+
+    hasher.Write((const unsigned char*)&perf, sizeof(perf));
+    hasher.Write((const unsigned char*)&steady_ns, sizeof(steady_ns));
+    hasher.Write((const unsigned char*)&tid_hash, sizeof(tid_hash));
+    hasher.Write((const unsigned char*)&stack_addr, sizeof(stack_addr));
+    hasher.Write((const unsigned char*)&state_addr, sizeof(state_addr));
+
+    memory_cleanse(ent32, sizeof(ent32));
 }
 
-static void AddDataToRng(void* data, size_t len);
+static void AddDataToRng(const void* data, size_t len)
+{
+    CSHA512 hasher;
+    hasher.Write((const unsigned char*)&len, sizeof(len));
+    if (len > 0 && data != nullptr) {
+        hasher.Write((const unsigned char*)data, len);
+    }
+    const int64_t now_us = std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    unsigned char buf[64];
+    {
+        std::unique_lock<std::mutex> lock(cs_rng_state);
+        if (!rng_seeded) {
+            SeedStartupLocked(hasher);
+            rng_seeded = true;
+            rng_last_os_seed_us = now_us;
+        }
+        hasher.Write(rng_state, sizeof(rng_state));
+        hasher.Write((const unsigned char*)&rng_counter, sizeof(rng_counter));
+        ++rng_counter;
+        hasher.Finalize(buf);
+        memcpy(rng_state, buf, 32);
+    }
+    memory_cleanse(buf, sizeof(buf));
+}
+
+static void MixExtract(unsigned char* out, size_t num, CSHA512&& hasher, bool strong_seed)
+{
+    unsigned char os_ent[NUM_OS_RANDOM_BYTES];
+    unsigned char hw_ent[32];
+    bool have_hw = false;
+
+    const int64_t perf = GetPerformanceCounter();
+    hasher.Write((const unsigned char*)&perf, sizeof(perf));
+
+    if (strong_seed) {
+        RandAddSeedPerfmon();
+        GetOSRand(os_ent);
+        hasher.Write(os_ent, sizeof(os_ent));
+        have_hw = GetHWRand(hw_ent);
+        if (have_hw) {
+            hasher.Write(hw_ent, sizeof(hw_ent));
+        }
+    }
+
+    const int64_t now_us = std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    unsigned char buf[64];
+    {
+        std::unique_lock<std::mutex> lock(cs_rng_state);
+        if (!rng_seeded) {
+            SeedStartupLocked(hasher);
+            rng_seeded = true;
+            rng_last_os_seed_us = now_us;
+        } else if (!strong_seed && ((now_us - rng_last_os_seed_us) >= 60 * 1000 * 1000 || (rng_counter & 0x3FF) == 0)) {
+            GetOSRand(os_ent);
+            hasher.Write(os_ent, sizeof(os_ent));
+            if (GetHWRand(hw_ent)) {
+                hasher.Write(hw_ent, sizeof(hw_ent));
+            }
+            rng_last_os_seed_us = now_us;
+        } else if (strong_seed) {
+            rng_last_os_seed_us = now_us;
+        }
+
+        hasher.Write(rng_state, sizeof(rng_state));
+        hasher.Write((const unsigned char*)&rng_counter, sizeof(rng_counter));
+        hasher.Write((const unsigned char*)&num, sizeof(num));
+        ++rng_counter;
+        hasher.Finalize(buf);
+        // Replace key state immediately with first half (backtracking resistance)
+        memcpy(rng_state, buf, 32);
+    }
+
+    if (num > 0) {
+        assert(out != nullptr);
+        if (num <= 32) {
+            memcpy(out, buf + 32, num);
+        } else {
+            ChaCha20 chacha;
+            chacha.SetKey(buf + 32, 32);
+            chacha.Output(out, num);
+            memory_cleanse(&chacha, sizeof(chacha));
+        }
+    }
+
+    memory_cleanse(buf, sizeof(buf));
+    memory_cleanse(os_ent, sizeof(os_ent));
+    memory_cleanse(hw_ent, sizeof(hw_ent));
+}
+
+void GetRandBytes(unsigned char* buf, int num)
+{
+    assert(num >= 0);
+    MixExtract(buf, static_cast<size_t>(num), CSHA512(), false);
+}
 
 void RandAddSeedSleep()
 {
@@ -297,60 +440,10 @@ void RandAddSeedSleep()
     memory_cleanse(&nPerfCounter2, sizeof(nPerfCounter2));
 }
 
-
-static std::mutex cs_rng_state;
-static unsigned char rng_state[32] = {0};
-static uint64_t rng_counter = 0;
-
-static void AddDataToRng(void* data, size_t len) {
-    CSHA512 hasher;
-    hasher.Write((const unsigned char*)&len, sizeof(len));
-    hasher.Write((const unsigned char*)data, len);
-    unsigned char buf[64];
-    {
-        std::unique_lock<std::mutex> lock(cs_rng_state);
-        hasher.Write(rng_state, sizeof(rng_state));
-        hasher.Write((const unsigned char*)&rng_counter, sizeof(rng_counter));
-        ++rng_counter;
-        hasher.Finalize(buf);
-        memcpy(rng_state, buf + 32, 32);
-    }
-    memory_cleanse(buf, 64);
-}
-
 void GetStrongRandBytes(unsigned char* out, int num)
 {
-    assert(num <= 32);
-    CSHA512 hasher;
-    unsigned char buf[64];
-
-    // First source: OpenSSL's RNG
-    RandAddSeedPerfmon();
-    GetRandBytes(buf, 32);
-    hasher.Write(buf, 32);
-
-    // Second source: OS RNG
-    GetOSRand(buf);
-    hasher.Write(buf, 32);
-
-    // Third source: HW RNG, if available.
-    if (GetHWRand(buf)) {
-        hasher.Write(buf, 32);
-    }
-
-    // Combine with and update state
-    {
-        std::unique_lock<std::mutex> lock(cs_rng_state);
-        hasher.Write(rng_state, sizeof(rng_state));
-        hasher.Write((const unsigned char*)&rng_counter, sizeof(rng_counter));
-        ++rng_counter;
-        hasher.Finalize(buf);
-        memcpy(rng_state, buf + 32, 32);
-    }
-
-    // Produce output
-    memcpy(out, buf, num);
-    memory_cleanse(buf, 64);
+    assert(num >= 0 && num <= 32);
+    MixExtract(out, static_cast<size_t>(num), CSHA512(), true);
 }
 
 uint64_t GetRand(uint64_t nMax)
@@ -451,8 +544,8 @@ bool Random_SanityCheck()
     if (stop == start) return false;
 
     // We called GetPerformanceCounter. Use it as entropy.
-    RAND_add((const unsigned char*)&start, sizeof(start), 1);
-    RAND_add((const unsigned char*)&stop, sizeof(stop), 1);
+    AddDataToRng(&start, sizeof(start));
+    AddDataToRng(&stop, sizeof(stop));
 
     return true;
 }
@@ -483,4 +576,9 @@ FastRandomContext& FastRandomContext::operator=(FastRandomContext&& from) noexce
 void RandomInit()
 {
     RDRandInit();
+#if defined(__x86_64__) || defined(__amd64__) || defined(__i386__)
+    if (rdrand_supported && g_logger) {
+        LogPrintf("Using RdRand as an additional entropy source\n");
+    }
+#endif
 }

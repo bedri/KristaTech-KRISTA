@@ -4,10 +4,17 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include "consensus/validation.h"
+#include "key.h"
+#include "keystore.h"
 #include "main.h"
+#include "script/sign.h"
+#include "script/standard.h"
+#include "streams.h"
 #include "test_kristatech.h"
 #include "txmempool.h"
 #include "util.h"
+#include "utiltime.h"
 
 #include <boost/test/unit_test.hpp>
 #include <list>
@@ -520,6 +527,101 @@ BOOST_AUTO_TEST_CASE(MempoolFeeComparatorOrderingAndEmptyTrimTest)
     BOOST_CHECK_EQUAL(pool.size(), 0U);
     pool.TrimToSize(0);
     BOOST_CHECK_EQUAL(pool.size(), 0U);
+}
+
+BOOST_AUTO_TEST_CASE(MempoolDumpLoadPersistenceTest)
+{
+    mempool.clear();
+
+    CKey key;
+    key.MakeNewKey(true);
+    CBasicKeyStore keystore;
+    BOOST_REQUIRE(keystore.AddKey(key));
+    const CScript spk = GetScriptForDestination(key.GetPubKey().GetID());
+
+    const COutPoint fundingOutpoint(GetRandHash(), 0);
+    const COutPoint expiredOutpoint(GetRandHash(), 0);
+    {
+        LOCK(cs_main);
+        pcoinsTip->AddCoin(fundingOutpoint, Coin(CTxOut(50 * COIN, spk), 1, false, false), true);
+        pcoinsTip->AddCoin(expiredOutpoint, Coin(CTxOut(10 * COIN, spk), 1, false, false), true);
+    }
+
+    auto makeSignedTx = [&](const COutPoint& inOut, const CAmount inVal, const CAmount outVal) -> CTransaction {
+        CMutableTransaction mtx;
+        mtx.nVersion = 2;
+        mtx.vin.emplace_back(inOut);
+        mtx.vout.emplace_back(outVal, spk);
+        BOOST_REQUIRE(SignSignature(keystore, spk, mtx, 0, inVal, SIGHASH_ALL));
+        return CTransaction(mtx);
+    };
+
+    const CTransaction txParent = makeSignedTx(fundingOutpoint, 50 * COIN, 49 * COIN);
+    const CTransaction txChild = makeSignedTx(COutPoint(txParent.GetHash(), 0), 49 * COIN, 48 * COIN);
+    const CTransaction txExpired = makeSignedTx(expiredOutpoint, 10 * COIN, 9 * COIN);
+
+    const int64_t now = GetTime();
+    const int64_t tParent = now - 120;
+    const int64_t tChild = now - 60;
+    const int64_t tExpired = now - (DEFAULT_MEMPOOL_EXPIRY * 60 * 60 + 600);
+    const CAmount kParentFeeDelta = 50000;
+
+    {
+        LOCK(cs_main);
+        CValidationState state;
+        BOOST_REQUIRE(AcceptToMemoryPoolWithTime(mempool, state, txParent, false, nullptr, tParent, true, false, false));
+        BOOST_REQUIRE(AcceptToMemoryPoolWithTime(mempool, state, txChild, false, nullptr, tChild, true, false, false));
+        BOOST_REQUIRE(AcceptToMemoryPoolWithTime(mempool, state, txExpired, false, nullptr, tExpired, true, false, false));
+    }
+    mempool.PrioritiseTransaction(txParent.GetHash(), txParent.GetHash().ToString(), 0.0, kParentFeeDelta);
+    BOOST_CHECK_EQUAL(mempool.size(), 3U);
+
+    const fs::path dumpPath = GetDataDir() / "test_mempool_persist.dat";
+    BOOST_REQUIRE(DumpMempool(mempool, dumpPath));
+    BOOST_CHECK(fs::exists(dumpPath));
+
+    mempool.clear();
+    mempool.ClearPrioritisation(txParent.GetHash());
+    BOOST_CHECK_EQUAL(mempool.size(), 0U);
+
+    // Reloading must restore parent + child (preserving nTime & feeDelta) and drop expired tx
+    BOOST_REQUIRE(LoadMempool(mempool, dumpPath));
+    BOOST_CHECK_EQUAL(mempool.size(), 2U);
+    BOOST_CHECK(mempool.exists(txParent.GetHash()));
+    BOOST_CHECK(mempool.exists(txChild.GetHash()));
+    BOOST_CHECK(!mempool.exists(txExpired.GetHash()));
+
+    {
+        LOCK(mempool.cs);
+        auto itP = mempool.mapTx.find(txParent.GetHash());
+        auto itC = mempool.mapTx.find(txChild.GetHash());
+        BOOST_REQUIRE(itP != mempool.mapTx.end());
+        BOOST_REQUIRE(itC != mempool.mapTx.end());
+        BOOST_CHECK_EQUAL(itP->GetTime(), tParent);
+        BOOST_CHECK_EQUAL(itC->GetTime(), tChild);
+        BOOST_CHECK_EQUAL(itP->GetModifiedFee(), itP->GetFee() + kParentFeeDelta);
+    }
+
+    // Wrong dump version must be rejected cleanly without disturbing mempool
+    const fs::path badVerPath = GetDataDir() / "test_mempool_badver.dat";
+    {
+        CAutoFile fileout(fsbridge::fopen(badVerPath, "wb"), SER_DISK, CLIENT_VERSION);
+        BOOST_REQUIRE(!fileout.IsNull());
+        fileout << uint64_t{999};
+        fileout << uint64_t{0};
+    }
+    BOOST_CHECK(!LoadMempool(mempool, badVerPath));
+    BOOST_CHECK_EQUAL(mempool.size(), 2U);
+
+    // Missing file returns false cleanly
+    const fs::path missingPath = GetDataDir() / "does_not_exist_mempool.dat";
+    BOOST_CHECK(!LoadMempool(mempool, missingPath));
+
+    mempool.clear();
+    mempool.ClearPrioritisation(txParent.GetHash());
+    boost::system::error_code ec;
+    fs::remove(dumpPath, ec);
+    fs::remove(badVerPath, ec);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

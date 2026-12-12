@@ -10,11 +10,13 @@
 #define BITCOIN_ADDRDB_H
 
 #include "fs.h"
+#include "protocol.h"
 #include "serialize.h"
 #include "streams.h"
 
 #include <string>
 #include <map>
+#include <vector>
 
 class CSubNet;
 class CAddrMan;
@@ -103,5 +105,11 @@ public:
     bool Write(const banmap_t& banSet);
     bool Read(banmap_t& banSet);
 };
+
+/** Dump anchor addresses to anchors.dat atomically. */
+bool DumpAnchors(const fs::path& anchors_file_path, const std::vector<CAddress>& anchors);
+
+/** Read anchor addresses from anchors.dat and delete the file on disk. */
+std::vector<CAddress> ReadAnchors(const fs::path& anchors_file_path);
 
 #endif //BITCOIN_ADDRDB_H

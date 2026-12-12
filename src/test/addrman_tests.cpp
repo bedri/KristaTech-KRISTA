@@ -10,9 +10,104 @@
 #include <boost/test/unit_test.hpp>
 #include <crypto/common.h> // for ReadLE64
 
+#include "addrdb.h"
 #include "hash.h"
 #include "netbase.h"
 #include "random.h"
+#include "serialize.h"
+#include "streams.h"
+#include "util.h"
+#include "util/asmap.h"
+
+namespace {
+
+void EncodeASMapBits(std::vector<bool>& out, uint32_t val, uint32_t minval, const std::vector<uint8_t>& bit_sizes)
+{
+    for (size_t i = 0; i < bit_sizes.size(); ++i) {
+        const uint8_t bits = bit_sizes[i];
+        const uint32_t span = 1U << bits;
+        if (i + 1 < bit_sizes.size() && val >= minval + span) {
+            out.push_back(true);
+            minval += span;
+        } else {
+            if (i + 1 < bit_sizes.size()) {
+                out.push_back(false);
+            }
+            const uint32_t rem = val - minval;
+            for (int b = bits - 1; b >= 0; --b) {
+                out.push_back(((rem >> b) & 1U) != 0);
+            }
+            return;
+        }
+    }
+}
+
+void AppendTypeReturn(std::vector<bool>& out, uint32_t asn)
+{
+    EncodeASMapBits(out, 0, 0, {0, 0, 1});
+    EncodeASMapBits(out, asn, 1, {15, 16, 17, 18, 19, 20, 21, 22, 23, 24});
+}
+
+void AppendTypeMatch(std::vector<bool>& out, uint32_t pattern_with_leading_one)
+{
+    EncodeASMapBits(out, 2, 0, {0, 0, 1});
+    EncodeASMapBits(out, pattern_with_leading_one, 2, {1, 2, 3, 4, 5, 6, 7, 8});
+}
+
+void AppendTypeJump(std::vector<bool>& out, uint32_t jump)
+{
+    EncodeASMapBits(out, 1, 0, {0, 0, 1});
+    EncodeASMapBits(out, jump, 17, {5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30});
+}
+
+// Builds a valid ASMap trie mapping:
+//   - 128.0.0.0/1 IPv4 -> ASN 64513
+//   - 0.0.0.0/1 IPv4   -> ASN 64512
+//   - 2000::/3 IPv6    -> ASN 64512 (shares group with 0.0.0.0/1!)
+//   - all other routable prefixes -> unmapped (0) via match miss
+std::vector<bool> BuildTestASMap()
+{
+    std::vector<bool> leftBranch;
+    // We reach leftBranch after matching bits [0..1]="00" and jumping on bit 2 == 0 (3 bits consumed).
+    // IPv4-mapped IPv6 (::ffff:a.b.c.d) has 80 zero bits total (bits 3..79 = 77 zero bits),
+    // then 16 one bits (bits 80..95 = 16 one bits), then bit 96 is MSB of IPv4.
+    for (int i = 0; i < 9; ++i) AppendTypeMatch(leftBranch, 0x100); // 9 * 8 = 72 zeros (0b1_00000000)
+    AppendTypeMatch(leftBranch, 0x20);                            // 5 zeros (0b1_00000) -> total 77 zeros
+    AppendTypeMatch(leftBranch, 0x1FF);                           // 8 ones  (0b1_11111111)
+    AppendTypeMatch(leftBranch, 0x1FF);                           // 8 ones  (0b1_11111111) -> at bit 96!
+
+    std::vector<bool> retLow, retHigh;
+    AppendTypeReturn(retLow, 64512);
+    AppendTypeReturn(retHigh, 64513);
+
+    AppendTypeJump(leftBranch, static_cast<uint32_t>(retLow.size()));
+    leftBranch.insert(leftBranch.end(), retLow.begin(), retLow.end());
+    leftBranch.insert(leftBranch.end(), retHigh.begin(), retHigh.end());
+
+    std::vector<bool> asmap;
+    AppendTypeMatch(asmap, 0x4); // 2 zero bits ("00", pattern = 0b100 = 4)
+    AppendTypeJump(asmap, static_cast<uint32_t>(leftBranch.size()));
+    asmap.insert(asmap.end(), leftBranch.begin(), leftBranch.end());
+    AppendTypeReturn(asmap, 64512); // bit 2 == 1 (e.g. 2001:db8::/3) -> ASN 64512
+
+    while (asmap.size() % 8 != 0) {
+        asmap.push_back(false);
+    }
+    return asmap;
+}
+
+std::vector<unsigned char> PackASMapBytes(const std::vector<bool>& bits)
+{
+    std::vector<unsigned char> bytes((bits.size() + 7) / 8, 0);
+    for (size_t i = 0; i < bits.size(); ++i) {
+        if (bits[i]) {
+            bytes[i / 8] |= static_cast<unsigned char>(1U << (i % 8));
+        }
+    }
+    return bytes;
+}
+
+} // namespace
 
 class CAddrManTest : public CAddrMan
 {
@@ -710,5 +805,76 @@ BOOST_AUTO_TEST_CASE(addrman_evictionworks)
     BOOST_CHECK(addrman.SelectTriedCollision().ToString() == "[::]:0");
 }
 
+BOOST_FIXTURE_TEST_CASE(asmap_sanity_decode_and_addrman_grouping, TestingSetup)
+{
+    const std::vector<bool> asmap = BuildTestASMap();
+    BOOST_CHECK(SanityCheckASMap(asmap, 128));
+
+    // Corrupt trailing non-zero padding bit inside minimal RETURN asmap must be rejected
+    std::vector<bool> minimalReturn;
+    AppendTypeReturn(minimalReturn, 1234);
+    while (minimalReturn.size() % 8 != 0) minimalReturn.push_back(false);
+    BOOST_CHECK(SanityCheckASMap(minimalReturn, 128));
+    std::vector<bool> badPadding = minimalReturn;
+    badPadding.back() = true;
+    BOOST_CHECK(!SanityCheckASMap(badPadding, 128));
+    BOOST_CHECK(!SanityCheckASMap(std::vector<bool>{}, 128));
+
+    // Write & decode from disk via DecodeAsmap
+    const fs::path mapPath = GetDataDir() / "test_ip_asn.map";
+    const std::vector<unsigned char> rawBytes = PackASMapBytes(asmap);
+    {
+        FILE* f = fsbridge::fopen(mapPath, "wb");
+        BOOST_REQUIRE(f != nullptr);
+        BOOST_REQUIRE_EQUAL(fwrite(rawBytes.data(), 1, rawBytes.size(), f), rawBytes.size());
+        fclose(f);
+    }
+    const std::vector<bool> decoded = DecodeAsmap(mapPath);
+    BOOST_CHECK(decoded == asmap);
+
+    // IPv4 and IPv6 addresses mapped to same ASN must share identical GetGroup(asmap),
+    // while different ASN or unmapped addresses fall back or separate cleanly.
+    const CNetAddr ipv4Low = ResolveIP("1.2.3.4");
+    const CNetAddr ipv4LowOtherSubnet = ResolveIP("45.67.89.10");
+    const CNetAddr ipv4High = ResolveIP("128.0.0.1");
+    const CNetAddr ipv6Shared = ResolveIP("2606:4700::1");
+    const CNetAddr ipv6Fallback = ResolveIP("4000::1");
+
+    BOOST_CHECK_EQUAL(ipv4Low.GetMappedAS(decoded), 64512U);
+    BOOST_CHECK_EQUAL(ipv4LowOtherSubnet.GetMappedAS(decoded), 64512U);
+    BOOST_CHECK_EQUAL(ipv6Shared.GetMappedAS(decoded), 64512U);
+    BOOST_CHECK_EQUAL(ipv4High.GetMappedAS(decoded), 64513U);
+    BOOST_CHECK_EQUAL(ipv6Fallback.GetMappedAS(decoded), 0U);
+
+    BOOST_CHECK(ipv4Low.GetGroup(decoded) == ipv4LowOtherSubnet.GetGroup(decoded));
+    BOOST_CHECK(ipv4Low.GetGroup(decoded) == ipv6Shared.GetGroup(decoded));
+    BOOST_CHECK(ipv4Low.GetGroup(decoded) != ipv4High.GetGroup(decoded));
+    // Fallback to /32 when ASN == 0
+    BOOST_CHECK(ipv6Fallback.GetGroup(decoded) == ipv6Fallback.GetGroup());
+
+    // CAddrMan bucketing and persistence with ASMap enabled (re-bucketing on load)
+    CAddrManTest amPlain;
+    amPlain.MakeDeterministic();
+    const CNetAddr src = ResolveIP("252.2.2.2");
+    amPlain.Add(CAddress(ResolveService("1.2.3.4", 27999), NODE_NETWORK), src);
+    amPlain.Add(CAddress(ResolveService("128.0.0.1", 27999), NODE_NETWORK), src);
+    amPlain.Good(ResolveService("1.2.3.4", 27999));
+
+    CDataStream ssPeers(SER_DISK, CLIENT_VERSION);
+    ssPeers << amPlain;
+
+    CAddrManTest amWithAsmap;
+    amWithAsmap.SetAsmap(decoded);
+    ssPeers >> amWithAsmap;
+    BOOST_CHECK_EQUAL(amWithAsmap.size(), 2U);
+    BOOST_CHECK_EQUAL(amWithAsmap.GetMappedAS(ipv4Low), 64512U);
+    BOOST_CHECK_EQUAL(amWithAsmap.GetMappedAS(ipv4High), 64513U);
+    BOOST_CHECK(amWithAsmap.Find(ipv4Low) != nullptr);
+    BOOST_CHECK(amWithAsmap.Find(ipv4High) != nullptr);
+    BOOST_CHECK(amWithAsmap.Select(true) == ResolveService("128.0.0.1", 27999));
+
+    boost::system::error_code ec;
+    fs::remove(mapPath, ec);
+}
 
 BOOST_AUTO_TEST_SUITE_END()

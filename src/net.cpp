@@ -731,6 +731,9 @@ void CNode::copyStats(CNodeStats& stats)
         X(nRecvBytes);
     }
     X(fWhitelisted);
+    X(fRelayTxes);
+    X(m_conn_type);
+    stats.m_mapped_as = 0;
 
     // It is common for nodes with good ping times to suddenly become lagged,
     // due to a new block arriving or other large transfer.
@@ -1404,7 +1407,7 @@ void CConnman::AcceptConnection(const ListenSocket& hListenSocket) {
     SOCKET hSocket = accept(hListenSocket.socket, (struct sockaddr*)&sockaddr, &len);
     CAddress addr;
     int nInbound = 0;
-    int nMaxInbound = nMaxConnections - (nMaxOutbound + nMaxFeeler);
+    int nMaxInbound = nMaxConnections - (nMaxOutbound + nMaxBlockRelay + nMaxFeeler);
     if (nMaxInbound <= 0) {
         if (hSocket != INVALID_SOCKET) {
             CloseSocket(hSocket);
@@ -2145,19 +2148,27 @@ void CConnman::ThreadOpenConnections()
         //
         CAddress addrConnect;
 
-        // Only connect out to one peer per network group (/16 for IPv4).
+        // Only connect out to one peer per network group (/16 for IPv4, or ASN via ASMap).
         // Do this here so we don't have to critsect vNodes inside mapAddresses critsect.
-        int nOutbound = 0;
+        int nOutboundFullRelay = 0;
+        int nOutboundBlockRelay = 0;
         std::set<std::vector<unsigned char> > setConnected;
         {
             LOCK(cs_vNodes);
             for (CNode* pnode : vNodes) {
                 if (!pnode->fInbound) {
-                    setConnected.insert(pnode->addr.GetGroup());
-                    nOutbound++;
+                    if (pnode->IsFullOutboundConn()) {
+                        nOutboundFullRelay++;
+                    } else if (pnode->IsBlockOnlyConn()) {
+                        nOutboundBlockRelay++;
+                    }
+                    if (!pnode->IsManualConn()) {
+                        setConnected.insert(pnode->addr.GetGroup(addrman.GetAsmap()));
+                    }
                 }
             }
         }
+        const int nOutbound = nOutboundFullRelay + nOutboundBlockRelay;
 
         const size_t nCurAddrManSize = addrman.size();
         if (nCurAddrManSize != nLastAddrManSize || nOutbound != nLastOutbound) {
@@ -2166,25 +2177,31 @@ void CConnman::ThreadOpenConnections()
             nLastOutbound = nOutbound;
         }
 
-        // Feeler Connections
-        //
-        // Design goals:
-        //  * Increase the number of connectable addresses in the tried table.
-        //
-        // Method:
-        //  * Choose a random address from new and attempt to connect to it if we can connect
-        //    successfully it is added to tried.
-        //  * Start attempting feeler connections only after node finishes making outbound
-        //    connections.
-        //  * Only make a feeler connection once every few minutes.
-        //
+        // Prioritize reconnecting persisted block-relay-only anchor peers on startup
+        if (nOutboundBlockRelay < nMaxBlockRelay && !m_anchors.empty()) {
+            const CAddress anchor = m_anchors.back();
+            m_anchors.pop_back();
+            if (anchor.IsValid() && !IsLocal(anchor) && !IsLimited(anchor) &&
+                !setConnected.count(anchor.GetGroup(addrman.GetAsmap()))) {
+                LogPrint(BCLog::NET, "Trying anchor block-relay-only connection to %s\n", anchor.ToString());
+                OpenNetworkConnection(anchor, false, &grant, nullptr, false, false, ConnectionType::BLOCK_RELAY);
+            }
+            continue;
+        }
+
+        ConnectionType conn_type = ConnectionType::OUTBOUND_FULL_RELAY;
         bool fFeeler = false;
-        if (nOutbound >= nMaxOutbound) {
+        if (nOutboundFullRelay < nMaxOutbound) {
+            conn_type = ConnectionType::OUTBOUND_FULL_RELAY;
+        } else if (nOutboundBlockRelay < nMaxBlockRelay) {
+            conn_type = ConnectionType::BLOCK_RELAY;
+        } else {
             nNoCandidateStreak = 0;
             int64_t nTime = GetTimeMicros(); // The current time right now (in microseconds).
             if (nTime > nNextFeeler) {
                 nNextFeeler = PoissonNextSend(nTime, FEELER_INTERVAL);
                 fFeeler = true;
+                conn_type = ConnectionType::FEELER;
             } else {
                 continue;
             }
@@ -2194,6 +2211,7 @@ void CConnman::ThreadOpenConnections()
 
         int64_t nANow = GetAdjustedTime();
         int nTries = 0;
+        const std::vector<bool>& asmap = addrman.GetAsmap();
         while (!interruptNet) {
             CAddrInfo addr = addrman.SelectTriedCollision();
 
@@ -2203,7 +2221,7 @@ void CConnman::ThreadOpenConnections()
             }
 
             // if we selected an invalid address, restart
-            if (!addr.IsValid() || setConnected.count(addr.GetGroup()) || IsLocal(addr))
+            if (!addr.IsValid() || setConnected.count(addr.GetGroup(asmap)) || IsLocal(addr))
                 break;
 
             // If we didn't find an appropriate destination after trying 100 addresses fetched from addrman,
@@ -2242,7 +2260,7 @@ void CConnman::ThreadOpenConnections()
                 LogPrint(BCLog::NET, "Making feeler connection to %s\n", addrConnect.ToString());
             }
 
-            OpenNetworkConnection(addrConnect, (int)setConnected.size() >= std::min(nMaxConnections - 1, 2), &grant, nullptr, false, fFeeler);
+            OpenNetworkConnection(addrConnect, (int)setConnected.size() >= std::min(nMaxConnections - 1, 2), &grant, nullptr, false, fFeeler, conn_type);
         } else if (!fFeeler) {
             if (nNoCandidateStreak < 4) {
                 ++nNoCandidateStreak;
@@ -2319,7 +2337,7 @@ void CConnman::ThreadOpenAddedConnections()
                 // If strAddedNode is an IP/port, decode it immediately, so
                 // OpenNetworkConnection can detect existing connections to that IP/port.
                 CService service(LookupNumeric(info.strAddedNode.c_str(), Params().GetDefaultPort()));
-                OpenNetworkConnection(CAddress(service, NODE_NONE), false, &grant, info.strAddedNode.c_str(), false);
+                OpenNetworkConnection(CAddress(service, NODE_NONE), false, &grant, info.strAddedNode.c_str(), false, false, ConnectionType::MANUAL);
                 if (!interruptNet.sleep_for(std::chrono::milliseconds(500)))
                     return;
             }
@@ -2330,7 +2348,7 @@ void CConnman::ThreadOpenAddedConnections()
 }
 
 // if successful, this moves the passed grant to the constructed node
-bool CConnman::OpenNetworkConnection(const CAddress& addrConnect, bool fCountFailure, CSemaphoreGrant* grantOutbound, const char* pszDest, bool fOneShot, bool fFeeler)
+bool CConnman::OpenNetworkConnection(const CAddress& addrConnect, bool fCountFailure, CSemaphoreGrant* grantOutbound, const char* pszDest, bool fOneShot, bool fFeeler, ConnectionType conn_type)
 {
     //
     // Initiate outbound network connection
@@ -2353,10 +2371,17 @@ bool CConnman::OpenNetworkConnection(const CAddress& addrConnect, bool fCountFai
     if (grantOutbound)
         grantOutbound->MoveTo(pnode->grantOutbound);
     pnode->fNetworkNode = true;
-    if (fOneShot)
-        pnode->fOneShot = true;
-    if (fFeeler)
+    if (fFeeler || conn_type == ConnectionType::FEELER) {
         pnode->fFeeler = true;
+        conn_type = ConnectionType::FEELER;
+    }
+    if (fOneShot) {
+        pnode->fOneShot = true;
+        if (conn_type == ConnectionType::OUTBOUND_FULL_RELAY) {
+            conn_type = ConnectionType::MANUAL;
+        }
+    }
+    pnode->m_conn_type = conn_type;
 
     GetNodeSignals().InitializeNode(pnode, *this);
     {
@@ -2556,6 +2581,8 @@ CConnman::CConnman(uint64_t nSeed0In, uint64_t nSeed1In) : nSeed0(nSeed0In), nSe
     semOutbound = NULL;
     nMaxConnections = 0;
     nMaxOutbound = 0;
+    nMaxBlockRelay = 0;
+    nMaxFeeler = 0;
     nBestHeight = 0;
     clientInterface = NULL;
     flagInterruptMsgProc = false;
@@ -2575,12 +2602,15 @@ bool CConnman::Start(CScheduler& scheduler, std::string& strNodeError, Options c
     nLocalServices = connOptions.nLocalServices;
     nMaxConnections = connOptions.nMaxConnections;
     nMaxOutbound = std::min(connOptions.nMaxOutbound, nMaxConnections);
+    nMaxBlockRelay = std::min(connOptions.nMaxBlockRelay, std::max(0, nMaxConnections - nMaxOutbound));
     nMaxFeeler = connOptions.nMaxFeeler;
 
     nSendBufferMaxSize = connOptions.nSendBufferMaxSize;
     nReceiveFloodSize = connOptions.nReceiveFloodSize;
 
     SetBestHeight(connOptions.nBestHeight);
+
+    addrman.SetAsmap(std::move(connOptions.m_asmap));
 
     clientInterface = connOptions.uiInterface;
     if (clientInterface)
@@ -2624,7 +2654,7 @@ bool CConnman::Start(CScheduler& scheduler, std::string& strNodeError, Options c
 
     if (semOutbound == NULL) {
         // initialize semaphore
-        semOutbound = new CSemaphore(std::min((nMaxOutbound + nMaxFeeler), nMaxConnections));
+        semOutbound = new CSemaphore(std::min((nMaxOutbound + nMaxBlockRelay + nMaxFeeler), nMaxConnections));
     }
 
     if (pnodeLocalHost == nullptr) {
@@ -2662,8 +2692,15 @@ bool CConnman::Start(CScheduler& scheduler, std::string& strNodeError, Options c
     threadOpenAddedConnections = std::thread(&TraceThread<std::function<void()> >, "addcon", std::function<void()>(std::bind(&CConnman::ThreadOpenAddedConnections, this)));
 
     // Initiate outbound connections unless connect=0
-    if (!mapArgs.count("-connect") || mapMultiArgs["-connect"].size() != 1 || mapMultiArgs["-connect"][0] != "0")
+    if (!mapArgs.count("-connect") || mapMultiArgs["-connect"].size() != 1 || mapMultiArgs["-connect"][0] != "0") {
+        if (!mapArgs.count("-connect")) {
+            m_anchors = ReadAnchors(GetDataDir() / "anchors.dat");
+            if (!m_anchors.empty()) {
+                LogPrintf("Loaded %u anchor connection(s) from anchors.dat\n", static_cast<unsigned int>(m_anchors.size()));
+            }
+        }
         threadOpenConnections = std::thread(&TraceThread<std::function<void()> >, "opencon", std::function<void()>(std::bind(&CConnman::ThreadOpenConnections, this)));
+    }
 
     // Process messages
     threadMessageHandler = std::thread(&TraceThread<std::function<void()> >, "msghand", std::function<void()>(std::bind(&CConnman::ThreadMessageHandler, this)));
@@ -2712,8 +2749,20 @@ void CConnman::Interrupt()
     InterruptSocks5(true);
 
     if (semOutbound)
-        for (int i=0; i<(nMaxOutbound + nMaxFeeler); i++)
+        for (int i=0; i<(nMaxOutbound + nMaxBlockRelay + nMaxFeeler); i++)
             semOutbound->post();
+}
+
+std::vector<CAddress> CConnman::GetCurrentBlockRelayOnlyConns() const
+{
+    std::vector<CAddress> anchors;
+    LOCK(cs_vNodes);
+    for (const CNode* pnode : vNodes) {
+        if (pnode->IsBlockOnlyConn() && pnode->fSuccessfullyConnected && !pnode->fDisconnect) {
+            anchors.push_back(pnode->addr);
+        }
+    }
+    return anchors;
 }
 
 void CConnman::Stop()
@@ -2733,6 +2782,9 @@ void CConnman::Stop()
 
     if (fAddressesInitialized)
     {
+        if (!mapArgs.count("-connect")) {
+            DumpAnchors(GetDataDir() / "anchors.dat", GetCurrentBlockRelayOnlyConns());
+        }
         DumpData();
         fAddressesInitialized = false;
     }
@@ -2849,12 +2901,20 @@ size_t CConnman::GetNodeCount(NumConnections flags)
 void CConnman::GetNodeStats(std::vector<CNodeStats>& vstats)
 {
     vstats.clear();
-    LOCK(cs_vNodes);
-    vstats.reserve(vNodes.size());
-    for(std::vector<CNode*>::iterator it = vNodes.begin(); it != vNodes.end(); ++it) {
-        CNode* pnode = *it;
-        vstats.emplace_back();
-        pnode->copyStats(vstats.back());
+    std::vector<CNetAddr> vAddrs;
+    {
+        LOCK(cs_vNodes);
+        vstats.reserve(vNodes.size());
+        vAddrs.reserve(vNodes.size());
+        for (std::vector<CNode*>::iterator it = vNodes.begin(); it != vNodes.end(); ++it) {
+            CNode* pnode = *it;
+            vstats.emplace_back();
+            pnode->copyStats(vstats.back());
+            vAddrs.push_back(pnode->addr);
+        }
+    }
+    for (size_t i = 0; i < vstats.size(); ++i) {
+        vstats[i].m_mapped_as = addrman.GetMappedAS(vAddrs[i]);
     }
 }
 
@@ -2884,6 +2944,7 @@ void CConnman::RelayInv(CInv& inv)
 {
     LOCK(cs_vNodes);
     for (CNode* pnode : vNodes){
+        if (pnode->IsBlockOnlyConn() && (inv.type & MSG_TYPE_MASK) != MSG_BLOCK) continue;
         if((pnode->nServices == NODE_BLOOM_WITHOUT_MN) && inv.IsMasterNodeType())continue;
         if (pnode->nVersion >= ActiveProtocol())
             pnode->PushInventory(inv);
@@ -2976,6 +3037,7 @@ CNode::CNode(NodeId idIn, ServiceFlags nLocalServicesIn, int nMyStartingHeightIn
     fClient = false; // set by version message
     fFeeler = false;
     fNetworkNode = false;
+    m_conn_type = fInboundIn ? ConnectionType::INBOUND : ConnectionType::OUTBOUND_FULL_RELAY;
     fSuccessfullyConnected = false;
     fDisconnect = false;
     nRefCount = 0;
@@ -3177,8 +3239,25 @@ CSipHasher CConnman::GetDeterministicRandomizer(uint64_t id)
 
 uint64_t CConnman::CalculateKeyedNetGroup(const CAddress& ad)
 {
-    std::vector<unsigned char> vchNetGroup(ad.GetGroup());
+    std::vector<unsigned char> vchNetGroup(ad.GetGroup(addrman.GetAsmap()));
 
-    return GetDeterministicRandomizer(RANDOMIZER_ID_NETGROUP).Write(&vchNetGroup[0], vchNetGroup.size()).Finalize();
+    return GetDeterministicRandomizer(RANDOMIZER_ID_NETGROUP).Write(vchNetGroup.data(), vchNetGroup.size()).Finalize();
+}
+
+std::string ConnectionTypeAsString(ConnectionType conn_type)
+{
+    switch (conn_type) {
+    case ConnectionType::INBOUND:
+        return "inbound";
+    case ConnectionType::OUTBOUND_FULL_RELAY:
+        return "outbound-full-relay";
+    case ConnectionType::MANUAL:
+        return "manual";
+    case ConnectionType::FEELER:
+        return "feeler";
+    case ConnectionType::BLOCK_RELAY:
+        return "block-relay-only";
+    }
+    return "unknown";
 }
 

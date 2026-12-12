@@ -19,8 +19,6 @@
 #include <QObject>
 #include <QTest>
 
-#include <openssl/ssl.h>
-
 #if defined(QT_STATICPLUGIN)
 #include <QtPlugin>
 #if defined(QT_QPA_PLATFORM_MINIMAL)
@@ -48,12 +46,6 @@ int main(int argc, char *argv[])
     // QApplication:: in the tests
     QApplication app(argc, argv);
     app.setApplicationName("KristaTech-Qt-test");
-
-#if OPENSSL_VERSION_NUMBER < 0x10100000L
-    SSL_library_init();
-#else
-    OPENSSL_init_ssl(0, nullptr);
-#endif
 
     URITests test1;
     if (QTest::qExec(&test1) != 0)

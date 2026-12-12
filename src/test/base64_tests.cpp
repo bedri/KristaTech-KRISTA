@@ -21,7 +21,17 @@ BOOST_AUTO_TEST_CASE(base64_testvectors)
         BOOST_CHECK(strEnc == vstrOut[i]);
         std::string strDec = DecodeBase64(strEnc);
         BOOST_CHECK(strDec == vstrIn[i]);
+
+        SecureString secIn(vstrIn[i].begin(), vstrIn[i].end());
+        SecureString secEnc = EncodeBase64Secure(secIn);
+        BOOST_CHECK(std::string(secEnc.begin(), secEnc.end()) == vstrOut[i]);
     }
+
+    // Binary bytes round-trip comparison between EncodeBase64 and EncodeBase64Secure
+    const unsigned char rawBytes[] = {0x00, 0x01, 0x7f, 0x80, 0xfe, 0xff};
+    SecureString secBin(reinterpret_cast<const char*>(rawBytes), sizeof(rawBytes));
+    SecureString secBinEnc = EncodeBase64Secure(secBin);
+    BOOST_CHECK(std::string(secBinEnc.begin(), secBinEnc.end()) == EncodeBase64(rawBytes, sizeof(rawBytes)));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

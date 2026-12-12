@@ -11,6 +11,7 @@
 
 #include "netaddress.h"
 #include "hash.h"
+#include "util/asmap.h"
 #include "utilstrencodings.h"
 #include "tinyformat.h"
 
@@ -298,11 +299,66 @@ bool CNetAddr::GetIn6Addr(struct in6_addr* pipv6Addr) const
     return true;
 }
 
+uint32_t CNetAddr::GetMappedAS(const std::vector<bool>& asmap) const
+{
+    if (asmap.empty() || !IsValid() || IsLocal() || !IsRoutable() || IsTor()) {
+        return 0;
+    }
+
+    std::vector<bool> ip_bits(128, false);
+    if (IsIPv4() || IsRFC6145() || IsRFC6052() || IsRFC3964() || IsRFC4380()) {
+        // Use canonical IPv4-mapped IPv6 prefix ::ffff:a.b.c.d (bits 80..95 = 1)
+        for (size_t i = 80; i < 96; ++i) {
+            ip_bits[i] = true;
+        }
+        unsigned char ipv4[4];
+        if (IsRFC3964()) {
+            memcpy(ipv4, ip + 2, 4);
+        } else if (IsRFC4380()) {
+            for (size_t i = 0; i < 4; ++i) {
+                ipv4[i] = ip[12 + i] ^ 0xFF;
+            }
+        } else {
+            memcpy(ipv4, ip + 12, 4);
+        }
+        for (size_t i = 0; i < 4; ++i) {
+            for (size_t b = 0; b < 8; ++b) {
+                ip_bits[96 + i * 8 + b] = ((ipv4[i] >> (7 - b)) & 1) != 0;
+            }
+        }
+    } else {
+        for (size_t i = 0; i < 16; ++i) {
+            for (size_t b = 0; b < 8; ++b) {
+                ip_bits[i * 8 + b] = ((ip[i] >> (7 - b)) & 1) != 0;
+            }
+        }
+    }
+
+    return Interpret(asmap, ip_bits);
+}
+
 // get canonical identifier of an address' group
 // no two connections will be attempted to addresses with the same group
 std::vector<unsigned char> CNetAddr::GetGroup() const
 {
+    return GetGroup(std::vector<bool>{});
+}
+
+std::vector<unsigned char> CNetAddr::GetGroup(const std::vector<bool>& asmap) const
+{
     std::vector<unsigned char> vchRet;
+    uint32_t mapped_as = GetMappedAS(asmap);
+    if (mapped_as != 0) {
+        // Use a shared NET_IPV6 prefix byte so IPv4 & IPv6 space within the same ASN
+        // collide into the same group for eclipse defense.
+        vchRet.push_back(NET_IPV6);
+        vchRet.push_back(static_cast<unsigned char>((mapped_as >> 24) & 0xFF));
+        vchRet.push_back(static_cast<unsigned char>((mapped_as >> 16) & 0xFF));
+        vchRet.push_back(static_cast<unsigned char>((mapped_as >> 8) & 0xFF));
+        vchRet.push_back(static_cast<unsigned char>(mapped_as & 0xFF));
+        return vchRet;
+    }
+
     int nClass = NET_IPV6;
     int nStartByte = 0;
     int nBits = 16;

@@ -589,8 +589,9 @@ void PushNodeVersion(CNode* pnode, CConnman& connman, int64_t nTime)
     CAddress addrYou = (addr.IsRoutable() && !IsProxy(addr) ? addr : CAddress(CService(), addr.nServices));
     CAddress addrMe = CAddress(CService(), nLocalNodeServices);
 
+    const bool fRelayTxs = !pnode->IsBlockOnlyConn() && !GetBoolArg("-blocksonly", false);
     connman.PushMessage(pnode, CNetMsgMaker(INIT_PROTO_VERSION).Make(NetMsgType::VERSION, PROTOCOL_VERSION, (uint64_t)nLocalNodeServices, nTime, addrYou, addrMe,
-            nonce, strSubVersion, nNodeStartingHeight, true));
+            nonce, strSubVersion, nNodeStartingHeight, fRelayTxs));
 
     if (fLogIPs)
         LogPrint(BCLog::NET, "send version message: version %d, blocks=%d, us=%s, them=%s, peer=%d\n", PROTOCOL_VERSION, nNodeStartingHeight, addrMe.ToString(), addrYou.ToString(), nodeid);
@@ -1012,7 +1013,7 @@ void RelaySharedMNOffer(const uint256& offerId, CConnman& connman, NodeId skipPe
 {
     const CInv inv(MSG_SHMN_OFFER, offerId);
     connman.ForEachNode([&inv, skipPeer](CNode* pnode) {
-        if (pnode->GetId() == skipPeer || pnode->fFeeler ||
+        if (pnode->GetId() == skipPeer || pnode->fFeeler || pnode->IsBlockOnlyConn() ||
             !pnode->fSuccessfullyConnected || pnode->fPauseSend ||
             pnode->nVersion < SHMN_OFFER_PROTO_VERSION) {
             return;
@@ -1026,6 +1027,9 @@ static void RelayTransaction(const CTransaction& tx, CConnman& connman)
     CInv inv(MSG_TX, tx.GetHash());
     connman.ForEachNode([&inv](CNode* pnode)
     {
+        if (pnode->IsBlockOnlyConn()) {
+            return;
+        }
         pnode->PushInventory(inv);
     });
 }
@@ -1042,7 +1046,7 @@ static void RelayAddress(const CAddress& addr, bool fReachable, CConnman& connma
     const CSipHasher hasher = connman.GetDeterministicRandomizer(RANDOMIZER_ID_ADDRESS_RELAY).Write(hashAddr << 32).Write((GetTime() + hashAddr) / (24*60*60));
 
     auto sortfunc = [&mapMix, &hasher](CNode* pnode) {
-        if (pnode->nVersion >= CADDR_TIME_VERSION) {
+        if (!pnode->IsBlockOnlyConn() && pnode->nVersion >= CADDR_TIME_VERSION) {
             uint64_t hashKey = CSipHasher(hasher).Write(pnode->id).Finalize();
             mapMix.emplace(hashKey, pnode);
         }
@@ -1148,43 +1152,45 @@ void static ProcessGetData(CNode* pfrom, CConnman& connman, std::atomic<bool>& i
                     }
                 }
             } else if (inv.IsKnownType()) {
-                // Send stream from relay memory
+                // Block-relay-only peers must never be served non-block inventory items
                 bool pushed = false;
-                if (inv.type == MSG_TX || inv.type == MSG_WITNESS_TX) {
-                    CTransaction tx;
-                    if (mempool.lookup(inv.hash, tx)) {
-                        const int nTxSendFlags = (inv.type & MSG_WITNESS_FLAG) ? 0 : SERIALIZE_TRANSACTION_NO_WITNESS;
-                        connman.PushMessage(pfrom, msgMaker.Make(nTxSendFlags, NetMsgType::TX, tx));
-                        pushed = true;
-                    }
-                } else if (inv.type == MSG_SHMN_OFFER) {
-                    if (pfrom->nVersion >= SHMN_OFFER_PROTO_VERSION && pcoinsTip) {
-                        sharedmn::COfferEntry entry;
-                        std::string strUnusedErr;
-                        if (sharedmn::g_sharedMNOffers.GetOffer(inv.hash, entry) &&
-                            entry.offer.nExpiresAt > GetAdjustedTime() &&
-                            sharedmn::CheckOfferContextual(entry.offer, *pcoinsTip, std::max(0, chainActive.Height()), strUnusedErr)) {
-                            connman.PushMessage(pfrom, msgMaker.Make(NetMsgType::SHMNOFFER, entry.offer));
-                            pfrom->AddInventoryKnown(inv);
+                if (!pfrom->IsBlockOnlyConn()) {
+                    if (inv.type == MSG_TX || inv.type == MSG_WITNESS_TX) {
+                        CTransaction tx;
+                        if (mempool.lookup(inv.hash, tx)) {
+                            const int nTxSendFlags = (inv.type & MSG_WITNESS_FLAG) ? 0 : SERIALIZE_TRANSACTION_NO_WITNESS;
+                            connman.PushMessage(pfrom, msgMaker.Make(nTxSendFlags, NetMsgType::TX, tx));
                             pushed = true;
                         }
-                    }
-                }
-
-                if (!pushed && inv.type != MSG_SHMN_OFFER) {
-                    const CInv lookupInv((inv.type == MSG_WITNESS_TX) ? MSG_TX : inv.type, inv.hash);
-                    LOCK(cs_mapRelay);
-                    std::map<CInv, CDataStream>::iterator mi = mapRelay.find(lookupInv);
-                    if (mi != mapRelay.end()) {
-                        if (inv.type == MSG_TX) {
-                            CTransaction txRelay;
-                            CDataStream ssCopy((*mi).second);
-                            ssCopy >> txRelay;
-                            connman.PushMessage(pfrom, msgMaker.Make(SERIALIZE_TRANSACTION_NO_WITNESS, NetMsgType::TX, txRelay));
-                        } else {
-                            connman.PushMessage(pfrom, msgMaker.Make(inv.GetCommand(), (*mi).second));
+                    } else if (inv.type == MSG_SHMN_OFFER) {
+                        if (pfrom->nVersion >= SHMN_OFFER_PROTO_VERSION && pcoinsTip) {
+                            sharedmn::COfferEntry entry;
+                            std::string strUnusedErr;
+                            if (sharedmn::g_sharedMNOffers.GetOffer(inv.hash, entry) &&
+                                entry.offer.nExpiresAt > GetAdjustedTime() &&
+                                sharedmn::CheckOfferContextual(entry.offer, *pcoinsTip, std::max(0, chainActive.Height()), strUnusedErr)) {
+                                connman.PushMessage(pfrom, msgMaker.Make(NetMsgType::SHMNOFFER, entry.offer));
+                                pfrom->AddInventoryKnown(inv);
+                                pushed = true;
+                            }
                         }
-                        pushed = true;
+                    }
+
+                    if (!pushed && inv.type != MSG_SHMN_OFFER) {
+                        const CInv lookupInv((inv.type == MSG_WITNESS_TX) ? MSG_TX : inv.type, inv.hash);
+                        LOCK(cs_mapRelay);
+                        std::map<CInv, CDataStream>::iterator mi = mapRelay.find(lookupInv);
+                        if (mi != mapRelay.end()) {
+                            if (inv.type == MSG_TX) {
+                                CTransaction txRelay;
+                                CDataStream ssCopy((*mi).second);
+                                ssCopy >> txRelay;
+                                connman.PushMessage(pfrom, msgMaker.Make(SERIALIZE_TRANSACTION_NO_WITNESS, NetMsgType::TX, txRelay));
+                            } else {
+                                connman.PushMessage(pfrom, msgMaker.Make(inv.GetCommand(), (*mi).second));
+                            }
+                            pushed = true;
+                        }
                     }
                 }
 
@@ -1527,7 +1533,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         pfrom->fClient = !(nServices & NODE_NETWORK);
         {
             LOCK(pfrom->cs_filter);
-            pfrom->fRelayTxes = fRelay; // set to true after we get the first filter* message
+            pfrom->fRelayTxes = pfrom->IsBlockOnlyConn() ? false : fRelay; // set to true after we get the first filter* message
         }
 
         // Change version
@@ -1541,24 +1547,26 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         }
 
         if (!pfrom->fInbound) {
-            // Advertise our address
-            if (fListen && !IsInitialBlockDownload()) {
-                CAddress addr = GetLocalAddress(&pfrom->addr, pfrom->GetLocalServices());
-                FastRandomContext insecure_rand;
-                if (addr.IsRoutable()) {
-                    LogPrintf("ProcessMessages: advertising address %s\n", addr.ToString());
-                    pfrom->PushAddress(addr, insecure_rand);
-                } else if (IsPeerAddrLocalGood(pfrom)) {
-                    addr.SetIP(addrMe);
-                    LogPrintf("ProcessMessages: advertising address %s\n", addr.ToString());
-                    pfrom->PushAddress(addr, insecure_rand);
+            if (!pfrom->IsBlockOnlyConn()) {
+                // Advertise our address
+                if (fListen && !IsInitialBlockDownload()) {
+                    CAddress addr = GetLocalAddress(&pfrom->addr, pfrom->GetLocalServices());
+                    FastRandomContext insecure_rand;
+                    if (addr.IsRoutable()) {
+                        LogPrintf("ProcessMessages: advertising address %s\n", addr.ToString());
+                        pfrom->PushAddress(addr, insecure_rand);
+                    } else if (IsPeerAddrLocalGood(pfrom)) {
+                        addr.SetIP(addrMe);
+                        LogPrintf("ProcessMessages: advertising address %s\n", addr.ToString());
+                        pfrom->PushAddress(addr, insecure_rand);
+                    }
                 }
-            }
 
-            // Get recent addresses
-            if (pfrom->fOneShot || pfrom->nVersion >= CADDR_TIME_VERSION || connman.GetAddressCount() < 1000) {
-                connman.PushMessage(pfrom, CNetMsgMaker(nSendVersion).Make(NetMsgType::GETADDR));
-                pfrom->fGetAddr = true;
+                // Get recent addresses
+                if (pfrom->fOneShot || pfrom->nVersion >= CADDR_TIME_VERSION || connman.GetAddressCount() < 1000) {
+                    connman.PushMessage(pfrom, CNetMsgMaker(nSendVersion).Make(NetMsgType::GETADDR));
+                    pfrom->fGetAddr = true;
+                }
             }
             connman.MarkAddressGood(pfrom->addr);
         }
@@ -1620,7 +1628,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         // Sync cached current-tip ADAM solutions to newly connected peers so
         // reconnecting or restarting nodes receive solutions broadcast prior to VERACK.
         bool expectedAdamSolSync = false;
-        if (!pfrom->fFeeler && pfrom->GetSendVersion() >= MIN_PEER_PROTO_VERSION &&
+        if (!pfrom->fFeeler && !pfrom->IsBlockOnlyConn() && pfrom->GetSendVersion() >= MIN_PEER_PROTO_VERSION &&
             pfrom->fSentInitialAdamSolSync.compare_exchange_strong(expectedAdamSolSync, true)) {
             uint256 tipHash;
             bool fShouldSyncAdamSol = false;
@@ -1640,7 +1648,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             }
         }
 
-        if (!pfrom->fFeeler && pfrom->nVersion >= SHMN_OFFER_PROTO_VERSION && !GetBoolArg("-blocksonly", false)) {
+        if (!pfrom->fFeeler && !pfrom->IsBlockOnlyConn() && pfrom->nVersion >= SHMN_OFFER_PROTO_VERSION && !GetBoolArg("-blocksonly", false)) {
             std::vector<sharedmn::COfferEntry> vOffers;
             {
                 LOCK(cs_main);
@@ -1659,6 +1667,11 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
     else if (strCommand == NetMsgType::ADDR) {
         std::vector<CAddress> vAddr;
         vRecv >> vAddr;
+
+        if (pfrom->IsBlockOnlyConn()) {
+            LogPrint(BCLog::NET, "Ignoring addr message from block-relay-only peer=%d\n", pfrom->id);
+            return true;
+        }
 
         // Don't want addr from older versions unless seeding
         if (pfrom->nVersion < CADDR_TIME_VERSION && connman.GetAddressCount() > 1000)
@@ -1739,9 +1752,12 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             bool fAlreadyHave = AlreadyHave(inv);
             LogPrint(BCLog::NET, "got inv: %s  %s peer=%d\n", inv.ToString(), fAlreadyHave ? "have" : "new", pfrom->id);
 
-            bool fBlocksOnly = GetBoolArg("-blocksonly", false);
+            bool fBlocksOnly = GetBoolArg("-blocksonly", false) || pfrom->IsBlockOnlyConn();
             const int baseType = (inv.type & MSG_TYPE_MASK);
             const bool fIsBlock = (baseType == MSG_BLOCK);
+            if (pfrom->IsBlockOnlyConn() && !fIsBlock) {
+                continue;
+            }
             if (baseType == MSG_SHMN_OFFER) {
                 if (inv.type != MSG_SHMN_OFFER || pfrom->nVersion < SHMN_OFFER_PROTO_VERSION || fBlocksOnly) {
                     continue;
@@ -1925,7 +1941,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
 
 
     else if (strCommand == NetMsgType::TX) {
-        if (GetBoolArg("-blocksonly", false) && !pfrom->fWhitelisted) {
+        if (pfrom->IsBlockOnlyConn() || (GetBoolArg("-blocksonly", false) && !pfrom->fWhitelisted)) {
             return true;
         }
         std::vector<uint256> vWorkQueue;
@@ -2109,6 +2125,9 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
     else if (strCommand == NetMsgType::FEEFILTER) {
         CAmount newFeeFilter = 0;
         vRecv >> newFeeFilter;
+        if (pfrom->IsBlockOnlyConn()) {
+            return true;
+        }
         if (Params().GetConsensus().MoneyRange(newFeeFilter)) {
             pfrom->minFeeFilter = newFeeFilter;
             LogPrint(BCLog::NET, "received: feefilter of %s from peer=%d\n", CFeeRate(newFeeFilter).ToString(), pfrom->id);
@@ -2451,7 +2470,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
     // to users' AddrMan and later request them by sending getaddr messages.
     // Making users (which are behind NAT and can only make outgoing connections) ignore
     // getaddr message mitigates the attack.
-    else if ((strCommand == NetMsgType::GETADDR) && (pfrom->fInbound)) {
+    else if ((strCommand == NetMsgType::GETADDR) && (pfrom->fInbound) && !pfrom->IsBlockOnlyConn()) {
         if (pfrom->fSentAddr) {
             return true;
         }
@@ -2465,7 +2484,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
 
 
     else if (strCommand == NetMsgType::MEMPOOL) {
-        if (GetBoolArg("-blocksonly", false) && !pfrom->fWhitelisted) {
+        if (pfrom->IsBlockOnlyConn() || (GetBoolArg("-blocksonly", false) && !pfrom->fWhitelisted)) {
             return true;
         }
         const int64_t nNow = GetTime();
@@ -2598,6 +2617,9 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
     else if (strCommand == NetMsgType::FILTERLOAD) {
         CBloomFilter filter;
         vRecv >> filter;
+        if (pfrom->IsBlockOnlyConn()) {
+            return true;
+        }
 
         if (!filter.IsWithinSizeConstraints()) {
             // There is no excuse for sending a too-large filter
@@ -2616,6 +2638,9 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
     else if (strCommand == NetMsgType::FILTERADD) {
         std::vector<unsigned char> vData;
         vRecv >> vData;
+        if (pfrom->IsBlockOnlyConn()) {
+            return true;
+        }
 
         // Nodes must NEVER send a data item > 520 bytes (the max size for a script data object,
         // and thus, the maximum size any matched object can have) in a filteradd message
@@ -2638,6 +2663,9 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
 
 
     else if (strCommand == NetMsgType::FILTERCLEAR) {
+        if (pfrom->IsBlockOnlyConn()) {
+            return true;
+        }
         LOCK(pfrom->cs_filter);
         delete pfrom->pfilter;
         pfrom->pfilter = new CBloomFilter();
@@ -2821,7 +2849,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             
             if (g_connman) {
                 g_connman->ForEachNode([&msg, pfrom](CNode* pnode) {
-                    if (pnode == pfrom || !pnode->fSuccessfullyConnected || pnode->fDisconnect || pnode->fFeeler || pnode->fPauseSend) {
+                    if (pnode == pfrom || pnode->IsBlockOnlyConn() || !pnode->fSuccessfullyConnected || pnode->fDisconnect || pnode->fFeeler || pnode->fPauseSend) {
                         return;
                     }
                     g_connman->PushMessage(pnode, CNetMsgMaker(pnode->GetSendVersion()).Make(NetMsgType::ADAMSOL, msg));
@@ -4158,32 +4186,36 @@ bool SendMessages(CNode* pto, CConnman& connman, std::atomic<bool>& interruptMsg
 
         // Address refresh broadcast
         int64_t nNow = GetTimeMicros();
-        if (!IsInitialBlockDownload() && pto->nNextLocalAddrSend < nNow) {
-            AdvertiseLocal(pto);
-            pto->nNextLocalAddrSend = PoissonNextSend(nNow, AVG_LOCAL_ADDRESS_BROADCAST_INTERVAL);
-        }
+        if (!pto->IsBlockOnlyConn()) {
+            if (!IsInitialBlockDownload() && pto->nNextLocalAddrSend < nNow) {
+                AdvertiseLocal(pto);
+                pto->nNextLocalAddrSend = PoissonNextSend(nNow, AVG_LOCAL_ADDRESS_BROADCAST_INTERVAL);
+            }
 
-        //
-        // Message: addr
-        //
-        if (pto->nNextAddrSend < nNow) {
-            pto->nNextAddrSend = PoissonNextSend(nNow, AVG_ADDRESS_BROADCAST_INTERVAL);
-            std::vector<CAddress> vAddr;
-            vAddr.reserve(pto->vAddrToSend.size());
-            for (const CAddress& addr : pto->vAddrToSend) {
-                if (!pto->addrKnown.contains(addr.GetKey())) {
-                    pto->addrKnown.insert(addr.GetKey());
-                    vAddr.push_back(addr);
-                    // receiver rejects addr messages larger than 1000
-                    if (vAddr.size() >= 1000) {
-                        connman.PushMessage(pto, msgMaker.Make(NetMsgType::ADDR, vAddr));
-                        vAddr.clear();
+            //
+            // Message: addr
+            //
+            if (pto->nNextAddrSend < nNow) {
+                pto->nNextAddrSend = PoissonNextSend(nNow, AVG_ADDRESS_BROADCAST_INTERVAL);
+                std::vector<CAddress> vAddr;
+                vAddr.reserve(pto->vAddrToSend.size());
+                for (const CAddress& addr : pto->vAddrToSend) {
+                    if (!pto->addrKnown.contains(addr.GetKey())) {
+                        pto->addrKnown.insert(addr.GetKey());
+                        vAddr.push_back(addr);
+                        // receiver rejects addr messages larger than 1000
+                        if (vAddr.size() >= 1000) {
+                            connman.PushMessage(pto, msgMaker.Make(NetMsgType::ADDR, vAddr));
+                            vAddr.clear();
+                        }
                     }
                 }
+                pto->vAddrToSend.clear();
+                if (!vAddr.empty())
+                    connman.PushMessage(pto, msgMaker.Make(NetMsgType::ADDR, vAddr));
             }
+        } else {
             pto->vAddrToSend.clear();
-            if (!vAddr.empty())
-                connman.PushMessage(pto, msgMaker.Make(NetMsgType::ADDR, vAddr));
         }
 
         // Start block sync
@@ -4227,9 +4259,9 @@ bool SendMessages(CNode* pto, CConnman& connman, std::atomic<bool>& interruptMsg
             LOCK(pto->cs_inventory);
             vInv.reserve(pto->vInventoryToSend.size());
             vInvWait.reserve(pto->vInventoryToSend.size());
-            const bool fBlocksOnly = GetBoolArg("-blocksonly", false);
+            const bool fBlocksOnly = GetBoolArg("-blocksonly", false) || pto->IsBlockOnlyConn();
             for (const CInv& inv : pto->vInventoryToSend) {
-                if (inv.type == MSG_TX && fBlocksOnly)
+                if ((inv.type == MSG_TX || inv.type == MSG_SHMN_OFFER) && fBlocksOnly)
                     continue;
                 if ((inv.type == MSG_TX || inv.type == MSG_SHMN_OFFER) && pto->filterInventoryKnown.contains(inv.hash))
                     continue;
@@ -4279,7 +4311,7 @@ bool SendMessages(CNode* pto, CConnman& connman, std::atomic<bool>& interruptMsg
             connman.PushMessage(pto, msgMaker.Make(NetMsgType::INV, vInv));
 
         // Periodically send BIP133 feefilter
-        if (pto->nNextSendFeefilter < nNow && pto->fSuccessfullyConnected) {
+        if (pto->nNextSendFeefilter < nNow && pto->fSuccessfullyConnected && !pto->IsBlockOnlyConn()) {
             CAmount currentMinFee = GetBoolArg("-blocksonly", false)
                 ? Params().GetConsensus().nMaxMoneyOut
                 : std::max(::minRelayTxFee.GetFeePerK(),
@@ -4334,7 +4366,7 @@ bool SendMessages(CNode* pto, CConnman& connman, std::atomic<bool>& interruptMsg
         //
         // Message: getdata (non-blocks)
         //
-        if (!pto->fClient && !fImporting && !fReindex && !IsInitialBlockDownload() &&
+        if (!pto->fClient && !pto->IsBlockOnlyConn() && !fImporting && !fReindex && !IsInitialBlockDownload() &&
             chainActive.Height() >= pto->nStartingHeight) {
             auto itDef = mapPeerDeferredOffers.find(pto->GetId());
             if (itDef != mapPeerDeferredOffers.end()) {
@@ -4349,7 +4381,7 @@ bool SendMessages(CNode* pto, CConnman& connman, std::atomic<bool>& interruptMsg
         }
         while (!pto->mapAskFor.empty() && (*pto->mapAskFor.begin()).first <= nNow) {
             const CInv& inv = (*pto->mapAskFor.begin()).second;
-            if (!AlreadyHave(inv)) {
+            if (!pto->IsBlockOnlyConn() && !AlreadyHave(inv)) {
                 LogPrint(BCLog::NET, "Requesting %s peer=%d\n", inv.ToString(), pto->id);
                 CInv sendInv = inv;
                 if (sendInv.type == MSG_TX && (pto->nServices & NODE_WITNESS)) {

@@ -68,8 +68,10 @@ static const unsigned int MAX_ADDR_TO_SEND = 1000;
 static const unsigned int MAX_PROTOCOL_MESSAGE_LENGTH = 10 * 1024 * 1024;
 /** Maximum length of strSubVer in `version` message */
 static const unsigned int MAX_SUBVERSION_LENGTH = 256;
-/** Maximum number of outgoing nodes */
+/** Maximum number of automatic outbound full-relay nodes */
 static const int MAX_OUTBOUND_CONNECTIONS = 16;
+/** Maximum number of automatic block-relay-only outbound nodes */
+static const int MAX_BLOCK_RELAY_ONLY_CONNECTIONS = 2;
 /** -listen default */
 static const bool DEFAULT_LISTEN = true;
 /** -upnp default */
@@ -112,6 +114,16 @@ class CTransaction;
 class CNodeStats;
 class CClientUIInterface;
 
+enum class ConnectionType {
+    INBOUND,
+    OUTBOUND_FULL_RELAY,
+    MANUAL,
+    FEELER,
+    BLOCK_RELAY,
+};
+
+std::string ConnectionTypeAsString(ConnectionType conn_type);
+
 struct CSerializedNetMsg
 {
     CSerializedNetMsg() = default;
@@ -143,11 +155,13 @@ public:
         ServiceFlags nRelevantServices = NODE_NONE;
         int nMaxConnections = 0;
         int nMaxOutbound = 0;
+        int nMaxBlockRelay = 0;
         int nMaxFeeler = 0;
         int nBestHeight = 0;
         CClientUIInterface* uiInterface = nullptr;
         unsigned int nSendBufferMaxSize = 0;
         unsigned int nReceiveFloodSize = 0;
+        std::vector<bool> m_asmap;
     };
     CConnman(uint64_t seed0, uint64_t seed1);
     ~CConnman();
@@ -155,8 +169,10 @@ public:
     void Stop();
     void Interrupt();
     bool BindListenPort(const CService &bindAddr, std::string& strError, bool fWhitelisted = false);
-    bool OpenNetworkConnection(const CAddress& addrConnect, bool fCountFailure, CSemaphoreGrant* grantOutbound = NULL, const char* strDest = NULL, bool fOneShot = false, bool fFeeler = false);
+    bool OpenNetworkConnection(const CAddress& addrConnect, bool fCountFailure, CSemaphoreGrant* grantOutbound = NULL, const char* strDest = NULL, bool fOneShot = false, bool fFeeler = false, ConnectionType conn_type = ConnectionType::OUTBOUND_FULL_RELAY);
     bool CheckIncomingNonce(uint64_t nonce);
+    const std::vector<bool>& GetAsmap() const { return addrman.GetAsmap(); }
+    std::vector<CAddress> GetCurrentBlockRelayOnlyConns() const;
 
     bool ForNode(NodeId id, std::function<bool(CNode* pnode)> func);
 
@@ -368,7 +384,9 @@ private:
     CSemaphore *semOutbound;
     int nMaxConnections;
     int nMaxOutbound;
+    int nMaxBlockRelay;
     int nMaxFeeler;
+    std::vector<CAddress> m_anchors;
     std::atomic<int> nBestHeight;
     CClientUIInterface* clientInterface;
 
@@ -498,6 +516,9 @@ public:
     double dPingTime;
     double dPingWait;
     std::string addrLocal;
+    bool fRelayTxes;
+    ConnectionType m_conn_type;
+    uint32_t m_mapped_as;
 };
 
 
@@ -588,6 +609,7 @@ public:
     bool fClient;
     const bool fInbound;
     bool fNetworkNode;
+    ConnectionType m_conn_type;
     std::atomic_bool fSuccessfullyConnected;
     std::atomic_bool fDisconnect;
     // We use fRelayTxes for two purposes -
@@ -857,6 +879,13 @@ public:
     std::string GetAddrName() const;
     //! Sets the addrName only if it was not previously set
     void MaybeSetAddrName(const std::string& addrNameIn);
+
+    bool IsBlockOnlyConn() const { return m_conn_type == ConnectionType::BLOCK_RELAY; }
+    bool IsFullOutboundConn() const { return m_conn_type == ConnectionType::OUTBOUND_FULL_RELAY; }
+    bool IsManualConn() const { return m_conn_type == ConnectionType::MANUAL; }
+    bool IsOutboundOrBlockRelayConn() const {
+        return m_conn_type == ConnectionType::OUTBOUND_FULL_RELAY || m_conn_type == ConnectionType::BLOCK_RELAY;
+    }
 };
 
 class CExplicitNetCleanup

@@ -591,7 +591,7 @@ static int GetRegistrationBlsDoS(const std::string& strBlsErr)
 }
 
 bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, const CTransaction &tx, bool fLimitFree,
-                              bool* pfMissingInputs, bool fOverrideMempoolLimit, bool fRejectAbsurdFee, bool ignoreFees,
+                              bool* pfMissingInputs, int64_t nAcceptTime, bool fOverrideMempoolLimit, bool fRejectAbsurdFee, bool ignoreFees,
                               std::vector<COutPoint>& coins_to_uncache)
 {
     AssertLockHeld(cs_main);
@@ -897,7 +897,7 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, const C
             }
         }
 
-        CTxMemPoolEntry entry(tx, nFees, GetTime(), dPriority, chainHeight, pool.HasNoInputsOf(tx), inChainInputValue, fSpendsCoinbaseOrCoinstake, nSigOpsCost);
+        CTxMemPoolEntry entry(tx, nFees, nAcceptTime, dPriority, chainHeight, pool.HasNoInputsOf(tx), inChainInputValue, fSpendsCoinbaseOrCoinstake, nSigOpsCost);
         unsigned int nSize = entry.GetTxSize();
 
         // Don't accept it if it can't get into a block
@@ -1176,16 +1176,222 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, const C
 }
 
 
-bool AcceptToMemoryPool(CTxMemPool& pool, CValidationState &state, const CTransaction &tx, bool fLimitFree,
-                        bool* pfMissingInputs, bool fOverrideMempoolLimit, bool fRejectAbsurdFee, bool fIgnoreFees)
+bool AcceptToMemoryPoolWithTime(CTxMemPool& pool, CValidationState &state, const CTransaction &tx, bool fLimitFree,
+                                bool* pfMissingInputs, int64_t nAcceptTime, bool fOverrideMempoolLimit, bool fRejectAbsurdFee, bool fIgnoreFees)
 {
     std::vector<COutPoint> coins_to_uncache;
-    bool res = AcceptToMemoryPoolWorker(pool, state, tx, fLimitFree, pfMissingInputs, fOverrideMempoolLimit, fRejectAbsurdFee, fIgnoreFees, coins_to_uncache);
+    bool res = AcceptToMemoryPoolWorker(pool, state, tx, fLimitFree, pfMissingInputs, nAcceptTime, fOverrideMempoolLimit, fRejectAbsurdFee, fIgnoreFees, coins_to_uncache);
     if (!res) {
         for (const COutPoint& outpoint: coins_to_uncache)
             pcoinsTip->Uncache(outpoint);
     }
     return res;
+}
+
+bool AcceptToMemoryPool(CTxMemPool& pool, CValidationState &state, const CTransaction &tx, bool fLimitFree,
+                        bool* pfMissingInputs, bool fOverrideMempoolLimit, bool fRejectAbsurdFee, bool fIgnoreFees)
+{
+    return AcceptToMemoryPoolWithTime(pool, state, tx, fLimitFree, pfMissingInputs, GetTime(), fOverrideMempoolLimit, fRejectAbsurdFee, fIgnoreFees);
+}
+
+namespace {
+struct MempoolDumpEntry {
+    CTransaction tx;
+    int64_t nTime;
+    CAmount nFeeDelta;
+};
+} // namespace
+
+bool DumpMempool(CTxMemPool& pool, const fs::path& dumpPath)
+{
+    const int64_t nStart = GetTimeMillis();
+    const fs::path targetPath = dumpPath.empty() ? (GetDataDir() / "mempool.dat") : dumpPath;
+    const fs::path tmpPath(targetPath.string() + ".new");
+
+    std::vector<MempoolDumpEntry> entries;
+    std::map<uint256, CAmount> extraDeltas;
+    {
+        LOCK(pool.cs);
+        entries.reserve(pool.mapTx.size());
+        for (const auto& mi : pool.mapTx.get<2>()) {
+            const CAmount feeDelta = mi.GetModifiedFee() - mi.GetFee();
+            entries.push_back(MempoolDumpEntry{mi.GetTx(), mi.GetTime(), feeDelta});
+        }
+        for (const auto& kv : pool.mapDeltas) {
+            if (kv.second.second != 0 && !pool.mapTx.count(kv.first)) {
+                extraDeltas.emplace(kv.first, kv.second.second);
+            }
+        }
+    }
+
+    FILE* file = fsbridge::fopen(tmpPath, "wb");
+    CAutoFile fileout(file, SER_DISK, CLIENT_VERSION);
+    if (fileout.IsNull()) {
+        LogPrintf("%s: Failed to open mempool file %s for writing\n", __func__, tmpPath.string());
+        return false;
+    }
+
+    try {
+        const uint64_t version = MEMPOOL_DUMP_VERSION;
+        const uint64_t count = static_cast<uint64_t>(entries.size());
+        fileout << version;
+        fileout << count;
+        for (const MempoolDumpEntry& item : entries) {
+            fileout << item.tx;
+            fileout << item.nTime;
+            fileout << item.nFeeDelta;
+        }
+        fileout << extraDeltas;
+        FileCommit(fileout.Get());
+        fileout.fclose();
+        if (!RenameOver(tmpPath, targetPath)) {
+            LogPrintf("%s: RenameOver(%s -> %s) failed\n", __func__, tmpPath.string(), targetPath.string());
+            return false;
+        }
+    } catch (const std::exception& e) {
+        LogPrintf("%s: Failed to dump mempool to disk: %s\n", __func__, e.what());
+        fileout.fclose();
+        return false;
+    }
+
+    const int64_t nElapsedMs = GetTimeMillis() - nStart;
+    LogPrintf("Dumped mempool: %u txs in %lld ms to %s\n",
+              static_cast<unsigned int>(entries.size()),
+              static_cast<long long>(nElapsedMs),
+              targetPath.string());
+    return true;
+}
+
+bool LoadMempool(CTxMemPool& pool, const fs::path& loadPath)
+{
+    const fs::path sourcePath = loadPath.empty() ? (GetDataDir() / "mempool.dat") : loadPath;
+    FILE* file = fsbridge::fopen(sourcePath, "rb");
+    CAutoFile filein(file, SER_DISK, CLIENT_VERSION);
+    if (filein.IsNull()) {
+        LogPrintf("Failed to open mempool file from disk (%s). Continuing anyway.\n", sourcePath.string());
+        return false;
+    }
+
+    std::vector<MempoolDumpEntry> rawEntries;
+    std::map<uint256, CAmount> extraDeltas;
+    try {
+        uint64_t version = 0;
+        uint64_t count = 0;
+        filein >> version;
+        if (version != MEMPOOL_DUMP_VERSION) {
+            LogPrintf("%s: Unsupported mempool.dat version %llu\n", __func__, static_cast<unsigned long long>(version));
+            return false;
+        }
+        filein >> count;
+        for (uint64_t i = 0; i < count; ++i) {
+            if (ShutdownRequested()) {
+                return false;
+            }
+            MempoolDumpEntry item;
+            filein >> item.tx;
+            filein >> item.nTime;
+            filein >> item.nFeeDelta;
+            rawEntries.push_back(std::move(item));
+        }
+        filein >> extraDeltas;
+    } catch (const std::exception& e) {
+        LogPrintf("Failed to deserialize mempool file %s: %s\n", sourcePath.string(), e.what());
+        return false;
+    }
+    filein.fclose();
+
+    for (const auto& kv : extraDeltas) {
+        if (ShutdownRequested()) {
+            return false;
+        }
+        if (kv.second != 0) {
+            double dummyPriority = 0.0;
+            CAmount existingFeeDelta = 0;
+            pool.ApplyDeltas(kv.first, dummyPriority, existingFeeDelta);
+            if (existingFeeDelta == 0) {
+                pool.PrioritiseTransaction(kv.first, kv.first.ToString(), 0.0, kv.second);
+            }
+        }
+    }
+
+    const int64_t nExpiryTimeout = std::max<int64_t>(0, GetArg("-mempoolexpiry", DEFAULT_MEMPOOL_EXPIRY)) * 60 * 60;
+    const int64_t now = GetTime();
+
+    struct PendingEntry {
+        MempoolDumpEntry entry;
+        bool addedFeeDelta{false};
+    };
+    std::vector<PendingEntry> pending;
+    pending.reserve(rawEntries.size());
+
+    int64_t nExpired = 0;
+    int64_t nSucceeded = 0;
+    int64_t nFailed = 0;
+    int64_t nAlreadyThere = 0;
+
+    for (MempoolDumpEntry& item : rawEntries) {
+        if (item.nTime + nExpiryTimeout <= now) {
+            ++nExpired;
+            continue;
+        }
+        bool addedDelta = false;
+        if (item.nFeeDelta != 0) {
+            double dummyPriority = 0.0;
+            CAmount existingFeeDelta = 0;
+            pool.ApplyDeltas(item.tx.GetHash(), dummyPriority, existingFeeDelta);
+            if (existingFeeDelta == 0) {
+                pool.PrioritiseTransaction(item.tx.GetHash(), item.tx.GetHash().ToString(), 0.0, item.nFeeDelta);
+                addedDelta = true;
+            }
+        }
+        pending.push_back(PendingEntry{std::move(item), addedDelta});
+    }
+
+    {
+        LOCK(cs_main);
+        for (int pass = 0; pass < 25 && !pending.empty(); ++pass) {
+            std::vector<PendingEntry> retry;
+            int64_t acceptedInPass = 0;
+            for (PendingEntry& p : pending) {
+                if (ShutdownRequested()) {
+                    return false;
+                }
+                CValidationState state;
+                bool fMissingInputs = false;
+                if (AcceptToMemoryPoolWithTime(pool, state, p.entry.tx, false, &fMissingInputs, p.entry.nTime, false, false, false)) {
+                    ++nSucceeded;
+                    ++acceptedInPass;
+                } else if (state.GetRejectCode() == REJECT_ALREADY_KNOWN) {
+                    ++nAlreadyThere;
+                } else if (fMissingInputs) {
+                    retry.push_back(std::move(p));
+                } else {
+                    if (p.addedFeeDelta) {
+                        pool.ClearPrioritisation(p.entry.tx.GetHash());
+                    }
+                    ++nFailed;
+                }
+            }
+            pending = std::move(retry);
+            if (acceptedInPass == 0) {
+                break;
+            }
+        }
+        for (const PendingEntry& p : pending) {
+            if (p.addedFeeDelta) {
+                pool.ClearPrioritisation(p.entry.tx.GetHash());
+            }
+            ++nFailed;
+        }
+    }
+
+    LogPrintf("Imported mempool transactions from disk (%s): %lld succeeded, %lld failed, %lld expired, %lld already there\n",
+              sourcePath.string(),
+              static_cast<long long>(nSucceeded),
+              static_cast<long long>(nFailed),
+              static_cast<long long>(nExpired),
+              static_cast<long long>(nAlreadyThere));
+    return true;
 }
 
 bool AcceptableInputs(CTxMemPool& pool, CValidationState& state, const CTransaction& tx, bool fLimitFree, bool* pfMissingInputs, bool fRejectInsaneFee, bool isDSTX)

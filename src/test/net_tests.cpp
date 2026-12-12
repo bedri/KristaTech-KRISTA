@@ -5,13 +5,16 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include "adam.h"
+#include "addrdb.h"
 #include "addrman.h"
 #include "chainparams.h"
 #include "crypto/bls.h"
 #include "hash.h"
 #include "llmq_messages.h"
 #include "net.h"
+#include "net_processing.h"
 #include "netbase.h"
+#include "netmessagemaker.h"
 #include "protocol.h"
 #include "serialize.h"
 #include "streams.h"
@@ -473,6 +476,122 @@ BOOST_AUTO_TEST_CASE(half_open_socket_keepalive_and_stall_timeout)
     BOOST_CHECK_EQUAL(userTimeout, 60000U);
 #endif
 #endif
+}
+
+BOOST_FIXTURE_TEST_CASE(anchors_dat_roundtrip_cap_and_unlink, TestingSetup)
+{
+    const fs::path anchorsPath = GetDataDir() / "anchors_test.dat";
+
+    CService s1, s2, s3;
+    BOOST_REQUIRE(Lookup("250.7.1.1", s1, 27999, false));
+    BOOST_REQUIRE(Lookup("250.7.2.2", s2, 27999, false));
+    BOOST_REQUIRE(Lookup("250.7.3.3", s3, 27999, false));
+
+    std::vector<CAddress> input = {
+        CAddress(s1, NODE_NETWORK),
+        CAddress(s2, NODE_NETWORK),
+        CAddress(s3, NODE_NETWORK),
+    };
+    BOOST_REQUIRE(DumpAnchors(anchorsPath, input));
+    BOOST_CHECK(fs::exists(anchorsPath));
+
+    // ReadAnchors must cap to MAX_BLOCK_RELAY_ONLY_CONNECTIONS (2) and delete anchors.dat
+    const std::vector<CAddress> loaded = ReadAnchors(anchorsPath);
+    BOOST_CHECK(!fs::exists(anchorsPath));
+    BOOST_REQUIRE_EQUAL(loaded.size(), static_cast<size_t>(MAX_BLOCK_RELAY_ONLY_CONNECTIONS));
+    BOOST_CHECK(loaded[0] == input[0]);
+    BOOST_CHECK(loaded[1] == input[1]);
+
+    // Missing file returns empty without error
+    BOOST_CHECK(ReadAnchors(anchorsPath).empty());
+
+    // Corrupted checksum file must return empty and still be removed from disk
+    {
+        FILE* f = fsbridge::fopen(anchorsPath, "wb");
+        BOOST_REQUIRE(f != nullptr);
+        const char bad[64] = {0};
+        BOOST_REQUIRE_EQUAL(fwrite(bad, 1, sizeof(bad), f), sizeof(bad));
+        fclose(f);
+    }
+    BOOST_CHECK(fs::exists(anchorsPath));
+    BOOST_CHECK(ReadAnchors(anchorsPath).empty());
+    BOOST_CHECK(!fs::exists(anchorsPath));
+}
+
+BOOST_FIXTURE_TEST_CASE(block_relay_only_protocol_isolation, TestingSetup)
+{
+    BOOST_CHECK_EQUAL(ConnectionTypeAsString(ConnectionType::INBOUND), "inbound");
+    BOOST_CHECK_EQUAL(ConnectionTypeAsString(ConnectionType::OUTBOUND_FULL_RELAY), "outbound-full-relay");
+    BOOST_CHECK_EQUAL(ConnectionTypeAsString(ConnectionType::MANUAL), "manual");
+    BOOST_CHECK_EQUAL(ConnectionTypeAsString(ConnectionType::FEELER), "feeler");
+    BOOST_CHECK_EQUAL(ConnectionTypeAsString(ConnectionType::BLOCK_RELAY), "block-relay-only");
+
+    CService peerSvc;
+    BOOST_REQUIRE(Lookup("250.8.1.1", peerSvc, 27999, false));
+    const ServiceFlags peerServices = ServiceFlags(NODE_NETWORK | NODE_WITNESS);
+    CAddress peerAddr(peerSvc, peerServices);
+
+    CNode peer(101, peerServices, 0, INVALID_SOCKET, peerAddr, 0, 123456ULL, "", false);
+    peer.m_conn_type = ConnectionType::BLOCK_RELAY;
+    peer.fV2Transport = false;
+    peer.fV2AutoDetect = false;
+    peer.fRelayTxes = false;
+    peer.SetSendVersion(PROTOCOL_VERSION);
+    peer.nVersion = PROTOCOL_VERSION;
+    BOOST_CHECK(peer.IsBlockOnlyConn());
+    BOOST_CHECK(peer.IsOutboundOrBlockRelayConn());
+    BOOST_CHECK(!peer.IsFullOutboundConn());
+
+    GetNodeSignals().InitializeNode(&peer, *g_connman);
+    peer.fSuccessfullyConnected = true;
+
+    auto feedMsg = [&](CSerializedNetMsg&& msg) {
+        CMessageHeader hdr(Params().MessageStart(), msg.command.c_str(), static_cast<unsigned int>(msg.data.size()));
+        uint256 h = Hash(msg.data.begin(), msg.data.end());
+        memcpy(hdr.pchChecksum, h.begin(), CMessageHeader::CHECKSUM_SIZE);
+        CDataStream wire(SER_NETWORK, PROTOCOL_VERSION);
+        wire << hdr;
+        if (!msg.data.empty()) {
+            wire.write(reinterpret_cast<const char*>(msg.data.data()), msg.data.size());
+        }
+        const std::string s = wire.str();
+        bool complete = false;
+        BOOST_REQUIRE(peer.ReceiveMsgBytes(s.data(), static_cast<unsigned int>(s.size()), complete));
+        BOOST_REQUIRE(complete);
+        peer.QueueCompleteRecvMessages(g_connman->GetReceiveFloodSize());
+        std::atomic<bool> interruptDummy(false);
+        while (GetNodeSignals().ProcessMessages(&peer, *g_connman, interruptDummy)) {}
+    };
+
+    CNetMsgMaker msgMaker(PROTOCOL_VERSION);
+    // Sending ADDR, FEEFILTER, MEMPOOL, FILTERCLEAR must have no effect on a block-relay-only peer
+    CService advertisedSvc;
+    BOOST_REQUIRE(Lookup("250.9.9.9", advertisedSvc, 27999, false));
+    CAddress advertisedAddr(advertisedSvc, NODE_NETWORK);
+    advertisedAddr.nTime = GetAdjustedTime();
+    std::vector<CAddress> vAddrs = {advertisedAddr};
+    feedMsg(msgMaker.Make(NetMsgType::ADDR, vAddrs));
+    BOOST_CHECK_EQUAL(g_connman->GetAddressCount(), 0U);
+
+    feedMsg(msgMaker.Make(NetMsgType::FEEFILTER, CAmount{50000}));
+    BOOST_CHECK_EQUAL(peer.minFeeFilter, 0);
+
+    feedMsg(msgMaker.Make(NetMsgType::FILTERCLEAR));
+    BOOST_CHECK(!peer.fRelayTxes);
+
+    // Non-block INV must not queue askfor on block-relay-only peer
+    std::vector<CInv> vInv = {CInv(MSG_TX, GetRandHash()), CInv(MSG_SHMN_OFFER, GetRandHash())};
+    feedMsg(msgMaker.Make(NetMsgType::INV, vInv));
+    BOOST_CHECK(peer.mapAskFor.empty());
+
+    // CNodeStats must report connection_type=block-relay-only and relaytxes=false
+    CNodeStats stats;
+    peer.copyStats(stats);
+    BOOST_CHECK(!stats.fRelayTxes);
+    BOOST_CHECK(stats.m_conn_type == ConnectionType::BLOCK_RELAY);
+
+    bool fUnusedUpdateTime = false;
+    GetNodeSignals().FinalizeNode(peer.GetId(), fUnusedUpdateTime);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

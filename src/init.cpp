@@ -52,6 +52,7 @@
 #include "guiinterface.h"
 #include "guiinterfaceutil.h"
 #include "util.h"
+#include "util/asmap.h"
 #include "utilmoneystr.h"
 #include "util/threadnames.h"
 #include "validationinterface.h"
@@ -264,6 +265,10 @@ void PrepareShutdown()
         fFeeEstimatesInitialized = false;
     }
 
+    if (GetBoolArg("-persistmempool", DEFAULT_PERSIST_MEMPOOL) && mempool.IsLoaded()) {
+        DumpMempool(mempool);
+    }
+
     {
         LOCK(cs_main);
         if (pcoinsTip != NULL) {
@@ -423,6 +428,7 @@ std::string HelpMessage(HelpMessageMode mode)
     strUsage += HelpMessageOpt("-maxreorg=<n>", strprintf(_("Set the Maximum reorg depth (default: %u)"), DEFAULT_MAX_REORG_DEPTH));
     strUsage += HelpMessageOpt("-maxorphantx=<n>", strprintf(_("Keep at most <n> unconnectable transactions in memory (default: %u)"), DEFAULT_MAX_ORPHAN_TRANSACTIONS));
     strUsage += HelpMessageOpt("-blocksonly", _("Whether to operate in a blocks only mode (default: 0)"));
+    strUsage += HelpMessageOpt("-persistmempool", strprintf(_("Whether to save the mempool on shutdown and load on restart (default: %u)"), DEFAULT_PERSIST_MEMPOOL));
     strUsage += HelpMessageOpt("-maxmempool=<n>", strprintf(_("Keep the transaction memory pool below <n> megabytes (default: %u)"), DEFAULT_MAX_MEMPOOL_SIZE));
     strUsage += HelpMessageOpt("-mempoolexpiry=<n>", strprintf(_("Do not keep transactions in the mempool longer than <n> hours (default: %u)"), DEFAULT_MEMPOOL_EXPIRY));
     strUsage += HelpMessageOpt("-par=<n>", strprintf(_("Set the number of script verification threads (%u to %d, 0 = auto, <0 = leave that many cores free, default: %d)"), -GetNumCores(), MAX_SCRIPTCHECK_THREADS, DEFAULT_SCRIPTCHECK_THREADS));
@@ -440,6 +446,7 @@ std::string HelpMessage(HelpMessageMode mode)
 
     strUsage += HelpMessageGroup(_("Connection options:"));
     strUsage += HelpMessageOpt("-addnode=<ip>", _("Add a node to connect to and attempt to keep the connection open"));
+    strUsage += HelpMessageOpt("-asmap=<file>", _("Specify asn mapping used for bucketing in the peers database (default: ip_asn.map)"));
     strUsage += HelpMessageOpt("-banscore=<n>", strprintf(_("Threshold for disconnecting misbehaving peers (default: %u)"), DEFAULT_BANSCORE_THRESHOLD));
     strUsage += HelpMessageOpt("-bantime=<n>", strprintf(_("Number of seconds to keep misbehaving peers from reconnecting (default: %u)"), DEFAULT_MISBEHAVING_BANTIME));
     strUsage += HelpMessageOpt("-bind=<addr>", _("Bind to given address and always listen on it. Use [host]:port notation for IPv6"));
@@ -592,7 +599,7 @@ std::string LicenseInfo()
            "\n" +
            FormatParagraph(_("Distributed under the MIT software license, see the accompanying file COPYING or <http://www.opensource.org/licenses/mit-license.php>.")) + "\n" +
            "\n" +
-           FormatParagraph(_("This product includes software developed by the OpenSSL Project for use in the OpenSSL Toolkit <https://www.openssl.org/> and cryptographic software written by Eric Young and UPnP software written by Thomas Bernard.")) +
+           FormatParagraph(_("This product includes cryptographic software written by Eric Young and UPnP software written by Thomas Bernard.")) +
            "\n";
 }
 
@@ -659,6 +666,7 @@ void ThreadImport(std::vector<fs::path> vImportFiles)
     util::ThreadRename("kristatech-loadblk");
 
     // -reindex
+    const bool fSkipMempoolLoad = fReindex;
     if (fReindex) {
         CImportingNow imp;
         int nFile = 0;
@@ -710,6 +718,13 @@ void ThreadImport(std::vector<fs::path> vImportFiles)
     if (GetBoolArg("-stopafterblockimport", DEFAULT_STOPAFTERBLOCKIMPORT)) {
         LogPrintf("Stopping after block import\n");
         StartShutdown();
+    }
+
+    if (!ShutdownRequested()) {
+        if (GetBoolArg("-persistmempool", DEFAULT_PERSIST_MEMPOOL) && !fSkipMempoolLoad) {
+            LoadMempool(mempool);
+        }
+        mempool.SetIsLoaded(!ShutdownRequested());
     }
 }
 
@@ -1426,6 +1441,24 @@ bool AppInit2()
         }
     }
 
+    std::vector<bool> asmap;
+    if (mapArgs.count("-asmap")) {
+        const std::string asmap_arg = GetArg("-asmap", "");
+        if (asmap_arg != "0") {
+            const fs::path default_asmap_path("ip_asn.map");
+            const fs::path asmap_path = AbsPathForConfigVal(
+                (asmap_arg.empty() || asmap_arg == "1") ? default_asmap_path : fs::path(asmap_arg));
+            if (!fs::exists(asmap_path)) {
+                return UIError(strprintf(_("Could not find asmap file \"%s\""), asmap_path.string()));
+            }
+            asmap = DecodeAsmap(asmap_path);
+            if (asmap.empty()) {
+                return UIError(strprintf(_("Could not parse asmap file \"%s\""), asmap_path.string()));
+            }
+            LogPrintf("Opened asmap file %s (%u bits)\n", asmap_path.string(), static_cast<unsigned int>(asmap.size()));
+        }
+    }
+
     // Check for host lookup allowed before parsing any network related parameters
     fNameLookup = GetBoolArg("-dns", DEFAULT_NAME_LOOKUP);
 
@@ -2015,7 +2048,11 @@ bool AppInit2()
     connOptions.nMaxConnections = nMaxConnections;
     connOptions.nMaxOutbound = std::min(MAX_OUTBOUND_CONNECTIONS, std::max(0, connOptions.nMaxConnections / 2));
     connOptions.nMaxFeeler = 1;
-    if (connOptions.nMaxConnections <= connOptions.nMaxOutbound + connOptions.nMaxFeeler && GetBoolArg("-listen", DEFAULT_LISTEN)) {
+    connOptions.nMaxBlockRelay = (connOptions.nMaxConnections >= 4)
+        ? std::min(MAX_BLOCK_RELAY_ONLY_CONNECTIONS, std::max(0, connOptions.nMaxConnections - connOptions.nMaxOutbound - connOptions.nMaxFeeler))
+        : 0;
+    connOptions.m_asmap = std::move(asmap);
+    if (connOptions.nMaxConnections <= connOptions.nMaxOutbound + connOptions.nMaxBlockRelay + connOptions.nMaxFeeler && GetBoolArg("-listen", DEFAULT_LISTEN)) {
         LogPrintf("Warning: Available connections (%d) too low for inbound slots; inbound listening may reject peers.\n", connOptions.nMaxConnections);
     }
     connOptions.nBestHeight = chainActive.Height();

@@ -68,6 +68,7 @@ TestingSetup::TestingSetup()
         g_connman = std::unique_ptr<CConnman>(new CConnman(0x1337, 0x1337)); // Deterministic randomness for tests.
         connman = g_connman.get();
         RegisterNodeSignals(GetNodeSignals());
+        mempool.SetIsLoaded(true);
 }
 
 TestingSetup::~TestingSetup()

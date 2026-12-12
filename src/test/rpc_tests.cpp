@@ -504,6 +504,25 @@ BOOST_AUTO_TEST_CASE(rpc_dalga2b_treasury_verify_and_getblockindexstats)
     }
 }
 
+BOOST_AUTO_TEST_CASE(rpc_savemempool)
+{
+    const fs::path dumpPath = GetDataDir() / "mempool.dat";
+    boost::system::error_code ec;
+    fs::remove(dumpPath, ec);
+
+    // Fails while mempool is not yet loaded
+    mempool.SetIsLoaded(false);
+    BOOST_CHECK_THROW(CallRPC("savemempool"), std::runtime_error);
+
+    // Succeeds once mempool is marked loaded and writes mempool.dat
+    mempool.SetIsLoaded(true);
+    const UniValue res = CallRPC("savemempool");
+    BOOST_CHECK_EQUAL(find_value(res, "filename").get_str(), dumpPath.string());
+    BOOST_CHECK(fs::exists(dumpPath));
+
+    fs::remove(dumpPath, ec);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 #ifdef ENABLE_WALLET

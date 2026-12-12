@@ -9,6 +9,7 @@
 #ifndef BITCOIN_TXMEMPOOL_H
 #define BITCOIN_TXMEMPOOL_H
 
+#include <atomic>
 #include <list>
 #include <set>
 
@@ -369,6 +370,7 @@ private:
     mutable int64_t lastRollingFeeUpdate;
     mutable bool blockSinceLastRollingFeeBump;
     mutable double rollingMinimumFeeRate; //! minimum fee to get into the pool, decreases exponentially
+    std::atomic<bool> m_is_loaded{false};
 
     void trackPackageRemoved(const CFeeRate& rate);
 
@@ -620,6 +622,9 @@ public:
     /** Write/Read estimates to disk */
     bool WriteFeeEstimates(CAutoFile& fileout) const;
     bool ReadFeeEstimates(CAutoFile& filein);
+
+    bool IsLoaded() const { return m_is_loaded.load(); }
+    void SetIsLoaded(bool loaded) { m_is_loaded.store(loaded); }
 
     size_t DynamicMemoryUsage() const;
 

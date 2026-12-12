@@ -1,0 +1,51 @@
+# Copyright (c) 2020-2026 The Bitcoin Core & KristaTech Core Developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+noinst_PROGRAMS += test/fuzz_kristatech
+
+FUZZ_SOURCES = \
+  test/fuzz/fuzz_main.cpp \
+  test/fuzz/addrman.cpp \
+  test/fuzz/asmap.cpp \
+  test/fuzz/bip324.cpp \
+  test/fuzz/block_header_adam.cpp \
+  test/fuzz/crypto_and_encodings.cpp \
+  test/fuzz/dip3_protx.cpp \
+  test/fuzz/mescal.cpp \
+  test/fuzz/p2p_messages.cpp \
+  test/fuzz/psbt.cpp \
+  test/fuzz/script_and_tx.cpp \
+  test/fuzz/FuzzedDataProvider.h \
+  test/fuzz/fuzz.h
+
+test_fuzz_kristatech_SOURCES = $(FUZZ_SOURCES)
+test_fuzz_kristatech_CPPFLAGS = $(AM_CPPFLAGS) $(BITCOIN_INCLUDES) $(EVENT_FLAGS)
+test_fuzz_kristatech_CXXFLAGS = $(AM_CXXFLAGS) $(PIE_FLAGS)
+test_fuzz_kristatech_LDADD = \
+  $(LIBBITCOIN_SERVER) \
+  $(LIBBITCOIN_CLI) \
+  $(LIBBITCOIN_COMMON) \
+  $(LIBBITCOIN_UTIL) \
+  $(LIBBITCOIN_CRYPTO) \
+  $(LIBUNIVALUE) \
+  $(LIBLEVELDB) \
+  $(LIBLEVELDB_SSE42) \
+  $(LIBMEMENV) \
+  $(BOOST_LIBS) \
+  $(LIBSECP256K1) \
+  $(EVENT_LIBS) \
+  $(EVENT_PTHREADS_LIBS)
+
+if ENABLE_WALLET
+test_fuzz_kristatech_LDADD += $(LIBBITCOIN_WALLET)
+endif
+
+test_fuzz_kristatech_LDADD += $(LIBBITCOIN_SERVER) $(LIBBITCOIN_COMMON)
+test_fuzz_kristatech_LDADD += $(LIBBITCOIN_CONSENSUS) $(BDB_LIBS) $(MINIUPNPC_LIBS) $(LIBBITCOIN_CRYPTO) $(LIBLEVELDB) $(LIBLEVELDB_SSE42) $(LIBMEMENV) -lblst
+
+if ENABLE_ZMQ
+test_fuzz_kristatech_LDADD += $(LIBBITCOIN_ZMQ) $(ZMQ_LIBS)
+endif
+
+test_fuzz_kristatech_LDFLAGS = $(RELDFLAGS) $(AM_LDFLAGS) $(LIBTOOL_APP_LDFLAGS) -static

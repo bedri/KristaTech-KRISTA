@@ -15,6 +15,7 @@ src/kristatech-cli
 src/kristatech-tx
 src/bench/bench_kristatech
 src/test/test_kristatech
+src/test/fuzz_kristatech
 src/qt/test/test_kristatech-qt
 
 # Sapphire

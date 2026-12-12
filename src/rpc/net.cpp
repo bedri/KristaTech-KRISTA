@@ -90,6 +90,9 @@ UniValue getpeerinfo(const JSONRPCRequest& request)
             "    \"version\": v,              (numeric) The peer version, such as 7001\n"
             "    \"subver\": \"/KristaTech:x.x.x.x/\",  (string) The string version\n"
             "    \"inbound\": true|false,     (boolean) Inbound (true) or Outbound (false)\n"
+            "    \"relaytxes\": true|false,   (boolean) Whether we relay transactions to this peer\n"
+            "    \"connection_type\": \"...\", (string) Type of connection (inbound, outbound-full-relay, block-relay-only, manual, feeler)\n"
+            "    \"mapped_as\": n,            (numeric, optional) The mapped AS (Autonomous System) number if ASMap is enabled\n"
             "    \"startingheight\": n,       (numeric) The starting height (block) of the peer\n"
             "    \"banscore\": n,             (numeric) The ban score\n"
             "    \"synced_headers\": n,       (numeric) The last header we have in common with this peer\n"
@@ -145,6 +148,11 @@ UniValue getpeerinfo(const JSONRPCRequest& request)
         // their ver message.
         obj.push_back(Pair("subver", stats.cleanSubVer));
         obj.push_back(Pair("inbound", stats.fInbound));
+        obj.push_back(Pair("relaytxes", stats.fRelayTxes));
+        obj.push_back(Pair("connection_type", ConnectionTypeAsString(stats.m_conn_type)));
+        if (stats.m_mapped_as != 0) {
+            obj.push_back(Pair("mapped_as", static_cast<int64_t>(stats.m_mapped_as)));
+        }
         obj.push_back(Pair("startingheight", stats.nStartingHeight));
         if (fStateStats) {
             obj.push_back(Pair("banscore", statestats.nMisbehavior));
@@ -377,6 +385,8 @@ UniValue getnetworkinfo(const JSONRPCRequest& request)
             "  \"localservices\": \"xxxxxxxxxxxxxxxx\", (string) the services we offer to the network\n"
             "  \"timeoffset\": xxxxx,                   (numeric) the time offset\n"
             "  \"connections\": xxxxx,                  (numeric) the number of connections\n"
+            "  \"connections_in\": xxxxx,               (numeric) the number of inbound connections\n"
+            "  \"connections_out\": xxxxx,              (numeric) the number of outbound connections\n"
             "  \"networks\": [                          (array) information per network\n"
             "  {\n"
             "    \"name\": \"xxx\",                     (string) network (ipv4, ipv6 or onion)\n"
@@ -408,8 +418,11 @@ UniValue getnetworkinfo(const JSONRPCRequest& request)
     if (g_connman)
         obj.push_back(Pair("localservices", strprintf("%016x", g_connman->GetLocalServices())));
     obj.push_back(Pair("timeoffset", GetTimeOffset()));
-    if(g_connman)
+    if(g_connman) {
         obj.push_back(Pair("connections",   (int)g_connman->GetNodeCount(CConnman::CONNECTIONS_ALL)));
+        obj.push_back(Pair("connections_in",  (int)g_connman->GetNodeCount(CConnman::CONNECTIONS_IN)));
+        obj.push_back(Pair("connections_out", (int)g_connman->GetNodeCount(CConnman::CONNECTIONS_OUT)));
+    }
     obj.push_back(Pair("networks", GetNetworksInfo()));
     obj.push_back(Pair("relayfee", ValueFromAmount(::minRelayTxFee.GetFeePerK())));
     UniValue localAddresses(UniValue::VARR);
