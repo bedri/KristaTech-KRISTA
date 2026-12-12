@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include "qt/kristatech/minerhubwidget.h"
+#include "askpassphrasedialog.h"
 #include "qt/kristatech/kristatechgui.h"
 #include "qt/kristatech/defaultdialog.h"
 #include "qt/kristatech/sendconfirmdialog.h"
@@ -46,13 +47,16 @@
 
 namespace {
 struct ScopedBoolFlag {
+    QPointer<QObject> owner;
     bool& flag;
     bool active = true;
-    explicit ScopedBoolFlag(bool& f) : flag(f) { flag = true; }
+    ScopedBoolFlag(QObject* o, bool& f) : owner(o), flag(f) { flag = true; }
     void release()
     {
         if (active) {
-            flag = false;
+            if (owner) {
+                flag = false;
+            }
             active = false;
         }
     }
@@ -2422,7 +2426,8 @@ void MinerHubWidget::refreshMinerHubStatus()
         connect(btnEditLabel, &QPushButton::clicked, this, [this, displayKeyId, fullAddr, addrLabel]() {
             QTimer::singleShot(0, this, [this, displayKeyId, fullAddr, addrLabel]() {
                 if (fModalOpen || !pwalletMain || fShuttingDownMinerHub.load() || ShutdownRequested()) return;
-                ScopedBoolFlag modalGuard(fModalOpen);
+                ScopedBoolFlag modalGuard(this, fModalOpen);
+                QPointer<MinerHubWidget> self(this);
                 bool ok = false;
                 const QString newLabel = QInputDialog::getText(
                     this,
@@ -2431,6 +2436,7 @@ void MinerHubWidget::refreshMinerHubStatus()
                     QLineEdit::Normal,
                     addrLabel,
                     &ok);
+                if (!self) return;
                 if (ok && pwalletMain) {
                     {
                         LOCK(pwalletMain->cs_wallet);
@@ -2493,9 +2499,11 @@ void MinerHubWidget::refreshMinerHubStatus()
                   light ? QStringLiteral("#2A4270") : QStringLiteral("#6B8CD4"),
                   focActionCol));
             connect(btnRegRow, &QPushButton::clicked, this, [this, btnRegRow, operatorAddr, light]() {
-                ScopedBoolFlag modalGuard(fModalOpen);
-                QMenu menu(this);
-                menu.setStyleSheet(QString(
+                if (fModalOpen || fShuttingDownMinerHub.load() || ShutdownRequested()) return;
+                ScopedBoolFlag modalGuard(this, fModalOpen);
+                QPointer<MinerHubWidget> self(this);
+                QPointer<QMenu> menu(new QMenu(this));
+                menu->setStyleSheet(QString(
                     "QMenu { background-color: %1; color: %2; border: 1px solid %3; border-radius: 6px; padding: 4px; font-size: 12px; }"
                     "QMenu::item { padding: 6px 14px; border-radius: 4px; }"
                     "QMenu::item:selected { background-color: #5576B2; color: #FFFFFF; }"
@@ -2506,15 +2514,19 @@ void MinerHubWidget::refreshMinerHubStatus()
                 const QString lockSuffix = (btnRegCoinLock && !btnRegCoinLock->isEnabled())
                     ? QString(" (%1)").arg(btnRegCoinLock->text())
                     : QString();
-                QAction* actPow = menu.addAction(tr("Register Free Entry (0 KRISTA + PoW)%1").arg(powSuffix));
-                QAction* actLock = menu.addAction(tr("Register Coin-Lock (250 KRISTA)%1").arg(lockSuffix));
-                QAction* chosen = menu.exec(btnRegRow->mapToGlobal(QPoint(0, btnRegRow->height() + 2)));
-                if (chosen == actPow) {
+                QAction* actPow = menu->addAction(tr("Register Free Entry (0 KRISTA + PoW)%1").arg(powSuffix));
+                QAction* actLock = menu->addAction(tr("Register Coin-Lock (250 KRISTA)%1").arg(lockSuffix));
+                QAction* chosen = menu->exec(btnRegRow->mapToGlobal(QPoint(0, btnRegRow->height() + 2)));
+                const bool pickPow = (chosen && chosen == actPow);
+                const bool pickLock = (chosen && chosen == actLock);
+                if (menu) delete menu;
+                if (!self) return;
+                if (pickPow) {
                     QTimer::singleShot(0, this, [this, operatorAddr]() {
                         if (!walletModel || fShuttingDownMinerHub.load() || ShutdownRequested()) return;
                         startPoWRegistration(operatorAddr);
                     });
-                } else if (chosen == actLock) {
+                } else if (pickLock) {
                     QTimer::singleShot(0, this, [this, operatorAddr]() {
                         if (!walletModel || fShuttingDownMinerHub.load() || ShutdownRequested()) return;
                         startCoinLockRegistration(operatorAddr);
@@ -2591,17 +2603,38 @@ void MinerHubWidget::applyRosterFilters()
 void MinerHubWidget::onToggleMiningClicked()
 {
 #ifdef ENABLE_WALLET
-    if (!walletModel) {
+    if (!walletModel || fShuttingDownMinerHub.load() || ShutdownRequested()) {
+        if (walletModel) return;
         inform(tr("Wallet is not available."));
         return;
     }
+    auto promptPersistentUnlock = [this]() -> bool {
+        if (!walletModel) return false;
+        if (walletModel->getEncryptionStatus() != WalletModel::Locked) {
+            return true;
+        }
+        ScopedBoolFlag modalGuard(this, fModalOpen);
+        QPointer<MinerHubWidget> self(this);
+        QWidget* host = window ? static_cast<QWidget*>(window) : static_cast<QWidget*>(this);
+        showHideOp(true);
+        QPointer<AskPassphraseDialog> dlg = new AskPassphraseDialog(
+            AskPassphraseDialog::Mode::Unlock, host, walletModel, AskPassphraseDialog::Context::Unlock_Full);
+        dlg->adjustSize();
+        openDialogWithOpaqueBackgroundY(dlg, window);
+        if (dlg) dlg->deleteLater();
+        if (!self) return false;
+        return walletModel->getEncryptionStatus() != WalletModel::Locked;
+    };
+
     bool fCurrentlyGenerating = fGenerateBitcoins.load();
     const bool fWalletLockedNoHotMN = pwalletMain && pwalletMain->IsLocked() &&
         !fMasterNode && amnodeman.GetActiveMasternodesCopy().empty();
     if (fCurrentlyGenerating && fWalletLockedNoHotMN) {
-        WalletModel::UnlockContext ctx(walletModel->requestUnlock());
+        QPointer<MinerHubWidget> self(this);
+        const bool unlocked = promptPersistentUnlock();
+        if (!self) return;
         refreshMinerHubStatus();
-        if (!ctx.isValid()) {
+        if (!unlocked) {
             inform(tr("Unlock wallet to mine with your local validator keys."));
         }
         return;
@@ -2611,8 +2644,10 @@ void MinerHubWidget::onToggleMiningClicked()
     int nThreads = spinMinerThreads->value();
 
     if (fNewState && walletModel->getEncryptionStatus() == WalletModel::Locked) {
-        WalletModel::UnlockContext ctx(walletModel->requestUnlock());
-        if (!ctx.isValid()) {
+        QPointer<MinerHubWidget> self(this);
+        const bool unlocked = promptPersistentUnlock();
+        if (!self) return;
+        if (!unlocked) {
             inform(tr("Unlock wallet to start cooperative mining."));
             return;
         }
@@ -2694,7 +2729,8 @@ void MinerHubWidget::startPoWRegistration(const QString& targetAddress)
 
     // Pre-broadcast confirmation dialog so user sees exact refundable CLTV / Zero-PoW terms
     {
-        ScopedBoolFlag modalGuard(fModalOpen);
+        ScopedBoolFlag modalGuard(this, fModalOpen);
+        QPointer<MinerHubWidget> self(this);
         {
             QWidget* host = window ? static_cast<QWidget*>(window) : static_cast<QWidget*>(this);
             showHideOp(true);
@@ -2707,7 +2743,7 @@ void MinerHubWidget::startPoWRegistration(const QString& targetAddress)
             };
             const int zeroCoinEstSec = estSolveSecs(powStats.nZeroCoinBits);
 
-            DefaultDialog* dialog = new DefaultDialog(host);
+            QPointer<DefaultDialog> dialog = new DefaultDialog(host);
             QString targetLine = targetAddress.isEmpty()
                 ? QString()
                 : tr("<br/>• <b>Target Miner Address:</b> <code>%1</code>").arg(targetAddress.toHtmlEscaped());
@@ -2724,11 +2760,13 @@ void MinerHubWidget::startPoWRegistration(const QString& targetAddress)
                 .arg(nUiThreads);
             dialog->setText(tr("Confirm Free Entry Registration"), summary, tr("REGISTER"), tr("CANCEL"), true);
             bool okConfirm = openDialogWithOpaqueBackgroundY(dialog, window, 3, 5);
-            dialog->deleteLater();
+            if (dialog) dialog->deleteLater();
+            if (!self) return;
             if (!okConfirm) return;
         }
 
         auto unlockCtx = std::make_shared<WalletModel::UnlockContext>(walletModel->requestUnlock());
+        if (!self) return;
         if (!unlockCtx->isValid()) {
             inform(tr("Registration cancelled: wallet unlock is required."));
             return;
@@ -2781,13 +2819,15 @@ void MinerHubWidget::onPoWRegistrationFinished(bool success, const QString& resu
     } else {
         refreshMinerHubStatus();
         inform(resultOrError);
-        ScopedBoolFlag modalGuard(fModalOpen);
+        ScopedBoolFlag modalGuard(this, fModalOpen);
+        QPointer<MinerHubWidget> self(this);
         QWidget* host = window ? static_cast<QWidget*>(window) : static_cast<QWidget*>(this);
         showHideOp(true);
-        DefaultDialog* errDlg = new DefaultDialog(host);
+        QPointer<DefaultDialog> errDlg = new DefaultDialog(host);
         errDlg->setText(tr("Registration Not Possible"), resultOrError, tr("OK"), QString());
         openDialogWithOpaqueBackgroundY(errDlg, window, 3, 5);
-        errDlg->deleteLater();
+        if (errDlg) errDlg->deleteLater();
+        if (!self) return;
     }
 }
 
@@ -2804,12 +2844,13 @@ void MinerHubWidget::startCoinLockRegistration(const QString& targetAddress)
         return;
     }
 
-    ScopedBoolFlag modalGuard(fModalOpen);
+    ScopedBoolFlag modalGuard(this, fModalOpen);
+    QPointer<MinerHubWidget> self(this);
     // Pre-broadcast confirmation dialog so user never locks 250 KRISTA accidentally
     {
         QWidget* host = window ? static_cast<QWidget*>(window) : static_cast<QWidget*>(this);
         showHideOp(true);
-        DefaultDialog* dialog = new DefaultDialog(host);
+        QPointer<DefaultDialog> dialog = new DefaultDialog(host);
         QString targetLine = targetAddress.isEmpty()
             ? QString()
             : tr("<br/>• <b>Target Miner Address:</b> <code>%1</code>").arg(targetAddress.toHtmlEscaped());
@@ -2821,11 +2862,13 @@ void MinerHubWidget::startCoinLockRegistration(const QString& targetAddress)
                              "Lock 250 KRISTA in your wallet and register now?").arg(targetLine);
         dialog->setText(tr("Confirm 250 KRISTA Coin-Lock"), summary, tr("LOCK && REGISTER"), tr("CANCEL"), true);
         bool okConfirm = openDialogWithOpaqueBackgroundY(dialog, window, 3, 5);
-        dialog->deleteLater();
+        if (dialog) dialog->deleteLater();
+        if (!self) return;
         if (!okConfirm) return;
     }
 
     WalletModel::UnlockContext ctx(walletModel->requestUnlock());
+    if (!self) return;
     modalGuard.release();
     if (!ctx.isValid()) {
         inform(tr("Registration cancelled: wallet unlock is required."));
@@ -2836,19 +2879,21 @@ void MinerHubWidget::startCoinLockRegistration(const QString& targetAddress)
     QString resultOrError;
     const bool ok = walletModel->registerMinerTrack(QStringLiteral("lock"), targetAddress, resultOrError);
     QApplication::restoreOverrideCursor();
+    if (!self) return;
     if (ok) {
         inform(tr("250 KRISTA Coin-Lock Seat Registered! TXID: %1").arg(resultOrError.left(24) + "..."));
         fForceMinerTableRefresh = true;
         refreshMinerHubStatus();
     } else {
         inform(resultOrError);
-        ScopedBoolFlag errModalGuard(fModalOpen);
+        ScopedBoolFlag errModalGuard(this, fModalOpen);
         QWidget* host = window ? static_cast<QWidget*>(window) : static_cast<QWidget*>(this);
         showHideOp(true);
-        DefaultDialog* errDlg = new DefaultDialog(host);
+        QPointer<DefaultDialog> errDlg = new DefaultDialog(host);
         errDlg->setText(tr("Registration Not Possible"), resultOrError, tr("OK"), QString());
         openDialogWithOpaqueBackgroundY(errDlg, window, 3, 5);
-        errDlg->deleteLater();
+        if (errDlg) errDlg->deleteLater();
+        if (!self) return;
     }
 }
 

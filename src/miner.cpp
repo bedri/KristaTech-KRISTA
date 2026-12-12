@@ -168,7 +168,7 @@ void UpdateTime(CBlockHeader* pblock, const CBlockIndex* pindexPrev)
 
 }
 
-bool CreateCoinbaseTx(CBlock* pblock, const CScript& scriptPubKeyIn, CBlockIndex* pindexPrev, const std::vector<CPubKey>* pvValidMiners = nullptr)
+bool CreateCoinbaseTx(CBlock* pblock, const CScript& scriptPubKeyIn, CBlockIndex* pindexPrev, const std::vector<CPubKey>* pvValidMiners = nullptr, const CPubKey* pCoordinatorKey = nullptr)
 {
     // Create coinbase tx
     CMutableTransaction txNew;
@@ -178,7 +178,7 @@ bool CreateCoinbaseTx(CBlock* pblock, const CScript& scriptPubKeyIn, CBlockIndex
     txNew.vout[0].scriptPubKey = scriptPubKeyIn;
 
     //Masternode and general budget payments
-    FillBlockPayee(txNew, pindexPrev, false, pvValidMiners);
+    FillBlockPayee(txNew, pindexPrev, false, pvValidMiners, pCoordinatorKey);
 
     if (pindexPrev && IsLlmqReceiptRequired(pindexPrev->nHeight + 1, pindexPrev)) {
         llmq::CQuorumSignature qsigCheck;
@@ -968,7 +968,7 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
     const std::vector<CPubKey>* pvValidMiners = (pblock->nVersion >= 12) ? &vValidSolutionMiners : nullptr;
     const CPubKey* pCoordKey = (pblock->nVersion >= 12 && expectedCoordinator.IsValid()) ? &expectedCoordinator : nullptr;
     if (!(fProofOfStake ? SolveProofOfStake(pblock, pindexPrev, pwallet, availableCoins, pvValidMiners, pCoordKey)
-                        : CreateCoinbaseTx(pblock, effectiveScriptPubKey, pindexPrev, pvValidMiners))) {
+                        : CreateCoinbaseTx(pblock, effectiveScriptPubKey, pindexPrev, pvValidMiners, pCoordKey))) {
         return nullptr;
     }
     if (!fProofOfStake)
@@ -1504,12 +1504,69 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
             }
         }
 
-        if (!fProofOfStake) {
-            // Coinbase can get the fees.
+        if (!fProofOfStake && nFees > 0) {
+            // Coinbase gets transaction fees; split proportionally if coordinator is a Shared/operator MN.
             CMutableTransaction txCoinbase(pblock->vtx[0]);
-            txCoinbase.vout[0].nValue += nFees;
+            bool fFeesDistributed = false;
+            if (pblock->nVersion >= 12 && expectedCoordinator.IsValid() && deterministicMNManager) {
+                const dip3::CDeterministicMNListCPtr coordList = deterministicMNManager->GetListForBlockPtr(pindexPrev);
+                const dip3::CDeterministicMN* dmn = coordList ? coordList->GetMNByOwner(expectedCoordinator) : nullptr;
+                if (dmn && (dmn->state.vPayees.size() > 1 ||
+                            (dmn->state.nOperatorReward > 0 && dmn->state.nOperatorReward <= 10000 && !dmn->state.scriptOperatorPayout.empty()))) {
+                    std::map<CScript, CAmount> mapFeeShares;
+                    CAmount nOwnerFee = nFees;
+                    CTxDestination opDest;
+                    if (dmn->state.nOperatorReward > 0 && dmn->state.nOperatorReward <= 10000 &&
+                        !dmn->state.scriptOperatorPayout.empty() &&
+                        ExtractDestination(dmn->state.scriptOperatorPayout, opDest)) {
+                        const CAmount nOpFee = static_cast<CAmount>(
+                            (static_cast<unsigned __int128>(nFees) * dmn->state.nOperatorReward) / dip3::SHARED_MN_TOTAL_BPS);
+                        if (nOpFee > 0) {
+                            mapFeeShares[dmn->state.scriptOperatorPayout] += nOpFee;
+                            nOwnerFee -= nOpFee;
+                        }
+                    }
+                    if (!dmn->state.vPayees.empty() && nOwnerFee > 0) {
+                        std::vector<CAmount> vPayeeFees(dmn->state.vPayees.size(), 0);
+                        CAmount nSumDistributed = 0;
+                        for (size_t idx = 0; idx < dmn->state.vPayees.size(); ++idx) {
+                            vPayeeFees[idx] = static_cast<CAmount>(
+                                (static_cast<unsigned __int128>(nOwnerFee) * dmn->state.vPayees[idx].nShareBps) / dip3::SHARED_MN_TOTAL_BPS);
+                            nSumDistributed += vPayeeFees[idx];
+                        }
+                        vPayeeFees[0] += (nOwnerFee - nSumDistributed);
+                        for (size_t idx = 0; idx < dmn->state.vPayees.size(); ++idx) {
+                            if (vPayeeFees[idx] > 0) {
+                                mapFeeShares[dmn->state.vPayees[idx].scriptPubKey] += vPayeeFees[idx];
+                            }
+                        }
+                    }
+                    if (!mapFeeShares.empty() && txCoinbase.vout.size() >= mapFeeShares.size()) {
+                        CAmount nMatchedSum = 0;
+                        size_t matchedScripts = 0;
+                        for (size_t idx = 0; idx < mapFeeShares.size(); ++idx) {
+                            auto it = mapFeeShares.find(txCoinbase.vout[idx].scriptPubKey);
+                            if (it != mapFeeShares.end()) {
+                                nMatchedSum += it->second;
+                                ++matchedScripts;
+                            }
+                        }
+                        if (matchedScripts == mapFeeShares.size() && nMatchedSum == nFees) {
+                            for (size_t idx = 0; idx < mapFeeShares.size(); ++idx) {
+                                txCoinbase.vout[idx].nValue += mapFeeShares.at(txCoinbase.vout[idx].scriptPubKey);
+                            }
+                            fFeesDistributed = true;
+                        }
+                    }
+                }
+            }
+            if (!fFeesDistributed) {
+                txCoinbase.vout[0].nValue += nFees;
+            }
             pblock->vtx[0] = txCoinbase;
             pblocktemplate->vTxFees[0] = -nFees;
+        } else if (!fProofOfStake) {
+            pblocktemplate->vTxFees[0] = 0;
         }
 
         nLastBlockTx = nBlockTx;
@@ -1702,7 +1759,7 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
             expectedCoordinator.GetID().ToString(), reqHash.ToString(), nHeight);
 
         g_connman->ForEachNode([&reqMsg](CNode* pnode) {
-            if (pnode->fFeeler || !pnode->fSuccessfullyConnected) {
+            if (!pnode->fSuccessfullyConnected || pnode->fDisconnect || pnode->fFeeler || pnode->fPauseSend) {
                 return;
             }
             g_connman->PushMessage(pnode, CNetMsgMaker(pnode->GetSendVersion()).Make(NetMsgType::POSCOORDREQ, reqMsg));
@@ -1756,7 +1813,7 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
             if (!fCoordRebroadcastSent && nElapsedCoordWaitMs >= 2500 && g_connman) {
                 fCoordRebroadcastSent = true;
                 g_connman->ForEachNode([&reqMsg](CNode* pnode) {
-                    if (pnode->fFeeler || !pnode->fSuccessfullyConnected) {
+                    if (!pnode->fSuccessfullyConnected || pnode->fDisconnect || pnode->fFeeler || pnode->fPauseSend) {
                         return;
                     }
                     g_connman->PushMessage(pnode, CNetMsgMaker(pnode->GetSendVersion()).Make(NetMsgType::POSCOORDREQ, reqMsg));
@@ -1862,7 +1919,7 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
 
                 if (g_connman) {
                     g_connman->ForEachNode([&propMsg](CNode* pnode) {
-                        if (pnode->fFeeler || !pnode->fSuccessfullyConnected || pnode->fPauseSend) {
+                        if (!pnode->fSuccessfullyConnected || pnode->fDisconnect || pnode->fFeeler || pnode->fPauseSend) {
                             return;
                         }
                         g_connman->PushMessage(pnode, CNetMsgMaker(pnode->GetSendVersion()).Make(NetMsgType::PROPOSEBLOCK, propMsg));
@@ -1925,7 +1982,7 @@ CBlockTemplate* CreateNewBlock(const CScript& scriptPubKeyIn, CWallet* pwallet, 
                     if (!fPropRebroadcastSent && nElapsedQuorumMs >= 4000 && g_connman) {
                         fPropRebroadcastSent = true;
                         g_connman->ForEachNode([&propMsg](CNode* pnode) {
-                            if (pnode->fFeeler || !pnode->fSuccessfullyConnected || pnode->fPauseSend) {
+                            if (!pnode->fSuccessfullyConnected || pnode->fDisconnect || pnode->fFeeler || pnode->fPauseSend) {
                                 return;
                             }
                             g_connman->PushMessage(pnode, CNetMsgMaker(pnode->GetSendVersion()).Make(NetMsgType::PROPOSEBLOCK, propMsg));
@@ -2699,7 +2756,7 @@ void BitcoinMiner(CWallet* pwallet, bool fProofOfStake)
 
                                         if (g_connman) {
                                             g_connman->ForEachNode([&solMsg](CNode* pnode) {
-                                                if (pnode->fFeeler || !pnode->fSuccessfullyConnected) {
+                                                if (!pnode->fSuccessfullyConnected || pnode->fDisconnect || pnode->fFeeler || pnode->fPauseSend) {
                                                     return;
                                                 }
                                                 g_connman->PushMessage(pnode, CNetMsgMaker(pnode->GetSendVersion()).Make(NetMsgType::ADAMSOL, solMsg));
@@ -2758,7 +2815,7 @@ void BitcoinMiner(CWallet* pwallet, bool fProofOfStake)
                     const std::vector<CAdamSolutionMsg> vCached = CollectCachedAdamSolutionsForTip(tipHash);
                     if (!vCached.empty()) {
                         g_connman->ForEachNode([&vCached](CNode* pnode) {
-                            if (pnode->fFeeler || !pnode->fSuccessfullyConnected) {
+                            if (!pnode->fSuccessfullyConnected || pnode->fDisconnect || pnode->fFeeler || pnode->fPauseSend) {
                                 return;
                             }
                             CNetMsgMaker msgMaker(pnode->GetSendVersion());

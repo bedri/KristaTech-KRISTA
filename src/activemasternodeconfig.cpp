@@ -170,6 +170,12 @@ bool CActiveMasternodeConfig::read(std::string& strErr)
             }
         } loopGuard{line, comment, strAlias, strMasterNodePrivKey, strMasterNodeBLSPrivKey};
 
+        const size_t hashPos = line.find('#');
+        if (hashPos != std::string::npos) {
+            memory_cleanse(&line[hashPos], line.size() - hashPos);
+            line.resize(hashPos);
+        }
+
         if (line.empty()) continue;
 
         auto nextTokenSlice = [&](size_t& cur, std::string& tokOut) -> bool {

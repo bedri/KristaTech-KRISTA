@@ -1124,7 +1124,8 @@ std::vector<CAdamValidatorPoolInfo> GetAdamMinerPoolDetailed(int nHeight) {
                     if (entry.isCoinLock) {
                         if (entry.lockTime < pindex->nHeight + nRegPeriod) continue;
                         if (!pcoinsTip || !pcoinsTip->HaveCoin(entry.outpoint)) continue;
-                        mapBestFundedUnlock[entry.pubkey] = std::max(mapBestFundedUnlock[entry.pubkey], entry.lockTime);
+                        const int64_t nEffectiveExpiry = std::min<int64_t>(entry.lockTime, (int64_t)pindex->nHeight + nRegPeriod);
+                        mapBestFundedUnlock[entry.pubkey] = std::max(mapBestFundedUnlock[entry.pubkey], nEffectiveExpiry);
                     } else if (entry.nValue == 0) {
                         const int nRequiredPeriod = GetZeroCoinRegPeriod(pindex->nHeight);
                         if (entry.lockTime < pindex->nHeight + nRequiredPeriod) continue;

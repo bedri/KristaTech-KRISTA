@@ -29,7 +29,9 @@
 #include "test/test_kristatech.h"
 
 #ifdef ENABLE_WALLET
+#include "activemasternodeconfig.h"
 #include "base58.h"
+#include "util.h"
 #include "wallet/test/wallet_test_fixture.h"
 #include "wallet/wallet.h"
 #include <fstream>
@@ -3297,5 +3299,62 @@ BOOST_AUTO_TEST_CASE(dip3_self_collateral_spend_rejected_in_checkspecialtx)
         BOOST_CHECK_EQUAL(st.GetRejectReason(), "bad-protx-collateral-spent-in-tx");
     }
 }
+
+#ifdef ENABLE_WALLET
+BOOST_AUTO_TEST_CASE(activemasternode_conf_inline_comment_parsing)
+{
+    const fs::path confPath = GetDataDir() / "test_activemn_inline_comments.conf";
+    const bool hadArg = mapArgs.count("-activemnconf") > 0;
+    const std::string prevArg = hadArg ? mapArgs["-activemnconf"] : "";
+    struct ConfCleanup {
+        const fs::path& p;
+        bool had;
+        const std::string& prev;
+        ~ConfCleanup()
+        {
+            if (had) {
+                mapArgs["-activemnconf"] = prev;
+            } else {
+                mapArgs.erase("-activemnconf");
+            }
+            boost::system::error_code ec;
+            fs::remove(p, ec);
+        }
+    } cleanup{confPath, hadArg, prevArg};
+
+    fs::create_directories(confPath.parent_path());
+    {
+        std::ofstream ofs(confPath.string().c_str(), std::ios::out | std::ios::trunc);
+        BOOST_REQUIRE(ofs.good());
+        ofs << "   # indented full-line comment\n"
+            << "mn1 dummyEcdsaWif1 # trailing comment without bls key\n"
+            << "mn2 dummyEcdsaWif2 deadbeefblskey2 # trailing comment with bls key\n"
+            << "mn3 dummyEcdsaWif3#no_space_inline_comment\n";
+    }
+#ifndef WIN32
+    BOOST_REQUIRE_EQUAL(::chmod(confPath.string().c_str(), 0600), 0);
+#endif
+    mapArgs["-activemnconf"] = confPath.string();
+
+    CActiveMasternodeConfig cfg;
+    std::string strErr;
+    BOOST_REQUIRE_MESSAGE(cfg.read(strErr), strErr);
+
+    const auto& entries = cfg.getEntries();
+    BOOST_REQUIRE_EQUAL(entries.size(), 3U);
+
+    BOOST_CHECK_EQUAL(entries[0].strAlias, "mn1");
+    BOOST_CHECK_EQUAL(entries[0].strMasterNodePrivKey, "dummyEcdsaWif1");
+    BOOST_CHECK(entries[0].strMasterNodeBLSPrivKey.empty());
+
+    BOOST_CHECK_EQUAL(entries[1].strAlias, "mn2");
+    BOOST_CHECK_EQUAL(entries[1].strMasterNodePrivKey, "dummyEcdsaWif2");
+    BOOST_CHECK_EQUAL(entries[1].strMasterNodeBLSPrivKey, "deadbeefblskey2");
+
+    BOOST_CHECK_EQUAL(entries[2].strAlias, "mn3");
+    BOOST_CHECK_EQUAL(entries[2].strMasterNodePrivKey, "dummyEcdsaWif3");
+    BOOST_CHECK(entries[2].strMasterNodeBLSPrivKey.empty());
+}
+#endif
 
 BOOST_AUTO_TEST_SUITE_END()

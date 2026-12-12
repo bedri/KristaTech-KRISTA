@@ -8,6 +8,7 @@
 #include "base58.h"
 #include "chainparams.h"
 #include "coins.h"
+#include "consensus/tx_verify.h"
 #include "consensus/validation.h"
 #include "core_io.h"
 #include "crypto/bls.h"
@@ -1113,7 +1114,12 @@ UniValue TreasuryVerify(const JSONRPCRequest& request)
     std::string strErr;
     std::string strRejectCode;
 
-    if (!analysis.fAllInputsAvailable) {
+    CValidationState txState;
+    if (!CheckTransaction(txDecoded, txState)) {
+        fValid = false;
+        strRejectCode = txState.GetRejectReason();
+        strErr = FormatStateMessage(txState);
+    } else if (!analysis.fAllInputsAvailable) {
         fValid = false;
         strRejectCode = "missing-inputs";
         strErr = analysis.vEcdsaErrors.empty() ? "Missing or spent inputs" : analysis.vEcdsaErrors[0];
@@ -1126,28 +1132,54 @@ UniValue TreasuryVerify(const JSONRPCRequest& request)
         strRejectCode = "inconsistent-quorum-sig";
         strErr = "Multiple treasury inputs carry mismatched <qsig> payloads";
     } else {
-        PrecomputedTransactionData precom(txDecoded);
-        for (unsigned int i = 0; i < txDecoded.vin.size(); ++i) {
-            const Coin& coin = analysis.vInputCoins[i];
-            CValidationState state;
-            CScript spkOverride = coin.out.scriptPubKey;
-            CScript sigOverride;
-            if (!VerifyDeveloperFundInput(txDecoded, i, coin.out.scriptPubKey, ctx.nSpendHeight,
-                                          ctx.pindexPrev, view, state, &spkOverride, &sigOverride)) {
+        CAmount nValueIn = 0;
+        for (const Coin& coin : analysis.vInputCoins) {
+            if (!Params().GetConsensus().MoneyRange(coin.out.nValue)) {
                 fValid = false;
-                strRejectCode = state.GetRejectReason();
-                strErr = FormatStateMessage(state);
+                strRejectCode = "bad-txns-inputvalues-outofrange";
+                strErr = "Input value out of money range";
                 break;
             }
-            const CScript& effectiveSig = sigOverride.empty() ? txDecoded.vin[i].scriptSig : sigOverride;
-            ScriptError serror = SCRIPT_ERR_UNKNOWN_ERROR;
-            const TransactionSignatureChecker checker(&txDecoded, i, coin.out.nValue, precom);
-            if (!VerifyScript(effectiveSig, spkOverride, &txDecoded.vin[i].scriptWitness,
-                              STANDARD_SCRIPT_VERIFY_FLAGS, checker, &serror)) {
+            nValueIn += coin.out.nValue;
+            if (!Params().GetConsensus().MoneyRange(nValueIn)) {
                 fValid = false;
-                strRejectCode = "mandatory-script-verify-flag-failed";
-                strErr = ScriptErrorString(serror);
+                strRejectCode = "bad-txns-inputvalues-outofrange";
+                strErr = "Accumulated input value out of money range";
                 break;
+            }
+        }
+        if (fValid) {
+            const CAmount nValueOut = txDecoded.GetValueOut();
+            if (nValueIn < nValueOut || !Params().GetConsensus().MoneyRange(nValueIn - nValueOut)) {
+                fValid = false;
+                strRejectCode = "bad-txns-in-belowout";
+                strErr = "Total input value is less than total output value";
+            }
+        }
+        if (fValid) {
+            PrecomputedTransactionData precom(txDecoded);
+            for (unsigned int i = 0; i < txDecoded.vin.size(); ++i) {
+                const Coin& coin = analysis.vInputCoins[i];
+                CValidationState state;
+                CScript spkOverride = coin.out.scriptPubKey;
+                CScript sigOverride;
+                if (!VerifyDeveloperFundInput(txDecoded, i, coin.out.scriptPubKey, ctx.nSpendHeight,
+                                              ctx.pindexPrev, view, state, &spkOverride, &sigOverride)) {
+                    fValid = false;
+                    strRejectCode = state.GetRejectReason();
+                    strErr = FormatStateMessage(state);
+                    break;
+                }
+                const CScript& effectiveSig = sigOverride.empty() ? txDecoded.vin[i].scriptSig : sigOverride;
+                ScriptError serror = SCRIPT_ERR_UNKNOWN_ERROR;
+                const TransactionSignatureChecker checker(&txDecoded, i, coin.out.nValue, precom);
+                if (!VerifyScript(effectiveSig, spkOverride, &txDecoded.vin[i].scriptWitness,
+                                  STANDARD_SCRIPT_VERIFY_FLAGS, checker, &serror)) {
+                    fValid = false;
+                    strRejectCode = "mandatory-script-verify-flag-failed";
+                    strErr = ScriptErrorString(serror);
+                    break;
+                }
             }
         }
         if (fValid && !AreInputsStandard(txDecoded, view)) {

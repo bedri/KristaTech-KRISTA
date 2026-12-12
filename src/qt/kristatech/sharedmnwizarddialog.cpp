@@ -36,6 +36,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QScrollArea>
@@ -145,11 +146,32 @@ bool IsP2PKHOrP2WPKHDestination(const QString& addr)
     return boost::get<CKeyID>(&dest) != nullptr || boost::get<WitnessV0KeyHash>(&dest) != nullptr;
 }
 
+bool CsvLockIsTimeBased(quint32 csvLock)
+{
+    return (csvLock & CTxIn::SEQUENCE_LOCKTIME_TYPE_FLAG) != 0;
+}
+
+quint32 CsvLockRawUnits(quint32 csvLock)
+{
+    return csvLock & CTxIn::SEQUENCE_LOCKTIME_MASK;
+}
+
 double CsvBlocksToDays(quint32 csvLock)
 {
+    const quint32 units = CsvLockRawUnits(csvLock);
+    if (CsvLockIsTimeBased(csvLock)) {
+        return static_cast<double>(units) * 512.0 / 86400.0;
+    }
     const qint64 spacing = std::max<qint64>(1, Params().GetConsensus().nTargetSpacing);
-    const quint32 blocks = csvLock & CTxIn::SEQUENCE_LOCKTIME_MASK;
-    return static_cast<double>(blocks) * static_cast<double>(spacing) / 86400.0;
+    return static_cast<double>(units) * static_cast<double>(spacing) / 86400.0;
+}
+
+QString FormatCsvLockSpec(quint32 csvLock)
+{
+    const quint32 units = CsvLockRawUnits(csvLock);
+    return CsvLockIsTimeBased(csvLock)
+        ? QObject::tr("%1 × 512s").arg(units)
+        : QObject::tr("%1 blok").arg(units);
 }
 
 int FindVaultVoutInDecodedPsbt(const UniValue& decodedPsbt, const QString& taprootAddress)
@@ -177,32 +199,35 @@ int FindVaultVoutInDecodedPsbt(const UniValue& decodedPsbt, const QString& tapro
 
 bool PromptPastePackageText(QWidget* parent, const QString& initialText, QString& outText)
 {
-    QDialog dlg(parent);
-    dlg.setWindowTitle(QObject::tr("KTSM1 / KTSMOFFER1 Paketi Yapıştır"));
-    dlg.setMinimumSize(560, 280);
-    QVBoxLayout* lay = new QVBoxLayout(&dlg);
+    QPointer<QDialog> dlg(new QDialog(parent));
+    dlg->setWindowTitle(QObject::tr("KTSM1 / KTSMOFFER1 Paketi Yapıştır"));
+    dlg->setMinimumSize(560, 280);
+    QVBoxLayout* lay = new QVBoxLayout(dlg);
     QLabel* lbl = new QLabel(
         QObject::tr("Koordinatör veya eş-sahiplerden gelen KTSM1: ya da açık teklif KTSMOFFER1: metnini aşağıya yapıştırın:"),
-        &dlg);
+        dlg);
     lbl->setWordWrap(true);
     lay->addWidget(lbl);
 
-    QPlainTextEdit* edit = new QPlainTextEdit(&dlg);
+    QPointer<QPlainTextEdit> edit(new QPlainTextEdit(dlg));
     edit->setFont(MonoFont());
     edit->setPlainText(initialText);
     lay->addWidget(edit, 1);
 
-    QDialogButtonBox* btns = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    QDialogButtonBox* btns = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, dlg);
     btns->button(QDialogButtonBox::Ok)->setText(QObject::tr("Yükle ve Doğrula"));
     btns->button(QDialogButtonBox::Cancel)->setText(QObject::tr("İptal"));
-    QObject::connect(btns, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
-    QObject::connect(btns, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    QObject::connect(btns, &QDialogButtonBox::accepted, dlg.data(), &QDialog::accept);
+    QObject::connect(btns, &QDialogButtonBox::rejected, dlg.data(), &QDialog::reject);
     lay->addWidget(btns);
 
-    if (dlg.exec() != QDialog::Accepted) {
+    const int res = dlg->exec();
+    if (!dlg || res != QDialog::Accepted || !edit) {
+        if (dlg) delete dlg;
         return false;
     }
     outText = edit->toPlainText().trimmed();
+    delete dlg;
     return !outText.isEmpty();
 }
 
@@ -1536,6 +1561,7 @@ void SharedMNWizardDialog::loadSavedSession(const QString& sessionId)
     m_psbtAuditPassed = false;
     m_auditedPsbtSnapshot.clear();
     m_colConfs = -1;
+    m_colElapsedCsvSeconds = -1;
     reloadSavedSessionsCombo();
     syncAllViewsFromSession();
     navigateToStep(std::min(4, std::max(0, static_cast<int>(m_session.stage))));
@@ -1585,6 +1611,7 @@ void SharedMNWizardDialog::prefillFromOffer(const UniValue& offerJson, const QSt
     m_psbtAuditPassed = false;
     m_auditedPsbtSnapshot.clear();
     m_colConfs = -1;
+    m_colElapsedCsvSeconds = -1;
     persistSession();
     syncAllViewsFromSession();
     navigateToStep(0);
@@ -1636,11 +1663,17 @@ void SharedMNWizardDialog::openForActiveSharedMn(const QString& proTxHash,
     }
 }
 
-void SharedMNWizardDialog::setSessionForTesting(const SharedMNSession& session, int colConfs)
+void SharedMNWizardDialog::setSessionForTesting(const SharedMNSession& session, int colConfs, qint64 colElapsedCsvSeconds)
 {
     m_session = session;
     m_colConfs = colConfs;
+    m_colElapsedCsvSeconds = colElapsedCsvSeconds;
     syncAllViewsFromSession();
+}
+
+double SharedMNWizardDialog::csvLockToDays(quint32 csvLock)
+{
+    return CsvBlocksToDays(csvLock);
 }
 
 int SharedMNWizardDialog::currentStep() const
@@ -1970,14 +2003,19 @@ void SharedMNWizardDialog::syncStep0FromSession()
         m_spinAdminM->setValue(std::min(m_session.adminM, m_session.totalSlots));
         m_spinAdminM->setEnabled(isCoord);
     }
+    const bool csvTimeBased = CsvLockIsTimeBased(m_session.csvLock);
+    const quint32 csvUnits = CsvLockRawUnits(m_session.csvLock);
     if (m_spinCsvLock) {
         const QSignalBlocker b(m_spinCsvLock);
-        m_spinCsvLock->setValue(static_cast<int>(m_session.csvLock));
-        m_spinCsvLock->setEnabled(isCoord);
+        m_spinCsvLock->setValue(static_cast<int>(std::min<quint32>(
+            csvUnits, static_cast<quint32>(m_spinCsvLock->maximum()))));
+        m_spinCsvLock->setEnabled(isCoord && !csvTimeBased);
     }
     const double csvDays = CsvBlocksToDays(m_session.csvLock);
     if (m_lblCsvDaysHint) {
-        m_lblCsvDaysHint->setText(tr("≈ %1 gün").arg(QString::number(csvDays, 'f', 1)));
+        m_lblCsvDaysHint->setText(csvTimeBased
+            ? tr("≈ %1 gün (zaman bazlı BIP-68)").arg(QString::number(csvDays, 'f', 1))
+            : tr("≈ %1 gün").arg(QString::number(csvDays, 'f', 1)));
     }
     if (m_spinRefundFeeSat) {
         const QSignalBlocker b(m_spinRefundFeeSat);
@@ -1989,13 +2027,14 @@ void SharedMNWizardDialog::syncStep0FromSession()
     }
     const QString colStr = BitcoinUnits::formatWithUnit(BitcoinUnits::PIV, m_session.collateralSat);
     const QString exitFeeStr = BitcoinUnits::formatWithUnit(BitcoinUnits::PIV, m_session.refundFeeSat);
+    const QString csvSpecStr = FormatCsvLockSpec(m_session.csvLock);
     if (m_lblParamPlanSummary) {
         m_lblParamPlanSummary->setText(
-            tr("%1 ortak  •  Toplam teminat: %2  •  Acil kendi çekim süresi: %3 gün (%4 blok)  •  Yönetici eşiği: %5/%6  •  Çıkış ücreti: %7")
+            tr("%1 ortak  •  Toplam teminat: %2  •  Acil kendi çekim süresi: %3 gün (%4)  •  Yönetici eşiği: %5/%6  •  Çıkış ücreti: %7")
                 .arg(m_session.totalSlots)
                 .arg(colStr)
                 .arg(QString::number(csvDays, 'f', 1))
-                .arg(m_session.csvLock)
+                .arg(csvSpecStr)
                 .arg(std::min(m_session.adminM, m_session.totalSlots))
                 .arg(m_session.totalSlots)
                 .arg(exitFeeStr));
@@ -2006,12 +2045,12 @@ void SharedMNWizardDialog::syncStep0FromSession()
                 tr("Henüz bir davet paketi yüklenmedi. Koordinatörün gönderdiği KTSM1 veya Açık Teklif kodunu yapıştırdığınızda ortaklık planı ve kurallar burada salt okunur özetlenir."));
         } else {
             QString summary = tr("• Ortak sayısı: %1  •  Toplam teminat: %2\n"
-                                 "• Acil kendi çekim kilidi: %3 gün (%4 blok)  •  Yönetici eşiği: %5/%6\n"
+                                 "• Acil kendi çekim kilidi: %3 gün (%4)  •  Yönetici eşiği: %5/%6\n"
                                  "• Çıkış işlem ücreti: %7")
                                   .arg(m_session.totalSlots)
                                   .arg(colStr)
                                   .arg(QString::number(csvDays, 'f', 1))
-                                  .arg(m_session.csvLock)
+                                  .arg(csvSpecStr)
                                   .arg(std::min(m_session.adminM, m_session.totalSlots))
                                   .arg(m_session.totalSlots)
                                   .arg(exitFeeStr);
@@ -2150,10 +2189,10 @@ void SharedMNWizardDialog::syncStep0FromSession()
 void SharedMNWizardDialog::syncStep1FromSession()
 {
     if (m_lblVaultParamsSummary) {
-        const QString sum = tr("%1 ortak  •  Acil çıkış kilidi: %2 gün (%3 blok)  •  Yönetici eşiği: %4/%5  •  Teminat: %6  •  Çıkış ücreti: %7 sat")
+        const QString sum = tr("%1 ortak  •  Acil çıkış kilidi: %2 gün (%3)  •  Yönetici eşiği: %4/%5  •  Teminat: %6  •  Çıkış ücreti: %7 sat")
                                 .arg(m_session.participants.size())
                                 .arg(QString::number(CsvBlocksToDays(m_session.csvLock), 'f', 1))
-                                .arg(m_session.csvLock)
+                                .arg(FormatCsvLockSpec(m_session.csvLock))
                                 .arg(m_session.adminM)
                                 .arg(m_session.participants.size())
                                 .arg(BitcoinUnits::formatWithUnit(BitcoinUnits::PIV, m_session.collateralSat))
@@ -2308,7 +2347,8 @@ void SharedMNWizardDialog::syncStep3FromSession()
     const bool allNonces = (!sortedPks.isEmpty() && m_session.protxPubNonces.size() == sortedPks.size());
     const bool allSigs = (!sortedPks.isEmpty() && m_session.protxPartialSigs.size() == sortedPks.size());
     const bool hasActiveProtxNonce = (!m_session.activeNonceHandle.isEmpty() &&
-                                      (m_session.activeNonceContext.isEmpty() || m_session.activeNonceContext.startsWith(QStringLiteral("protx"))));
+                                      !m_session.protx.keyPathMsgHash.isEmpty() &&
+                                      m_session.activeNonceContext == (QStringLiteral("protx:") + m_session.protx.keyPathMsgHash));
 
     if (m_editProtxService && m_editProtxService->text().isEmpty() && !m_session.protx.service.isEmpty()) {
         m_editProtxService->setText(m_session.protx.service);
@@ -2403,7 +2443,8 @@ void SharedMNWizardDialog::syncStep4FromSession()
     const bool allNonces = (!sortedPks.isEmpty() && m_session.coopPubNonces.size() == sortedPks.size());
     const bool allSigs = (!sortedPks.isEmpty() && m_session.coopPartialSigs.size() == sortedPks.size());
     const bool hasActiveCoopNonce = (!m_session.activeNonceHandle.isEmpty() &&
-                                     m_session.activeNonceContext.startsWith(QStringLiteral("coop")));
+                                     !m_session.coopExit.keyPathMsgHash.isEmpty() &&
+                                     m_session.activeNonceContext == (QStringLiteral("coop:") + m_session.coopExit.keyPathMsgHash));
 
     if (m_btnCoopBuild) {
         m_btnCoopBuild->setVisible(isCoord);
@@ -2439,29 +2480,47 @@ void SharedMNWizardDialog::syncStep4FromSession()
         m_btnCoopBroadcast->setEnabled(isCoord && hasCoopDraft && allSigs);
     }
 
-    const int csvTarget = std::max(1, static_cast<int>(m_session.csvLock));
+    const bool csvTimeBased = CsvLockIsTimeBased(m_session.csvLock);
+    const int csvUnits = std::max(1, static_cast<int>(CsvLockRawUnits(m_session.csvLock)));
+    const qint64 csvTargetSecs = static_cast<qint64>(csvUnits) * 512LL;
     const int confsShown = std::max(0, m_colConfs);
+    const qint64 elapsedSecs = std::max<qint64>(0, m_colElapsedCsvSeconds);
+    const int elapsedUnits = static_cast<int>(elapsedSecs / 512LL);
     if (m_progCtvCsvConfs) {
-        m_progCtvCsvConfs->setRange(0, csvTarget);
-        m_progCtvCsvConfs->setValue(std::min(csvTarget, confsShown));
+        m_progCtvCsvConfs->setRange(0, csvUnits);
+        m_progCtvCsvConfs->setValue(csvTimeBased ? std::min(csvUnits, elapsedUnits) : std::min(csvUnits, confsShown));
     }
     const bool ctvMature = (!m_session.colTxid.isEmpty() && m_session.colVout >= 0 &&
-                            m_colConfs >= csvTarget);
+                            (csvTimeBased
+                                ? (m_colConfs > 0 && m_colElapsedCsvSeconds >= csvTargetSecs)
+                                : (m_colConfs >= csvUnits)));
     if (m_lblCtvCsvStatus) {
         if (m_session.colTxid.isEmpty() || m_session.colVout < 0) {
             m_lblCtvCsvStatus->setText(tr("Teminat outpoint henüz tanımlı değil."));
         } else if (m_colConfs < 0) {
             m_lblCtvCsvStatus->setText(tr("Onay durumu kontrol edilmedi ('Onay Sayısını Yenile' düğmesine basın)."));
         } else if (ctvMature) {
-            m_lblCtvCsvStatus->setText(tr("✓ CSV kilidi doldu: %1 / %2 onay — Acil CTV Çıkışı aktif!")
+            m_lblCtvCsvStatus->setText(csvTimeBased
+                ? tr("✓ Zaman bazlı CSV kilidi doldu (%1 gün, %2 onay) — Acil CTV Çıkışı aktif!")
+                      .arg(QString::number(CsvBlocksToDays(m_session.csvLock), 'f', 1))
+                      .arg(m_colConfs)
+                : tr("✓ CSV kilidi doldu: %1 / %2 onay — Acil CTV Çıkışı aktif!")
+                      .arg(m_colConfs)
+                      .arg(csvUnits));
+        } else if (csvTimeBased) {
+            const qint64 remSecs = std::max<qint64>(0, csvTargetSecs - elapsedSecs);
+            const double remDays = static_cast<double>(remSecs) / 86400.0;
+            m_lblCtvCsvStatus->setText(tr("⏳ Zaman bazlı CSV Kilit Sayacı: %1 / %2 gün (%3 onay, kalan ≈ %4 gün)")
+                                           .arg(QString::number(static_cast<double>(elapsedSecs) / 86400.0, 'f', 1))
+                                           .arg(QString::number(CsvBlocksToDays(m_session.csvLock), 'f', 1))
                                            .arg(m_colConfs)
-                                           .arg(csvTarget));
+                                           .arg(QString::number(remDays, 'f', 1)));
         } else {
-            const int rem = csvTarget - m_colConfs;
+            const int rem = csvUnits - m_colConfs;
             const double remDays = CsvBlocksToDays(static_cast<quint32>(rem));
             m_lblCtvCsvStatus->setText(tr("⏳ CSV Kilit Sayacı: %1 / %2 onay (kalan: %3 blok ≈ %4 gün)")
                                            .arg(m_colConfs)
-                                           .arg(csvTarget)
+                                           .arg(csvUnits)
                                            .arg(rem)
                                            .arg(QString::number(remDays, 'f', 1)));
         }
@@ -2760,6 +2819,7 @@ void SharedMNWizardDialog::onNewSessionClicked()
     m_psbtAuditPassed = false;
     m_auditedPsbtSnapshot.clear();
     m_colConfs = -1;
+    m_colElapsedCsvSeconds = -1;
     clearBanner();
     reloadSavedSessionsCombo();
     syncAllViewsFromSession();
@@ -2874,7 +2934,9 @@ void SharedMNWizardDialog::onVaultParamChanged()
     if (m_syncingUi || m_session.role != SharedMNRole::Coordinator) return;
     m_session.totalSlots = m_spinSlots->value();
     m_session.adminM = std::min(m_session.totalSlots, m_spinAdminM->value());
-    m_session.csvLock = static_cast<quint32>(m_spinCsvLock->value());
+    if (!CsvLockIsTimeBased(m_session.csvLock)) {
+        m_session.csvLock = static_cast<quint32>(m_spinCsvLock->value());
+    }
     m_session.refundFeeSat = m_spinRefundFeeSat->value();
     m_session.vault.verifiedLocally = false;
     persistSession();
@@ -3410,6 +3472,14 @@ void SharedMNWizardDialog::onSignPsbtClicked()
         setBanner(tr("Güvenlik: Yerel kasa doğrulaması eksik."), BannerTone::Error);
         return;
     }
+    const int myIdx = m_session.findParticipantIndex(m_session.myPubKey);
+    if (myIdx < 0 || !m_session.participants[myIdx].hasFundingInput()) {
+        setBanner(tr("Güvenlik: Yerel fonlama UTXO'nuz tanımlı değil."), BannerTone::Error);
+        return;
+    }
+    const QString myOutpoint = QStringLiteral("%1:%2")
+                                   .arg(m_session.participants[myIdx].fundingTxid.trimmed().toLower())
+                                   .arg(m_session.participants[myIdx].fundingVout);
 
     std::shared_ptr<WalletModel::UnlockContext> unlockCtx;
     if (m_walletModel) {
@@ -3441,7 +3511,7 @@ void SharedMNWizardDialog::onSignPsbtClicked()
                             .arg(self->m_session.partialPsbts.size())
                             .arg(self->m_session.participants.size()),
                         BannerTone::Success);
-    });
+    }, QStringList{myOutpoint});
 }
 
 void SharedMNWizardDialog::onFinalizeBroadcastPsbtClicked()
@@ -3511,6 +3581,7 @@ void SharedMNWizardDialog::onFinalizeBroadcastPsbtClicked()
                     self->m_session.colTxid = QString::fromStdString(sRes.get_str());
                     self->m_session.colVout = vaultVout;
                     self->m_colConfs = 0;
+                    self->m_colElapsedCsvSeconds = -1;
                     self->persistSession();
                     self->syncAllViewsFromSession();
                     if (self->m_colPollTimer) self->m_colPollTimer->start(15000);
@@ -3536,12 +3607,27 @@ void SharedMNWizardDialog::onCheckCollateralConfsClicked()
         }
         if (res.isNull()) {
             self->m_colConfs = -1;
+            self->m_colElapsedCsvSeconds = -1;
             self->syncAllViewsFromSession();
             self->setBanner(tr("Teminat UTXO'su henüz mempool/UTXO setinde bulunamadı veya harcanmış."), BannerTone::Warning);
             return;
         }
         const int confs = find_value(res, "confirmations").isNum() ? find_value(res, "confirmations").get_int() : 0;
         self->m_colConfs = confs;
+        qint64 elapsedCsvSecs = -1;
+        if (confs > 0) {
+            LOCK(cs_main);
+            const CBlockIndex* tip = chainActive.Tip();
+            if (tip && tip->nHeight >= confs - 1) {
+                const int colHeight = tip->nHeight - confs + 1;
+                const int prevHeight = std::max(0, colHeight - 1);
+                const CBlockIndex* pPrevIdx = chainActive[prevHeight];
+                if (pPrevIdx) {
+                    elapsedCsvSecs = std::max<qint64>(0, tip->GetMedianTimePast() - pPrevIdx->GetMedianTimePast());
+                }
+            }
+        }
+        self->m_colElapsedCsvSeconds = elapsedCsvSecs;
         if (confs >= REQUIRED_COLLATERAL_CONFS &&
             static_cast<int>(self->m_session.stage) < static_cast<int>(SharedMNStage::Register)) {
             self->m_session.stage = SharedMNStage::Register;
@@ -3590,6 +3676,15 @@ void SharedMNWizardDialog::runMuSig2Round1(bool isCoopExit)
         return;
     }
 
+    QString verifyErr;
+    const bool draftOk = isCoopExit
+        ? SharedMNController::verifyCoopExitDraftForSigning(m_session, verifyErr)
+        : SharedMNController::verifyProRegDraftForSigning(m_session, verifyErr);
+    if (!draftOk) {
+        setBanner(tr("Güvenlik doğrulaması başarısız: %1").arg(verifyErr), BannerTone::Error);
+        return;
+    }
+
     // Hold m_musig2UnlockCtx across Round 1 -> Round 2 so CWallet::Lock() does not scrub RAM secnonces
     if (m_walletModel && !m_musig2UnlockCtx) {
         m_musig2UnlockCtx = std::make_unique<WalletModel::UnlockContext>(m_walletModel->requestUnlock());
@@ -3604,7 +3699,7 @@ void SharedMNWizardDialog::runMuSig2Round1(bool isCoopExit)
     setBusy(true, tr("MuSig2 Tur 1 gizli nonce (RAM) ve genel pubNonce üretiliyor..."));
     QPointer<SharedMNWizardDialog> self(this);
     m_controller->musig2NonceGen(m_session.myPubKey, msgHash, sortedPks, m_session.vault.merkleRoot,
-                                 nullptr, [self, isCoopExit](bool ok, const UniValue& res, const QString& err) {
+                                 nullptr, [self, isCoopExit, msgHash](bool ok, const UniValue& res, const QString& err) {
         if (!self) return;
         self->setBusy(false);
         if (!ok || !res.isObject()) {
@@ -3620,7 +3715,7 @@ void SharedMNWizardDialog::runMuSig2Round1(bool isCoopExit)
             return;
         }
         self->m_session.activeNonceHandle = handle;
-        self->m_session.activeNonceContext = isCoopExit ? QStringLiteral("coop") : QStringLiteral("protx");
+        self->m_session.activeNonceContext = (isCoopExit ? QStringLiteral("coop:") : QStringLiteral("protx:")) + msgHash;
         if (isCoopExit) {
             self->m_session.coopPubNonces.insert(self->m_session.myPubKey, pubNonce);
         } else {
@@ -3639,7 +3734,20 @@ void SharedMNWizardDialog::runMuSig2Round2(bool isCoopExit)
         setBanner(tr("RAM'deki MuSig2 nonce oturumu kaybolmuş. 'Tur 1'i Yeniden Başlat' düğmesine basın."), BannerTone::Error);
         return;
     }
+    QString verifyErr;
+    const bool draftOk = isCoopExit
+        ? SharedMNController::verifyCoopExitDraftForSigning(m_session, verifyErr)
+        : SharedMNController::verifyProRegDraftForSigning(m_session, verifyErr);
+    if (!draftOk) {
+        setBanner(tr("Güvenlik doğrulaması başarısız: %1").arg(verifyErr), BannerTone::Error);
+        return;
+    }
     const QString msgHash = isCoopExit ? m_session.coopExit.keyPathMsgHash : m_session.protx.keyPathMsgHash;
+    const QString expectedNonceCtx = (isCoopExit ? QStringLiteral("coop:") : QStringLiteral("protx:")) + msgHash;
+    if (m_session.activeNonceContext != expectedNonceCtx) {
+        setBanner(tr("Aktif MuSig2 nonce güncel işlem özetiyle eşleşmiyor; Tur 1'i yeniden başlatın."), BannerTone::Error);
+        return;
+    }
     const QStringList sortedPks = sortedMuSig2PubKeys();
     const QMap<QString, QString>& nonceMap = isCoopExit ? m_session.coopPubNonces : m_session.protxPubNonces;
 
@@ -3651,6 +3759,15 @@ void SharedMNWizardDialog::runMuSig2Round2(bool isCoopExit)
             return;
         }
         orderedNonces.append(pn);
+    }
+
+    if (m_walletModel && !m_musig2UnlockCtx) {
+        m_musig2UnlockCtx = std::make_unique<WalletModel::UnlockContext>(m_walletModel->requestUnlock());
+        if (!m_musig2UnlockCtx->isValid()) {
+            m_musig2UnlockCtx.reset();
+            setBanner(tr("MuSig2 imzalama için cüzdan kilidi açılmadı."), BannerTone::Warning);
+            return;
+        }
     }
 
     setBusy(true, tr("MuSig2 Tur 2 kısmi imza oluşturuluyor (partial_sign)..."));
@@ -3722,11 +3839,20 @@ void SharedMNWizardDialog::onProtxPrepareClicked()
         return;
     }
 
+    std::shared_ptr<WalletModel::UnlockContext> unlockCtx;
+    if (m_walletModel) {
+        unlockCtx = std::make_shared<WalletModel::UnlockContext>(m_walletModel->requestUnlock());
+        if (!unlockCtx->isValid()) {
+            setBanner(tr("ProRegTx taslağı oluşturmak için cüzdan kilidi açılmadı."), BannerTone::Warning);
+            return;
+        }
+    }
+
     setBusy(true, tr("ProRegTx taslağı hazırlanıyor (protx register_shared prepare)..."));
     QPointer<SharedMNWizardDialog> self(this);
     m_controller->protxRegisterSharedPrepare(
         m_session.colTxid, m_session.colVout, service, m_session.vault.ownerPubKey,
-        opBlsPub, voteAddr, opRewardBps, m_session.participants, opBlsPoP,
+        opBlsPub, voteAddr, opRewardBps, m_session.participants, opBlsPoP, unlockCtx,
         [self, service, opBlsPub, opBlsPoP, voteAddr, opRewardBps](bool ok, const UniValue& res, const QString& err) {
         if (!self) return;
         self->setBusy(false);
@@ -3775,10 +3901,19 @@ void SharedMNWizardDialog::onProtxBroadcastClicked()
         pSigs.append(s);
     }
 
+    std::shared_ptr<WalletModel::UnlockContext> unlockCtx;
+    if (m_walletModel) {
+        unlockCtx = std::make_shared<WalletModel::UnlockContext>(m_walletModel->requestUnlock());
+        if (!unlockCtx->isValid()) {
+            setBanner(tr("ProRegTx yayınlamak için cüzdan kilidi açılmadı."), BannerTone::Warning);
+            return;
+        }
+    }
+
     setBusy(true, tr("MuSig2 imzaları birleştiriliyor ve ProRegTx ağa yayınlanıyor..."));
     QPointer<SharedMNWizardDialog> self(this);
     m_controller->musig2Aggregate(sortedPks, nonces, m_session.protx.keyPathMsgHash, pSigs, m_session.vault.merkleRoot,
-                                  [self](bool ok, const UniValue& aggRes, const QString& err) {
+                                  [self, unlockCtx](bool ok, const UniValue& aggRes, const QString& err) {
         if (!self) return;
         if (!ok || !aggRes.isObject()) {
             self->setBusy(false);
@@ -3790,7 +3925,7 @@ void SharedMNWizardDialog::onProtxBroadcastClicked()
             self->m_session.colTxid, self->m_session.colVout, self->m_session.protx.service,
             self->m_session.vault.ownerPubKey, self->m_session.protx.opBlsPub, self->m_session.protx.voteAddr,
             self->m_session.protx.opRewardBps, self->m_session.participants, self->m_session.protx.txHex,
-            sig64, self->m_session.protx.opBlsPoP,
+            sig64, self->m_session.protx.opBlsPoP, unlockCtx,
             [self](bool pOk, const UniValue& pRes, const QString& pErr) {
             if (!self) return;
             self->setBusy(false);
@@ -3845,10 +3980,19 @@ void SharedMNWizardDialog::onRotPrepareClicked()
         return;
     }
 
+    std::shared_ptr<WalletModel::UnlockContext> unlockCtx;
+    if (m_walletModel) {
+        unlockCtx = std::make_shared<WalletModel::UnlockContext>(m_walletModel->requestUnlock());
+        if (!unlockCtx->isValid()) {
+            setBanner(tr("Operatör değişikliği taslağı için cüzdan kilidi açılmadı."), BannerTone::Warning);
+            return;
+        }
+    }
+
     setBusy(true, tr("Operatör rotasyon işlemi hazırlanıyor (update_registrar_shared prepare)..."));
     QPointer<SharedMNWizardDialog> self(this);
     m_controller->protxUpdateRegistrarPrepare(
-        proTx, newPub, newVote, m_session.vault.leaf1ScriptHex, newPoP,
+        proTx, newPub, newVote, m_session.vault.leaf1ScriptHex, newPoP, unlockCtx,
         [self, proTx, newPub, newPoP, newVote](bool ok, const UniValue& res, const QString& err) {
         if (!self) return;
         self->setBusy(false);
@@ -3877,6 +4021,11 @@ void SharedMNWizardDialog::onRotSignLeafClicked()
 {
     if (m_session.rotation.signHash.isEmpty() || m_session.vault.leaf1ScriptHex.isEmpty() || m_session.vault.leaf1ControlBlockHex.isEmpty()) {
         setBanner(tr("Önce rotasyon taslağı ve kasa Tapscript yaprağı yüklenmelidir."), BannerTone::Warning);
+        return;
+    }
+    QString verifyErr;
+    if (!SharedMNController::verifyRotationDraftForSigning(m_session, verifyErr)) {
+        setBanner(tr("Güvenlik doğrulaması başarısız: %1").arg(verifyErr), BannerTone::Error);
         return;
     }
     std::shared_ptr<WalletModel::UnlockContext> unlockCtx;
@@ -3922,12 +4071,21 @@ void SharedMNWizardDialog::onRotSignLeafClicked()
 void SharedMNWizardDialog::onRotBroadcastClicked()
 {
     if (m_session.role != SharedMNRole::Coordinator) return;
+    std::shared_ptr<WalletModel::UnlockContext> unlockCtx;
+    if (m_walletModel) {
+        unlockCtx = std::make_shared<WalletModel::UnlockContext>(m_walletModel->requestUnlock());
+        if (!unlockCtx->isValid()) {
+            setBanner(tr("Operatör değişikliği yayınlamak için cüzdan kilidi açılmadı."), BannerTone::Warning);
+            return;
+        }
+    }
+
     setBusy(true, tr("Operatör değişikliği ağa yayınlanıyor (update_registrar_shared tapscript)..."));
     QPointer<SharedMNWizardDialog> self(this);
     m_controller->protxUpdateRegistrarTapscript(
         m_session.rotation.proTxHash, m_session.rotation.newOpBlsPub, m_session.rotation.newVoteAddr,
         m_session.rotation.txHex, m_session.vault.leaf1ScriptHex, m_session.vault.leaf1ControlBlockHex,
-        m_session.rotation.leafSignatures, m_session.rotation.newOpBlsPoP,
+        m_session.rotation.leafSignatures, m_session.rotation.newOpBlsPoP, unlockCtx,
         [self](bool ok, const UniValue& res, const QString& err) {
         if (!self) return;
         self->setBusy(false);
@@ -4068,8 +4226,18 @@ void SharedMNWizardDialog::onCoopBroadcastClicked()
 
 void SharedMNWizardDialog::onCtvExitClicked()
 {
-    if (m_session.colTxid.isEmpty() || m_session.colVout < 0 || m_colConfs < static_cast<int>(m_session.csvLock)) {
-        setBanner(tr("CSV kilidi (%1 blok) henüz dolmadı.").arg(m_session.csvLock), BannerTone::Warning);
+    const bool csvTimeBased = CsvLockIsTimeBased(m_session.csvLock);
+    const int csvUnits = std::max(1, static_cast<int>(CsvLockRawUnits(m_session.csvLock)));
+    const qint64 csvTargetSecs = static_cast<qint64>(csvUnits) * 512LL;
+    const bool ctvMature = (!m_session.colTxid.isEmpty() && m_session.colVout >= 0 &&
+                            (csvTimeBased
+                                ? (m_colConfs > 0 && m_colElapsedCsvSeconds >= csvTargetSecs)
+                                : (m_colConfs >= csvUnits)));
+    if (!ctvMature) {
+        setBanner(csvTimeBased
+            ? tr("Zaman bazlı CSV kilidi (%1 gün) henüz dolmadı.").arg(QString::number(CsvBlocksToDays(m_session.csvLock), 'f', 1))
+            : tr("CSV kilidi (%1 blok) henüz dolmadı.").arg(csvUnits),
+            BannerTone::Warning);
         return;
     }
 

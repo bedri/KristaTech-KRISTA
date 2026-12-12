@@ -40,6 +40,7 @@
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPixmap>
+#include <QPointer>
 #include <QPushButton>
 #include <QToolButton>
 #include <QToolTip>
@@ -534,13 +535,15 @@ void TopBar::openPassPhraseDialog(AskPassphraseDialog::Mode mode, AskPassphraseD
     if (!walletModel)
         return;
 
+    QPointer<TopBar> self(this);
     showHideOp(true);
-    AskPassphraseDialog* dlg = new AskPassphraseDialog(mode, window, walletModel, ctx);
+    QPointer<AskPassphraseDialog> dlg = new AskPassphraseDialog(mode, window, walletModel, ctx);
     dlg->adjustSize();
     openDialogWithOpaqueBackgroundY(dlg, window);
+    if (dlg) dlg->deleteLater();
+    if (!self) return;
 
     refreshStatus();
-    dlg->deleteLater();
 }
 
 void TopBar::encryptWallet()
@@ -559,11 +562,20 @@ void TopBar::unlockWallet()
 
 static bool isExecuting = false;
 
+namespace {
+struct ExecutingGuard {
+    bool& flag;
+    explicit ExecutingGuard(bool& f) : flag(f) { flag = true; }
+    ~ExecutingGuard() { flag = false; }
+};
+} // namespace
+
 void TopBar::lockDropdownClicked(const StateClicked& state)
 {
     closeLockDropdown();
     if (walletModel && !isExecuting) {
-        isExecuting = true;
+        ExecutingGuard execGuard(isExecuting);
+        QPointer<TopBar> self(this);
 
         switch (lockUnlockWidget->lock) {
         case 0: {
@@ -582,16 +594,17 @@ void TopBar::lockDropdownClicked(const StateClicked& state)
             if (walletModel->getEncryptionStatus() == WalletModel::Unlocked)
                 break;
             showHideOp(true);
-            AskPassphraseDialog* dlg = new AskPassphraseDialog(AskPassphraseDialog::Mode::Unlock, window, walletModel,
+            QPointer<AskPassphraseDialog> dlg = new AskPassphraseDialog(AskPassphraseDialog::Mode::Unlock, window, walletModel,
                 AskPassphraseDialog::Context::ToggleLock);
             dlg->adjustSize();
             openDialogWithOpaqueBackgroundY(dlg, window);
+            if (dlg) dlg->deleteLater();
+            if (!self) return;
             if (walletModel->getEncryptionStatus() == WalletModel::Unlocked) {
                 ui->pushButtonLock->setButtonText(tr("Wallet Unlocked"));
                 ui->pushButtonLock->setButtonClassStyle("cssClass", "btn-check-status-unlock", true);
                 ui->pushButtonLock->setButtonToolTip(tr("Wallet is unlocked"));
             }
-            dlg->deleteLater();
             break;
         }
         case 2: {
@@ -603,12 +616,13 @@ void TopBar::lockDropdownClicked(const StateClicked& state)
                 walletModel->lockForStakingOnly();
             } else {
                 showHideOp(true);
-                AskPassphraseDialog* dlg = new AskPassphraseDialog(AskPassphraseDialog::Mode::UnlockAnonymize,
+                QPointer<AskPassphraseDialog> dlg = new AskPassphraseDialog(AskPassphraseDialog::Mode::UnlockAnonymize,
                     window, walletModel,
                     AskPassphraseDialog::Context::ToggleLock);
                 dlg->adjustSize();
                 openDialogWithOpaqueBackgroundY(dlg, window);
-                dlg->deleteLater();
+                if (dlg) dlg->deleteLater();
+                if (!self) return;
             }
             if (walletModel->getEncryptionStatus() == WalletModel::UnlockedForStaking) {
                 ui->pushButtonLock->setButtonText(tr("Wallet Unlocked for staking"));
@@ -619,12 +633,11 @@ void TopBar::lockDropdownClicked(const StateClicked& state)
         }
         }
 
+        if (!self) return;
         lastEncryptionStatus = static_cast<int>(walletModel->getEncryptionStatus());
         ui->pushButtonLock->setKeepExpanded(false);
         ui->pushButtonLock->setSmall();
         ui->pushButtonLock->update();
-
-        isExecuting = false;
     }
 }
 
@@ -641,13 +654,16 @@ void TopBar::onBtnReceiveClicked()
             inform(tr("Error generating address"));
             return;
         }
+        QPointer<TopBar> self(this);
         showHideOp(true);
-        ReceiveDialog* receiveDialog = new ReceiveDialog(window);
+        QPointer<ReceiveDialog> receiveDialog = new ReceiveDialog(window);
         receiveDialog->updateQr(addressStr);
-        if (openDialogWithOpaqueBackground(receiveDialog, window)) {
+        const bool copied = openDialogWithOpaqueBackground(receiveDialog, window);
+        if (receiveDialog) receiveDialog->deleteLater();
+        if (!self) return;
+        if (copied) {
             inform(tr("Address Copied"));
         }
-        receiveDialog->deleteLater();
     }
 }
 
@@ -673,8 +689,9 @@ void TopBar::onBtnConfClicked()
     ui->pushButtonConf->setChecked(false);
 
     const bool light = isLightTheme();
-    QMenu menu(this);
-    menu.setStyleSheet(QString(
+    QPointer<TopBar> self(this);
+    QPointer<QMenu> menu(new QMenu(this));
+    menu->setStyleSheet(QString(
         "QMenu { background-color: %1; color: %2; border: 1px solid #7695CD; border-radius: 6px; padding: 4px; }"
         "QMenu::item { padding: 7px 20px 7px 14px; border-radius: 4px; font-size: 13px; }"
         "QMenu::item:selected { background-color: %3; color: %4; font-weight: bold; }"
@@ -685,31 +702,35 @@ void TopBar::onBtnConfClicked()
           light ? "#1C2B45" : "#FFFFFF",
           light ? "#E2E8F0" : "#4E6178"));
 
-    QAction* actNodeConf = menu.addAction(tr("Open kristatech.conf (Node Config)"));
-    QAction* actActiveMnConf = menu.addAction(tr("Open activemasternode.conf (Hot Multi-MN)"));
-    menu.addSeparator();
-    QAction* actBackups = menu.addAction(tr("Open Wallet Backups Folder"));
+    QAction* actNodeConf = menu->addAction(tr("Open kristatech.conf (Node Config)"));
+    QAction* actActiveMnConf = menu->addAction(tr("Open activemasternode.conf (Hot Multi-MN)"));
+    menu->addSeparator();
+    QAction* actBackups = menu->addAction(tr("Open Wallet Backups Folder"));
 
-    QFont measureFont = menu.font();
+    QFont measureFont = menu->font();
     measureFont.setPixelSize(13);
     measureFont.setBold(true);
     QFontMetrics fm(measureFont);
     int maxTextWidth = 0;
-    for (QAction* act : menu.actions()) {
+    for (QAction* act : menu->actions()) {
         if (act && !act->isSeparator()) {
             maxTextWidth = std::max(maxTextWidth, fm.boundingRect(act->text()).width());
         }
     }
-    menu.setMinimumWidth(maxTextWidth + 52);
+    menu->setMinimumWidth(maxTextWidth + 52);
 
-    QAction* chosen = menu.exec(ui->pushButtonConf->mapToGlobal(QPoint(0, ui->pushButtonConf->height() + 4)));
-    if (chosen == actNodeConf) {
+    QAction* chosen = menu->exec(ui->pushButtonConf->mapToGlobal(QPoint(0, ui->pushButtonConf->height() + 4)));
+    const int actionIdx = (chosen == actNodeConf) ? 1 : (chosen == actActiveMnConf) ? 2 : (chosen == actBackups) ? 3 : 0;
+    if (menu) delete menu;
+    if (!self) return;
+
+    if (actionIdx == 1) {
         if (!GUIUtil::openConfigfile())
             inform(tr("Unable to open kristatech.conf with default application"));
-    } else if (chosen == actActiveMnConf) {
+    } else if (actionIdx == 2) {
         if (!GUIUtil::openActiveMNConfigfile())
             inform(tr("Unable to open activemasternode.conf with default application"));
-    } else if (chosen == actBackups) {
+    } else if (actionIdx == 3) {
         if (!GUIUtil::showBackups())
             inform(tr("Unable to open wallet backups folder"));
     }
@@ -966,7 +987,12 @@ void TopBar::refreshMasternodeStatus(bool force)
     if (!ui->bottom_container || !ui->bottom_container->isVisible()) {
         return;
     }
-    if (!deterministicMNManager && !chainActive.Tip()) {
+    bool hasTip = false;
+    if (!deterministicMNManager) {
+        LOCK(cs_main);
+        hasTip = (chainActive.Tip() != nullptr);
+    }
+    if (!deterministicMNManager && !hasTip) {
         return;
     }
 

@@ -4,17 +4,38 @@
 
 #include "qt/kristatech/sharedmncontroller.h"
 
+#include "base58.h"
+#include "chainparams.h"
+#include "core_io.h"
+#include "evo/deterministicmns.h"
+#include "evo/sharedmn.h"
+#include "netbase.h"
 #include "qt/bitcoinunits.h"
 #include "rpc/protocol.h"
 #include "rpc/server.h"
+#include "script/interpreter.h"
+#include "script/standard.h"
+#include "streams.h"
 #include "utilmoneystr.h"
+#include "utilstrencodings.h"
+#include "version.h"
+#ifdef ENABLE_WALLET
+#include "script/ismine.h"
+#include "wallet/wallet.h"
+#endif
 
+#include <QCoreApplication>
 #include <QMap>
 #include <QMetaObject>
 #include <QPointer>
 #include <QRunnable>
 #include <QSet>
 #include <QThreadPool>
+
+#include <algorithm>
+#include <exception>
+#include <map>
+#include <set>
 
 namespace {
 
@@ -119,7 +140,7 @@ SharedMNController::SharedMNController(WalletModel* walletModel, QObject* parent
 
 SharedMNController::~SharedMNController()
 {
-    m_pendingUnlocks.clear();
+    m_alive->store(false);
 }
 
 void SharedMNController::setWalletModel(WalletModel* model)
@@ -132,27 +153,25 @@ void SharedMNController::callRpc(const QString& method,
                                  RpcCallback callback,
                                  std::shared_ptr<WalletModel::UnlockContext> unlockCtx)
 {
-    const quint64 reqId = m_nextReqId++;
-    if (unlockCtx) {
-        m_pendingUnlocks.insert(reqId, std::move(unlockCtx));
-    }
-
-    QPointer<SharedMNController> self(this);
+    const std::shared_ptr<std::atomic<bool>> alive = m_alive;
     auto* task = new RpcWorkerRunnable(
         method,
         params,
-        [self, reqId, callback](bool ok, const UniValue& res, const QString& rawErr) {
-            if (!self) return;
+        [alive, callback = std::move(callback), unlockCtx = std::move(unlockCtx)](
+            bool ok, const UniValue& res, const QString& rawErr) mutable {
+            QCoreApplication* app = QCoreApplication::instance();
+            if (!app) {
+                return;
+            }
+            // Release UnlockContext strictly on the GUI thread AFTER the callback completes.
             QMetaObject::invokeMethod(
-                self.data(),
-                [self, reqId, callback, ok, res, rawErr]() {
-                    if (!self) return;
-                    const QString friendlyErr = ok ? QString() : formatRpcErrorForUser(rawErr);
-                    if (callback) {
+                app,
+                [alive, callback = std::move(callback), unlockCtx = std::move(unlockCtx), ok, res, rawErr]() mutable {
+                    if (alive->load() && callback) {
+                        const QString friendlyErr = ok ? QString() : formatRpcErrorForUser(rawErr);
                         callback(ok, res, friendlyErr);
                     }
-                    // Release UnlockContext on GUI thread AFTER callback completes.
-                    self->m_pendingUnlocks.remove(reqId);
+                    unlockCtx.reset();
                 },
                 Qt::QueuedConnection);
         });
@@ -344,12 +363,17 @@ void SharedMNController::decodePsbt(const QString& psbtBase64, RpcCallback callb
 void SharedMNController::walletProcessPsbt(const QString& psbtBase64,
                                            bool sign,
                                            std::shared_ptr<WalletModel::UnlockContext> unlockCtx,
-                                           RpcCallback callback)
+                                           RpcCallback callback,
+                                           const QStringList& signOutpoints)
 {
     UniValue params(UniValue::VARR);
     params.push_back(psbtBase64.trimmed().toStdString());
     params.push_back(UniValue(sign));
     params.push_back("ALL");
+    if (!signOutpoints.isEmpty()) {
+        params.push_back(UniValue(true));
+        params.push_back(StringListToUniArray(signOutpoints));
+    }
     callRpc(QStringLiteral("walletprocesspsbt"), params, std::move(callback), std::move(unlockCtx));
 }
 
@@ -384,6 +408,7 @@ void SharedMNController::protxRegisterSharedPrepare(const QString& colTxid,
                                                     int opRewardBps,
                                                     const QVector<SharedMNParticipantEntry>& participants,
                                                     const QString& opBlsPoP,
+                                                    std::shared_ptr<WalletModel::UnlockContext> unlockCtx,
                                                     RpcCallback callback)
 {
     UniValue authObj(UniValue::VOBJ);
@@ -403,7 +428,7 @@ void SharedMNController::protxRegisterSharedPrepare(const QString& colTxid,
     if (!opBlsPoP.trimmed().isEmpty()) {
         params.push_back(opBlsPoP.trimmed().toStdString());
     }
-    callRpc(QStringLiteral("protx"), params, std::move(callback));
+    callRpc(QStringLiteral("protx"), params, std::move(callback), std::move(unlockCtx));
 }
 
 void SharedMNController::protxRegisterSharedKeypath(const QString& colTxid,
@@ -417,6 +442,7 @@ void SharedMNController::protxRegisterSharedKeypath(const QString& colTxid,
                                                     const QString& txHex,
                                                     const QString& signature64Hex,
                                                     const QString& opBlsPoP,
+                                                    std::shared_ptr<WalletModel::UnlockContext> unlockCtx,
                                                     RpcCallback callback)
 {
     UniValue authObj(UniValue::VOBJ);
@@ -438,7 +464,7 @@ void SharedMNController::protxRegisterSharedKeypath(const QString& colTxid,
     if (!opBlsPoP.trimmed().isEmpty()) {
         params.push_back(opBlsPoP.trimmed().toStdString());
     }
-    callRpc(QStringLiteral("protx"), params, std::move(callback));
+    callRpc(QStringLiteral("protx"), params, std::move(callback), std::move(unlockCtx));
 }
 
 void SharedMNController::protxUpdateRegistrarPrepare(const QString& proTxHash,
@@ -446,6 +472,7 @@ void SharedMNController::protxUpdateRegistrarPrepare(const QString& proTxHash,
                                                      const QString& voteAddr,
                                                      const QString& leafScriptHex,
                                                      const QString& opBlsPoP,
+                                                     std::shared_ptr<WalletModel::UnlockContext> unlockCtx,
                                                      RpcCallback callback)
 {
     UniValue authObj(UniValue::VOBJ);
@@ -461,7 +488,7 @@ void SharedMNController::protxUpdateRegistrarPrepare(const QString& proTxHash,
     if (!opBlsPoP.trimmed().isEmpty()) {
         params.push_back(opBlsPoP.trimmed().toStdString());
     }
-    callRpc(QStringLiteral("protx"), params, std::move(callback));
+    callRpc(QStringLiteral("protx"), params, std::move(callback), std::move(unlockCtx));
 }
 
 void SharedMNController::protxUpdateRegistrarTapscript(const QString& proTxHash,
@@ -472,6 +499,7 @@ void SharedMNController::protxUpdateRegistrarTapscript(const QString& proTxHash,
                                                        const QString& controlBlockHex,
                                                        const QStringList& signatures,
                                                        const QString& opBlsPoP,
+                                                       std::shared_ptr<WalletModel::UnlockContext> unlockCtx,
                                                        RpcCallback callback)
 {
     UniValue authObj(UniValue::VOBJ);
@@ -490,7 +518,7 @@ void SharedMNController::protxUpdateRegistrarTapscript(const QString& proTxHash,
     if (!opBlsPoP.trimmed().isEmpty()) {
         params.push_back(opBlsPoP.trimmed().toStdString());
     }
-    callRpc(QStringLiteral("protx"), params, std::move(callback));
+    callRpc(QStringLiteral("protx"), params, std::move(callback), std::move(unlockCtx));
 }
 
 void SharedMNController::protxInfo(const QString& proTxHash, RpcCallback callback)
@@ -643,6 +671,57 @@ void SharedMNController::buildCtvExit(const QString& colTxid,
     callRpc(QStringLiteral("sharedmn"), params, std::move(callback), std::move(unlockCtx));
 }
 
+namespace {
+
+bool IsHexStrFixedLen(const QString& hex, int expectedLen)
+{
+    const std::string s = hex.trimmed().toStdString();
+    return static_cast<int>(s.size()) == expectedLen && IsHex(s);
+}
+
+#ifdef ENABLE_WALLET
+bool IsPsbtInputOwnedByLocalWallet(const COutPoint& prevout, const UniValue& psbtInputObj, bool& isLockedOut)
+{
+    isLockedOut = false;
+    if (!pwalletMain) {
+        return false;
+    }
+    LOCK(pwalletMain->cs_wallet);
+    isLockedOut = pwalletMain->IsLockedCoin(prevout.hash, prevout.n);
+    const auto it = pwalletMain->mapWallet.find(prevout.hash);
+    if (it != pwalletMain->mapWallet.end() && prevout.n < it->second.vout.size()) {
+        if (pwalletMain->IsMine(it->second.vout[prevout.n]) != ISMINE_NO) {
+            return true;
+        }
+    }
+    auto checkSpkHex = [](const UniValue& spkObj) -> bool {
+        if (!spkObj.isObject()) return false;
+        const UniValue& hexVal = find_value(spkObj, "hex");
+        if (!hexVal.isStr() || hexVal.get_str().empty() || (hexVal.get_str().size() % 2) != 0 || !IsHex(hexVal.get_str())) {
+            return false;
+        }
+        const std::vector<unsigned char> raw = ParseHex(hexVal.get_str());
+        if (raw.empty()) return false;
+        const CScript spk(raw.begin(), raw.end());
+        return IsMine(*pwalletMain, spk) != ISMINE_NO;
+    };
+    const UniValue& witUtxo = find_value(psbtInputObj, "witness_utxo");
+    if (witUtxo.isObject() && checkSpkHex(find_value(witUtxo, "scriptPubKey"))) {
+        return true;
+    }
+    const UniValue& nonWit = find_value(psbtInputObj, "non_witness_utxo");
+    const UniValue& voutArr = nonWit.isObject() ? find_value(nonWit, "vout") : NullUniValue;
+    if (voutArr.isArray() && prevout.n < voutArr.size()) {
+        if (checkSpkHex(find_value(voutArr[prevout.n], "scriptPubKey"))) {
+            return true;
+        }
+    }
+    return false;
+}
+#endif
+
+} // namespace
+
 bool SharedMNController::auditFundingPsbt(const UniValue& decodedPsbt,
                                           const SharedMNSession& session,
                                           const QString& myPubKey,
@@ -678,14 +757,32 @@ bool SharedMNController::auditFundingPsbt(const UniValue& decodedPsbt,
         return false;
     }
 
-    // Check 1 & 3: Outputs must contain exact collateral to verified vault + ONLY known change addresses
-    QSet<QString> knownChangeAddrs;
-    for (const SharedMNParticipantEntry& p : session.participants) {
-        if (!p.changeAddress.trimmed().isEmpty()) {
-            knownChangeAddrs.insert(p.changeAddress.trimmed());
+    // Build expected unique funding input & change address tables from session participants
+    QMap<QString, int> expectedInputs;
+    QMap<QString, int> changeAddrOwner;
+    for (int idx = 0; idx < session.participants.size(); ++idx) {
+        const SharedMNParticipantEntry& p = session.participants[idx];
+        if (!p.hasFundingInput()) {
+            errOut = QStringLiteral("Participant %1 funding input has not been set").arg(p.pubkey.left(12));
+            return false;
+        }
+        const QString inKey = QStringLiteral("%1:%2").arg(p.fundingTxid.trimmed().toLower()).arg(p.fundingVout);
+        if (expectedInputs.contains(inKey)) {
+            errOut = QStringLiteral("Duplicate declared funding input %1 in session").arg(inKey);
+            return false;
+        }
+        expectedInputs.insert(inKey, idx);
+        const QString chgAddr = p.changeAddress.trimmed();
+        if (!chgAddr.isEmpty()) {
+            if (changeAddrOwner.contains(chgAddr)) {
+                errOut = QStringLiteral("Duplicate participant change address %1 in session").arg(chgAddr);
+                return false;
+            }
+            changeAddrOwner.insert(chgAddr, idx);
         }
     }
 
+    // Check 1 & 3: Outputs must contain exact collateral to verified vault + ONLY known change addresses within contribution bounds
     int vaultMatchCount = 0;
     qint64 myChangeOutSat = 0;
     qint64 totalOutSat = 0;
@@ -709,13 +806,23 @@ bool SharedMNController::auditFundingPsbt(const UniValue& decodedPsbt,
                 return false;
             }
             ++vaultMatchCount;
-        } else if (knownChangeAddrs.contains(outAddr)) {
+        } else if (changeAddrOwner.contains(outAddr)) {
             if (seenChangeAddrs.contains(outAddr)) {
                 errOut = QStringLiteral("Duplicate change output to %1").arg(outAddr);
                 return false;
             }
             seenChangeAddrs.insert(outAddr);
-            if (!me.changeAddress.trimmed().isEmpty() && outAddr == me.changeAddress.trimmed()) {
+            const int ownerIdx = changeAddrOwner.value(outAddr);
+            const SharedMNParticipantEntry& ownerPart = session.participants[ownerIdx];
+            const qint64 maxExpectedChange = ownerPart.fundingAmountSat - session.shareAmountForBps(ownerPart.shareBps);
+            if (outSat > maxExpectedChange) {
+                errOut = QStringLiteral("Participant change output to %1 (%2 sat) exceeds contribution surplus (%3 sat)")
+                             .arg(outAddr)
+                             .arg(outSat)
+                             .arg(maxExpectedChange);
+                return false;
+            }
+            if (ownerIdx == myIdx) {
                 myChangeOutSat += outSat;
             }
         } else {
@@ -730,12 +837,26 @@ bool SharedMNController::auditFundingPsbt(const UniValue& decodedPsbt,
         return false;
     }
 
-    // Check 2: Verify local input is included with exact UTXO value and net outflow matches share + fee buffer
+    // Check 2: Audit EVERY input — reject duplicates, unknown inputs, extra local wallet inputs, or locked collaterals
     bool foundMyInput = false;
     qint64 totalInSat = 0;
+    QSet<QString> seenInputs;
+    const QString myInputKey = QStringLiteral("%1:%2").arg(me.fundingTxid.trimmed().toLower()).arg(me.fundingVout);
     for (size_t i = 0; i < vinArr.size(); ++i) {
-        const QString inTxid = QString::fromStdString(find_value(vinArr[i], "txid").get_str()).toLower();
-        const int inVout = find_value(vinArr[i], "vout").isNum() ? find_value(vinArr[i], "vout").get_int() : -1;
+        const UniValue& txidVal = find_value(vinArr[i], "txid");
+        const UniValue& voutVal = find_value(vinArr[i], "vout");
+        const QString inTxid = txidVal.isStr() ? QString::fromStdString(txidVal.get_str()).trimmed().toLower() : QString();
+        const int inVout = voutVal.isNum() ? voutVal.get_int() : -1;
+        if (!IsHexStrFixedLen(inTxid, 64) || inVout < 0) {
+            errOut = QStringLiteral("Malformed outpoint in PSBT input %1").arg(static_cast<int>(i));
+            return false;
+        }
+        const QString inKey = QStringLiteral("%1:%2").arg(inTxid).arg(inVout);
+        if (seenInputs.contains(inKey)) {
+            errOut = QStringLiteral("Duplicate input outpoint %1 detected in PSBT").arg(inKey);
+            return false;
+        }
+        seenInputs.insert(inKey);
 
         qint64 inputSat = -1;
         const UniValue& witUtxo = find_value(psbtInputs[i], "witness_utxo");
@@ -767,13 +888,40 @@ bool SharedMNController::auditFundingPsbt(const UniValue& decodedPsbt,
         }
         totalInSat += inputSat;
 
-        if (inTxid == me.fundingTxid.trimmed().toLower() && inVout == me.fundingVout) {
-            if (inputSat != me.fundingAmountSat) {
-                errOut = QStringLiteral("Your PSBT input value (%1 sat) differs from selected UTXO (%2 sat)")
-                             .arg(inputSat)
-                             .arg(me.fundingAmountSat);
+#ifdef ENABLE_WALLET
+        {
+            bool isLocked = false;
+            const COutPoint prevout(uint256S(inTxid.toStdString()), static_cast<uint32_t>(inVout));
+            const bool isMineInput = IsPsbtInputOwnedByLocalWallet(prevout, psbtInputs[i], isLocked);
+            if (inKey != myInputKey && (isMineInput || isLocked)) {
+                errOut = QStringLiteral("Security violation: PSBT includes unauthorized extra local wallet input %1").arg(inKey);
                 return false;
             }
+            if (inKey == myInputKey && isLocked) {
+                errOut = QStringLiteral("Security violation: funding input %1 is a locked UTXO (e.g. masternode collateral)").arg(inKey);
+                return false;
+            }
+        }
+#endif
+
+        if (!expectedInputs.contains(inKey)) {
+            errOut = QStringLiteral("Unauthorized extra input detected in PSBT: %1").arg(inKey);
+            return false;
+        }
+        const int partIdx = expectedInputs.value(inKey);
+        const SharedMNParticipantEntry& part = session.participants[partIdx];
+        if (inputSat != part.fundingAmountSat) {
+            errOut = (partIdx == myIdx)
+                ? QStringLiteral("Your PSBT input value (%1 sat) differs from selected UTXO (%2 sat)")
+                      .arg(inputSat)
+                      .arg(me.fundingAmountSat)
+                : QStringLiteral("Participant %1 PSBT input value (%2 sat) differs from declared UTXO (%3 sat)")
+                      .arg(part.pubkey.left(12))
+                      .arg(inputSat)
+                      .arg(part.fundingAmountSat);
+            return false;
+        }
+        if (partIdx == myIdx) {
             foundMyInput = true;
         }
     }
@@ -781,6 +929,12 @@ bool SharedMNController::auditFundingPsbt(const UniValue& decodedPsbt,
         errOut = QStringLiteral("Your selected funding UTXO (%1:%2) is missing from the PSBT")
                      .arg(me.fundingTxid.left(12))
                      .arg(me.fundingVout);
+        return false;
+    }
+    if (seenInputs.size() != expectedInputs.size()) {
+        errOut = QStringLiteral("PSBT input count (%1) does not match declared participant inputs (%2)")
+                     .arg(seenInputs.size())
+                     .arg(expectedInputs.size());
         return false;
     }
 
@@ -807,7 +961,7 @@ bool SharedMNController::auditFundingPsbt(const UniValue& decodedPsbt,
         "✓ Kasa çıktısı: %1 KRISTA → %2\n"
         "✓ Senin girdin: %3 KRISTA | Para üstü: %4 KRISTA\n"
         "✓ Net çıkışın: %5 KRISTA (Pay: %6 + Ağ ücreti payı: %7)\n"
-        "✓ Bilinmeyen veya fazladan çıktı yok (toplam %8 çıktı doğrulandı).")
+        "✓ Tüm %8 girdi ve %9 çıktı doğrulandı; fazladan/kilitli yerel UTXO yok.")
                      .arg(BitcoinUnits::format(BitcoinUnits::PIV, session.collateralSat),
                           session.vault.taprootAddress,
                           BitcoinUnits::format(BitcoinUnits::PIV, me.fundingAmountSat),
@@ -815,7 +969,418 @@ bool SharedMNController::auditFundingPsbt(const UniValue& decodedPsbt,
                           BitcoinUnits::format(BitcoinUnits::PIV, myNetOutflowSat),
                           BitcoinUnits::format(BitcoinUnits::PIV, myExpectedShareSat),
                           BitcoinUnits::format(BitcoinUnits::PIV, myFeePaidSat))
+                     .arg(vinArr.size())
                      .arg(static_cast<int>(voutArr.size()));
+    return true;
+}
+
+bool SharedMNController::verifyProRegDraftForSigning(const SharedMNSession& session, QString& errOut)
+{
+    if (!session.vault.isPopulated() || !session.vault.verifiedLocally) {
+        errOut = QStringLiteral("Vault must be independently verified locally before MuSig2 ProRegTx signing");
+        return false;
+    }
+    if (!IsHexStrFixedLen(session.colTxid, 64) || session.colVout < 0) {
+        errOut = QStringLiteral("Collateral outpoint is missing or invalid");
+        return false;
+    }
+    if (session.protx.txHex.trimmed().isEmpty() || !IsHexStrFixedLen(session.protx.keyPathMsgHash, 64)) {
+        errOut = QStringLiteral("Prepared ProRegTx draft (txHex / keyPathMsgHash) is incomplete");
+        return false;
+    }
+
+    CTransaction tx;
+    if (!DecodeHexTx(tx, session.protx.txHex.trimmed().toStdString(), true) || tx.vin.empty() || tx.vout.empty()) {
+        errOut = QStringLiteral("Failed to decode prepared ProRegTx txHex");
+        return false;
+    }
+
+    const COutPoint colOut(uint256S(session.colTxid.trimmed().toStdString()), static_cast<uint32_t>(session.colVout));
+    for (const CTxIn& txin : tx.vin) {
+        if (txin.prevout == colOut) {
+            errOut = QStringLiteral("Security violation: prepared ProRegTx transaction attempts to spend the shared MN collateral");
+            return false;
+        }
+    }
+
+    size_t opRetCount = 0;
+    for (const CTxOut& txout : tx.vout) {
+        if (txout.nValue == 0 && !txout.scriptPubKey.empty() && txout.scriptPubKey[0] == OP_RETURN) {
+            ++opRetCount;
+        }
+    }
+    if (opRetCount != 1) {
+        errOut = QStringLiteral("Prepared ProRegTx must contain exactly one OP_RETURN payload output");
+        return false;
+    }
+
+    std::vector<unsigned char> vchPayload;
+    bool fMalformed = false;
+    const dip3::ProTxType proType = dip3::ExtractProTxPayload(tx, vchPayload, fMalformed);
+    if (fMalformed || proType != dip3::PROTX_REG) {
+        errOut = QStringLiteral("Prepared ProRegTx OP_RETURN payload is missing, malformed, or not PROTX_REG");
+        return false;
+    }
+
+    dip3::CProRegTx ptx;
+    try {
+        CDataStream ss(vchPayload, SER_NETWORK, PROTOCOL_VERSION);
+        ss >> ptx;
+        if (!ss.empty()) {
+            errOut = QStringLiteral("Prepared ProRegTx payload has unexpected trailing bytes");
+            return false;
+        }
+    } catch (const std::exception& e) {
+        errOut = QStringLiteral("Failed to deserialize ProRegTx payload: %1").arg(QString::fromStdString(e.what()));
+        return false;
+    }
+
+    if (ptx.nVersion != 3 || ptx.nAuthMode != dip3::PROTX_AUTH_TAPROOT_KEYPATH) {
+        errOut = QStringLiteral("Prepared ProRegTx version/authMode must be v3 + Taproot key-path");
+        return false;
+    }
+    if (ptx.collateralOutpoint != colOut) {
+        errOut = QStringLiteral("Prepared ProRegTx collateral outpoint does not match session collateral");
+        return false;
+    }
+    const std::string actualOwnerHex = HexStr(ptx.pubKeyOwner.begin(), ptx.pubKeyOwner.end());
+    if (actualOwnerHex != session.vault.ownerPubKey.trimmed().toLower().toStdString()) {
+        errOut = QStringLiteral("Prepared ProRegTx owner key does not match locally verified vault Taproot owner key");
+        return false;
+    }
+    if (static_cast<int>(ptx.nOperatorReward) != session.protx.opRewardBps) {
+        errOut = QStringLiteral("Prepared ProRegTx operatorReward differs from agreed session operator fee");
+        return false;
+    }
+
+    const std::string expectedOpBlsHex = session.protx.opBlsPub.trimmed().toLower().toStdString();
+    const std::string actualOpBlsHex = HexStr(ptx.blsPubKeyOperator.begin(), ptx.blsPubKeyOperator.end());
+    if (!ptx.blsPubKeyOperator.IsValid() || actualOpBlsHex != expectedOpBlsHex) {
+        errOut = QStringLiteral("Prepared ProRegTx operator BLS pubkey does not match agreed operator");
+        return false;
+    }
+    if (!ptx.blsPoP.IsValid() || !ptx.blsPoP.VerifyPoP(ptx.blsPubKeyOperator)) {
+        errOut = QStringLiteral("Prepared ProRegTx operator BLS proof-of-possession is invalid");
+        return false;
+    }
+    if (!session.protx.opBlsPoP.trimmed().isEmpty() &&
+        HexStr(ptx.blsPoP.begin(), ptx.blsPoP.end()) != session.protx.opBlsPoP.trimmed().toLower().toStdString()) {
+        errOut = QStringLiteral("Prepared ProRegTx operator BLS PoP does not match session draft");
+        return false;
+    }
+
+    const CTxDestination voteDest = DecodeDestination(session.protx.voteAddr.trimmed().toStdString());
+    const CKeyID* voteKeyId = boost::get<CKeyID>(&voteDest);
+    if (!voteKeyId || ptx.keyIDVoting != *voteKeyId) {
+        errOut = QStringLiteral("Prepared ProRegTx voting keyID does not match agreed session voting address");
+        return false;
+    }
+
+    CService expectedService;
+    if (!Lookup(session.protx.service.trimmed().toStdString().c_str(), expectedService, Params().GetDefaultPort(), false) ||
+        !expectedService.IsValid() || expectedService.GetPort() == 0 || ptx.addr != expectedService) {
+        errOut = QStringLiteral("Prepared ProRegTx IP:port does not match agreed session service address");
+        return false;
+    }
+
+    if (ptx.vPayees.size() != static_cast<size_t>(session.participants.size())) {
+        errOut = QStringLiteral("Prepared ProRegTx payee count differs from session participants");
+        return false;
+    }
+    std::map<CScript, uint16_t> expectedPayees;
+    uint32_t expectedTotalBps = 0;
+    for (const SharedMNParticipantEntry& p : session.participants) {
+        const CTxDestination dest = DecodeDestination(p.payoutAddress.trimmed().toStdString());
+        if (!IsValidDestination(dest) || p.shareBps <= 0) {
+            errOut = QStringLiteral("Invalid participant payout address or share in session");
+            return false;
+        }
+        const CScript spk = GetScriptForDestination(dest);
+        if (!expectedPayees.emplace(spk, static_cast<uint16_t>(p.shareBps)).second) {
+            errOut = QStringLiteral("Duplicate participant payout script in session");
+            return false;
+        }
+        expectedTotalBps += static_cast<uint32_t>(p.shareBps);
+    }
+    if (expectedTotalBps != dip3::SHARED_MN_TOTAL_BPS) {
+        errOut = QStringLiteral("Session participant shares do not sum to 10000 bps");
+        return false;
+    }
+    std::set<CScript> seenActualPayees;
+    for (const dip3::CMasternodePayeeShare& share : ptx.vPayees) {
+        auto it = expectedPayees.find(share.scriptPubKey);
+        if (it == expectedPayees.end() || it->second != share.nShareBps || !seenActualPayees.insert(share.scriptPubKey).second) {
+            errOut = QStringLiteral("Security violation: prepared ProRegTx payees do not match agreed participant shares");
+            return false;
+        }
+    }
+
+    const uint256 actualInputsHash = dip3::CalcProTxInputsHash(tx);
+    if (!session.protx.inputsHash.trimmed().isEmpty() &&
+        actualInputsHash.ToString() != session.protx.inputsHash.trimmed().toLower().toStdString()) {
+        errOut = QStringLiteral("Prepared ProRegTx inputsHash does not match transaction inputs");
+        return false;
+    }
+
+    ptx.inputsHash = actualInputsHash;
+    ptx.vchSig.clear();
+    ptx.tapscriptAuth = dip3::CProTxTapscriptAuth();
+    const uint256 expectedSignHash = ptx.GetSignHash();
+    const uint256 expectedKeyPathHash = dip3::ComputeProTxKeyPathSigHash(expectedSignHash);
+    if (HexStr(expectedKeyPathHash.begin(), expectedKeyPathHash.end()) !=
+        session.protx.keyPathMsgHash.trimmed().toLower().toStdString()) {
+        errOut = QStringLiteral("Security violation: ProRegTx keyPathMsgHash does not match verified ProRegTx txHex");
+        return false;
+    }
+    if (!session.protx.signHash.trimmed().isEmpty() &&
+        HexStr(expectedSignHash.begin(), expectedSignHash.end()) != session.protx.signHash.trimmed().toLower().toStdString()) {
+        errOut = QStringLiteral("Prepared ProRegTx signHash does not match verified ProRegTx payload");
+        return false;
+    }
+    return true;
+}
+
+bool SharedMNController::verifyCoopExitDraftForSigning(const SharedMNSession& session, QString& errOut)
+{
+    if (!session.vault.isPopulated() || !session.vault.verifiedLocally) {
+        errOut = QStringLiteral("Vault must be independently verified locally before MuSig2 Cooperative Exit signing");
+        return false;
+    }
+    if (!IsHexStrFixedLen(session.colTxid, 64) || session.colVout < 0) {
+        errOut = QStringLiteral("Collateral outpoint is missing or invalid");
+        return false;
+    }
+    if (session.coopExit.txHex.trimmed().isEmpty() || !IsHexStrFixedLen(session.coopExit.keyPathMsgHash, 64)) {
+        errOut = QStringLiteral("Prepared Cooperative Exit draft (txHex / keyPathMsgHash) is incomplete");
+        return false;
+    }
+
+    std::vector<sharedmn::SharedMNParticipant> vParts;
+    vParts.reserve(session.participants.size());
+    for (const SharedMNParticipantEntry& p : session.participants) {
+        if (!IsHexStrFixedLen(p.pubkey, 66)) {
+            errOut = QStringLiteral("Invalid compressed participant pubkey in session");
+            return false;
+        }
+        const std::vector<unsigned char> pkBytes = ParseHex(p.pubkey.trimmed().toStdString());
+        const CPubKey pubkey(pkBytes.begin(), pkBytes.end());
+        if (!pubkey.IsCompressed() || !pubkey.IsFullyValid()) {
+            errOut = QStringLiteral("Invalid secp256k1 pubkey in session participants");
+            return false;
+        }
+        const CTxDestination dest = DecodeDestination(p.payoutAddress.trimmed().toStdString());
+        if (!IsValidDestination(dest) || p.shareBps <= 0) {
+            errOut = QStringLiteral("Invalid participant payout destination or share in session");
+            return false;
+        }
+        sharedmn::SharedMNParticipant sp;
+        sp.controlPubKey = pubkey;
+        sp.xOnlyPubKey = CXOnlyPubKey(pubkey);
+        sp.nShareBps = static_cast<uint16_t>(p.shareBps);
+        sp.payoutScript = GetScriptForDestination(dest);
+        sp.refundScript = sp.payoutScript;
+        vParts.push_back(std::move(sp));
+    }
+
+    const qint64 effectiveFee = (session.coopExit.feeSat > 0) ? session.coopExit.feeSat : session.refundFeeSat;
+    if (effectiveFee <= 0 || effectiveFee > session.refundFeeSat || effectiveFee > sharedmn::MAX_CTV_REFUND_FEE) {
+        errOut = QStringLiteral("Security violation: Cooperative Exit fee (%1 sat) exceeds agreed vault refund fee (%2 sat)")
+                     .arg(effectiveFee)
+                     .arg(session.refundFeeSat);
+        return false;
+    }
+
+    sharedmn::SharedMNVault vault;
+    std::string strErr;
+    if (!sharedmn::DeriveSharedMNVault(sharedmn::VaultMode::TRUSTLESS,
+                                       session.csvLock,
+                                       static_cast<uint16_t>(session.adminM),
+                                       session.collateralSat,
+                                       effectiveFee,
+                                       vParts,
+                                       vault,
+                                       strErr)) {
+        errOut = QString::fromStdString(strErr);
+        return false;
+    }
+
+    if (QString::fromStdString(vault.taprootAddress) != session.vault.taprootAddress.trimmed() ||
+        HexStr(vault.canonicalOwnerPubKey.begin(), vault.canonicalOwnerPubKey.end()) !=
+            session.vault.ownerPubKey.trimmed().toLower().toStdString() ||
+        HexStr(vault.merkleRoot.begin(), vault.merkleRoot.end()) !=
+            session.vault.merkleRoot.trimmed().toLower().toStdString()) {
+        errOut = QStringLiteral("Security violation: reconstructed vault parameters do not match verified session vault");
+        return false;
+    }
+
+    const COutPoint colOut(uint256S(session.colTxid.trimmed().toStdString()), static_cast<uint32_t>(session.colVout));
+    CMutableTransaction expectedTx;
+    uint256 expectedKeyPathSigHash;
+    if (!sharedmn::BuildCoopExitTransaction(vault, colOut, expectedTx, expectedKeyPathSigHash, strErr)) {
+        errOut = QString::fromStdString(strErr);
+        return false;
+    }
+
+    CTransaction decodedTx;
+    if (!DecodeHexTx(decodedTx, session.coopExit.txHex.trimmed().toStdString(), true)) {
+        errOut = QStringLiteral("Failed to decode Cooperative Exit txHex");
+        return false;
+    }
+    if (decodedTx.nVersion != expectedTx.nVersion || decodedTx.nLockTime != expectedTx.nLockTime ||
+        decodedTx.vin.size() != 1 || decodedTx.vin[0].prevout != colOut ||
+        decodedTx.vin[0].nSequence != expectedTx.vin[0].nSequence ||
+        decodedTx.vout.size() != expectedTx.vout.size()) {
+        errOut = QStringLiteral("Security violation: Cooperative Exit transaction structure differs from locally derived exit template");
+        return false;
+    }
+    for (size_t i = 0; i < expectedTx.vout.size(); ++i) {
+        if (decodedTx.vout[i].scriptPubKey != expectedTx.vout[i].scriptPubKey ||
+            decodedTx.vout[i].nValue != expectedTx.vout[i].nValue) {
+            errOut = QStringLiteral("Security violation: Cooperative Exit output %1 differs from agreed participant payout")
+                         .arg(static_cast<int>(i));
+            return false;
+        }
+    }
+
+    if (HexStr(expectedKeyPathSigHash.begin(), expectedKeyPathSigHash.end()) !=
+        session.coopExit.keyPathMsgHash.trimmed().toLower().toStdString()) {
+        errOut = QStringLiteral("Security violation: Cooperative Exit keyPathMsgHash does not match verified BIP-341 sighash");
+        return false;
+    }
+    if (!session.coopExit.txid.trimmed().isEmpty() &&
+        decodedTx.GetHash().ToString() != session.coopExit.txid.trimmed().toLower().toStdString()) {
+        errOut = QStringLiteral("Cooperative Exit txid mismatch");
+        return false;
+    }
+    return true;
+}
+
+bool SharedMNController::verifyRotationDraftForSigning(const SharedMNSession& session, QString& errOut)
+{
+    if (!session.vault.isPopulated() || !session.vault.verifiedLocally) {
+        errOut = QStringLiteral("Vault must be independently verified locally before operator rotation signing");
+        return false;
+    }
+    if (!IsHexStrFixedLen(session.rotation.proTxHash, 64) ||
+        session.rotation.txHex.trimmed().isEmpty() ||
+        !IsHexStrFixedLen(session.rotation.signHash, 64)) {
+        errOut = QStringLiteral("Prepared operator rotation draft (proTxHash / txHex / signHash) is incomplete");
+        return false;
+    }
+    if (!session.protx.proTxHash.trimmed().isEmpty() &&
+        session.rotation.proTxHash.trimmed().toLower() != session.protx.proTxHash.trimmed().toLower()) {
+        errOut = QStringLiteral("Rotation target proTxHash does not match session registered ProTxHash");
+        return false;
+    }
+    const std::string leafHex = session.vault.leaf1ScriptHex.trimmed().toStdString();
+    if (leafHex.empty() || (leafHex.size() % 2) != 0 || !IsHex(leafHex)) {
+        errOut = QStringLiteral("Locally verified vault admin leaf1 script is missing or invalid");
+        return false;
+    }
+
+    CTransaction tx;
+    if (!DecodeHexTx(tx, session.rotation.txHex.trimmed().toStdString(), true) || tx.vin.empty() || tx.vout.empty()) {
+        errOut = QStringLiteral("Failed to decode prepared ProUpRegTx txHex");
+        return false;
+    }
+
+    if (IsHexStrFixedLen(session.colTxid, 64) && session.colVout >= 0) {
+        const COutPoint colOut(uint256S(session.colTxid.trimmed().toStdString()), static_cast<uint32_t>(session.colVout));
+        for (const CTxIn& txin : tx.vin) {
+            if (txin.prevout == colOut) {
+                errOut = QStringLiteral("Security violation: prepared ProUpRegTx transaction attempts to spend the shared MN collateral");
+                return false;
+            }
+        }
+    }
+
+    size_t opRetCount = 0;
+    for (const CTxOut& txout : tx.vout) {
+        if (txout.nValue == 0 && !txout.scriptPubKey.empty() && txout.scriptPubKey[0] == OP_RETURN) {
+            ++opRetCount;
+        }
+    }
+    if (opRetCount != 1) {
+        errOut = QStringLiteral("Prepared ProUpRegTx must contain exactly one OP_RETURN payload output");
+        return false;
+    }
+
+    std::vector<unsigned char> vchPayload;
+    bool fMalformed = false;
+    const dip3::ProTxType proType = dip3::ExtractProTxPayload(tx, vchPayload, fMalformed);
+    if (fMalformed || proType != dip3::PROTX_UPREG) {
+        errOut = QStringLiteral("Prepared ProUpRegTx OP_RETURN payload is missing, malformed, or not PROTX_UPREG");
+        return false;
+    }
+
+    dip3::CProUpRegTx ptx;
+    try {
+        CDataStream ss(vchPayload, SER_NETWORK, PROTOCOL_VERSION);
+        ss >> ptx;
+        if (!ss.empty()) {
+            errOut = QStringLiteral("Prepared ProUpRegTx payload has unexpected trailing bytes");
+            return false;
+        }
+    } catch (const std::exception& e) {
+        errOut = QStringLiteral("Failed to deserialize ProUpRegTx payload: %1").arg(QString::fromStdString(e.what()));
+        return false;
+    }
+
+    if (ptx.nVersion != 3) {
+        errOut = QStringLiteral("Prepared ProUpRegTx must use v3");
+        return false;
+    }
+    if (ptx.proTxHash != uint256S(session.rotation.proTxHash.trimmed().toStdString())) {
+        errOut = QStringLiteral("Prepared ProUpRegTx proTxHash does not match agreed ProTxHash");
+        return false;
+    }
+    if (!ptx.blsPubKeyOperator.IsValid() ||
+        HexStr(ptx.blsPubKeyOperator.begin(), ptx.blsPubKeyOperator.end()) !=
+            session.rotation.newOpBlsPub.trimmed().toLower().toStdString()) {
+        errOut = QStringLiteral("Prepared ProUpRegTx new operator BLS pubkey does not match agreed rotation target");
+        return false;
+    }
+    if (!ptx.blsPoP.IsValid() || !ptx.blsPoP.VerifyPoP(ptx.blsPubKeyOperator)) {
+        errOut = QStringLiteral("Prepared ProUpRegTx new operator BLS proof-of-possession is invalid");
+        return false;
+    }
+    if (!session.rotation.newOpBlsPoP.trimmed().isEmpty() &&
+        HexStr(ptx.blsPoP.begin(), ptx.blsPoP.end()) != session.rotation.newOpBlsPoP.trimmed().toLower().toStdString()) {
+        errOut = QStringLiteral("Prepared ProUpRegTx new operator BLS PoP does not match session draft");
+        return false;
+    }
+
+    const CTxDestination voteDest = DecodeDestination(session.rotation.newVoteAddr.trimmed().toStdString());
+    const CKeyID* voteKeyId = boost::get<CKeyID>(&voteDest);
+    if (!voteKeyId || ptx.keyIDVoting != *voteKeyId) {
+        errOut = QStringLiteral("Prepared ProUpRegTx voting keyID does not match agreed new voting address");
+        return false;
+    }
+
+    ptx.inputsHash = dip3::CalcProTxInputsHash(tx);
+    ptx.vchSig.clear();
+    ptx.tapscriptAuth = dip3::CProTxTapscriptAuth();
+    const uint256 expectedSignHash = ptx.GetSignHash();
+    if (HexStr(expectedSignHash.begin(), expectedSignHash.end()) !=
+        session.rotation.signHash.trimmed().toLower().toStdString()) {
+        errOut = QStringLiteral("Security violation: ProUpRegTx signHash does not match verified ProUpRegTx payload");
+        return false;
+    }
+
+    const std::vector<unsigned char> leafBytes = ParseHex(leafHex);
+    const uint256 expectedLeafHash = ComputeTapLeafHash(0xc0, CScript(leafBytes.begin(), leafBytes.end()));
+    const uint256 expectedTapscriptMsgHash = dip3::ComputeProTxTapscriptSigHash(expectedLeafHash, expectedSignHash);
+    if (!session.rotation.leafHash.trimmed().isEmpty() &&
+        HexStr(expectedLeafHash.begin(), expectedLeafHash.end()) != session.rotation.leafHash.trimmed().toLower().toStdString()) {
+        errOut = QStringLiteral("Prepared ProUpRegTx leafHash does not match verified vault leaf1");
+        return false;
+    }
+    if (!session.rotation.tapscriptMsgHash.trimmed().isEmpty() &&
+        HexStr(expectedTapscriptMsgHash.begin(), expectedTapscriptMsgHash.end()) !=
+            session.rotation.tapscriptMsgHash.trimmed().toLower().toStdString()) {
+        errOut = QStringLiteral("Security violation: ProUpRegTx tapscriptMsgHash does not match verified leaf+signHash");
+        return false;
+    }
     return true;
 }
 

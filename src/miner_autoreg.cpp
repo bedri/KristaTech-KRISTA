@@ -27,6 +27,7 @@
 #include "utilmoneystr.h"
 #include "utilstrencodings.h"
 
+#include <algorithm>
 #include <atomic>
 #include <boost/thread.hpp>
 #include <thread>
@@ -116,6 +117,8 @@ void AutoRegisterMiner(CWallet* pwallet, const CPubKey& pubkey)
     {
         LOCK2(cs_main, pwallet->cs_wallet);
         const int nCurH = chainActive.Height();
+        const int nCoinLockPeriod = ((Params().NetworkID() == CBaseChainParams::TESTNET || Params().NetworkID() == CBaseChainParams::REGTEST) &&
+                                     IsModelDActive(nCurH + 1)) ? 100 : 2880;
         const int nFundedRenewWindow = ((Params().NetworkID() == CBaseChainParams::TESTNET || Params().NetworkID() == CBaseChainParams::REGTEST) &&
                                         IsModelDActive(nCurH + 1)) ? 15 : 240;
         const int nZeroRenewWindow = ((Params().NetworkID() == CBaseChainParams::TESTNET || Params().NetworkID() == CBaseChainParams::REGTEST) &&
@@ -132,7 +135,7 @@ void AutoRegisterMiner(CWallet* pwallet, const CPubKey& pubkey)
                 strInitialTrack = info.track;
                 nInitialUnlockHeight = info.nUnlockHeight;
                 if (isFundedKey) {
-                    const int64_t nRem = (info.nUnlockHeight > nCurH) ? (info.nUnlockHeight - nCurH) : 2880;
+                    const int64_t nRem = (info.nUnlockHeight > 0) ? std::max<int64_t>(0, info.nUnlockHeight - nCurH) : nCoinLockPeriod;
                     if (info.track == "masternode" || nRem > nFundedRenewWindow) {
                         return;
                     }
@@ -157,7 +160,7 @@ void AutoRegisterMiner(CWallet* pwallet, const CPubKey& pubkey)
                     continue;
                 }
                 if (info.track == "coin_lock") {
-                    const int64_t nRem = (info.nUnlockHeight > nCurH) ? (info.nUnlockHeight - nCurH) : 2880;
+                    const int64_t nRem = (info.nUnlockHeight > 0) ? std::max<int64_t>(0, info.nUnlockHeight - nCurH) : nCoinLockPeriod;
                     if (nRem > nFundedRenewWindow) {
                         return;
                     }
@@ -276,11 +279,11 @@ void AutoRegisterMiner(CWallet* pwallet, const CPubKey& pubkey)
     }
 
     static RecursiveMutex cs_last_reg_send;
-    static int nLastRegSendHeight = 0;
+    static int nNextRegRetryHeight = 0;
     {
         LOCK2(cs_main, cs_last_reg_send);
-        if (nLastRegSendHeight > 0 && chainActive.Height() - nLastRegSendHeight < 50) {
-            // We already sent a registration transaction recently (less than 50 blocks ago)
+        if (nNextRegRetryHeight > 0 && chainActive.Height() < nNextRegRetryHeight) {
+            // Backoff active from previous registration attempt or failure
             return;
         }
     }
@@ -359,7 +362,9 @@ void AutoRegisterMiner(CWallet* pwallet, const CPubKey& pubkey)
 
         if (IsModelDActive(nCurrentHeight) && fShouldAutoSelectCoinLock && pubkey.IsCompressed() && nMatureCoinLockBal >= MINER_REGISTRATION_LOCK_AMOUNT + 1 * CENT) {
             // Renew our existing Coin-Lock seat or fill a vacant 250 KRISTA Coin-Lock quota slot!
-            int64_t locktime = nCurrentHeight + 2900;
+            const int nCoinLockPeriodNow = ((Params().NetworkID() == CBaseChainParams::TESTNET || Params().NetworkID() == CBaseChainParams::REGTEST) &&
+                                            IsModelDActive(nCurrentHeight + 1)) ? 100 : 2880;
+            int64_t locktime = nCurrentHeight + nCoinLockPeriodNow + 20;
             if (!minerBlsKey.IsValid()) {
                 LogPrintf("AutoRegisterMiner: Valid BLS key required to build Coin-Lock registration.\n");
                 return;
@@ -591,23 +596,42 @@ void AutoRegisterMiner(CWallet* pwallet, const CPubKey& pubkey)
             regCoinControl.fAllowOtherInputs = false;
             std::vector<COutput> vCoins;
             pwallet->AvailableCoins(&vCoins, nullptr, ALL_COINS, true);
-            CAmount nSelected = 0;
-            const CAmount nMinRequired = nAmount + (COIN / 100);
+            std::vector<COutput> vMature;
             for (const COutput& out : vCoins) {
                 if (out.fSpendable && out.nDepth >= nReqInputDepth) {
-                    regCoinControl.Select(COutPoint(out.tx->GetHash(), out.i));
-                    nSelected += out.Value();
-                    if (nSelected >= nMinRequired) {
-                        break;
-                    }
+                    vMature.push_back(out);
                 }
             }
-            if (!regCoinControl.HasSelected() || nSelected < nAmount) {
-                LogPrintf("AutoRegisterMiner: Waiting for an input UTXO with at least %d confirmations for registration.\n",
-                          nReqInputDepth);
+            std::sort(vMature.begin(), vMature.end(), [](const COutput& a, const COutput& b) {
+                if (a.Value() != b.Value()) {
+                    return a.Value() > b.Value();
+                }
+                return a.nDepth > b.nDepth;
+            });
+            CAmount nSelected = 0;
+            size_t nSelectedCount = 0;
+            CAmount nEstFee = COIN / 100;
+            static constexpr size_t MAX_AUTOREG_INPUTS = 500;
+            for (const COutput& out : vMature) {
+                if (nSelectedCount >= MAX_AUTOREG_INPUTS) {
+                    break;
+                }
+                regCoinControl.Select(COutPoint(out.tx->GetHash(), out.i));
+                nSelected += out.Value();
+                ++nSelectedCount;
+                nEstFee = std::max<CAmount>(
+                    COIN / 100,
+                    ::minRelayTxFee.GetFee(nSelectedCount * 180 + 512) + CENT / 10);
+                if (nSelected >= nAmount + nEstFee) {
+                    break;
+                }
+            }
+            if (!regCoinControl.HasSelected() || nSelected < nAmount + nEstFee) {
+                LogPrintf("AutoRegisterMiner: Waiting for sufficient input UTXOs (%s/%s including est fee) with at least %d confirmations for registration.\n",
+                          FormatMoney(nSelected), FormatMoney(nAmount + nEstFee), nReqInputDepth);
                 {
                     LOCK(cs_last_reg_send);
-                    nLastRegSendHeight = chainActive.Height() - 30;
+                    nNextRegRetryHeight = chainActive.Height() + 20;
                 }
                 return;
             }
@@ -621,7 +645,7 @@ void AutoRegisterMiner(CWallet* pwallet, const CPubKey& pubkey)
         LogPrintf("AutoRegisterMiner ERROR: CreateTransaction failed: %s\n", strError);
         {
             LOCK2(cs_main, cs_last_reg_send);
-            nLastRegSendHeight = chainActive.Height() - 30; // backoff 20 blocks before retrying
+            nNextRegRetryHeight = chainActive.Height() + 20;
         }
         return;
     }
@@ -638,14 +662,14 @@ void AutoRegisterMiner(CWallet* pwallet, const CPubKey& pubkey)
         LogPrintf("AutoRegisterMiner ERROR: CommitTransaction failed!\n");
         {
             LOCK2(cs_main, cs_last_reg_send);
-            nLastRegSendHeight = chainActive.Height() - 30; // backoff 20 blocks before retrying
+            nNextRegRetryHeight = chainActive.Height() + 20;
         }
         return;
     }
 
     {
         LOCK2(cs_main, cs_last_reg_send);
-        nLastRegSendHeight = chainActive.Height();
+        nNextRegRetryHeight = chainActive.Height() + 50;
     }
     LogPrintf("AutoRegisterMiner: Successfully broadcasted registration transaction %s\n", wtx.GetHash().GetHex());
 }

@@ -118,6 +118,7 @@ static const CRPCConvertParam vRPCConvertParams[] =
         {"utxoupdatepsbt", 1},
         {"walletprocesspsbt", 1},
         {"walletprocesspsbt", 3},
+        {"walletprocesspsbt", 4},
         {"sendrawtransaction", 1},
         {"sendrawtransaction", 2},
         {"sethdseed", 0},

@@ -11,6 +11,7 @@
 #include <QThread>
 #include <QPointer>
 #include <iostream>
+#include <memory>
 #include <QTimer>
 #include "qt/kristatech/prunnable.h"
 #include "qt/walletmodel.h"
@@ -78,6 +79,8 @@ public Q_SLOTS:
 private:
     Ui::LoadingDialog *ui;
     QTimer *loadingTimer = nullptr;
+    QPointer<QThread> m_workerThread;
+    std::unique_ptr<WalletModel::UnlockContext> m_pctx;
     int loading = 0;
 };
 

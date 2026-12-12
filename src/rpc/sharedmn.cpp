@@ -1338,6 +1338,12 @@ UniValue OfferEntryToJSON(const sharedmn::COfferEntry& entry, int64_t nNow)
 {
     const sharedmn::CSharedMNOffer& offer = entry.offer;
     const int64_t nSpacing = std::max<int64_t>(1, Params().GetConsensus().nTargetSpacing);
+    const bool fCsvTime = (offer.nCsvLock & CTxIn::SEQUENCE_LOCKTIME_TYPE_FLAG) != 0;
+    const uint32_t csvUnits = offer.nCsvLock & CTxIn::SEQUENCE_LOCKTIME_MASK;
+    const double csvDays = fCsvTime
+        ? (static_cast<double>(csvUnits) * 512.0 / 86400.0)
+        : (static_cast<double>(csvUnits) * static_cast<double>(nSpacing) / 86400.0);
+
     UniValue obj(UniValue::VOBJ);
     obj.push_back(Pair("offerId", offer.GetId().ToString()));
     obj.push_back(Pair("version", static_cast<int>(offer.nVersion)));
@@ -1346,7 +1352,8 @@ UniValue OfferEntryToJSON(const sharedmn::COfferEntry& entry, int64_t nNow)
     obj.push_back(Pair("coordinatorPubKey", HexStr(offer.coordinatorPubKey.begin(), offer.coordinatorPubKey.end())));
     obj.push_back(Pair("mode", "trustless"));
     obj.push_back(Pair("csvLock", static_cast<int64_t>(offer.nCsvLock)));
-    obj.push_back(Pair("csvLockDays", static_cast<double>(offer.nCsvLock & CTxIn::SEQUENCE_LOCKTIME_MASK) * nSpacing / 86400.0));
+    obj.push_back(Pair("csvLockType", fCsvTime ? "time" : "blocks"));
+    obj.push_back(Pair("csvLockDays", csvDays));
     obj.push_back(Pair("adminM", static_cast<int>(offer.nAdminThreshold)));
     obj.push_back(Pair("collateralAmountSat", static_cast<int64_t>(offer.nCollateral)));
     obj.push_back(Pair("collateralAmount", ValueFromAmount(offer.nCollateral)));

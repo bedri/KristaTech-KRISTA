@@ -1313,6 +1313,9 @@ UniValue submitblock(const JSONRPCRequest& request)
 
             if (g_connman) {
                 g_connman->ForEachNode([&solMsg](CNode* pnode) {
+                    if (!pnode->fSuccessfullyConnected || pnode->fDisconnect || pnode->fFeeler || pnode->fPauseSend) {
+                        return;
+                    }
                     g_connman->PushMessage(pnode, CNetMsgMaker(pnode->GetSendVersion()).Make(NetMsgType::ADAMSOL, solMsg));
                 });
                 LogPrintf("submitblock: Broadcasted adamsol solved via cpuminer-opt for miner key %s and tip %s\n",
@@ -1757,6 +1760,8 @@ UniValue registerminer(const JSONRPCRequest& request)
         if (!minerBlsKey.IsValid()) {
             throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Miner registration requires wallet private key ownership to sign BLS proof-of-possession");
         }
+        const int nCoinLockPeriod = ((Params().NetworkID() == CBaseChainParams::TESTNET || Params().NetworkID() == CBaseChainParams::REGTEST) &&
+                                     IsModelDActive(nTipNow + 1)) ? 100 : 2880;
         const int nFundedRenewWindow = ((Params().NetworkID() == CBaseChainParams::TESTNET || Params().NetworkID() == CBaseChainParams::REGTEST) &&
                                         IsModelDActive(nTipNow + 1)) ? 15 : 240;
         std::vector<CAdamValidatorPoolInfo> detailedPool = GetAdamMinerPoolDetailed(nTipNow);
@@ -1764,7 +1769,7 @@ UniValue registerminer(const JSONRPCRequest& request)
             const bool isFundedKey = (info.track == "masternode" || info.track == "coin_lock");
             if (info.pubkey == pubkey) {
                 if (isFundedKey) {
-                    const int64_t nRem = (info.nUnlockHeight > nTipNow) ? (info.nUnlockHeight - nTipNow) : 2880;
+                    const int64_t nRem = (info.nUnlockHeight > 0) ? std::max<int64_t>(0, info.nUnlockHeight - nTipNow) : nCoinLockPeriod;
                     if (info.track == "masternode" || nRem > nFundedRenewWindow) {
                         throw JSONRPCError(RPC_MISC_ERROR, "Miner key is already active in the ADAM validator pool");
                     }
@@ -1774,7 +1779,7 @@ UniValue registerminer(const JSONRPCRequest& request)
             }
             if (pwalletMain->HaveKey(info.pubkey.GetID())) {
                 if (type == "lock" && info.track == "coin_lock") {
-                    const int64_t nRem = (info.nUnlockHeight > nTipNow) ? (info.nUnlockHeight - nTipNow) : 2880;
+                    const int64_t nRem = (info.nUnlockHeight > 0) ? std::max<int64_t>(0, info.nUnlockHeight - nTipNow) : nCoinLockPeriod;
                     if (nRem > nFundedRenewWindow) {
                         throw JSONRPCError(RPC_MISC_ERROR,
                             strprintf("This wallet already holds an active 250-KRISTA Coin-Lock seat (%s, %d blocks remaining). Coin-Lock has 5 dedicated seats; early renewal opens in the final %d blocks, or register a 0-KRISTA Free Entry seat / 4,200-KRISTA Masternode.",
@@ -1841,7 +1846,10 @@ UniValue registerminer(const JSONRPCRequest& request)
         int64_t locktime = 0;
         {
             LOCK(cs_main);
-            locktime = chainActive.Height() + 2900;
+            const int nTip = chainActive.Height();
+            const int nMinLockPeriod = ((Params().NetworkID() == CBaseChainParams::TESTNET || Params().NetworkID() == CBaseChainParams::REGTEST) &&
+                                        IsModelDActive(nTip + 1)) ? 100 : 2880;
+            locktime = nTip + nMinLockPeriod + 20;
         }
         if (request.params.size() > 1 && !request.params[1].isNull()) {
             if (request.params[1].isNum()) {
@@ -1873,8 +1881,9 @@ UniValue registerminer(const JSONRPCRequest& request)
             if (locktime >= LOCKTIME_THRESHOLD) {
                 throw JSONRPCError(RPC_INVALID_PARAMETER, "Locktime must be a block height (< 500000000), not a Unix timestamp");
             }
-            if (locktime > nTip + 5760) {
-                throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Locktime cannot exceed %d (current height + 5760 blocks)", nTip + 5760));
+            const int64_t nMaxLock = static_cast<int64_t>(nTip) + 1 + nMinLockPeriod + 2880;
+            if (locktime > nMaxLock) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Locktime cannot exceed %lld (next height + period + 2880 blocks)", (long long)nMaxLock));
             }
         }
 
@@ -2077,20 +2086,22 @@ UniValue registerminer(const JSONRPCRequest& request)
         }
         {
             const int nTipNow = chainActive.Height();
+            const int nCoinLockPeriod = ((Params().NetworkID() == CBaseChainParams::TESTNET || Params().NetworkID() == CBaseChainParams::REGTEST) &&
+                                         IsModelDActive(nTipNow + 1)) ? 100 : 2880;
             const int nFundedRenewWindow = ((Params().NetworkID() == CBaseChainParams::TESTNET || Params().NetworkID() == CBaseChainParams::REGTEST) &&
                                             IsModelDActive(nTipNow + 1)) ? 15 : 240;
             std::vector<CAdamValidatorPoolInfo> detailedPool = GetAdamMinerPoolDetailed(nTipNow);
             for (const auto& info : detailedPool) {
                 const bool isNowFunded = (info.track == "masternode" || info.track == "coin_lock");
                 if (info.pubkey == pubkey && (nAmount == 0 || isNowFunded)) {
-                    const int64_t nRem = (info.nUnlockHeight > nTipNow) ? (info.nUnlockHeight - nTipNow) : 2880;
+                    const int64_t nRem = (info.nUnlockHeight > 0) ? std::max<int64_t>(0, info.nUnlockHeight - nTipNow) : nCoinLockPeriod;
                     if (!isNowFunded || info.track == "masternode" || nRem > nFundedRenewWindow) {
                         throw JSONRPCError(RPC_MISC_ERROR, "Miner key became active in the ADAM validator pool while solving PoW");
                     }
                 }
                 if (pwalletMain->HaveKey(info.pubkey.GetID())) {
                     if (type == "lock" && info.track == "coin_lock") {
-                        const int64_t nRem = (info.nUnlockHeight > nTipNow) ? (info.nUnlockHeight - nTipNow) : 2880;
+                        const int64_t nRem = (info.nUnlockHeight > 0) ? std::max<int64_t>(0, info.nUnlockHeight - nTipNow) : nCoinLockPeriod;
                         if (nRem > nFundedRenewWindow) {
                             throw JSONRPCError(RPC_MISC_ERROR, "This wallet already holds an active 250-KRISTA Coin-Lock seat");
                         }

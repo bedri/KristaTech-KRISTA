@@ -11,6 +11,7 @@
 #include "base58.h"
 #include "checkpoints.h"
 #include "clientversion.h"
+#include "consensus/tx_verify.h"
 #include "consensus/upgrades.h"
 #include "evo/deterministicmns.h"
 #include "evo/rewardledger.h"
@@ -1721,8 +1722,6 @@ UniValue getblockindexstats(const JSONRPCRequest& request) {
             throw JSONRPCError(RPC_DATABASE_ERROR, "failed to read block from disk");
         }
 
-        CAmount nValueIn = 0;
-        CAmount nValueOut = 0;
         const int ntx = block.vtx.size();
         nTxCount_all += ntx;
         nTxCount = block.IsProofOfStake() ? nTxCount + ntx - 2 : nTxCount + ntx - 1;
@@ -1731,6 +1730,14 @@ UniValue getblockindexstats(const JSONRPCRequest& request) {
         for (const CTransaction& tx : block.vtx) {
             if (tx.IsCoinBase() || tx.IsCoinStake())
                 continue;
+
+            if (IsZeroCoinPoWTransaction(tx)) {
+                nBytes += GetSerializeSize(tx, SER_NETWORK, CLIENT_VERSION);
+                continue;
+            }
+
+            CAmount nValueIn = 0;
+            CAmount nValueOut = 0;
 
             // fetch input value from prevouts and count spends
             for (unsigned int j = 0; j < tx.vin.size(); j++) {

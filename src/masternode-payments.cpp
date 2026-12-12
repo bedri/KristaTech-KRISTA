@@ -20,6 +20,7 @@
 #include "utilmoneystr.h"
 #include "core_io.h"
 
+#include <algorithm>
 #include <limits>
 #include <map>
 #include <set>
@@ -1108,22 +1109,50 @@ void FillBlockPayee(CMutableTransaction& txNew, const CBlockIndex* pindexPrev, b
                 txNew.vout[outputs].nValue -= remainderToSubtract;
             } else {
                 CAmount nProducerAmt = nBlockVal - totalModelDSplits; // Exactly 20% (nCoordSplit)
-                if ((fUtxoHygiene || fRewardLedger) && !txNew.vout.empty()) {
-                    for (auto it = vPayOutputs.begin(); it != vPayOutputs.end(); ++it) {
-                        if (it->first == txNew.vout[0].scriptPubKey) {
-                            nProducerAmt += it->second;
-                            vPayOutputs.erase(it);
-                            break;
+                const CPubKey& effectiveCoord = (pCoordinatorKey && pCoordinatorKey->IsValid()) ? *pCoordinatorKey : coordinator;
+                const CScript baseCoordScript = !txNew.vout.empty() ? txNew.vout[0].scriptPubKey : CScript();
+                std::vector<std::pair<CScript, CAmount>> vRawCoordOutputs;
+                if (!baseCoordScript.empty() || (pDip3List && effectiveCoord.IsValid())) {
+                    AppendDip3OrDirectPayment(pDip3List, effectiveCoord, baseCoordScript, nProducerAmt, vRawCoordOutputs);
+                }
+                std::vector<std::pair<CScript, CAmount>> vCoordOutputs;
+                CoalescePayments(vRawCoordOutputs, vCoordOutputs);
+                if (vCoordOutputs.empty()) {
+                    vCoordOutputs.emplace_back(baseCoordScript, nProducerAmt);
+                }
+
+                if (vCoordOutputs.size() == 1) {
+                    CAmount nSingleAmt = vCoordOutputs[0].second;
+                    if ((fUtxoHygiene || fRewardLedger) && !vCoordOutputs[0].first.empty()) {
+                        for (auto it = vPayOutputs.begin(); it != vPayOutputs.end(); ++it) {
+                            if (it->first == vCoordOutputs[0].first) {
+                                nSingleAmt += it->second;
+                                vPayOutputs.erase(it);
+                                break;
+                            }
                         }
                     }
+                    txNew.vout.resize(1 + vPayOutputs.size());
+                    txNew.vout[0].scriptPubKey = vCoordOutputs[0].first;
+                    txNew.vout[0].nValue = nSingleAmt;
+                    for (size_t idx = 0; idx < vPayOutputs.size(); ++idx) {
+                        txNew.vout[1 + idx].scriptPubKey = vPayOutputs[idx].first;
+                        txNew.vout[1 + idx].nValue = vPayOutputs[idx].second;
+                    }
+                } else {
+                    // Shared MN / operator-split PoW coordinator: keep all scheduled flushes separate
+                    // so IsBlockPayeeValid on existing nodes verifies every flush without producer-output ambiguity.
+                    const size_t nCoordCount = vCoordOutputs.size();
+                    txNew.vout.resize(nCoordCount + vPayOutputs.size());
+                    for (size_t idx = 0; idx < nCoordCount; ++idx) {
+                        txNew.vout[idx].scriptPubKey = vCoordOutputs[idx].first;
+                        txNew.vout[idx].nValue = vCoordOutputs[idx].second;
+                    }
+                    for (size_t idx = 0; idx < vPayOutputs.size(); ++idx) {
+                        txNew.vout[nCoordCount + idx].scriptPubKey = vPayOutputs[idx].first;
+                        txNew.vout[nCoordCount + idx].nValue = vPayOutputs[idx].second;
+                    }
                 }
-                size_t nSize = 1 + vPayOutputs.size();
-                txNew.vout.resize(nSize);
-                for (size_t idx = 0; idx < vPayOutputs.size(); ++idx) {
-                    txNew.vout[1 + idx].scriptPubKey = vPayOutputs[idx].first;
-                    txNew.vout[1 + idx].nValue = vPayOutputs[idx].second;
-                }
-                txNew.vout[0].nValue = nProducerAmt;
             }
 
             CTxDestination address1;
@@ -1233,121 +1262,218 @@ void BackfillRewardBreakdownHistory()
     }
 
     const int64_t tStartMs = GetTimeMillis();
+    const Consensus::Params& consensus = Params().GetConsensus();
     const CScript treasuryScript = GetScriptForDestination(DecodeDestination(Params().DeveloperFundAddress()));
     std::map<CScript, rewardledger::CRewardBreakdown> running;
     std::vector<std::tuple<uint256, CScript, rewardledger::CRewardBreakdown>> vFlushed;
 
-    for (int h = hStart; h <= tipHeight; ++h) {
-        if (ShutdownRequested()) {
-            LogPrintf("BackfillRewardBreakdownHistory: shutdown requested at height %d/%d\n", h, tipHeight);
-            return;
-        }
-        const CBlockIndex* pIdx = chainActive[h];
-        if (!pIdx || !pIdx->pprev) {
-            LogPrintf("BackfillRewardBreakdownHistory: missing block index at height %d\n", h);
-            return;
-        }
-        CBlock block;
-        if (!ReadBlockFromDisk(block, pIdx)) {
-            LogPrintf("BackfillRewardBreakdownHistory: failed to read block %d from disk\n", h);
-            return;
-        }
-
-        CModelDBlockAccounting acct;
-        std::string strErr;
-        if (!ComputeBlockRewardLedgerAccounting(block, h, pIdx->pprev, pcoinsTip, acct, nullptr, false, &strErr, /*fSkipLlmqSigVerify=*/true)) {
-            LogPrintf("BackfillRewardBreakdownHistory: accounting failed at height %d (%s)\n", h, strErr);
-            return;
-        }
-
-        const bool fPoS = block.IsProofOfStake();
-        if (block.vtx.size() >= (fPoS ? 2U : 1U)) {
-            const CTransaction& txPayee = fPoS ? block.vtx[1] : block.vtx[0];
-            const CAmount nBlockValActual = CMasternode::GetBlockValue(h);
-            const CAmount nTreasurySplit = GetBlockBaseTreasurySplit(h);
-            const CAmount nBlockVal = nBlockValActual - nTreasurySplit;
-            const CAmount nEpochTreas = GetEpochBaseTreasuryPayout(h);
-            const CAmount nFlushThresh = rewardledger::GetRewardFlushThreshold(h);
+    bool fSimulatedExact = false;
+    if (!rewardledger::IsRewardLedgerActive(hStart - 1)) {
+        rewardledger::CRewardLedgerManager simLedger(1 << 20, /*fMemory=*/true, /*fWipe=*/false);
+        bool fSimOk = true;
+        for (int h = hStart; h <= tipHeight; ++h) {
+            if (ShutdownRequested()) {
+                LogPrintf("BackfillRewardBreakdownHistory: shutdown requested at height %d/%d\n", h, tipHeight);
+                return;
+            }
+            const CBlockIndex* pIdx = chainActive[h];
+            if (!pIdx || !pIdx->pprev) {
+                LogPrintf("BackfillRewardBreakdownHistory: missing block index at height %d\n", h);
+                return;
+            }
+            CBlock block;
+            if (!ReadBlockFromDisk(block, pIdx)) {
+                LogPrintf("BackfillRewardBreakdownHistory: failed to read block %d from disk\n", h);
+                return;
+            }
+            if (!rewardledger::IsRewardLedgerActive(h)) {
+                continue;
+            }
+            CModelDBlockAccounting acct;
+            std::string strErr;
+            if (!ComputeBlockRewardLedgerAccounting(block, h, pIdx->pprev, pcoinsTip, acct, &simLedger, true, &strErr, /*fSkipLlmqSigVerify=*/true)) {
+                LogPrintf("BackfillRewardBreakdownHistory: accounting failed at height %d (%s)\n", h, strErr);
+                return;
+            }
+            rewardledger::CRewardLedgerDiff diff;
             const uint256 blkHash = pIdx->GetBlockHash();
-
-            std::vector<std::pair<CScript, CAmount>> vDetectedFlushes;
-            std::set<CScript> setDetectedScripts;
-
-            size_t startIdx = 1;
-            if (fPoS) {
-                startIdx = 2;
-                while (startIdx < txPayee.vout.size() &&
-                       txPayee.vout[startIdx].scriptPubKey == txPayee.vout[1].scriptPubKey &&
-                       txPayee.vout[startIdx].nValue > nBlockValActual) {
-                    auto runIt = running.find(txPayee.vout[startIdx].scriptPubKey);
-                    if (runIt != running.end() &&
-                        runIt->second.Total() >= nFlushThresh &&
-                        txPayee.vout[startIdx].nValue == runIt->second.Total()) {
-                        break;
-                    }
-                    ++startIdx;
+            if (!simLedger.PrepareBlock(blkHash, pIdx->pprev->GetBlockHash(), h, acct.vCreditedPayments, acct.flushes, diff, &strErr, &acct.mapCreditBreakdowns) ||
+                !simLedger.CommitBlock(diff, /*fSync=*/false, /*fMemoryOnly=*/true)) {
+                LogPrintf("BackfillRewardBreakdownHistory: exact simulation diverged at height %d (%s); falling back to heuristic scan\n", h, strErr);
+                fSimOk = false;
+                break;
+            }
+            for (const auto& fl : diff.vFlushedBreakdowns) {
+                if (!fl.first.empty() && !fl.second.IsZero() && !fl.second.HasNegative()) {
+                    vFlushed.emplace_back(blkHash, fl.first, fl.second);
                 }
             }
+        }
+        if (fSimOk) {
+            simLedger.ForEachEntry([&](const CScript& scr, const rewardledger::CAccruedRewardEntry&) {
+                rewardledger::CRewardBreakdown bd;
+                if (simLedger.GetAccruedBreakdown(scr, bd) && !bd.IsZero() && !bd.HasNegative()) {
+                    running.emplace(scr, bd);
+                }
+            });
+            fSimulatedExact = true;
+        } else {
+            running.clear();
+            vFlushed.clear();
+        }
+    }
 
-            bool fSkippedTreas = false;
-            for (size_t oi = startIdx; oi < txPayee.vout.size(); ++oi) {
-                const CTxOut& out = txPayee.vout[oi];
-                if (out.scriptPubKey.IsUnspendable() || out.nValue <= 0) {
-                    continue;
-                }
-                if (nEpochTreas > 0 && !fSkippedTreas &&
-                    out.scriptPubKey == treasuryScript && out.nValue == nEpochTreas) {
-                    fSkippedTreas = true;
-                    continue;
-                }
-                vDetectedFlushes.emplace_back(out.scriptPubKey, out.nValue);
-                setDetectedScripts.insert(out.scriptPubKey);
+    if (!fSimulatedExact) {
+        std::map<CScript, int> lastCreditHeight;
+        const int nInactBlocks = consensus.nRewardInactivityFlushBlocks;
+        const CAmount nMinInact = consensus.nRewardMinInactivityFlush;
+        const int nDustBlocks = consensus.nRewardDustPruneBlocks;
+        const size_t nMaxFlushes = static_cast<size_t>(std::max(1, consensus.nRewardMaxFlushesPerBlock));
+
+        for (int h = hStart; h <= tipHeight; ++h) {
+            if (ShutdownRequested()) {
+                LogPrintf("BackfillRewardBreakdownHistory: shutdown requested at height %d/%d\n", h, tipHeight);
+                return;
+            }
+            const CBlockIndex* pIdx = chainActive[h];
+            if (!pIdx || !pIdx->pprev) {
+                LogPrintf("BackfillRewardBreakdownHistory: missing block index at height %d\n", h);
+                return;
+            }
+            CBlock block;
+            if (!ReadBlockFromDisk(block, pIdx)) {
+                LogPrintf("BackfillRewardBreakdownHistory: failed to read block %d from disk\n", h);
+                return;
             }
 
-            if (!fPoS && !txPayee.vout.empty()) {
-                CAmount nBaseProducer = nBlockValActual - nTreasurySplit;
-                if (acct.fHasModelDPayment) {
-                    dip3::CDeterministicMNListCPtr dip3Ptr;
-                    size_t nActiveMNs = 0;
-                    if (deterministicMNManager) {
-                        dip3Ptr = deterministicMNManager->GetListForBlockPtr(pIdx->pprev);
-                        nActiveMNs = dip3Ptr ? dip3Ptr->GetValidMNsCount() : 0;
+            CModelDBlockAccounting acct;
+            std::string strErr;
+            if (!ComputeBlockRewardLedgerAccounting(block, h, pIdx->pprev, pcoinsTip, acct, nullptr, false, &strErr, /*fSkipLlmqSigVerify=*/true)) {
+                LogPrintf("BackfillRewardBreakdownHistory: accounting failed at height %d (%s)\n", h, strErr);
+                return;
+            }
+
+            const bool fPoS = block.IsProofOfStake();
+            if (block.vtx.size() >= (fPoS ? 2U : 1U)) {
+                const CTransaction& txPayee = fPoS ? block.vtx[1] : block.vtx[0];
+                const CAmount nBlockValActual = CMasternode::GetBlockValue(h);
+                const CAmount nTreasurySplit = GetBlockBaseTreasurySplit(h);
+                const CAmount nBlockVal = nBlockValActual - nTreasurySplit;
+                const CAmount nEpochTreas = GetEpochBaseTreasuryPayout(h);
+                const CAmount nFlushThresh = rewardledger::GetRewardFlushThreshold(h);
+                const uint256 blkHash = pIdx->GetBlockHash();
+
+                std::vector<std::pair<CScript, CAmount>> vDetectedFlushes;
+                std::set<CScript> setDetectedScripts;
+
+                size_t startIdx = 1;
+                if (fPoS) {
+                    startIdx = 2;
+                    while (startIdx < txPayee.vout.size() &&
+                           txPayee.vout[startIdx].scriptPubKey == txPayee.vout[1].scriptPubKey) {
+                        const CScript& scr = txPayee.vout[startIdx].scriptPubKey;
+                        auto runIt = running.find(scr);
+                        if (runIt != running.end()) {
+                            const CAmount runTot = runIt->second.Total();
+                            const bool fThresholdMatch = (runTot >= nFlushThresh && txPayee.vout[startIdx].nValue == runTot);
+                            const bool fInactivityMatch = (nInactBlocks > 0 && runTot >= nMinInact &&
+                                                           lastCreditHeight.count(scr) > 0 &&
+                                                           (h - lastCreditHeight[scr]) >= nInactBlocks &&
+                                                           txPayee.vout[startIdx].nValue == runTot);
+                            if (fThresholdMatch || fInactivityMatch) {
+                                break;
+                            }
+                        }
+                        ++startIdx;
                     }
-                    CAmount nMNSplit = 0, nLLMQSplitTotal = 0, nPartSplitTotal = 0;
-                    ComputeModelDNetSplits(nBlockVal, nActiveMNs, nMNSplit, nLLMQSplitTotal, nPartSplitTotal);
-                    nBaseProducer = nBlockVal - (nMNSplit + nLLMQSplitTotal + nPartSplitTotal);
                 }
 
-                const CScript& prodScript = txPayee.vout[0].scriptPubKey;
-                const CAmount prodOutVal = txPayee.vout[0].nValue;
-                if (!prodScript.empty() && setDetectedScripts.count(prodScript) == 0 && prodOutVal > nBaseProducer) {
-                    auto runIt = running.find(prodScript);
-                    if (runIt != running.end()) {
-                        const CAmount runTot = runIt->second.Total();
-                        if (runTot >= nFlushThresh && prodOutVal >= nBaseProducer + runTot) {
-                            vDetectedFlushes.emplace_back(prodScript, runTot);
-                        } else if (block.vtx.size() == 1) {
-                            vDetectedFlushes.emplace_back(prodScript, prodOutVal - nBaseProducer);
+                bool fSkippedTreas = false;
+                for (size_t oi = startIdx; oi < txPayee.vout.size(); ++oi) {
+                    const CTxOut& out = txPayee.vout[oi];
+                    if (out.scriptPubKey.IsUnspendable() || out.nValue <= 0) {
+                        continue;
+                    }
+                    if (nEpochTreas > 0 && !fSkippedTreas &&
+                        out.scriptPubKey == treasuryScript && out.nValue == nEpochTreas) {
+                        fSkippedTreas = true;
+                        continue;
+                    }
+                    vDetectedFlushes.emplace_back(out.scriptPubKey, out.nValue);
+                    setDetectedScripts.insert(out.scriptPubKey);
+                }
+
+                if (!fPoS && !txPayee.vout.empty()) {
+                    CAmount nBaseProducer = nBlockValActual - nTreasurySplit;
+                    if (acct.fHasModelDPayment) {
+                        dip3::CDeterministicMNListCPtr dip3Ptr;
+                        size_t nActiveMNs = 0;
+                        if (deterministicMNManager) {
+                            dip3Ptr = deterministicMNManager->GetListForBlockPtr(pIdx->pprev);
+                            nActiveMNs = dip3Ptr ? dip3Ptr->GetValidMNsCount() : 0;
+                        }
+                        CAmount nMNSplit = 0, nLLMQSplitTotal = 0, nPartSplitTotal = 0;
+                        ComputeModelDNetSplits(nBlockVal, nActiveMNs, nMNSplit, nLLMQSplitTotal, nPartSplitTotal);
+                        nBaseProducer = nBlockVal - (nMNSplit + nLLMQSplitTotal + nPartSplitTotal);
+                    }
+
+                    const CScript& prodScript = txPayee.vout[0].scriptPubKey;
+                    const CAmount prodOutVal = txPayee.vout[0].nValue;
+                    if (!prodScript.empty() && setDetectedScripts.count(prodScript) == 0 && prodOutVal > nBaseProducer) {
+                        auto runIt = running.find(prodScript);
+                        if (runIt != running.end()) {
+                            const CAmount runTot = runIt->second.Total();
+                            const bool fInactEligible = (nInactBlocks > 0 && runTot >= nMinInact &&
+                                                         lastCreditHeight.count(prodScript) > 0 &&
+                                                         (h - lastCreditHeight[prodScript]) >= nInactBlocks);
+                            if ((runTot >= nFlushThresh || fInactEligible) && prodOutVal >= nBaseProducer + runTot) {
+                                vDetectedFlushes.emplace_back(prodScript, runTot);
+                            } else if (block.vtx.size() == 1) {
+                                vDetectedFlushes.emplace_back(prodScript, prodOutVal - nBaseProducer);
+                            }
                         }
                     }
                 }
-            }
 
-            for (const auto& fl : vDetectedFlushes) {
-                auto runIt = running.find(fl.first);
-                if (runIt != running.end()) {
-                    if (!runIt->second.IsZero() && !runIt->second.HasNegative() &&
-                        runIt->second.Total() <= fl.second) {
-                        vFlushed.emplace_back(blkHash, fl.first, runIt->second);
+                for (const auto& fl : vDetectedFlushes) {
+                    auto runIt = running.find(fl.first);
+                    if (runIt != running.end()) {
+                        if (!runIt->second.IsZero() && !runIt->second.HasNegative() &&
+                            runIt->second.Total() <= fl.second) {
+                            vFlushed.emplace_back(blkHash, fl.first, runIt->second);
+                        }
+                        running.erase(runIt);
+                        lastCreditHeight.erase(fl.first);
                     }
-                    running.erase(runIt);
                 }
             }
-        }
 
-        for (const auto& kv : acct.mapCreditBreakdowns) {
-            if (!kv.second.HasNegative()) {
-                running[kv.first].Add(kv.second);
+            if (nDustBlocks > 0) {
+                std::vector<std::pair<int, CScript>> dustCandidates;
+                for (const auto& kv : running) {
+                    const CAmount runTot = kv.second.Total();
+                    if (runTot > 0 && runTot < nMinInact) {
+                        auto itH = lastCreditHeight.find(kv.first);
+                        if (itH != lastCreditHeight.end() && (h - itH->second) >= nDustBlocks) {
+                            dustCandidates.emplace_back(itH->second, kv.first);
+                        }
+                    }
+                }
+                std::sort(dustCandidates.begin(), dustCandidates.end());
+                size_t nPruned = 0;
+                for (const auto& cand : dustCandidates) {
+                    if (nPruned >= nMaxFlushes) break;
+                    running.erase(cand.second);
+                    lastCreditHeight.erase(cand.second);
+                    ++nPruned;
+                }
+            }
+
+            for (const auto& kv : acct.mapCreditBreakdowns) {
+                if (!kv.second.HasNegative()) {
+                    running[kv.first].Add(kv.second);
+                    lastCreditHeight[kv.first] = h;
+                }
             }
         }
     }

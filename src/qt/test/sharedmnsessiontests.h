@@ -23,6 +23,8 @@ private Q_SLOTS:
     void sharedOffersUiAndMasterNodesScopeTests();
     void nestedOpaqueDialogOverlayTests();
     void savedSessionFirstOptionSelectAndDeleteTests();
+    void csvTimeBasedCalculationTests();
+    void draftSigningVerificationTests();
 };
 
 #endif // KRISTATECH_QT_TEST_SHAREDMNSESSIONTESTS_H

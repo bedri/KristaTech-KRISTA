@@ -6345,4 +6345,78 @@ BOOST_AUTO_TEST_CASE(dalga1_adam_seed_lru_and_resolve_coin_authoritative)
     }
 }
 
+BOOST_AUTO_TEST_CASE(pos_coord_auction_no_premature_eviction_on_failed_guard)
+{
+    ResetPoSCoordAuctionForTest();
+    SetPoSCoordAuctionWindowOverrideForTest(500);
+    struct AuctionCleanup {
+        ~AuctionCleanup()
+        {
+            SetPoSCoordAuctionWindowOverrideForTest(-1);
+            ResetPoSCoordAuctionForTest();
+        }
+    } cleanup;
+
+    CKey kCoord;
+    kCoord.MakeNewKey(true);
+    const CPubKey coordPk = kCoord.GetPubKey();
+    CBLSSecretKey blsSk;
+    blsSk.MakeNewKey();
+
+    CKey kStaker;
+    kStaker.MakeNewKey(true);
+    const CScript stakerSpk = GetScriptForDestination(kStaker.GetPubKey().GetID());
+
+    auto makeDraft = [&](const uint256& parentHash, uint32_t nTime) -> CBlock {
+        CMutableTransaction cb;
+        cb.vin.emplace_back(COutPoint(), CScript() << 201 << OP_0);
+        cb.vout.emplace_back(0, CScript());
+
+        CMutableTransaction cs;
+        cs.vin.emplace_back(COutPoint(InsecureRand256(), 0));
+        cs.vout.emplace_back(0, CScript());
+        cs.vout.emplace_back(100 * COIN, stakerSpk);
+
+        CBlock blk;
+        blk.nVersion = 12;
+        blk.hashPrevBlock = parentHash;
+        blk.nTime = nTime;
+        blk.nBits = 0x207fffff;
+        blk.vtx.push_back(CTransaction(cb));
+        blk.vtx.push_back(CTransaction(cs));
+        blk.hashMerkleRoot = BlockMerkleRoot(blk);
+        return blk;
+    };
+
+    const int64_t baseMs = (GetTime() + 10) * 1000LL;
+    std::vector<uint256> openParents;
+    // Fill mapOpenPoSCoordAuctions to MAX_OPEN_POS_COORD_AUCTIONS (16)
+    for (int i = 0; i < 16; ++i) {
+        const uint256 pHash = InsecureRand256();
+        openParents.push_back(pHash);
+        const CBlock blk = makeDraft(pHash, static_cast<uint32_t>(baseMs / 1000LL));
+        const uint256 reqH = InsecureRand256();
+        CPoSKernelScore score{static_cast<int64_t>(blk.nTime), ArithToUint256(1000 + i), 100 * COIN, blk.vtx[1].vin[0].prevout};
+        BOOST_REQUIRE(SubmitPoSCoordAuctionCandidate(
+            blk, reqH, coordPk, InsecureRand256(), 201, kCoord, blsSk, false, score, true, baseMs + i));
+    }
+    BOOST_REQUIRE(HasOpenPoSCoordAuction(openParents[0], coordPk));
+
+    // Pre-commit a separate (parentBlocked, coordPk) slot via RemoteCoordinatorProposalGuard
+    const uint256 parentBlocked = InsecureRand256();
+    {
+        RemoteCoordinatorProposalGuard committedGuard;
+        BOOST_REQUIRE(committedGuard.Acquire(parentBlocked, coordPk, InsecureRand256()));
+        committedGuard.MarkProduced();
+    }
+
+    // Submitting a candidate for the already-committed slot must return false WITHOUT evicting live open slots
+    const CBlock blkBlocked = makeDraft(parentBlocked, static_cast<uint32_t>(baseMs / 1000LL));
+    CPoSKernelScore scoreBlocked{static_cast<int64_t>(blkBlocked.nTime), ArithToUint256(500), 100 * COIN, blkBlocked.vtx[1].vin[0].prevout};
+    BOOST_CHECK(!SubmitPoSCoordAuctionCandidate(
+        blkBlocked, InsecureRand256(), coordPk, InsecureRand256(), 201, kCoord, blsSk, false, scoreBlocked, false, baseMs + 50));
+    BOOST_CHECK(HasOpenPoSCoordAuction(openParents[0], coordPk));
+    BOOST_CHECK(HasLocalCandidateInPoSCoordAuction(openParents[0], coordPk));
+}
+
 BOOST_AUTO_TEST_SUITE_END()

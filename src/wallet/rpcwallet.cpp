@@ -3206,15 +3206,21 @@ UniValue autocombinerewards(const JSONRPCRequest& request)
 
 UniValue walletprocesspsbt(const JSONRPCRequest& request)
 {
-    if (request.fHelp || request.params.size() < 1 || request.params.size() > 3)
+    if (request.fHelp || request.params.size() < 1 || request.params.size() > 5)
         throw std::runtime_error(
-            "walletprocesspsbt \"psbt\" ( sign \"sighashtype\" )\n"
-            "\nUpdate a PSBT with input information from our wallet and then sign inputs that we can sign for.\n");
+            "walletprocesspsbt \"psbt\" ( sign \"sighashtype\" bip32derivs sign_inputs )\n"
+            "\nUpdate a PSBT with input information from our wallet and then sign inputs that we can sign for.\n"
+            "\nArguments:\n"
+            "1. psbt           (string, required) The transaction base64 string\n"
+            "2. sign           (boolean, optional, default=true) Also sign the transaction when updating\n"
+            "3. sighashtype    (string, optional, default=ALL) The signature hash type to sign with if not specified by the PSBT\n"
+            "4. bip32derivs    (boolean, optional, default=false) Reserved for compatibility (BIP32 derivation paths)\n"
+            "5. sign_inputs    (json array, optional) Array of input indices or \"txid:vout\" strings restricting which inputs may be signed\n");
 
     if (!pwalletMain)
         return NullUniValue;
 
-    RPCTypeCheck(request.params, boost::assign::list_of(UniValue::VSTR)(UniValue::VBOOL)(UniValue::VSTR), true);
+    RPCTypeCheck(request.params, boost::assign::list_of(UniValue::VSTR)(UniValue::VBOOL)(UniValue::VSTR)(UniValue::VBOOL)(UniValue::VARR), true);
 
     PartiallySignedTransaction psbt;
     std::string error;
@@ -3237,6 +3243,44 @@ UniValue walletprocesspsbt(const JSONRPCRequest& request)
         else if (strHashType == "NONE|ANYONECANPAY") nHashType = SIGHASH_NONE | SIGHASH_ANYONECANPAY;
         else if (strHashType == "SINGLE|ANYONECANPAY") nHashType = SIGHASH_SINGLE | SIGHASH_ANYONECANPAY;
         else throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid sighash param");
+    }
+
+    const bool hasSignInputsFilter = (request.params.size() > 4 && !request.params[4].isNull());
+    std::set<size_t> allowedIndices;
+    std::set<COutPoint> allowedOutpoints;
+    if (hasSignInputsFilter) {
+        const UniValue& arr = request.params[4];
+        for (size_t idx = 0; idx < arr.size(); ++idx) {
+            const UniValue& entry = arr[idx];
+            if (entry.isNum()) {
+                const int64_t inIdx = entry.get_int64();
+                if (inIdx < 0 || static_cast<size_t>(inIdx) >= psbt.inputs.size()) {
+                    throw JSONRPCError(RPC_INVALID_PARAMETER,
+                                       strprintf("sign_inputs[%u] index %lld out of range",
+                                                 static_cast<unsigned>(idx), static_cast<long long>(inIdx)));
+                }
+                allowedIndices.insert(static_cast<size_t>(inIdx));
+            } else if (entry.isStr()) {
+                const std::string s = entry.get_str();
+                const size_t colon = s.rfind(':');
+                if (colon == std::string::npos || colon != 64 || colon + 1 >= s.size()) {
+                    throw JSONRPCError(RPC_INVALID_PARAMETER,
+                                       strprintf("sign_inputs[%u] must be \"txid:vout\"", static_cast<unsigned>(idx)));
+                }
+                const std::string txidHex = s.substr(0, colon);
+                const std::string voutStr = s.substr(colon + 1);
+                int64_t vout64 = -1;
+                if (!IsHex(txidHex) || !ParseInt64(voutStr, &vout64) ||
+                    vout64 < 0 || vout64 > std::numeric_limits<uint32_t>::max()) {
+                    throw JSONRPCError(RPC_INVALID_PARAMETER,
+                                       strprintf("sign_inputs[%u] has invalid txid:vout", static_cast<unsigned>(idx)));
+                }
+                allowedOutpoints.emplace(uint256S(txidHex), static_cast<uint32_t>(vout64));
+            } else {
+                throw JSONRPCError(RPC_INVALID_PARAMETER,
+                                   "sign_inputs elements must be non-negative input indices or \"txid:vout\" strings");
+            }
+        }
     }
 
     LOCK2(cs_main, pwalletMain->cs_wallet);
@@ -3337,6 +3381,21 @@ UniValue walletprocesspsbt(const JSONRPCRequest& request)
     bool complete = true;
     for (size_t i = 0; i < psbt.inputs.size(); ++i) {
         if (sign) {
+            const COutPoint& prevout = psbt.tx.vin[i].prevout;
+            const bool shouldSignInput = !hasSignInputsFilter ||
+                allowedIndices.count(i) > 0 ||
+                allowedOutpoints.count(prevout) > 0;
+            if (!shouldSignInput) {
+                if (psbt.inputs[i].final_script_sig.empty() && psbt.inputs[i].final_script_witness.IsNull()) {
+                    complete = false;
+                }
+                continue;
+            }
+            if (pwalletMain->IsLockedCoin(prevout.hash, prevout.n)) {
+                throw JSONRPCError(RPC_WALLET_ERROR,
+                    strprintf("Refusing to sign locked UTXO %s:%u (unlock via lockunspent first if intentional)",
+                              prevout.hash.ToString(), prevout.n));
+            }
             if (!SignPSBTInput(*pwalletMain, psbt, i, nHashType)) {
                 complete = false;
             }

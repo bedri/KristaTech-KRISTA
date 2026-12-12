@@ -279,7 +279,7 @@ struct PSBTInput {
     bool IsNull() const;
     void FillSignatureData(SignatureData& sigdata) const;
     void FromSignatureData(const SignatureData& sigdata);
-    bool Merge(const PSBTInput& input);
+    bool Merge(const PSBTInput& input, const COutPoint* prevout = nullptr);
     bool IsSane() const;
 
     template <typename Stream>

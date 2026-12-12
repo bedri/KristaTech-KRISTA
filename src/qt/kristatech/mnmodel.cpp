@@ -504,7 +504,19 @@ bool MNModel::removeMn(const QModelIndex& modelIndex)
     QString alias = modelIndex.data(Qt::DisplayRole).toString();
     int idx = modelIndex.row();
     beginRemoveRows(QModelIndex(), idx, idx);
-    nodes.take(alias);
+    const auto removed = nodes.take(alias);
+    walletOwnedAliases.remove(alias);
+    dip3RegisteredAliases.remove(alias);
+    walletMetaAliases.remove(alias);
+    localOperatorKeyAliases.remove(alias);
+    pendingReviveAliases.remove(alias);
+    dip3Meta.remove(alias);
+    if (!removed.second.collateralOutpoint.IsNull()) {
+        const std::string outpointKey = removed.second.collateralOutpoint.hash.GetHex() + ":" +
+                                        std::to_string(removed.second.collateralOutpoint.n);
+        collateralTxAccepted.remove(outpointKey);
+        collateralTxConfs.remove(outpointKey);
+    }
     endRemoveRows();
     if (!nodes.isEmpty() && idx < nodes.size()) {
         Q_EMIT dataChanged(index(idx, 0, QModelIndex()), index(idx, 5, QModelIndex()));

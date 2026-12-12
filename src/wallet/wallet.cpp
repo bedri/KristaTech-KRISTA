@@ -1654,8 +1654,8 @@ CAmount CWalletTx::GetLockedCredit() const
     if (pwallet == 0)
         return 0;
 
-    // Must wait until coinbase is safely deep enough in the chain before valuing it
-    if (IsCoinBase() && GetBlocksToMaturity() > 0)
+    // Must wait until coinbase/coinstake is safely deep enough in the chain before valuing it
+    if (GetBlocksToMaturity() > 0)
         return 0;
 
     CAmount nCredit = 0;
@@ -1832,7 +1832,7 @@ int CWallet::ScanForWalletTransactions(CBlockIndex* pindexStart, bool fUpdate, b
             }
 
             pindex = chainActive.Next(pindex);
-            if (GetTime() >= nNow + 60) {
+            if (pindex && GetTime() >= nNow + 60) {
                 nNow = GetTime();
                 LogPrintf("Still rescanning. At block %d. Progress=%f\n", pindex->nHeight, Checkpoints::GuessVerificationProgress(pindex));
             }
@@ -2223,11 +2223,23 @@ CAmount CWallet::GetAvailableBalance(isminefilter& filter, bool useCache, int mi
 CAmount CWallet::GetStakingBalance() const
 {
     LOCK2(cs_main, cs_wallet);
-    const int nMinStakeDepth = Params().GetConsensus().NetworkUpgradeActive(std::max(0, chainActive.Height() + 1), Consensus::UPGRADE_MODELD) ?
+    const int nChainHeight = chainActive.Height();
+    const int nMinStakeDepth = Params().GetConsensus().NetworkUpgradeActive(std::max(0, nChainHeight + 1), Consensus::UPGRADE_MODELD) ?
             Params().GetConsensus().nStakeMinDepthV2 : Params().GetConsensus().nStakeMinDepth;
-    const CAmount collateralAmount = fMasterNode ? CMasternode::GetMasternodeNodeCollateral(chainActive.Height()) : 0;
+    const CAmount collateralAmount = fMasterNode ? CMasternode::GetMasternodeNodeCollateral(nChainHeight) : 0;
+    const CScript devFundScript = GetScriptForDestination(DecodeDestination(Params().DeveloperFundAddress()));
+    std::set<COutPoint> setMNOutpoints;
+    for (const auto& kv : mapMasternodeMeta) {
+        setMNOutpoints.insert(kv.first);
+    }
+    if (deterministicMNManager) {
+        const dip3::CDeterministicMNList dip3List = deterministicMNManager->GetListAtChainTip();
+        for (const auto& kv : dip3List.mapMNs) {
+            setMNOutpoints.insert(kv.second.collateralOutpoint);
+        }
+    }
     return std::max(CAmount(0), loopTxsBalance(
-            [this, nMinStakeDepth, collateralAmount](const uint256& id, const CWalletTx& pcoin, CAmount& nTotal) {
+            [this, nChainHeight, nMinStakeDepth, collateralAmount, &devFundScript, &setMNOutpoints](const uint256& id, const CWalletTx& pcoin, CAmount& nTotal) {
         bool fConflicted = false;
         int depth = 0;
         if (!pcoin.IsTrusted(depth, fConflicted) || depth < nMinStakeDepth || pcoin.GetBlocksToMaturity() > 0)
@@ -2241,13 +2253,26 @@ CAmount CWallet::GetStakingBalance() const
             const CTxOut& txout = pcoin.vout[i];
             if (!(IsMine(txout) & ISMINE_SPENDABLE))
                 continue;
+            if (!devFundScript.empty() && txout.scriptPubKey == devFundScript)
+                continue;
             txnouttype whichType;
             std::vector<std::vector<unsigned char>> vSolutions;
             if (!Solver(txout.scriptPubKey, whichType, vSolutions))
                 continue;
             if (whichType != TX_PUBKEY && whichType != TX_PUBKEYHASH && whichType != TX_CLTV_TIMELOCK)
                 continue;
+            if (whichType == TX_CLTV_TIMELOCK) {
+                int64_t polLockTime = 0;
+                CKeyID polPubkeyHash;
+                if (!MatchPoLTimelockScript(txout.scriptPubKey, polLockTime, polPubkeyHash) ||
+                    polLockTime <= 0 || polLockTime >= LOCKTIME_THRESHOLD || polLockTime <= nChainHeight + 1) {
+                    continue;
+                }
+            }
+            const COutPoint outpoint(hashTx, i);
             if (!setLockedCoins.empty() && IsLockedCoin(hashTx, i))
+                continue;
+            if (!setMNOutpoints.empty() && setMNOutpoints.count(outpoint))
                 continue;
             if (fMasterNode && txout.nValue == collateralAmount)
                 continue;
@@ -2259,8 +2284,8 @@ CAmount CWallet::GetStakingBalance() const
                 uint256 challenge;
                 if (MatchCoinLockRegistration(txout.scriptPubKey, pubkey, lockTime, pubkeyHash) ||
                     MatchPoWLockRegistration(txout.scriptPubKey, nonce, challenge, pubkey, lockTime, pubkeyHash)) {
-                    const bool isLocked = (lockTime < 500000000) ?
-                        (chainActive.Height() < lockTime) :
+                    const bool isLocked = (lockTime < LOCKTIME_THRESHOLD) ?
+                        (nChainHeight < lockTime) :
                         ((chainActive.Tip() ? chainActive.Tip()->GetMedianTimePast() : GetAdjustedTime()) < lockTime);
                     if (isLocked)
                         continue;
@@ -2288,6 +2313,7 @@ CAmount CWallet::GetLockedCoins() const
         auto it = mapWallet.find(outpoint.hash);
         if (it != mapWallet.end()) {
             const CWalletTx& wtx = it->second;
+            if (!wtx.IsTrusted() || wtx.GetBlocksToMaturity() > 0) continue;
             if (outpoint.n < wtx.vout.size()) {
                 nTotal += GetCredit(wtx.vout[outpoint.n], ISMINE_SPENDABLE_ALL);
                 countedOutpoints.insert(outpoint);
@@ -2295,6 +2321,10 @@ CAmount CWallet::GetLockedCoins() const
         } else if (pcoinsTip && pcoinsTip->HaveCoin(outpoint)) {
             Coin coin;
             if (pcoinsTip->GetCoin(outpoint, coin)) {
+                if ((coin.IsCoinBase() || coin.IsCoinStake()) &&
+                    (chainActive.Height() - static_cast<int>(coin.nHeight) + 1) <= Params().GetConsensus().nCoinbaseMaturity) {
+                    continue;
+                }
                 nTotal += GetCredit(coin.out, ISMINE_SPENDABLE_ALL);
                 countedOutpoints.insert(outpoint);
             }
@@ -2651,8 +2681,8 @@ bool CWallet::AvailableCoins(std::vector<COutput>* pCoins,      // --> populates
                 // Only select scripts supported by CPivStake::CreateTxOuts (TX_PUBKEY / TX_PUBKEYHASH) when staking
                 if (nCoinType == STAKEABLE_COINS && !stakeKernelCompatible) continue;
 
-                // Check if watch only utxo are allowed
-                if (mine == ISMINE_WATCH_ONLY && coinControl && !coinControl->fAllowWatchOnly) continue;
+                // Skip watch-only UTXOs unless explicitly opted in via CoinControl
+                if (mine == ISMINE_WATCH_ONLY && (!coinControl || !coinControl->fAllowWatchOnly)) continue;
 
                 // Skip locked utxo
                 if (IsLockedCoin((*it).first, i) && nCoinType != ONLY_10000) continue;
@@ -3032,6 +3062,10 @@ bool CWallet::FundTransaction(CMutableTransaction& tx, CAmount& nFeeRet, bool ov
             strFailReason = _("Incompatible CLTV locktime domains");
             return false;
         }
+    }
+
+    if (nChangePosInOut != -1) {
+        reservekey.KeepKey();
     }
 
     return true;
@@ -3861,18 +3895,21 @@ std::string CWallet::ParseIntoAddress(const CTxDestination& dest, const std::str
 
 bool CWallet::SetAddressBook(const CTxDestination& address, const std::string& strName, const std::string& strPurpose)
 {
-    bool fUpdated = HasAddressBook(address);
+    bool fUpdated = false;
+    std::string resolvedPurpose;
     {
         LOCK(cs_wallet); // mapAddressBook
+        fUpdated = (mapAddressBook.count(address) > 0);
         mapAddressBook[address].name = strName;
         if (!strPurpose.empty()) /* update purpose only if requested */
             mapAddressBook[address].purpose = strPurpose;
+        resolvedPurpose = mapAddressBook[address].purpose;
     }
     NotifyAddressBookChanged(this, address, strName, ::IsMine(*this, address) != ISMINE_NO,
-            mapAddressBook.at(address).purpose, (fUpdated ? CT_UPDATED : CT_NEW));
+            resolvedPurpose, (fUpdated ? CT_UPDATED : CT_NEW));
     if (!fFileBacked)
         return false;
-    std::string addressStr = ParseIntoAddress(address, mapAddressBook.at(address).purpose);
+    std::string addressStr = ParseIntoAddress(address, resolvedPurpose);
     if (!strPurpose.empty() && !CWalletDB(strWalletFile).WritePurpose(addressStr, strPurpose))
         return false;
     return CWalletDB(strWalletFile).WriteName(addressStr, strName);

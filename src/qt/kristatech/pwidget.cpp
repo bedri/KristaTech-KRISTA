@@ -15,6 +15,13 @@
 
 PWidget::PWidget(KRISTATECHGUI* _window, QWidget *parent) : QWidget((parent) ? parent : _window), window(_window) { init(); }
 PWidget::PWidget(PWidget* parent) : QWidget(parent), window(parent->getWindow()) { init(); }
+PWidget::~PWidget()
+{
+    std::unique_lock<std::mutex> lk(m_taskMutex);
+    m_taskCv.wait(lk, [this]() { return !m_taskRunning; });
+    lk.unlock();
+    m_activeUnlockCtx.reset();
+}
 
 void PWidget::init()
 {
@@ -137,48 +144,66 @@ void PWidget::emitMessage(const QString& title, const QString& body, unsigned in
     Q_EMIT message(title, body, style, ret);
 }
 
-class WorkerTask : public QRunnable
+class PWidgetRunnable : public QRunnable
 {
 public:
-    WorkerTask(QPointer<Worker> worker) {
-        this->worker = worker;
+    PWidgetRunnable(PWidget* owner, int runType, uint64_t seq)
+        : m_owner(owner), m_type(runType), m_seq(seq)
+    {
+        setAutoDelete(true);
     }
 
-    ~WorkerTask() {
-        if (!worker.isNull()) worker.clear();
-    }
-
-    void run() override {
-        if (!worker.isNull()) {
-            Worker* _worker = worker.data();
-            _worker->process();
-            _worker->clean();
+    void run() override
+    {
+        bool hasErr = false;
+        QString errStr;
+        try {
+            m_owner->run(m_type);
+        } catch (const std::exception& e) {
+            hasErr = true;
+            errStr = QString::fromStdString(e.what());
+        } catch (...) {
+            hasErr = true;
+            errStr = QStringLiteral("Unknown error running background task");
         }
+        // Release UnlockContext and report errors strictly on the GUI thread.
+        QMetaObject::invokeMethod(
+            m_owner,
+            [owner = m_owner, type = m_type, seq = m_seq, hasErr, errStr]() {
+                if (owner->m_taskSeq == seq) {
+                    owner->m_activeUnlockCtx.reset();
+                }
+                if (hasErr) {
+                    owner->onError(errStr, type);
+                }
+            },
+            Qt::QueuedConnection);
+        {
+            std::lock_guard<std::mutex> lk(m_owner->m_taskMutex);
+            m_owner->m_taskRunning = false;
+        }
+        m_owner->m_taskCv.notify_all();
     }
 
-    QPointer<Worker> worker;
+private:
+    PWidget* m_owner;
+    int m_type;
+    uint64_t m_seq;
+    friend class PWidget;
 };
 
 bool PWidget::execute(int type, std::unique_ptr<WalletModel::UnlockContext> pctx)
 {
-    if (task.isNull()) {
-        Worker* worker = (!pctx) ? new Worker(this, type) : new WalletWorker(this, type, std::move(pctx));
-        connect(worker, &Worker::error, this, &PWidget::errorString);
-
-        WorkerTask* workerTask = new WorkerTask(QPointer<Worker>(worker));
-        workerTask->setAutoDelete(false);
-        task = QSharedPointer<WorkerTask>(workerTask);
-    } else if (pctx){
-        if (task->worker.isNull() || !task->worker.data()) // Must never happen
-            throw std::runtime_error("Worker task null");
-
-        // Update context
-        if (dynamic_cast<WalletWorker*>(task->worker.data()) != nullptr) {
-            WalletWorker* _worker = static_cast<WalletWorker*>(task->worker.data());
-            _worker->setContext(std::move(pctx));
+    {
+        std::lock_guard<std::mutex> lk(m_taskMutex);
+        if (m_taskRunning) {
+            return false;
         }
+        m_taskRunning = true;
     }
-    QThreadPool::globalInstance()->start(task.data());
+    m_activeUnlockCtx = std::move(pctx);
+    const uint64_t seq = ++m_taskSeq;
+    QThreadPool::globalInstance()->start(new PWidgetRunnable(this, type, seq));
     return true;
 }
 

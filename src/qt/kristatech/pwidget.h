@@ -13,10 +13,14 @@
 #include "qt/kristatech/prunnable.h"
 #include "walletmodel.h"
 
+#include <condition_variable>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+
 class KRISTATECHGUI;
 class ClientModel;
 class WalletModel;
-class WorkerTask;
 
 namespace Ui {
 class PWidget;
@@ -34,6 +38,7 @@ class PWidget : public QWidget, public Runnable, public Translator
 public:
     explicit PWidget(KRISTATECHGUI* _window = nullptr, QWidget *parent = nullptr);
     explicit PWidget(PWidget *parent = nullptr);
+    ~PWidget() override;
 
     void setClientModel(ClientModel* model);
     void setWalletModel(WalletModel* model);
@@ -75,7 +80,12 @@ protected:
     void showDialog(QDialog *dialog, int xDiv = 3, int yDiv = 5);
 
 private:
-    QSharedPointer<WorkerTask> task;
+    friend class PWidgetRunnable;
+    std::unique_ptr<WalletModel::UnlockContext> m_activeUnlockCtx;
+    std::mutex m_taskMutex;
+    std::condition_variable m_taskCv;
+    bool m_taskRunning{false};
+    uint64_t m_taskSeq{0};
     bool m_themeDirty = false;
     bool m_appliedLightTheme = false;
     bool m_pendingLightTheme = false;

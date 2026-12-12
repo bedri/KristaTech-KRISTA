@@ -489,14 +489,16 @@ void CNode::CloseSocketDisconnect()
 
 bool CNode::DisconnectOldProtocol(int nVersionIn, int nVersionRequired, std::string strLastCommand)
 {
-    fDisconnect = false;
     if (nVersionIn < nVersionRequired) {
-        LogPrintf("%s : peer=%d using obsolete version %i; disconnecting\n", __func__, id, nVersionIn);
-        g_connman->PushMessage(this, CNetMsgMaker(INIT_PROTO_VERSION).Make(NetMsgType::REJECT, strLastCommand, REJECT_OBSOLETE, strprintf("Version must be %d or greater", ActiveProtocol())));
+        LogPrintf("%s : peer=%d using obsolete version %i; disconnecting\n", strLastCommand, id, nVersionIn);
+        if (g_connman) {
+            g_connman->PushMessage(this, CNetMsgMaker(INIT_PROTO_VERSION).Make(NetMsgType::REJECT, strLastCommand, REJECT_OBSOLETE, strprintf("Version must be %d or greater", ActiveProtocol())));
+        }
         fDisconnect = true;
+        return true;
     }
 
-    return fDisconnect;
+    return false;
 }
 
 void CConnman::ClearBanned()

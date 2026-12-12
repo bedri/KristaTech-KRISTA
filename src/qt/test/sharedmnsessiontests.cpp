@@ -4,7 +4,16 @@
 
 #include "qt/test/sharedmnsessiontests.h"
 
+#include "base58.h"
 #include "chainparams.h"
+#include "core_io.h"
+#include "crypto/bls.h"
+#include "evo/deterministicmns.h"
+#include "evo/sharedmn.h"
+#include "key.h"
+#include "netbase.h"
+#include "primitives/transaction.h"
+#include "pubkey.h"
 #include "qt/kristatech/kristatechgui.h"
 #include "qt/kristatech/masternodeswidget.h"
 #include "qt/kristatech/qtutils.h"
@@ -13,8 +22,15 @@
 #include "qt/kristatech/sharedmnsession.h"
 #include "qt/kristatech/sharedmnwizarddialog.h"
 #include "qt/networkstyle.h"
+#include "script/interpreter.h"
+#include "script/standard.h"
+#include "streams.h"
+#include "utilstrencodings.h"
+#include "version.h"
 
 #include <univalue.h>
+
+#include <cmath>
 
 #include <QApplication>
 #include <QCloseEvent>
@@ -321,6 +337,58 @@ void SharedMNSessionTests::psbtAuditSafetyTests()
     // 4. Reject siphon via inflated fee / missing Alice change
     const UniValue hugeFeePsbt = BuildSampleDecodedPsbt(s, 4200LL * COIN, 10000000, 499950000);
     QVERIFY(!SharedMNController::auditFundingPsbt(hugeFeePsbt, s, s.myPubKey, summary, err));
+
+    // 5. Reject duplicate vin outpoint in PSBT
+    {
+        const UniValue basePsbt = BuildSampleDecodedPsbt(s, 4200LL * COIN, 99950000, 499950000);
+        const UniValue& txObj = find_value(basePsbt, "tx");
+        UniValue vinArr = find_value(txObj, "vin");
+        UniValue psbtIns = find_value(basePsbt, "inputs");
+        vinArr.push_back(vinArr[0]);
+        psbtIns.push_back(psbtIns[0]);
+
+        UniValue dupTx(UniValue::VOBJ);
+        dupTx.pushKV("vin", vinArr);
+        dupTx.pushKV("vout", find_value(txObj, "vout"));
+        UniValue dupVin(UniValue::VOBJ);
+        dupVin.pushKV("tx", dupTx);
+        dupVin.pushKV("inputs", psbtIns);
+        QVERIFY(!SharedMNController::auditFundingPsbt(dupVin, s, s.myPubKey, summary, err));
+        QVERIFY(err.contains(QStringLiteral("Duplicate input")));
+    }
+
+    // 6. Reject unauthorized extra vin input in PSBT
+    {
+        const UniValue basePsbt = BuildSampleDecodedPsbt(s, 4200LL * COIN, 99950000, 499950000);
+        const UniValue& txObj = find_value(basePsbt, "tx");
+        UniValue vinArr = find_value(txObj, "vin");
+        UniValue psbtIns = find_value(basePsbt, "inputs");
+        UniValue extraIn(UniValue::VOBJ);
+        extraIn.pushKV("txid", QString(64, QLatin1Char('3')).toStdString());
+        extraIn.pushKV("vout", 0);
+        vinArr.push_back(extraIn);
+        UniValue extraPIn(UniValue::VOBJ);
+        UniValue wu(UniValue::VOBJ);
+        wu.push_back(Pair("amount", SharedMNController::amountValueFromSat(COIN)));
+        extraPIn.pushKV("witness_utxo", wu);
+        psbtIns.push_back(extraPIn);
+
+        UniValue extraTx(UniValue::VOBJ);
+        extraTx.pushKV("vin", vinArr);
+        extraTx.pushKV("vout", find_value(txObj, "vout"));
+        UniValue extraVin(UniValue::VOBJ);
+        extraVin.pushKV("tx", extraTx);
+        extraVin.pushKV("inputs", psbtIns);
+        QVERIFY(!SharedMNController::auditFundingPsbt(extraVin, s, s.myPubKey, summary, err));
+        QVERIFY(err.contains(QStringLiteral("Unauthorized extra input")));
+    }
+
+    // 7. Reject inflated other-participant change exceeding declared funding - share
+    {
+        UniValue inflatedBob = BuildSampleDecodedPsbt(s, 4200LL * COIN, 99950000, 500000001);
+        QVERIFY(!SharedMNController::auditFundingPsbt(inflatedBob, s, s.myPubKey, summary, err));
+        QVERIFY(err.contains(QStringLiteral("exceeds contribution surplus")));
+    }
 }
 
 void SharedMNSessionTests::wizardSteps0to2GateAndThemeTests()
@@ -518,16 +586,21 @@ void SharedMNSessionTests::wizardSteps3to4AndCloseGuardTests()
     s.protx.txHex = QStringLiteral("0200");
     s.protx.keyPathMsgHash = QString(64, QLatin1Char('c'));
 
-    // Step 3 Round 2 disabled before all N pubNonces + activeNonceHandle
+    // Step 3 Round 2 disabled before all N pubNonces + hash-bound activeNonceContext
     s.protxPubNonces.insert(s.participants[0].pubkey, QString(132, QLatin1Char('1')));
     s.activeNonceHandle = QStringLiteral("sn_active_1");
-    s.activeNonceContext = QStringLiteral("protx");
+    s.activeNonceContext = QStringLiteral("protx:") + QString(64, QLatin1Char('d')); // mismatched msgHash
     dlg.setSessionForTesting(s, 15);
     dlg.navigateToStep(3);
     QVERIFY(!dlg.isStep3Round2Enabled());
 
-    // Round 2 enabled once all N pubNonces arrive and activeNonceHandle is set
+    // Mismatched hash context stays disabled even after all N pubNonces arrive
     s.protxPubNonces.insert(s.participants[1].pubkey, QString(132, QLatin1Char('2')));
+    dlg.setSessionForTesting(s, 15);
+    QVERIFY(!dlg.isStep3Round2Enabled());
+
+    // Round 2 enabled once all N pubNonces arrive and activeNonceContext matches keyPathMsgHash
+    s.activeNonceContext = QStringLiteral("protx:") + s.protx.keyPathMsgHash;
     dlg.setSessionForTesting(s, 15);
     QVERIFY(dlg.isStep3Round2Enabled());
 
@@ -845,4 +918,266 @@ void SharedMNSessionTests::savedSessionFirstOptionSelectAndDeleteTests()
     QVERIFY(dlg.session().sessionId != secondSid);
 
     SharedMNSessionStore::setOverrideStorageDir(QString());
+}
+
+void SharedMNSessionTests::csvTimeBasedCalculationTests()
+{
+    SelectParams(CBaseChainParams::MAIN);
+    const quint32 timeLock15d = CTxIn::SEQUENCE_LOCKTIME_TYPE_FLAG | 2531U; // 2531 * 512s / 86400s ≈ 15.0 days
+    const double days = SharedMNWizardDialog::csvLockToDays(timeLock15d);
+    QVERIFY(std::abs(days - 15.0) < 0.05);
+
+    QTemporaryDir tmpDir;
+    QVERIFY(tmpDir.isValid());
+    SharedMNSessionStore::setOverrideStorageDir(tmpDir.path());
+
+    SharedMNWizardDialog dlg(nullptr);
+    SharedMNSession s = MakeSampleSession();
+    s.csvLock = timeLock15d;
+    s.colTxid = QString(64, QLatin1Char('9'));
+    s.colVout = 0;
+
+    // 100 confs is sufficient for block-based 2531 units? No, AND time-based needs elapsedSeconds >= 2531 * 512
+    dlg.navigateToStep(4);
+    dlg.setSessionForTesting(s, 3000, 3600);
+    QVERIFY(!dlg.isStep4CtvExitEnabled());
+
+    dlg.setSessionForTesting(s, 100, 2531LL * 512LL - 1);
+    QVERIFY(!dlg.isStep4CtvExitEnabled());
+
+    dlg.setSessionForTesting(s, 100, 2531LL * 512LL);
+    QVERIFY(dlg.isStep4CtvExitEnabled());
+
+    SharedMNSessionStore::setOverrideStorageDir(QString());
+}
+
+void SharedMNSessionTests::draftSigningVerificationTests()
+{
+    SelectParams(CBaseChainParams::MAIN);
+    struct ScopedEcc {
+        std::unique_ptr<ECCVerifyHandle> verifyHandle;
+        ScopedEcc()
+        {
+            ECC_Start();
+            verifyHandle.reset(new ECCVerifyHandle());
+        }
+        ~ScopedEcc()
+        {
+            verifyHandle.reset();
+            ECC_Stop();
+        }
+    } eccGuard;
+
+    CKey k1, k2, payoutK1, payoutK2, voteKey, feeKey;
+    k1.MakeNewKey(true);
+    k2.MakeNewKey(true);
+    payoutK1.MakeNewKey(true);
+    payoutK2.MakeNewKey(true);
+    voteKey.MakeNewKey(true);
+    feeKey.MakeNewKey(true);
+
+    const std::string addr1 = EncodeDestination(WitnessV0KeyHash(payoutK1.GetPubKey().GetID()));
+    const std::string addr2 = EncodeDestination(WitnessV0KeyHash(payoutK2.GetPubKey().GetID()));
+    const std::string voteAddr = EncodeDestination(voteKey.GetPubKey().GetID());
+
+    std::vector<sharedmn::SharedMNParticipant> vParts(2);
+    vParts[0].controlPubKey = k1.GetPubKey();
+    vParts[0].xOnlyPubKey = CXOnlyPubKey(k1.GetPubKey());
+    vParts[0].nShareBps = 5000;
+    vParts[0].payoutScript = GetScriptForDestination(DecodeDestination(addr1));
+    vParts[0].refundScript = vParts[0].payoutScript;
+
+    vParts[1].controlPubKey = k2.GetPubKey();
+    vParts[1].xOnlyPubKey = CXOnlyPubKey(k2.GetPubKey());
+    vParts[1].nShareBps = 5000;
+    vParts[1].payoutScript = GetScriptForDestination(DecodeDestination(addr2));
+    vParts[1].refundScript = vParts[1].payoutScript;
+
+    sharedmn::SharedMNVault vault;
+    std::string strErr;
+    QVERIFY2(sharedmn::DeriveSharedMNVault(
+        sharedmn::VaultMode::TRUSTLESS, 43200, 2, 4200LL * COIN, 100000, vParts, vault, strErr),
+        strErr.c_str());
+
+    const CPubKey k1Pk = k1.GetPubKey();
+    const CPubKey k2Pk = k2.GetPubKey();
+    SharedMNSession s = MakeSampleSession();
+    s.participants[0].pubkey = QString::fromStdString(HexStr(k1Pk.begin(), k1Pk.end()));
+    s.participants[0].payoutAddress = QString::fromStdString(addr1);
+    s.participants[1].pubkey = QString::fromStdString(HexStr(k2Pk.begin(), k2Pk.end()));
+    s.participants[1].payoutAddress = QString::fromStdString(addr2);
+    s.myPubKey = s.participants[0].pubkey;
+    s.myPayoutAddress = s.participants[0].payoutAddress;
+    s.vault.taprootAddress = QString::fromStdString(vault.taprootAddress);
+    s.vault.taprootScriptPubKey = QString::fromStdString(HexStr(vault.taprootScriptPubKey.begin(), vault.taprootScriptPubKey.end()));
+    s.vault.ownerPubKey = QString::fromStdString(HexStr(vault.canonicalOwnerPubKey.begin(), vault.canonicalOwnerPubKey.end()));
+    s.vault.internalPubKey = QString::fromStdString(HexStr(vault.internalPubKey.begin(), vault.internalPubKey.end()));
+    s.vault.outputPubKey = QString::fromStdString(HexStr(vault.outputPubKey.begin(), vault.outputPubKey.end()));
+    s.vault.merkleRoot = QString::fromStdString(HexStr(vault.merkleRoot.begin(), vault.merkleRoot.end()));
+    s.vault.ctvRefundHash = QString::fromStdString(HexStr(vault.ctvRefundHash.begin(), vault.ctvRefundHash.end()));
+    s.vault.leaf1ScriptHex = QString::fromStdString(HexStr(vault.leaf1AdminScript.begin(), vault.leaf1AdminScript.end()));
+    s.vault.leaf1ControlBlockHex = QString::fromStdString(HexStr(vault.leaf1ControlBlock.begin(), vault.leaf1ControlBlock.end()));
+    s.vault.musig2PubKeys.clear();
+    for (const CPubKey& pk : vault.musig2SortedPubKeys) {
+        s.vault.musig2PubKeys.append(QString::fromStdString(HexStr(pk.begin(), pk.end())));
+    }
+    s.vault.verifiedLocally = true;
+    s.colTxid = QString(64, QLatin1Char('9'));
+    s.colVout = 0;
+
+    CBLSSecretKey opSk, rotOpSk;
+    opSk.MakeNewKey();
+    rotOpSk.MakeNewKey();
+    const CBLSPubKey opPk(opSk);
+    const CBLSPubKey rotOpPk(rotOpSk);
+
+    CService svcAddr;
+    QVERIFY(Lookup("127.0.0.1:27999", svcAddr, Params().GetDefaultPort(), false));
+
+    const COutPoint colOut(uint256S(s.colTxid.toStdString()), 0);
+    const COutPoint feeOut(uint256S(std::string(64, '7')), 0);
+    const CScript changeSpk = GetScriptForDestination(feeKey.GetPubKey().GetID());
+
+    // --- 1. PROTX_REG verification tests ---
+    dip3::CProRegTx ptxReg;
+    ptxReg.nVersion = 3;
+    ptxReg.nAuthMode = dip3::PROTX_AUTH_TAPROOT_KEYPATH;
+    ptxReg.collateralOutpoint = colOut;
+    ptxReg.addr = svcAddr;
+    ptxReg.pubKeyOwner = vault.canonicalOwnerPubKey;
+    ptxReg.blsPubKeyOperator = opPk;
+    QVERIFY(ptxReg.blsPoP.SignPoP(opSk));
+    ptxReg.keyIDVoting = voteKey.GetPubKey().GetID();
+    ptxReg.nOperatorReward = 0;
+    ptxReg.vPayees.emplace_back(vParts[0].payoutScript, 5000);
+    ptxReg.vPayees.emplace_back(vParts[1].payoutScript, 5000);
+    ptxReg.scriptPayout = ptxReg.vPayees[0].scriptPubKey;
+    ptxReg.vchSig.resize(64, 0);
+
+    CMutableTransaction mtxReg;
+    mtxReg.nVersion = 2;
+    mtxReg.vin.emplace_back(feeOut);
+    mtxReg.vout.emplace_back(0, dip3::BuildProTxScript(dip3::PROTX_REG, ptxReg));
+    mtxReg.vout.emplace_back(COIN / 2, changeSpk);
+    const CTransaction txReg(mtxReg);
+    const uint256 regInputsHash = dip3::CalcProTxInputsHash(txReg);
+    ptxReg.inputsHash = regInputsHash;
+    ptxReg.vchSig.clear();
+    const uint256 regSignHash = ptxReg.GetSignHash();
+    const uint256 regKeyPathHash = dip3::ComputeProTxKeyPathSigHash(regSignHash);
+
+    s.protx.service = QStringLiteral("127.0.0.1:27999");
+    s.protx.opBlsPub = QString::fromStdString(HexStr(opPk.begin(), opPk.end()));
+    s.protx.opBlsPoP = QString::fromStdString(HexStr(ptxReg.blsPoP.begin(), ptxReg.blsPoP.end()));
+    s.protx.voteAddr = QString::fromStdString(voteAddr);
+    s.protx.opRewardBps = 0;
+    s.protx.txHex = QString::fromStdString(EncodeHexTx(txReg));
+    s.protx.inputsHash = QString::fromStdString(regInputsHash.ToString());
+    s.protx.signHash = QString::fromStdString(HexStr(regSignHash.begin(), regSignHash.end()));
+    s.protx.keyPathMsgHash = QString::fromStdString(HexStr(regKeyPathHash.begin(), regKeyPathHash.end()));
+
+    QString err;
+    QVERIFY2(SharedMNController::verifyProRegDraftForSigning(s, err), qPrintable(err));
+
+    {
+        SharedMNSession bad = s;
+        bad.vault.verifiedLocally = false;
+        QVERIFY(!SharedMNController::verifyProRegDraftForSigning(bad, err));
+    }
+    {
+        SharedMNSession bad = s;
+        bad.protx.keyPathMsgHash = QString(64, QLatin1Char('f'));
+        QVERIFY(!SharedMNController::verifyProRegDraftForSigning(bad, err));
+    }
+    {
+        SharedMNSession bad = s;
+        bad.protx.opBlsPub = QString::fromStdString(HexStr(rotOpPk.begin(), rotOpPk.end()));
+        QVERIFY(!SharedMNController::verifyProRegDraftForSigning(bad, err));
+    }
+    {
+        // Transaction attempting to spend collateral outpoint must be rejected
+        CMutableTransaction badMtx = mtxReg;
+        badMtx.vin.emplace_back(colOut);
+        SharedMNSession bad = s;
+        bad.protx.txHex = QString::fromStdString(EncodeHexTx(CTransaction(badMtx)));
+        QVERIFY(!SharedMNController::verifyProRegDraftForSigning(bad, err));
+    }
+
+    // --- 2. Cooperative Exit verification tests ---
+    CMutableTransaction mtxCoop;
+    uint256 coopSigHash;
+    QVERIFY2(sharedmn::BuildCoopExitTransaction(vault, colOut, mtxCoop, coopSigHash, strErr), strErr.c_str());
+    const CTransaction txCoop(mtxCoop);
+    s.coopExit.txHex = QString::fromStdString(EncodeHexTx(txCoop));
+    s.coopExit.txid = QString::fromStdString(txCoop.GetHash().ToString());
+    s.coopExit.keyPathMsgHash = QString::fromStdString(HexStr(coopSigHash.begin(), coopSigHash.end()));
+    s.coopExit.feeSat = 100000;
+
+    QVERIFY2(SharedMNController::verifyCoopExitDraftForSigning(s, err), qPrintable(err));
+    {
+        SharedMNSession bad = s;
+        bad.coopExit.feeSat = 200000;
+        QVERIFY(!SharedMNController::verifyCoopExitDraftForSigning(bad, err));
+    }
+    {
+        CMutableTransaction tampered = mtxCoop;
+        tampered.vout[0].nValue -= 1000;
+        SharedMNSession bad = s;
+        bad.coopExit.txHex = QString::fromStdString(EncodeHexTx(CTransaction(tampered)));
+        QVERIFY(!SharedMNController::verifyCoopExitDraftForSigning(bad, err));
+    }
+    {
+        SharedMNSession bad = s;
+        bad.coopExit.keyPathMsgHash = QString(64, QLatin1Char('e'));
+        QVERIFY(!SharedMNController::verifyCoopExitDraftForSigning(bad, err));
+    }
+
+    // --- 3. Operator Rotation (PROTX_UPREG Tapscript) verification tests ---
+    dip3::CProUpRegTx ptxUp;
+    ptxUp.nVersion = 3;
+    ptxUp.nAuthMode = dip3::PROTX_AUTH_TAPROOT_KEYPATH;
+    ptxUp.proTxHash = txReg.GetHash();
+    ptxUp.blsPubKeyOperator = rotOpPk;
+    QVERIFY(ptxUp.blsPoP.SignPoP(rotOpSk));
+    ptxUp.keyIDVoting = voteKey.GetPubKey().GetID();
+    ptxUp.vchSig.resize(64, 0);
+
+    CMutableTransaction mtxUp;
+    mtxUp.nVersion = 2;
+    mtxUp.vin.emplace_back(feeOut);
+    mtxUp.vout.emplace_back(0, dip3::BuildProTxScript(dip3::PROTX_UPREG, ptxUp));
+    mtxUp.vout.emplace_back(COIN / 2, changeSpk);
+    const CTransaction txUp(mtxUp);
+    ptxUp.inputsHash = dip3::CalcProTxInputsHash(txUp);
+    ptxUp.vchSig.clear();
+    const uint256 upSignHash = ptxUp.GetSignHash();
+    const uint256 leafHash = ComputeTapLeafHash(0xc0, vault.leaf1AdminScript);
+    const uint256 tapMsgHash = dip3::ComputeProTxTapscriptSigHash(leafHash, upSignHash);
+
+    s.protx.proTxHash = QString::fromStdString(txReg.GetHash().ToString());
+    s.rotation.proTxHash = s.protx.proTxHash;
+    s.rotation.newOpBlsPub = QString::fromStdString(HexStr(rotOpPk.begin(), rotOpPk.end()));
+    s.rotation.newOpBlsPoP = QString::fromStdString(HexStr(ptxUp.blsPoP.begin(), ptxUp.blsPoP.end()));
+    s.rotation.newVoteAddr = QString::fromStdString(voteAddr);
+    s.rotation.txHex = QString::fromStdString(EncodeHexTx(txUp));
+    s.rotation.signHash = QString::fromStdString(HexStr(upSignHash.begin(), upSignHash.end()));
+    s.rotation.leafHash = QString::fromStdString(HexStr(leafHash.begin(), leafHash.end()));
+    s.rotation.tapscriptMsgHash = QString::fromStdString(HexStr(tapMsgHash.begin(), tapMsgHash.end()));
+
+    QVERIFY2(SharedMNController::verifyRotationDraftForSigning(s, err), qPrintable(err));
+    {
+        SharedMNSession bad = s;
+        bad.rotation.signHash = QString(64, QLatin1Char('1'));
+        QVERIFY(!SharedMNController::verifyRotationDraftForSigning(bad, err));
+    }
+    {
+        SharedMNSession bad = s;
+        bad.rotation.tapscriptMsgHash = QString(64, QLatin1Char('2'));
+        QVERIFY(!SharedMNController::verifyRotationDraftForSigning(bad, err));
+    }
+    {
+        SharedMNSession bad = s;
+        bad.rotation.newOpBlsPub = s.protx.opBlsPub;
+        QVERIFY(!SharedMNController::verifyRotationDraftForSigning(bad, err));
+    }
 }

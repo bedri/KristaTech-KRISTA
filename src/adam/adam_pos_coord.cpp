@@ -404,7 +404,14 @@ bool SubmitPoSCoordAuctionCandidate(
         bool isNewSlot = false;
 
         if (itOpen == mapOpenPoSCoordAuctions.end()) {
-            // Check and prune capacity before acquiring a new proposal slot guard
+            std::unique_ptr<RemoteCoordinatorProposalGuard> guard(new RemoteCoordinatorProposalGuard());
+            // Lock order: cs_pos_coord_auction -> cs_active_proposal (never reversed)
+            if (!guard->Acquire(draftBlock.hashPrevBlock, targetCoordinator, uint256())) {
+                return false;
+            }
+
+            // Prune capacity only after acquiring the new proposal slot guard so failed/stale
+            // requests cannot evict live open auction slots.
             if (mapOpenPoSCoordAuctions.size() >= MAX_OPEN_POS_COORD_AUCTIONS) {
                 auto oldestIt = mapOpenPoSCoordAuctions.begin();
                 for (auto it = mapOpenPoSCoordAuctions.begin(); it != mapOpenPoSCoordAuctions.end(); ++it) {
@@ -416,17 +423,6 @@ bool SubmitPoSCoordAuctionCandidate(
                     evictedSlot = std::move(oldestIt->second);
                     mapOpenPoSCoordAuctions.erase(oldestIt);
                 }
-            }
-
-            std::unique_ptr<RemoteCoordinatorProposalGuard> guard(new RemoteCoordinatorProposalGuard());
-            // Lock order: cs_pos_coord_auction -> cs_active_proposal (never reversed)
-            if (!guard->Acquire(draftBlock.hashPrevBlock, targetCoordinator, uint256())) {
-                if (evictedSlot && evictedSlot->fHasLocalCandidate) {
-                    PruneLocalAuctionResultsLocked(draftBlock.hashPrevBlock, nNowMs);
-                    mapLocalAuctionResults[AuctionSlotKey(evictedSlot->parentHash, evictedSlot->targetCoordinator)] =
-                        CLocalAuctionResult{evictedSlot->localReqHash, true, false, nNowMs, {}, {}};
-                }
-                return false;
             }
 
             std::unique_ptr<CPoSCoordAuctionSlot> newSlot(new CPoSCoordAuctionSlot());
@@ -680,7 +676,7 @@ size_t FlushExpiredPoSCoordAuctions(int64_t nNowMsOverride)
                     respMsg.vAdamVRFProof = std::move(signedDraft.vAdamVRFProof);
                     respMsg.vAdamCoordinatorSig = std::move(signedDraft.vAdamCoordinatorSig);
                     g_connman->ForEachNode([&respMsg](CNode* pnode) {
-                        if (pnode->fFeeler || !pnode->fSuccessfullyConnected || pnode->fPauseSend) {
+                        if (!pnode->fSuccessfullyConnected || pnode->fDisconnect || pnode->fFeeler || pnode->fPauseSend) {
                             return;
                         }
                         g_connman->PushMessage(pnode, CNetMsgMaker(pnode->GetSendVersion()).Make(NetMsgType::POSCOORDSIG, respMsg));

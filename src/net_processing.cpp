@@ -2191,7 +2191,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
                     fAllowReq = CheckPeerTokenBucketLocked(mapPeerGetBlocksRate, pfrom->GetId(), GetTimeMillis(), 64.0, 8.0);
                 }
                 if (fAllowReq && !pfrom->fPauseSend) {
-                    connman.PushMessage(pfrom, msgMaker.Make(NetMsgType::GETHEADERS, missingParentLocator, hashBlock));
+                    connman.PushMessage(pfrom, msgMaker.Make(NetMsgType::GETHEADERS, missingParentLocator, UINT256_ZERO));
                 }
                 return true;
             }
@@ -2228,10 +2228,13 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         std::set<uint64_t> collided_shortids;
         if (!cmpct.shorttxids.empty()) {
             std::unordered_set<uint64_t> neededShortIds(cmpct.shorttxids.begin(), cmpct.shorttxids.end());
+            const bool fIncomingCmpctV2 =
+                (pfrom->nCmpctBlockVersion == 2) ||
+                (pfrom->fSentCmpct && ((pfrom->nServices & NODE_WITNESS) != 0));
             LOCK(mempool.cs);
             for (CTxMemPool::indexed_transaction_set::const_iterator mi = mempool.mapTx.begin(); mi != mempool.mapTx.end(); ++mi) {
                 const CTransaction& tx = mi->GetTx();
-                uint64_t sid = cmpct.GetShortID((pfrom->nCmpctBlockVersion == 2) ? tx.GetWitnessHash() : tx.GetHash());
+                uint64_t sid = cmpct.GetShortID(fIncomingCmpctV2 ? tx.GetWitnessHash() : tx.GetHash());
                 if (neededShortIds.count(sid) == 0) {
                     continue;
                 }
@@ -2818,7 +2821,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             
             if (g_connman) {
                 g_connman->ForEachNode([&msg, pfrom](CNode* pnode) {
-                    if (pnode == pfrom || pnode->fFeeler || pnode->fPauseSend) {
+                    if (pnode == pfrom || !pnode->fSuccessfullyConnected || pnode->fDisconnect || pnode->fFeeler || pnode->fPauseSend) {
                         return;
                     }
                     g_connman->PushMessage(pnode, CNetMsgMaker(pnode->GetSendVersion()).Make(NetMsgType::ADAMSOL, msg));
@@ -3095,7 +3098,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
 
         // Relay the verified PROPOSEBLOCK message to eligible connected peers not known to have it
         connman.ForEachNode([&msg, &blockHash, pfrom, &connman](CNode* pnode) {
-            if (pnode == pfrom || pnode->fFeeler || !pnode->fSuccessfullyConnected || pnode->fPauseSend) {
+            if (pnode == pfrom || !pnode->fSuccessfullyConnected || pnode->fDisconnect || pnode->fFeeler || pnode->fPauseSend) {
                 return;
             }
             {
@@ -3273,7 +3276,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
                 blockHash.ToString(), nHeight);
 
             connman.ForEachNode([&sigShare, &connman](CNode* pnode) {
-                if (pnode->fFeeler || pnode->fPauseSend) {
+                if (!pnode->fSuccessfullyConnected || pnode->fDisconnect || pnode->fFeeler || pnode->fPauseSend) {
                     return;
                 }
                 connman.PushMessage(pnode, CNetMsgMaker(pnode->GetSendVersion()).Make(NetMsgType::QUORUMSIGSHARE, sigShare));
@@ -3419,7 +3422,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
 
             // Relay the QUORUMSIGSHARE message to all other peers
             connman.ForEachNode([&msg, pfrom, &connman](CNode* pnode) {
-                if (pnode == pfrom || pnode->fFeeler || pnode->fPauseSend) {
+                if (pnode == pfrom || !pnode->fSuccessfullyConnected || pnode->fDisconnect || pnode->fFeeler || pnode->fPauseSend) {
                     return;
                 }
                 connman.PushMessage(pnode, CNetMsgMaker(pnode->GetSendVersion()).Make(NetMsgType::QUORUMSIGSHARE, msg));
@@ -3670,7 +3673,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
 
         // Relay verified POSCOORDREQ across P2P to eligible peers not known to have it
         connman.ForEachNode([&msg, &reqHash, pfrom, &connman](CNode* pnode) {
-            if (pnode == pfrom || pnode->fFeeler || !pnode->fSuccessfullyConnected || pnode->fPauseSend) {
+            if (pnode == pfrom || !pnode->fSuccessfullyConnected || pnode->fDisconnect || pnode->fFeeler || pnode->fPauseSend) {
                 return;
             }
             {
@@ -3755,7 +3758,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             reqHash.ToString(), nProposalHeight, msg.targetCoordinator.GetID().ToString());
 
         connman.ForEachNode([&respMsg, &connman](CNode* pnode) {
-            if (pnode->fFeeler || pnode->fPauseSend) {
+            if (!pnode->fSuccessfullyConnected || pnode->fDisconnect || pnode->fFeeler || pnode->fPauseSend) {
                 return;
             }
             connman.PushMessage(pnode, CNetMsgMaker(pnode->GetSendVersion()).Make(NetMsgType::POSCOORDSIG, respMsg));
@@ -3852,7 +3855,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         if (fInserted) {
             NotifyPoSCoordSigArrived();
             connman.ForEachNode([&msg, pfrom, &connman](CNode* pnode) {
-                if (pnode == pfrom || pnode->fFeeler || pnode->fPauseSend) {
+                if (pnode == pfrom || !pnode->fSuccessfullyConnected || pnode->fDisconnect || pnode->fFeeler || pnode->fPauseSend) {
                     return;
                 }
                 connman.PushMessage(pnode, CNetMsgMaker(pnode->GetSendVersion()).Make(NetMsgType::POSCOORDSIG, msg));
@@ -4094,7 +4097,7 @@ bool SendMessages(CNode* pto, CConnman& connman, std::atomic<bool>& interruptMsg
 
         if (!pto->fSentCmpct) {
             bool fHighBandwidth = true;
-            uint64_t nVersion = 2;
+            uint64_t nVersion = (pto->nServices & NODE_WITNESS) ? 2 : 1;
             connman.PushMessage(pto, msgMaker.Make(NetMsgType::SENDCMPCT, fHighBandwidth, nVersion));
             pto->fSentCmpct = true;
         }

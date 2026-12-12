@@ -907,4 +907,233 @@ BOOST_AUTO_TEST_CASE(dalga1_header_blackhole_and_mempool_minfee)
     }
 }
 
+BOOST_AUTO_TEST_CASE(DoS_disconnect_old_protocol_and_cmpctblock_v2)
+{
+    connman->ClearBanned();
+    const CBaseChainParams::Network prevNet = Params().NetworkID();
+    CBlockIndex* pOrigTip = chainActive.Tip();
+    CBlockIndex* pOrigBestHeader = pindexBestHeader;
+    BOOST_REQUIRE(pOrigTip != nullptr);
+    SelectParams(CBaseChainParams::REGTEST);
+
+    std::vector<uint256> vHashes;
+    std::vector<CBlockIndex*> vIndices;
+    std::vector<NodeId> vNodesToFinalize;
+
+    struct Cleanup {
+        CBaseChainParams::Network net;
+        CBlockIndex* origTip;
+        CBlockIndex* origHeader;
+        std::vector<uint256>& hashes;
+        std::vector<CBlockIndex*>& idxs;
+        std::vector<NodeId>& nodeIds;
+        ~Cleanup()
+        {
+            for (NodeId nid : nodeIds) {
+                bool fUpdate = false;
+                GetNodeSignals().FinalizeNode(nid, fUpdate);
+            }
+            mempool.clear();
+            {
+                LOCK(cs_main);
+                chainActive.SetTip(origTip);
+                pindexBestHeader = origHeader;
+                for (size_t i = 0; i < idxs.size(); ++i) {
+                    mapBlockIndex.erase(hashes[i]);
+                    delete idxs[i];
+                }
+            }
+            SelectParams(net);
+        }
+    } cleanup{prevNet, pOrigTip, pOrigBestHeader, vHashes, vIndices, vNodesToFinalize};
+
+    // 1. CNode::DisconnectOldProtocol must NOT resurrect fDisconnect=true when nVersionIn >= nVersionRequired
+    {
+        CAddress addrAlive(ip(0xa0b0c301), NODE_NONE);
+        CNode nodeKeepDisc(id++, NODE_NETWORK, 0, INVALID_SOCKET, addrAlive, 0, 0, "", true);
+        nodeKeepDisc.fV2AutoDetect = false;
+        nodeKeepDisc.fV2Transport = false;
+        nodeKeepDisc.fDisconnect = true;
+        BOOST_CHECK(!nodeKeepDisc.DisconnectOldProtocol(ActiveProtocol(), ActiveProtocol(), "block"));
+        BOOST_CHECK(nodeKeepDisc.fDisconnect);
+
+        CAddress addrObs(ip(0xa0b0c302), NODE_NONE);
+        CNode nodeOld(id++, NODE_NETWORK, 0, INVALID_SOCKET, addrObs, 0, 0, "", true);
+        nodeOld.fV2AutoDetect = false;
+        nodeOld.fV2Transport = false;
+        nodeOld.fDisconnect = false;
+        BOOST_CHECK(nodeOld.DisconnectOldProtocol(ActiveProtocol() - 1, ActiveProtocol(), "version"));
+        BOOST_CHECK(nodeOld.fDisconnect);
+    }
+
+    // 2. Advance regtest tip to recent time so IsInitialBlockDownload() == false
+    CBlockIndex* pRecentTip = new CBlockIndex();
+    pRecentTip->pprev = pOrigTip;
+    pRecentTip->nHeight = pOrigTip->nHeight + 1;
+    pRecentTip->nTime = static_cast<unsigned int>(GetTime() - 120);
+    pRecentTip->nBits = 0x207fffff;
+    pRecentTip->nChainWork = ArithToUint256(UintToArith256(pOrigTip->nChainWork) + 1);
+    const uint256 recentHash = InsecureRand256();
+    {
+        LOCK(cs_main);
+        auto it = mapBlockIndex.emplace(recentHash, pRecentTip).first;
+        pRecentTip->phashBlock = &it->first;
+        pRecentTip->BuildSkip();
+        vHashes.push_back(recentHash);
+        vIndices.push_back(pRecentTip);
+        chainActive.SetTip(pRecentTip);
+        pindexBestHeader = pRecentTip;
+    }
+    BOOST_REQUIRE(!IsInitialBlockDownload());
+
+    auto makeValidPoWNonce = [](CBlock& blk) {
+        blk.nNonce = 0;
+        while (!CheckProofOfWork(blk.GetHash(), blk.nBits)) {
+            ++blk.nNonce;
+        }
+    };
+
+    // Put a SegWit transaction in mempool (wtxid != txid due to witness stack)
+    CMutableTransaction mtxSw;
+    mtxSw.nVersion = 2;
+    mtxSw.vin.emplace_back(COutPoint(InsecureRand256(), 0));
+    mtxSw.vin[0].scriptWitness.stack.emplace_back(std::vector<unsigned char>(32, 0xAB));
+    mtxSw.vout.emplace_back(1 * COIN, CScript() << OP_TRUE);
+    const CTransaction txSw(mtxSw);
+    BOOST_REQUIRE(txSw.GetWitnessHash() != txSw.GetHash());
+    {
+        LOCK(mempool.cs);
+        mempool.addUnchecked(txSw.GetHash(), CTxMemPoolEntry(txSw, 10000, GetTime(), 0.0, pRecentTip->nHeight, false, 0, false, 10000));
+    }
+
+    CMutableTransaction cb;
+    cb.vin.emplace_back(COutPoint(), CScript() << (pRecentTip->nHeight + 1) << OP_0);
+
+    CBlock blkV2;
+    blkV2.nVersion = 3;
+    blkV2.hashPrevBlock = recentHash;
+    blkV2.nTime = pRecentTip->nTime + 30;
+    blkV2.nBits = 0x207fffff;
+    blkV2.vtx.push_back(CTransaction(cb));
+    blkV2.vtx.push_back(txSw);
+    blkV2.hashMerkleRoot = BlockMerkleRoot(blkV2);
+    makeValidPoWNonce(blkV2);
+
+    const CBlockHeaderAndShortTxIDs cmpctV2(blkV2, /*fUseWTXID=*/true);
+    BOOST_REQUIRE_EQUAL(cmpctV2.shorttxids.size(), 1U);
+
+    // 2a. Peer with fSentCmpct=true and NODE_WITNESS must resolve v2 WTXID shortid (no GETBLOCKTXN sent)
+    {
+        CAddress addrV2(ip(0xa0b0c303), NODE_NONE);
+        CNode peerV2(id++, static_cast<ServiceFlags>(NODE_NETWORK | NODE_WITNESS), 0, INVALID_SOCKET, addrV2, 0, 0, "", true);
+        peerV2.fV2AutoDetect = false;
+        peerV2.fV2Transport = false;
+        peerV2.SetSendVersion(PROTOCOL_VERSION);
+        GetNodeSignals().InitializeNode(&peerV2, *connman);
+        vNodesToFinalize.push_back(peerV2.GetId());
+        peerV2.nVersion = PROTOCOL_VERSION;
+        peerV2.SetRecvVersion(PROTOCOL_VERSION);
+        peerV2.nServices = static_cast<ServiceFlags>(NODE_NETWORK | NODE_WITNESS);
+        peerV2.fSentCmpct = true;
+        peerV2.nCmpctBlockVersion = 0; // simulate peer not yet echoed SENDCMPCT(2) back
+        peerV2.fSuccessfullyConnected = true;
+
+        CDataStream ssV2(SER_NETWORK, PROTOCOL_VERSION);
+        ssV2 << cmpctV2;
+        PushV1WireMessage(peerV2, NetMsgType::CMPCTBLOCK, ssV2.str(), *connman);
+
+        LOCK(peerV2.cs_vSend);
+        for (size_t i = 0; i + 1 < peerV2.vSendMsg.size(); i += 2) {
+            CMessageHeader sentHdr(Params().MessageStart());
+            CDataStream ssHdr(peerV2.vSendMsg[i], SER_NETWORK, INIT_PROTO_VERSION);
+            ssHdr >> sentHdr;
+            BOOST_CHECK_NE(sentHdr.GetCommand(), std::string(NetMsgType::GETBLOCKTXN));
+        }
+    }
+
+    // 2b. Contrast: peer explicitly on v1 must fail WTXID match and request GETBLOCKTXN
+    {
+        CMutableTransaction cb1;
+        cb1.vin.emplace_back(COutPoint(), CScript() << (pRecentTip->nHeight + 1) << OP_1);
+
+        CBlock blkV1;
+        blkV1.nVersion = 3;
+        blkV1.hashPrevBlock = recentHash;
+        blkV1.nTime = pRecentTip->nTime + 31;
+        blkV1.nBits = 0x207fffff;
+        blkV1.vtx.push_back(CTransaction(cb1));
+        blkV1.vtx.push_back(txSw);
+        blkV1.hashMerkleRoot = BlockMerkleRoot(blkV1);
+        makeValidPoWNonce(blkV1);
+
+        const CBlockHeaderAndShortTxIDs cmpctV1(blkV1, /*fUseWTXID=*/true);
+        BOOST_REQUIRE_EQUAL(cmpctV1.shorttxids.size(), 1U);
+
+        CAddress addrV1(ip(0xa0b0c304), NODE_NONE);
+        CNode peerV1(id++, NODE_NETWORK, 0, INVALID_SOCKET, addrV1, 0, 0, "", true);
+        peerV1.fV2AutoDetect = false;
+        peerV1.fV2Transport = false;
+        peerV1.SetSendVersion(PROTOCOL_VERSION);
+        GetNodeSignals().InitializeNode(&peerV1, *connman);
+        vNodesToFinalize.push_back(peerV1.GetId());
+        peerV1.nVersion = PROTOCOL_VERSION;
+        peerV1.SetRecvVersion(PROTOCOL_VERSION);
+        peerV1.fSentCmpct = false;
+        peerV1.nCmpctBlockVersion = 1;
+        peerV1.fSuccessfullyConnected = true;
+
+        CDataStream ssV1(SER_NETWORK, PROTOCOL_VERSION);
+        ssV1 << cmpctV1;
+        PushV1WireMessage(peerV1, NetMsgType::CMPCTBLOCK, ssV1.str(), *connman);
+
+        LOCK(peerV1.cs_vSend);
+        BOOST_REQUIRE_EQUAL(peerV1.vSendMsg.size(), 2U);
+        CMessageHeader sentHdr(Params().MessageStart());
+        CDataStream ssHdr(peerV1.vSendMsg[0], SER_NETWORK, INIT_PROTO_VERSION);
+        ssHdr >> sentHdr;
+        BOOST_CHECK_EQUAL(sentHdr.GetCommand(), std::string(NetMsgType::GETBLOCKTXN));
+    }
+
+    // 2c. Missing-parent CMPCTBLOCK must send GETHEADERS with hashStop == UINT256_ZERO
+    {
+        CBlock blkOrphan;
+        blkOrphan.nVersion = 3;
+        blkOrphan.hashPrevBlock = InsecureRand256(); // unknown parent
+        blkOrphan.nTime = pRecentTip->nTime + 60;
+        blkOrphan.nBits = 0x207fffff;
+        blkOrphan.vtx.push_back(CTransaction(cb));
+        blkOrphan.hashMerkleRoot = BlockMerkleRoot(blkOrphan);
+        makeValidPoWNonce(blkOrphan);
+
+        const CBlockHeaderAndShortTxIDs cmpctOrphan(blkOrphan, true);
+        CAddress addrOrph(ip(0xa0b0c305), NODE_NONE);
+        CNode peerOrph(id++, static_cast<ServiceFlags>(NODE_NETWORK | NODE_WITNESS), 0, INVALID_SOCKET, addrOrph, 0, 0, "", true);
+        peerOrph.fV2AutoDetect = false;
+        peerOrph.fV2Transport = false;
+        peerOrph.SetSendVersion(PROTOCOL_VERSION);
+        GetNodeSignals().InitializeNode(&peerOrph, *connman);
+        vNodesToFinalize.push_back(peerOrph.GetId());
+        peerOrph.nVersion = PROTOCOL_VERSION;
+        peerOrph.SetRecvVersion(PROTOCOL_VERSION);
+        peerOrph.fSuccessfullyConnected = true;
+
+        CDataStream ssOrph(SER_NETWORK, PROTOCOL_VERSION);
+        ssOrph << cmpctOrphan;
+        PushV1WireMessage(peerOrph, NetMsgType::CMPCTBLOCK, ssOrph.str(), *connman);
+
+        LOCK(peerOrph.cs_vSend);
+        BOOST_REQUIRE_EQUAL(peerOrph.vSendMsg.size(), 2U);
+        CMessageHeader sentHdr(Params().MessageStart());
+        CDataStream ssHdr(peerOrph.vSendMsg[0], SER_NETWORK, INIT_PROTO_VERSION);
+        ssHdr >> sentHdr;
+        BOOST_CHECK_EQUAL(sentHdr.GetCommand(), std::string(NetMsgType::GETHEADERS));
+
+        CBlockLocator loc;
+        uint256 hashStop;
+        CDataStream ssPay(peerOrph.vSendMsg[1], SER_NETWORK, PROTOCOL_VERSION);
+        ssPay >> loc >> hashStop;
+        BOOST_CHECK(hashStop == UINT256_ZERO);
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()

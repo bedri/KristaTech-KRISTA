@@ -1104,4 +1104,126 @@ BOOST_AUTO_TEST_CASE(wallet_h12_h13_lock_clears_staking_and_wipes_musig2_nonces)
     BOOST_CHECK(!wallet.GetKey(kId, fetched));
 }
 
+BOOST_AUTO_TEST_CASE(available_coins_excludes_watch_only_by_default)
+{
+    CWallet& wallet = *pwalletMain;
+    LOCK2(cs_main, wallet.cs_wallet);
+    wallet.SetMinVersion(FEATURE_PRE_SPLIT_KEYPOOL);
+    wallet.SetupSPKM(false);
+
+    CKey watchKey;
+    watchKey.MakeNewKey(true);
+    const CScript watchScript = GetScriptForDestination(watchKey.GetPubKey().GetID());
+    BOOST_REQUIRE(!wallet.HaveWatchOnly(watchScript));
+    BOOST_REQUIRE(wallet.AddWatchOnly(watchScript));
+    BOOST_CHECK(wallet.HaveWatchOnly(watchScript));
+
+    CWalletTx& wtxWatch = ReceiveBalanceWith({CTxOut(50 * COIN, watchScript)}, wallet);
+    SimpleFakeMine(wtxWatch, chainActive.Tip());
+    const uint256 watchHash = wtxWatch.GetHash();
+
+    auto containsOutpoint = [&](const std::vector<COutput>& coins, const uint256& txid, uint32_t vout) -> bool {
+        for (const COutput& out : coins) {
+            if (out.tx->GetHash() == txid && out.i == static_cast<int>(vout)) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    // Default AvailableCoins(..., nullptr) must NEVER return ISMINE_WATCH_ONLY outputs
+    std::vector<COutput> vDefault;
+    wallet.AvailableCoins(&vDefault, nullptr);
+    BOOST_CHECK(!containsOutpoint(vDefault, watchHash, 0));
+
+    // CoinControl with fAllowWatchOnly=false must also exclude watch-only outputs
+    CCoinControl ccDisallow;
+    ccDisallow.fAllowWatchOnly = false;
+    std::vector<COutput> vDisallowed;
+    wallet.AvailableCoins(&vDisallowed, &ccDisallow);
+    BOOST_CHECK(!containsOutpoint(vDisallowed, watchHash, 0));
+
+    // Only explicit CoinControl::fAllowWatchOnly=true may surface the watch-only UTXO (marked non-spendable)
+    CCoinControl ccAllow;
+    ccAllow.fAllowWatchOnly = true;
+    std::vector<COutput> vAllowed;
+    wallet.AvailableCoins(&vAllowed, &ccAllow);
+    BOOST_CHECK(containsOutpoint(vAllowed, watchHash, 0));
+    for (const COutput& out : vAllowed) {
+        if (out.tx->GetHash() == watchHash && out.i == 0) {
+            BOOST_CHECK(!out.fSpendable);
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(wallet_dalga2b_fundtx_keepkey_locked_and_addressbook)
+{
+    CWallet& wallet = *pwalletMain;
+    LOCK2(cs_main, wallet.cs_wallet);
+    wallet.SetMinVersion(FEATURE_PRE_SPLIT_KEYPOOL);
+    wallet.SetupSPKM(false);
+
+    // 1. #23d: Consecutive FundTransaction calls must reserve distinct change addresses via KeepKey()
+    CTxDestination recvDest1, recvDest2, sendDest;
+    BOOST_REQUIRE(wallet.getNewAddress(recvDest1, "fund_keepkey_1").result);
+    BOOST_REQUIRE(wallet.getNewAddress(recvDest2, "fund_keepkey_2").result);
+    BOOST_REQUIRE(wallet.getNewAddress(sendDest, "fund_keepkey_dest").result);
+
+    CWalletTx& wtx1 = ReceiveBalanceWith({CTxOut(50 * COIN, GetScriptForDestination(recvDest1))}, wallet);
+    CBlockIndex* pIdx1 = SimpleFakeMine(wtx1, chainActive.Tip());
+    CWalletTx& wtx2 = ReceiveBalanceWith({CTxOut(50 * COIN, GetScriptForDestination(recvDest2))}, wallet);
+    CBlockIndex* pIdx2 = SimpleFakeMine(wtx2, pIdx1);
+
+    CMutableTransaction mtxA;
+    mtxA.nVersion = 2;
+    mtxA.vout.emplace_back(10 * COIN, GetScriptForDestination(sendDest));
+    CAmount feeA = 0;
+    int changePosA = -1;
+    std::string errA;
+    BOOST_REQUIRE_MESSAGE(wallet.FundTransaction(mtxA, feeA, false, CFeeRate(1000), changePosA, errA, false, false), errA);
+    BOOST_REQUIRE(changePosA >= 0 && static_cast<size_t>(changePosA) < mtxA.vout.size());
+    const CScript changeSpkA = mtxA.vout[changePosA].scriptPubKey;
+
+    CMutableTransaction mtxB;
+    mtxB.nVersion = 2;
+    mtxB.vout.emplace_back(10 * COIN, GetScriptForDestination(sendDest));
+    CAmount feeB = 0;
+    int changePosB = -1;
+    std::string errB;
+    BOOST_REQUIRE_MESSAGE(wallet.FundTransaction(mtxB, feeB, false, CFeeRate(1000), changePosB, errB, false, false), errB);
+    BOOST_REQUIRE(changePosB >= 0 && static_cast<size_t>(changePosB) < mtxB.vout.size());
+    const CScript changeSpkB = mtxB.vout[changePosB].scriptPubKey;
+    BOOST_CHECK(changeSpkA != changeSpkB);
+
+    // 2. #23e: Locking an immature coinstake must NOT count in GetLockedCredit() or GetLockedCoins()
+    CTxDestination stakeDest;
+    BOOST_REQUIRE(wallet.getNewAddress(stakeDest, "immature_coinstake").result);
+    CMutableTransaction mtxCoinstake;
+    mtxCoinstake.nVersion = 2;
+    mtxCoinstake.vin.emplace_back(COutPoint(wtx1.GetHash(), 0));
+    mtxCoinstake.vout.emplace_back(0, CScript()); // coinstake marker
+    mtxCoinstake.vout.emplace_back(25 * COIN, GetScriptForDestination(stakeDest));
+    const CTransaction txCs(mtxCoinstake);
+    BOOST_REQUIRE(txCs.IsCoinStake());
+    wallet.LoadToWallet({&wallet, txCs});
+    CWalletTx& wtxCs = wallet.mapWallet[txCs.GetHash()];
+    SimpleFakeMine(wtxCs, pIdx2);
+    BOOST_REQUIRE_GT(wtxCs.GetBlocksToMaturity(), 0);
+
+    const CAmount lockedBefore = wallet.GetLockedCoins();
+    const COutPoint csOut(txCs.GetHash(), 1);
+    wallet.LockCoin(csOut);
+    BOOST_CHECK_EQUAL(wtxCs.GetLockedCredit(), 0);
+    BOOST_CHECK_EQUAL(wallet.GetLockedCoins(), lockedBefore);
+    wallet.UnlockCoin(csOut);
+
+    // 3. Low: SetAddressBook updates name while preserving prior purpose cleanly
+    CTxDestination abDest;
+    BOOST_REQUIRE(wallet.getNewAddress(abDest, "initial").result);
+    BOOST_CHECK(wallet.SetAddressBook(abDest, "label1", "receive"));
+    BOOST_CHECK(wallet.SetAddressBook(abDest, "label2", ""));
+    BOOST_CHECK_EQUAL(wallet.mapAddressBook[abDest].name, "label2");
+    BOOST_CHECK_EQUAL(wallet.mapAddressBook[abDest].purpose, "receive");
+}
+
 BOOST_AUTO_TEST_SUITE_END()

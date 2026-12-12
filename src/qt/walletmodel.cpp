@@ -351,6 +351,9 @@ WalletModel::SendCoinsReturn WalletModel::prepareTransaction(WalletModelTransact
         return AmountExceedsBalance;
     }
 
+    bool fEmitFailMessage = false;
+    std::string strEmitFailReason;
+
     {
         LOCK2(cs_main, wallet->cs_wallet);
 
@@ -485,15 +488,20 @@ WalletModel::SendCoinsReturn WalletModel::prepareTransaction(WalletModelTransact
                 return SendCoinsReturn(TransactionTooLarge);
             }
 
-            Q_EMIT message(tr("Send Coins"), tr("Transaction creation failed!\n%1").arg(
-                    QString::fromStdString(strFailReason)),
-                    CClientUIInterface::MSG_ERROR);
-            return TransactionCreationFailed;
+            fEmitFailMessage = true;
+            strEmitFailReason = strFailReason;
+        } else {
+            // reject insane fee
+            if (nFeeRequired > ::minRelayTxFee.GetFee(transaction.getTransactionSize()) * 10000)
+                return InsaneFee;
         }
+    }
 
-        // reject insane fee
-        if (nFeeRequired > ::minRelayTxFee.GetFee(transaction.getTransactionSize()) * 10000)
-            return InsaneFee;
+    if (fEmitFailMessage) {
+        Q_EMIT message(tr("Send Coins"), tr("Transaction creation failed!\n%1").arg(
+                QString::fromStdString(strEmitFailReason)),
+                CClientUIInterface::MSG_ERROR);
+        return TransactionCreationFailed;
     }
 
     return SendCoinsReturn(OK);
@@ -621,9 +629,8 @@ bool WalletModel::lockForStakingOnly(const SecureString& passPhrase)
         wallet->fWalletUnlockStaking = true;
         return true;
     } else {
-        setWalletLocked(false, passPhrase, true);
+        return setWalletLocked(false, passPhrase, true);
     }
-    return false;
 }
 
 bool WalletModel::isStakingOnlyUnlocked()
@@ -882,6 +889,9 @@ bool WalletModel::getMNCollateralCandidate(COutPoint& outPoint)
     std::vector<COutput> vCoins;
     wallet->AvailableCoins(&vCoins, nullptr, ONLY_10000);
     for (const COutput& out : vCoins) {
+        if (!out.fSpendable) {
+            continue;
+        }
         const COutPoint cand(out.tx->GetHash(), out.i);
         // Skip locked collaterals, existing DIP3 registrations, and wallet mnmeta drafts
         if (isLockedCoin(cand.hash, cand.n) || dip3List.GetMNByCollateral(cand) != nullptr) {

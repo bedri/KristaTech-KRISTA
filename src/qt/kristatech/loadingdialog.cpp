@@ -14,11 +14,9 @@ void Worker::process(){
             runnable->run(type);
         } catch (std::exception &e) {
             QString errorStr = QString::fromStdString(e.what());
-            runnable->onError(errorStr, type);
             Q_EMIT error(errorStr, type);
         } catch (...) {
             QString errorStr = QString::fromStdString("Unknown error running background task");
-            runnable->onError(errorStr, type);
             Q_EMIT error(errorStr, type);
         }
     } else {
@@ -33,11 +31,13 @@ LoadingDialog::LoadingDialog(QWidget *parent) :
 {
     ui->setupUi(this);
 
-    this->setStyleSheet(parent->styleSheet());
+    if (parent) {
+        this->setStyleSheet(parent->styleSheet());
+    }
 
     ui->frame->setProperty("cssClass", "container-loading");
 
-    QMovie *movie = new QMovie("://ani-loading-dark");
+    QMovie *movie = new QMovie("://ani-loading-dark", QByteArray(), this);
     ui->labelMovie->setText("");
     ui->labelMovie->setMovie(movie);
     movie->start();
@@ -48,20 +48,26 @@ LoadingDialog::LoadingDialog(QWidget *parent) :
 
 void LoadingDialog::execute(Runnable *runnable, int type, std::unique_ptr<WalletModel::UnlockContext> pctx)
 {
+    m_pctx = std::move(pctx);
+
     loadingTimer = new QTimer(this);
     connect(loadingTimer, &QTimer::timeout, this, &LoadingDialog::loadingTextChange);
     loadingTimer->start(250);
 
     QThread* thread = new QThread;
-    Worker* worker = (pctx == nullptr ?
-                      new Worker(runnable, type) :
-                      new WalletWorker(runnable, type, std::move(pctx)));
+    m_workerThread = thread;
+    Worker* worker = new Worker(runnable, type);
     worker->moveToThread(thread);
     connect(thread, &QThread::started, worker, &Worker::process);
+    connect(worker, &Worker::error, this, [runnable](const QString& err, int errType) {
+        if (runnable) {
+            runnable->onError(err, errType);
+        }
+    }, Qt::QueuedConnection);
     connect(worker, &Worker::finished, thread, &QThread::quit);
     connect(worker, &Worker::finished, worker, &Worker::deleteLater);
     connect(thread, &QThread::finished, thread, &QThread::deleteLater);
-    connect(worker, &Worker::finished, this, &LoadingDialog::finished);
+    connect(worker, &Worker::finished, this, &LoadingDialog::finished, Qt::QueuedConnection);
     thread->start();
 }
 
@@ -88,12 +94,19 @@ void LoadingDialog::loadingTextChange(){
 }
 
 void LoadingDialog::finished(){
-    loadingTimer->stop();
+    if (loadingTimer) loadingTimer->stop();
+    m_pctx.reset();
     accept();
     deleteLater();
 }
 
 LoadingDialog::~LoadingDialog()
 {
+    if (loadingTimer) loadingTimer->stop();
+    if (m_workerThread && m_workerThread->isRunning()) {
+        m_workerThread->quit();
+        m_workerThread->wait();
+    }
+    m_pctx.reset();
     delete ui;
 }

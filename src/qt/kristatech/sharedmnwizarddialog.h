@@ -72,7 +72,8 @@ public:
     bool isSignPsbtEnabled() const;
     bool isStep3Round2Enabled() const;
     bool isStep4CtvExitEnabled() const;
-    void setSessionForTesting(const SharedMNSession& session, int colConfs = -1);
+    void setSessionForTesting(const SharedMNSession& session, int colConfs = -1, qint64 colElapsedCsvSeconds = -1);
+    static double csvLockToDays(quint32 csvLock);
 
 protected:
     void showEvent(QShowEvent* event) override;
@@ -183,6 +184,7 @@ private:
     QString m_auditedPsbtSnapshot;
     QString m_psbtAuditSummaryText;
     int m_colConfs{-1};
+    qint64 m_colElapsedCsvSeconds{-1};
 
     // Shell widgets
     QFrame* m_rootFrame{nullptr};

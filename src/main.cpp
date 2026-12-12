@@ -3156,7 +3156,9 @@ bool static ConnectTip(CValidationState& state, CBlockIndex* pindexNew, const CB
                 std::string strBlsErr;
                 if (staleZeroTx.vout.size() != 1 ||
                     !MatchPoWLockRegistration(staleZeroTx.vout[0].scriptPubKey, zNonce, zChallenge, zPubKey, zLockTime, zPubKeyHash, &zBlsPk, &zBlsPoP) ||
+                    zLockTime >= LOCKTIME_THRESHOLD ||
                     zLockTime < nNextHeight + nMinZeroPeriod ||
+                    zLockTime > nNextHeight + 5760 ||
                     !CheckRegistrationBlsBinding(zPubKey, zBlsPk, zBlsPoP, nNextHeight, pindexNew, pcoinsTip, true, strBlsErr)) {
                     fShouldEvict = true;
                 } else {
@@ -4856,6 +4858,9 @@ static void BroadcastLateQuorumSigIfNeeded(const CBlock& block, CConnman* connma
         LogPrint(BCLog::MASTERNODE, "BroadcastLateQuorumSigIfNeeded: Emitting late share for tip %s (height %d, member %u)\n",
                  blockHash.ToString(), nTipHeight, static_cast<unsigned int>(idx));
         connman->ForEachNode([&sigShare, connman](CNode* pnode) {
+            if (!pnode->fSuccessfullyConnected || pnode->fDisconnect || pnode->fFeeler || pnode->fPauseSend) {
+                return;
+            }
             connman->PushMessage(pnode, CNetMsgMaker(pnode->GetSendVersion()).Make(NetMsgType::QUORUMSIGSHARE, sigShare));
         });
     }

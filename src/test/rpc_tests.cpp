@@ -14,6 +14,7 @@
 #include "chainparams.h"
 #include "chainparamsbase.h"
 #include "consensus/merkle.h"
+#include "consensus/tx_verify.h"
 #include "consensus/validation.h"
 #include "core_io.h"
 #include "crypto/bls.h"
@@ -355,6 +356,152 @@ BOOST_AUTO_TEST_CASE(rpc_sendrawtransaction_lock)
             return std::string(e.what()).find("Missing inputs") != std::string::npos;
         }
     );
+}
+
+BOOST_AUTO_TEST_CASE(rpc_dalga2b_treasury_verify_and_getblockindexstats)
+{
+    // 1. #23f: treasury verify must reject duplicate inputs cleanly via CheckTransaction()
+    {
+        CMutableTransaction mtxDup;
+        mtxDup.nVersion = 2;
+        const COutPoint dupOut(GetRandHash(), 0);
+        mtxDup.vin.emplace_back(dupOut);
+        mtxDup.vin.emplace_back(dupOut);
+        mtxDup.vout.emplace_back(1 * COIN, GetScriptForDestination(DecodeDestination(Params().DeveloperFundAddress())));
+
+        const UniValue res = CallRPC("treasury verify " + EncodeHexTx(CTransaction(mtxDup)));
+        BOOST_CHECK_EQUAL(find_value(res, "valid").get_bool(), false);
+        BOOST_CHECK_EQUAL(find_value(res, "rejectCode").get_str(), "bad-txns-inputs-duplicate");
+    }
+
+    // 2. #23c: getblockindexstats computes linear (not quadratic) fees and skips Zero-Coin PoW sentinel txs
+    {
+        CBlockIndex* pOrigTip = nullptr;
+        {
+            LOCK(cs_main);
+            pOrigTip = chainActive.Tip();
+        }
+        BOOST_REQUIRE(pOrigTip != nullptr);
+
+        uint256 addedBlockHash;
+        CBlockIndex* addedIdx = nullptr;
+        struct BlockStatsCleanup {
+            CBlockIndex* origTip;
+            uint256& hash;
+            CBlockIndex*& idx;
+            ~BlockStatsCleanup()
+            {
+                LOCK(cs_main);
+                mempool.clear();
+                chainActive.SetTip(origTip);
+                if (!hash.IsNull()) {
+                    mapBlockIndex.erase(hash);
+                }
+                delete idx;
+                idx = nullptr;
+            }
+        } cleanup{pOrigTip, addedBlockHash, addedIdx};
+
+        CKey kFund;
+        kFund.MakeNewKey(true);
+        const CScript spk = GetScriptForDestination(kFund.GetPubKey().GetID());
+
+        auto makeParentTx = [&](const uint256& seedHash, CAmount val) -> CTransaction {
+            CMutableTransaction mtx;
+            mtx.nVersion = 1;
+            mtx.vin.emplace_back(COutPoint(seedHash, 0));
+            mtx.vout.emplace_back(val, spk);
+            return CTransaction(mtx);
+        };
+        const CTransaction txPrev1 = makeParentTx(GetRandHash(), 5 * COIN);
+        const CTransaction txPrev2 = makeParentTx(GetRandHash(), 8 * COIN);
+
+        {
+            LOCK(mempool.cs);
+            mempool.addUnchecked(txPrev1.GetHash(), CTxMemPoolEntry(txPrev1, 0, GetTime(), 0.0, pOrigTip->nHeight, false, 0, false, 1));
+            mempool.addUnchecked(txPrev2.GetHash(), CTxMemPoolEntry(txPrev2, 0, GetTime(), 0.0, pOrigTip->nHeight, false, 0, false, 1));
+        }
+
+        CMutableTransaction tx1;
+        tx1.nVersion = 1;
+        tx1.vin.emplace_back(COutPoint(txPrev1.GetHash(), 0));
+        tx1.vout.emplace_back(5 * COIN - 10000, spk); // fee = 10,000 sat
+
+        CMutableTransaction tx2;
+        tx2.nVersion = 1;
+        tx2.vin.emplace_back(COutPoint(txPrev2.GetHash(), 0));
+        tx2.vout.emplace_back(8 * COIN - 20000, spk); // fee = 20,000 sat
+
+        // Build Zero-Coin PoW registration tx using sentinel 0x01:0
+        CKey kMiner;
+        kMiner.MakeNewKey(true);
+        const CPubKey minerPk = kMiner.GetPubKey();
+        CBLSSecretKey blsSk;
+        blsSk.MakeNewKey();
+        const CBLSPubKey blsPk(blsSk);
+        CBLSSignature blsPoP;
+        BOOST_REQUIRE(blsPoP.SignPoP(blsSk));
+        uint32_t zeroNonce = 7;
+        CDataStream ssNonce(SER_NETWORK, PROTOCOL_VERSION);
+        ssNonce << zeroNonce;
+        const uint256 chHash = pOrigTip->GetBlockHash();
+        const int64_t zeroLock = pOrigTip->nHeight + 300;
+        const CScript zeroSpk = CScript()
+            << std::vector<unsigned char>(blsPk.begin(), blsPk.end())
+            << std::vector<unsigned char>(blsPoP.begin(), blsPoP.end())
+            << OP_2DROP
+            << std::vector<unsigned char>(ssNonce.begin(), ssNonce.end())
+            << std::vector<unsigned char>(chHash.begin(), chHash.end())
+            << std::vector<unsigned char>(minerPk.begin(), minerPk.end())
+            << OP_DROP << OP_DROP << OP_DROP
+            << zeroLock << OP_CHECKLOCKTIMEVERIFY << OP_DROP
+            << OP_DUP << OP_HASH160 << ToByteVector(minerPk.GetID()) << OP_EQUALVERIFY << OP_CHECKSIG;
+        CMutableTransaction mtxZero;
+        mtxZero.nVersion = 1;
+        mtxZero.vin.emplace_back(COutPoint(uint256S("0000000000000000000000000000000000000000000000000000000000000001"), 0));
+        mtxZero.vout.emplace_back(0, zeroSpk);
+        const CTransaction txZero(mtxZero);
+        BOOST_REQUIRE(IsZeroCoinPoWTransaction(txZero));
+
+        CMutableTransaction cb;
+        cb.vin.emplace_back(COutPoint(), CScript() << (pOrigTip->nHeight + 1) << OP_0);
+        cb.vout.emplace_back(0, spk);
+
+        CBlock block;
+        block.nVersion = 12;
+        block.hashPrevBlock = pOrigTip->GetBlockHash();
+        block.nTime = pOrigTip->nTime + 30;
+        block.nBits = pOrigTip->nBits;
+        block.nNonce = 1;
+        block.vtx.push_back(CTransaction(cb));
+        block.vtx.push_back(CTransaction(tx1));
+        block.vtx.push_back(txZero);
+        block.vtx.push_back(CTransaction(tx2));
+        block.hashMerkleRoot = BlockMerkleRoot(block);
+
+        CDiskBlockPos pos(0, 65536U);
+        BOOST_REQUIRE(WriteBlockToDisk(block, pos));
+
+        addedBlockHash = block.GetHash();
+        addedIdx = new CBlockIndex(block);
+        addedIdx->nHeight = pOrigTip->nHeight + 1;
+        addedIdx->pprev = pOrigTip;
+        addedIdx->nFile = pos.nFile;
+        addedIdx->nDataPos = pos.nPos;
+        addedIdx->nStatus |= BLOCK_HAVE_DATA;
+        {
+            LOCK(cs_main);
+            auto ins = mapBlockIndex.emplace(addedBlockHash, addedIdx);
+            addedIdx->phashBlock = &(ins.first->first);
+            addedIdx->BuildSkip();
+            chainActive.SetTip(addedIdx);
+        }
+
+        const UniValue stats = CallRPC(strprintf("getblockindexstats %d 1", addedIdx->nHeight));
+        BOOST_CHECK_EQUAL(find_value(stats, "txcount").get_int64(), 3);
+        BOOST_CHECK_EQUAL(find_value(stats, "txcount_all").get_int64(), 4);
+        BOOST_CHECK_EQUAL(find_value(stats, "ttlfee").get_str(), "0.0003"); // linear: 0.0001 + 0.0002 (not 0.0004)
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()
@@ -2630,6 +2777,100 @@ BOOST_AUTO_TEST_CASE(rpc_treasury_llmq_governance_e2e)
         pt.push_back(211);
         const UniValue tRes = CallRPCParams("treasury", pt);
         BOOST_CHECK(!find_value(tRes, "valid").get_bool());
+    }
+}
+
+BOOST_AUTO_TEST_CASE(rpc_walletprocesspsbt_locked_utxo_and_sign_inputs)
+{
+    InitCompressedHDWalletForTest();
+    const auto k0 = NewBech32AddrAndPubKey();
+    const auto k1 = NewBech32AddrAndPubKey();
+    const auto dest = NewBech32AddrAndPubKey();
+
+    auto makeWalletCoin = [&](const std::string& addr, CAmount amt) -> COutPoint {
+        CMutableTransaction mtx;
+        mtx.nVersion = 2;
+        mtx.vin.emplace_back(COutPoint(GetRandHash(), 0));
+        mtx.vout.emplace_back(amt, GetScriptForDestination(DecodeDestination(addr)));
+        CWalletTx wtx(pwalletMain, CTransaction(mtx));
+        if (chainActive.Tip()) {
+            wtx.hashBlock = chainActive.Tip()->GetBlockHash();
+            wtx.nIndex = 0;
+        }
+        LOCK2(cs_main, pwalletMain->cs_wallet);
+        BOOST_REQUIRE(pwalletMain->LoadToWallet(wtx));
+        return COutPoint(wtx.GetHash(), 0);
+    };
+
+    const COutPoint out0 = makeWalletCoin(k0.first, 5 * COIN);
+    const COutPoint out1 = makeWalletCoin(k1.first, 6 * COIN);
+
+    CMutableTransaction mtxSpend;
+    mtxSpend.nVersion = 2;
+    mtxSpend.vin.emplace_back(out0);
+    mtxSpend.vin.emplace_back(out1);
+    mtxSpend.vout.emplace_back(10 * COIN, GetScriptForDestination(DecodeDestination(dest.first)));
+    const std::string rawPsbt = EncodeBase64PSBT(PartiallySignedTransaction(mtxSpend));
+
+    // Lock out0 cleanly in wallet
+    {
+        LOCK(pwalletMain->cs_wallet);
+        pwalletMain->LockCoin(out0);
+        BOOST_REQUIRE(pwalletMain->IsLockedCoin(out0.hash, out0.n));
+    }
+
+    // 1. Unrestricted walletprocesspsbt with sign=true must refuse to sign locked UTXO out0
+    {
+        UniValue p(UniValue::VARR);
+        p.push_back(rawPsbt);
+        p.push_back(true);
+        BOOST_CHECK_THROW(CallRPCParams("walletprocesspsbt", p), std::runtime_error);
+    }
+
+    // 2. Targeting locked out0 explicitly via outpoint filter must also throw
+    {
+        UniValue filter(UniValue::VARR);
+        filter.push_back(strprintf("%s:%u", out0.hash.ToString(), out0.n));
+        UniValue p(UniValue::VARR);
+        p.push_back(rawPsbt);
+        p.push_back(true);
+        p.push_back("ALL");
+        p.push_back(true);
+        p.push_back(filter);
+        BOOST_CHECK_THROW(CallRPCParams("walletprocesspsbt", p), std::runtime_error);
+    }
+
+    // 3. Restricting sign_inputs to index [1] (unlocked out1) succeeds and signs ONLY input 1
+    {
+        UniValue filter(UniValue::VARR);
+        filter.push_back(1);
+        UniValue p(UniValue::VARR);
+        p.push_back(rawPsbt);
+        p.push_back(true);
+        p.push_back("ALL");
+        p.push_back(true);
+        p.push_back(filter);
+        const UniValue res = CallRPCParams("walletprocesspsbt", p);
+        BOOST_CHECK(!find_value(res, "complete").get_bool());
+
+        PartiallySignedTransaction partialPsbt;
+        std::string decodeErr;
+        BOOST_REQUIRE(DecodeBase64PSBT(partialPsbt, find_value(res, "psbt").get_str(), decodeErr));
+        BOOST_CHECK(partialPsbt.inputs[0].partial_sigs.empty() && partialPsbt.inputs[0].final_script_witness.IsNull());
+        BOOST_CHECK(!partialPsbt.inputs[1].final_script_witness.IsNull() || !partialPsbt.inputs[1].partial_sigs.empty());
+    }
+
+    // 4. After UnlockCoin(out0), full signing succeeds and completes the PSBT
+    {
+        LOCK(pwalletMain->cs_wallet);
+        pwalletMain->UnlockCoin(out0);
+    }
+    {
+        UniValue p(UniValue::VARR);
+        p.push_back(rawPsbt);
+        p.push_back(true);
+        const UniValue res = CallRPCParams("walletprocesspsbt", p);
+        BOOST_CHECK(find_value(res, "complete").get_bool());
     }
 }
 

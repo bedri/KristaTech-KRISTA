@@ -15,6 +15,7 @@
 #include <QString>
 #include <QStringList>
 
+#include <atomic>
 #include <functional>
 #include <memory>
 
@@ -73,7 +74,8 @@ public:
     void walletProcessPsbt(const QString& psbtBase64,
                            bool sign,
                            std::shared_ptr<WalletModel::UnlockContext> unlockCtx,
-                           RpcCallback callback);
+                           RpcCallback callback,
+                           const QStringList& signOutpoints = QStringList());
     void combinePsbt(const QStringList& psbts, RpcCallback callback);
     void finalizePsbt(const QString& psbtBase64, RpcCallback callback);
     void sendRawTransaction(const QString& txHex, RpcCallback callback);
@@ -87,6 +89,7 @@ public:
                                     int opRewardBps,
                                     const QVector<SharedMNParticipantEntry>& participants,
                                     const QString& opBlsPoP,
+                                    std::shared_ptr<WalletModel::UnlockContext> unlockCtx,
                                     RpcCallback callback);
     void protxRegisterSharedKeypath(const QString& colTxid,
                                     int colVout,
@@ -99,6 +102,7 @@ public:
                                     const QString& txHex,
                                     const QString& signature64Hex,
                                     const QString& opBlsPoP,
+                                    std::shared_ptr<WalletModel::UnlockContext> unlockCtx,
                                     RpcCallback callback);
 
     void protxUpdateRegistrarPrepare(const QString& proTxHash,
@@ -106,6 +110,7 @@ public:
                                      const QString& voteAddr,
                                      const QString& leafScriptHex,
                                      const QString& opBlsPoP,
+                                     std::shared_ptr<WalletModel::UnlockContext> unlockCtx,
                                      RpcCallback callback);
     void protxUpdateRegistrarTapscript(const QString& proTxHash,
                                        const QString& opBlsPub,
@@ -115,6 +120,7 @@ public:
                                        const QString& controlBlockHex,
                                        const QStringList& signatures,
                                        const QString& opBlsPoP,
+                                       std::shared_ptr<WalletModel::UnlockContext> unlockCtx,
                                        RpcCallback callback);
 
     void protxInfo(const QString& proTxHash, RpcCallback callback);
@@ -170,12 +176,17 @@ public:
                       RpcCallback callback);
 
     /** Mandatory client-side PSBT audit before signing: verifies exact vault output,
-     *  absence of unknown outputs, and exact participant contribution + fee bounds. */
+     *  absence of unknown outputs or unauthorized wallet inputs, and exact participant contribution + fee bounds. */
     static bool auditFundingPsbt(const UniValue& decodedPsbt,
                                  const SharedMNSession& session,
                                  const QString& myPubKey,
                                  QString& summaryOut,
                                  QString& errOut);
+
+    /** Local cryptographic verification gates executed before blind MuSig2 or Tapscript signing. */
+    static bool verifyProRegDraftForSigning(const SharedMNSession& session, QString& errOut);
+    static bool verifyCoopExitDraftForSigning(const SharedMNSession& session, QString& errOut);
+    static bool verifyRotationDraftForSigning(const SharedMNSession& session, QString& errOut);
 
     /** Maps raw JSON-RPC errors into concise localized user guidance. */
     static QString formatRpcErrorForUser(const QString& rawError);
@@ -186,9 +197,7 @@ public:
 
 private:
     WalletModel* m_walletModel{nullptr};
-    quint64 m_nextReqId{1};
-    // Lives strictly on the GUI thread so ~UnlockContext never triggers UI signals on a worker thread.
-    QMap<quint64, std::shared_ptr<WalletModel::UnlockContext>> m_pendingUnlocks;
+    std::shared_ptr<std::atomic<bool>> m_alive{std::make_shared<std::atomic<bool>>(true)};
 };
 
 #endif // KRISTATECH_QT_SHAREDMNCONTROLLER_H
