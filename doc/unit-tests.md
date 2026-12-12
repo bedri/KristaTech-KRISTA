@@ -6,7 +6,7 @@ KristaTech Core includes a robust suite of tests to verify consensus changes, tr
 
 ## 1. C++ Unit Tests (`test_kristatech`)
 
-C++ unit tests target individual classes, consensus functions, and low-level algorithms. They are built using the **Boost Test Library**. The compiled `src/test/test_kristatech` binary contains **67 test suites / 409 test cases**.
+C++ unit tests target individual classes, consensus functions, and low-level algorithms. They are built using the **Boost Test Library**. The compiled `src/test/test_kristatech` binary contains **80 test suites / 483 test cases**.
 
 ### Compilation
 Unit tests are compiled automatically during the build process unless explicitly disabled:
@@ -28,7 +28,7 @@ You can run the compiled binary directly from the `src` folder:
 ```
 
 ### Key Consensus, Security & Hardening Suites
-In addition to core consensus and script suites (`mescal_tests`, `main_tests` including `bad-cs-in-pow`, `adam_pow_limits_test`, `adam_zero_coin_pow_tx_validation_test`, and fee/value accounting), the compiled binary includes full `v2.4.0.0` (`PROTOCOL_VERSION = 71011`, `MIN_PEER_PROTO_VERSION = 71010`) coverage across:
+In addition to core consensus and script suites (`mescal_tests`, `main_tests` including `bad-cs-in-pow`, `adam_pow_limits_test`, `adam_zero_coin_pow_tx_validation_test`, and fee/value accounting), the compiled binary includes full `v2.4.1.0+` (`PROTOCOL_VERSION = 71012`, `MIN_PEER_PROTO_VERSION = 71012`) coverage across:
 * `ctv_tests` (`src/test/ctv_tests.cpp`): BIP-119 `OP_CHECKTEMPLATEVERIFY` (`0xb3` / `SCRIPT_VERIFY_CHECKTEMPLATEVERIFY`) template hash calculation, commitment validation, `SCRIPT_ERR_TEMPLATE_MISMATCH` failure paths, and Tapscript / SegWit v0 execution.
 * `musig2_tests` (`src/test/musig2_tests.cpp`): `libsecp256k1` `v0.7.1` BIP-327 `MuSig2` key aggregation, nonce generation, single-use `SecNonce` memory scrubbing on `PartialSign` / destruction, Taproot tweak aggregation, and negative verification vectors.
 * `network_upgrades_tests` (`src/test/upgrades_tests.cpp`): Consolidated 3-enum `Consensus::UpgradeIndex` layout (`MAX_NETWORK_UPGRADES = 3`: `BASE_NETWORK` `"Base"` at `ALWAYS_ACTIVE = 0`, `UPGRADE_MODELD` `"ModelD"` at `200` on Mainnet/Testnet/Regtest, and `UPGRADE_TESTDUMMY` `"Test_dummy"` at `NO_ACTIVATION_HEIGHT = -1`), permanent Block-1 rules (UTXO Hygiene, Adaptive Registration PoW `20`-block challenge window, KTIP-0015 `rewarddb` activation & `21/85` vs `1/10` flush ratios), `OutOfOrderEpochProgressionTest`, `ProtocolHardeningDefaultsTest` (`nPoseReviveCooldownBlocks = 120` Mainnet / `12` Testnet, `nProUpRegCooldownBlocks = 100`), `RegtestExplicitUpgradeDefaultsTest`, and `StakeMinDepthV2ConsensusTest` (`600` Mainnet -> `#602+`, `30` Testnet).
@@ -44,7 +44,15 @@ In addition to core consensus and script suites (`mescal_tests`, `main_tests` in
 * `psbt_tests` (`src/test/psbt_tests.cpp`): BIP174 / BIP371 Taproot & BIP373 MuSig2 PSBT input/output serialization, `non_witness_utxo` / `witness_utxo` enforcement, `PSBTInput::Merge` conflict rejection, `4096` input/output cap, `PSBT_IN_TAP_KEY_SIG` length enforcement, and Taproot / MuSig2 / P2SH multisig signing and finalization.
 * `script_tests` (`src/test/script_tests.cpp`): `SCRIPT_VERIFY_TAPROOT_BIP341`, base `OP_CHECKSIG` `SCRIPT_VERIFY_NULLFAIL`, MESCAL destination extraction, and CLTV timelock solvability.
 * `rpc_tests` & `rpc_protx_tests` (`src/test/rpc_tests.cpp`): `IsAllowedHTTPRequestHost()` DNS-rebinding allowlist validation (`403 Forbidden`), `protx` integer argument parsing, RPC batch limit & range checks, help port consistency, and end-to-end KTIP-0013 shared MN suites (`rpc_sharedmn_vault_musig2_and_ctv_exit_e2e`, `rpc_protx_shared_register_upreg_and_info_e2e`, `rpc_sharedmn_5owner_full_lifecycle_e2e`).
-* `wallet_tests` (`src/wallet/test/wallet_tests.cpp`): Coin selection (`>600`-input largest-first fallback), locked miner registration coins, expired CLTV spendability, encrypted BLS storage & legacy `masternode.conf` migration (`0600` + `***REDACTED***` WIF redaction), and backup `0600` permissions.
+* `bip322_tests` (`src/test/bip322_tests.cpp`): BIP-322 generic signed message proofs (`P2PKH`, `P2WPKH`, `P2SH-P2WPKH`, `P2TR`, `createmusig2bip322` MuSig2 proofs).
+* `descriptor_tests` (`src/test/descriptor_tests.cpp`): BIP-380..390 descriptor checksums/expansion (`tr()`, `wpkh()`, `sh()`, `pkh()`, range expansion, `getdescriptorinfo`, `deriveaddresses`, `scantxoutset`).
+* `blockfilter_tests` (`src/test/blockfilter_tests.cpp`): BIP-157/158 GCS (`M=784931`, `P=19`) basic filter construction, `-blockfilterindex=basic`, and `getblockfilter`.
+* `prune_tests` (`src/test/prune_tests.cpp`): Block pruning targets (`-prune`), undo retention, and `pruneblockchain` bounds.
+* `muhash_tests` (`src/test/muhash_tests.cpp`): Zero-OpenSSL 3072-bit `MuHash3072` commutativity/inversion, `-coinstatsindex`, and `gettxoutsetinfo muhash`.
+* `assumeutxo_tests` (`src/test/assumeutxo_tests.cpp`): Tri-state AssumeUTXO snapshot dump/load/verify (`dumptxoutset`, `loadtxoutset`, `verifytxoutset`) including `evodb` / `rewarddb` consistency.
+* `erlay_tests` (`src/test/erlay_tests.cpp`): BIP-330 Erlay `PinSketch32` over `GF(2^32)`, salt key derivation, set-reconciliation rounds, sketch extension, and fallback.
+* `silentpayments_tests` & `silentpayments_wallet_tests` (`src/test/silentpayments_tests.cpp`): BIP-352 Bech32m address codec (`ktsp`/`tksp`/`ktrtsp`/`sp`), all eligible input types, `NUMS_H` / `witver > 1` exclusions, untweaked P2TR signing, wallet auto/historical detection, persistence across reload, and spending received SP outputs.
+* `wallet_tests` (`src/wallet/test/wallet_tests.cpp`): Coin selection (`>600`-input largest-first fallback), locked miner registration coins, expired CLTV spendability, encrypted BLS storage, SQLite3 backend & lossless `migratewallet`, BIP-125 `bumpfee`/`psbtbumpfee`, TRUC/1P1C, descriptor wallets, legacy `masternode.conf` migration (`0600` + `***REDACTED***` WIF redaction), and backup `0600` permissions.
 
 ### Running Specific Tests
 You can filter execution to a single test suite or specific test cases using the `--run_test` argument:
@@ -64,7 +72,7 @@ Run `./src/test/test_kristatech --help` to see all available Boost.Test command-
 
 ## 2. C++ GUI Unit Tests (`test_kristatech-qt`)
 
-If the Qt GUI is compiled, a separate unit test binary (`src/qt/test/test_kristatech-qt`) for Qt widgets and interface logic is created, executing **`URITests` (`src/qt/test/uritests.cpp`, 11 test slots)** and **`SharedMNSessionTests` (`src/qt/test/sharedmnsessiontests.cpp`, 10 test slots — 21 Qt test slots total)**:
+If the Qt GUI is compiled, a separate unit test binary (`src/qt/test/test_kristatech-qt`) for Qt widgets and interface logic is created, executing **`URITests` (`src/qt/test/uritests.cpp`, 13 test slots)** and **`SharedMNSessionTests` (`src/qt/test/sharedmnsessiontests.cpp`, 14 test slots — 27 Qt test slots total)**:
 * `uriTests` & `transactionRecordTests`: `kristatech:` URI parsing and transaction record classification (including shared MN multi-payee reward attribution).
 * `taprootAndPsbtUiTests`: Taproot (`kt1p...`) destination handling and PSBT UI flows.
 * `wizardAndConsolidationTests`: Oversized UTXO handling (`TransactionTooLarge`), `>600`-input largest-first fallback, targeted UTXO consolidation preview, and `MNRow` `"Confirming (7/15)"` collateral confirmation progress display.
@@ -136,3 +144,15 @@ Functional tests support several options for investigating failures:
 * `--nocleanup`: Keeps temporary node directories and debug logs intact under `/tmp/kristatech_func_test_XXXXXX` for post-run inspection.
 * `--loglevel=debug`: Outputs verbose trace messages from the test framework.
 * `test_framework.log` and `nodeX/regtest/debug.log` will contain detailed execution logs of each node.
+
+---
+
+## 4. C++ Fuzz Testing (`fuzz_kristatech`)
+
+A deterministic fuzzing binary (`src/test/fuzz_kristatech`) exercises parsing, cryptography, P2P framing, scripts, snapshots, and protocol codecs across **16 fuzz targets**:
+`addrman`, `asmap`, `bip322`, `bip324`, `block_header_adam`, `blockfilter`, `crypto_and_encodings`, `descriptor`, `dip3_protx`, `erlay_reconciliation`, `mescal`, `muhash_snapshot`, `p2p_messages`, `psbt`, `script_and_tx`, and `silentpayments`.
+
+```bash
+# Run all 16 fuzz targets for 2,000 deterministic runs each
+./src/test/fuzz_kristatech --target=all --runs=2000 --seed=20261212
+```

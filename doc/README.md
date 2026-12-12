@@ -84,17 +84,18 @@ KristaTech Improvement Proposals (KTIPs)
 - **KTIP-0015 (Deterministic Accrued Reward Ledger — `rewarddb`, Block 1+ under `BASE_NETWORK`)**: [English](ktips/KTIP-0015_Reward_Ledger.md) or [Turkish (TR)](ktips/KTIP-0015_Reward_Ledger_TR.md)
 - **KTIP-0016 (`v2.3.0.0` / `v2.3.1.0`, `71009` — 3-Tier Role Separation, 3-Enum `UpgradeIndex` Consolidation & `45/35/20` Model D + `M < 25` Ramp-In)**: [English](ktips/KTIP-0016_Role_Separation_Simplification.md) or [Turkish (TR)](ktips/KTIP-0016_Role_Separation_Simplification_TR.md)
 
-Mainnet vs Testnet Parameter Comparison (`v2.4.0.0`, `PROTOCOL_VERSION = 71011`, `MIN_PEER_PROTO_VERSION = 71010`)
+Mainnet vs Testnet Parameter Comparison (`v2.4.1.0+`, `PROTOCOL_VERSION = 71012`, `MIN_PEER_PROTO_VERSION = 71012`)
 ---------------------
-To ensure consistency across network configurations, the active `v2.4.0.0` parameters and consolidated 3-enum `Consensus::UpgradeIndex` layout across Mainnet and Testnet are detailed below (Genesis hash, `pszTimestamp`, `pchMessageStart`, and `strTreasuryPubKey` remain strictly unchanged):
+To ensure consistency across network configurations, the active `v2.4.1.0+` (`develop`) parameters and consolidated 3-enum `Consensus::UpgradeIndex` layout across Mainnet and Testnet are detailed below (Genesis hash, `pszTimestamp`, `pchMessageStart`, and `strTreasuryPubKey` remain strictly unchanged):
 
 | Parameter | Mainnet Value | Testnet Value |
 | --- | --- | --- |
 | **P2P Port** | 27999 | 27989 (`27939` Regtest) |
 | **RPC Port** | 27979 | 27919 (`27929` Regtest) |
-| **Protocol Version (`PROTOCOL_VERSION` / `MIN_PEER_PROTO_VERSION`)** | `71011` / `71010` (`NODE_WITNESS`, `v2.4.0.0`) | `71011` / `71010` (`NODE_WITNESS`, `v2.4.0.0`) |
+| **Protocol Version (`PROTOCOL_VERSION` / `MIN_PEER_PROTO_VERSION`)** | `71012` / `71012` (`NODE_WITNESS`, `v2.4.1.0+`) | `71012` / `71012` (`NODE_WITNESS`, `v2.4.1.0+`) |
 | **Base58 Address Prefix** | `KT...` (starts with KT) | `kt...` (starts with kt) |
 | **Bech32 / Bech32m Address HRP** | `kt` (`kt1q...` SegWit v0, `kt1p...` Taproot v1) | `tk` (`tk1q...` / `tk1p...`; Regtest `ktrt1q...` / `ktrt1p...`) |
+| **BIP-352 Silent Payment HRP** | `ktsp` (`ktsp1q...`) | `tksp` (`tksp1q...`; Regtest `ktrtsp1q...`) |
 | **Target Block Spacing** | 30 seconds | 30 seconds (`10` seconds Regtest) |
 | **Time Slot Length** | 15 seconds | 15 seconds |
 | **Block Weight / Size Limits** | `8,000,000` weight units (`MAX_BLOCK_WEIGHT`; `600,000` std tx weight; `160,000` sigop cost) | `8,000,000` weight units (`MAX_BLOCK_WEIGHT`; `600,000` std tx weight; `160,000` sigop cost) |
@@ -108,6 +109,8 @@ To ensure consistency across network configurations, the active `v2.4.0.0` param
 | **PoBLS Coordinator & LLMQ Fallback** | `Primary` uniformly over matured Active MNs (`SHA256D(adamSeed \|\| "ADAM_MN_COORD_V6")`), `45s` XOR fallback over Active MNs (`>= 2` MNs); `< 5` MNs LLMQ bootstrap caps Coin-Lock seats at `2` (`LLMQ_FALLBACK_COIN_LOCK_CAP`) | Same (`Primary` + `45s` XOR fallback over Active MNs; `LLMQ_FALLBACK_COIN_LOCK_CAP = 2`) |
 | **Bootstrap Limit (`nAdamBootstrapLimit`)** | `2,500` blocks | `100,000` blocks (`1,000` Regtest) |
 | **ADAM Quorum Enforcement (`nAdamQuorumEnforcementHeight`)** | block `200` | block `0` (and `0` Regtest) |
+| **ADAM Emergency Liveness (`nAdamEmergencyLivenessHeight`)** | block `12165` (`>=300s` threshold relaxation to `2 -> 1 -> 0`) | block `1` (and `1` Regtest) |
+| **LLMQ Quorum Resilience (`nAdamQuorumResilienceHeight`)** | block `16600` (mid-epoch turnover fallback & banned MN exclusion) | block `1` (and `1` Regtest) |
 | **VRF Key Maturity (`ADAM_VRF_KEY_MATURITY`)** | `100` blocks | `100` blocks |
 | **Operator BLS Rotation Cooldown (`nProUpRegCooldownBlocks`)** | `100` blocks (`bad-proupreg-cooldown`) | `100` blocks (`bad-proupreg-cooldown`) |
 | **PoSe Revive Cooldown & Scoring (`nPoseReviveCooldownBlocks`)** | `120` blocks; `-5` recovery for `"KTLQ"` signers & active Coordinator, `+5` only for missed primary Coordinator replaced on-chain, `0` for LLMQ non-signers | `12` blocks (`12` Regtest); same `-5` / `+5` / `0` scoring |
@@ -144,6 +147,7 @@ The KristaTech repo's [root README](../README.md) contains relevant information 
 
 ### Miscellaneous
 - [Assets Attribution](assets-attribution.md)
+- [External Signer Support](external-signer.md)
 - [Files](files.md)
 - [Tor Support](tor.md)
 - [Init Scripts (systemd/upstart/openrc)](init.md)
@@ -151,5 +155,4 @@ The KristaTech repo's [root README](../README.md) contains relevant information 
 License
 ---------------------
 Distributed under the [MIT software license](../COPYING).
-This product includes software developed by the OpenSSL Project for use in the [OpenSSL Toolkit](https://www.openssl.org/). This product includes
-cryptographic software written by Eric Young ([eay@cryptsoft.com](mailto:eay@cryptsoft.com)), and UPnP software written by Thomas Bernard.
+This product includes cryptographic software (`libsecp256k1`, `blst` BLS12-381, internal SHA-2/AES/ChaCha20-Poly1305/MuHash implementations) and UPnP software written by Thomas Bernard (with zero OpenSSL dependency).

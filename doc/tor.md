@@ -28,10 +28,14 @@ outgoing connections, but more is possible.
 	-seednode=X     SOCKS5. In Tor mode, such addresses can also be exchanged with
 	                other P2P nodes.
 
-	-onlynet=onion  Make outgoing connections only to .onion addresses. Incoming
+	-onlynet=onion  Make outgoing connections only to .onion addresses (Tor v3 supported via BIP-155 ADDRv2). Incoming
 	                connections are not affected by this option. This option can be
 	                specified multiple times to allow multiple network types, e.g.
-	                ipv4, ipv6, or onion.
+	                ipv4, ipv6, onion, i2p, or cjdns.
+
+	-i2p=ip:port    Use a separate SAM/SOCKS5 proxy to reach I2P `.b32.i2p` peers (`-onlynet=i2p`).
+
+	-cjdnsreachable Enable connections to CJDNS `fc00::/8` peers (`-onlynet=cjdns`).
 
 In a typical situation, this suffices to run behind a Tor proxy:
 
@@ -41,12 +45,10 @@ In a typical situation, this suffices to run behind a Tor proxy:
 ## 2. Run a KristaTech Core hidden server
 
 If you configure your Tor system accordingly, it is possible to make your node also
-reachable from the Tor network. Add these lines to your /etc/tor/torrc (or equivalent
-config file): *Needed for Tor version 0.2.7.0 and older versions of Tor only. For newer
-versions of Tor see [Section 3](#3-automatically-listen-on-tor).*
+reachable from the Tor network. Add these lines to your `/etc/tor/torrc` (or equivalent config file) to configure a **Tor v3** hidden service (supported natively via BIP-155 `ADDRv2` alongside `-proxy` / `-onion`):
 
 	HiddenServiceDir /var/lib/tor/kristatech-service/
-	HiddenServiceVersion 2
+	HiddenServiceVersion 3
 	HiddenServicePort 27999 127.0.0.1:27999
 	HiddenServicePort 27989 127.0.0.1:27989
 
@@ -54,13 +56,10 @@ The directory can be different of course, but (both) port numbers should be equa
 your kristatechd's P2P listen port (27999 by default on mainnet, 27989 on testnet).
 
 	-externalip=X   You can tell kristatech about its publicly reachable address using
-	                this option, and this can be a v2 .onion address (v3 .onion
-	                addresses are not supported by the KristaTech network). Given the above
-	                configuration, you can find your .onion address in
-	                /var/lib/tor/kristatech-service/hostname. For connections
-	                coming from unroutable addresses (such as 127.0.0.1, where the
-	                Tor proxy typically runs), .onion addresses are given
-	                preference for your node to advertise itself with.
+	                this option, including a 56-character Tor v3 `.onion` address (BIP-155 ADDRv2).
+	                You can find your `.onion` hostname in `/var/lib/tor/kristatech-service/hostname`.
+	                For connections coming from unroutable addresses (such as `127.0.0.1`),
+	                `.onion` addresses are given preference for self-advertisement.
 
 	-listen         You'll need to enable listening for incoming connections, as this
 	                is off by default behind a proxy.

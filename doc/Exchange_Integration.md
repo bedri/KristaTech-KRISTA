@@ -1,6 +1,6 @@
 # KristaTech (KRISTA) — Exchange & Atomic Swap Integration Guide
 
-**Target Node Version:** `v2.4.0.0` (`PROTOCOL_VERSION = 71011`, `MIN_PEER_PROTO_VERSION = 71010`, `NODE_WITNESS = (1 << 3)`; consolidated 3-enum `Consensus::UpgradeIndex` architecture with `BASE_NETWORK` permanent Block-1 SegWit/Taproot, `OP_CTV` BIP-119, `MuSig2` BIP-327, BIP-371/373 PSBT, KTDIP3 v3 Trustless Shared Masternodes [`KTIP-0013`], UTXO Hygiene, Adaptive Registration PoW, and KTIP-0015 `rewarddb`, `UPGRADE_MODELD` at height `200`, KTIP-0016 strict 3-tier role separation with `10`-seat ADAM [`5` Coin-Lock + `5` Free Entry] and `45/35/20` steady-state + `M < 25` LLMQ ramp-in, BIP-152 v2 `wtxid` compact blocks, and O(1) 99-byte LLMQ BLS quorums across Mainnet, Testnet, and Regtest — strictly preserving Genesis, `pszTimestamp`, `pchMessageStart`, and `strTreasuryPubKey`)
+**Target Node Version:** `v2.4.1.0+` (`PROTOCOL_VERSION = 71012`, `MIN_PEER_PROTO_VERSION = 71012`, `NODE_WITNESS = (1 << 3)`; consolidated 3-enum `Consensus::UpgradeIndex` architecture with `BASE_NETWORK` permanent Block-1 SegWit/Taproot, `OP_CTV` BIP-119, `MuSig2` BIP-327, BIP-371/373 PSBT, KTDIP3 v3 Trustless Shared Masternodes [`KTIP-0013`], UTXO Hygiene, Adaptive Registration PoW, and KTIP-0015 `rewarddb`, `UPGRADE_MODELD` at height `200`, KTIP-0016 strict 3-tier role separation with `10`-seat ADAM [`5` Coin-Lock + `5` Free Entry] and `45/35/20` steady-state + `M < 25` LLMQ ramp-in, `nAdamEmergencyLivenessHeight = 12165`, `nAdamQuorumResilienceHeight = 16600`, BIP-152 v2 `wtxid` compact blocks, BIP-330 Erlay, BIP-352 Silent Payments, and O(1) 99-byte LLMQ BLS quorums across Mainnet, Testnet, and Regtest — strictly preserving Genesis, `pszTimestamp`, `pchMessageStart`, and `strTreasuryPubKey`)
 **Scope:** Centralized Exchange (CEX) Custody/Daemon Integration & Non-Custodial Atomic Swap / DEX Integration (`Komodo DeFi Framework` & `BasicSwap DEX`)
 
 ---
@@ -81,6 +81,7 @@ KristaTech supports **Base58Check** addresses (with a **2-byte P2PKH prefix** on
 | **Native SegWit (`P2WPKH` / `P2WSH`, Witness v0)** | Bech32 HRP **`"kt"`** | `kt1q...` | HRP **`"tk"`** (`tk1q...`; Regtest `"ktrt1q..."`) | Non-malleable `txid`, BIP-143 sighash, 1/4 witness weight discount (`address_type="bech32"`) |
 | **WIF (`SECRET_KEY`)** | **`[43]`** (`0x2B` — **1 byte**) | `7M..`–`7W..` (comp, 52 chars) / `2S..`–`2U..` (uncomp) | `[239]` (`0xEF`, `c...`) | Wallet Import Format private keys |
 | **Taproot (`P2TR`, Witness v1)** | Bech32m HRP **`"kt"`** | `kt1p...` | HRP **`"tk"`** (`tk1p...`; Regtest `"ktrt1p..."`) | Native witness v1; enforces BIP340 Schnorr + BIP341 (`SIGHASH_DEFAULT = 0`) |
+| **Silent Payments (BIP-352)** | Bech32m HRP **`"ktsp"`** | `ktsp1q...` | HRP **`"tksp"`** (`tksp1q...`; Regtest `"ktrtsp1q..."`) | Static reusable privacy addresses (`decodesilentpaymentaddress`, `sendsilentpayment`) |
 | **BIP32 `xpub` (`EXT_PUBLIC_KEY`)** | `0x02, 0x2D, 0x25, 0x73` | `ToEK...` | `0x3a, 0x80, 0x61, 0xa0` (`DRKV...`) | Extended public key prefix |
 | **BIP32 `xprv` (`EXT_SECRET_KEY`)** | `0x02, 0x21, 0x31, 0x2B` | `TDt9...` | `0x3a, 0x80, 0x58, 0x37` (`DRKP...`) | Extended private key prefix |
 | **BIP44 Coin Type (`EXT_COIN_TYPE`)** | `0x80001DFC` (**`7676'`**) | — | `0x80000001` (`1'`) | Derivation path `m/44'/7676'/account'/change/index` |
@@ -184,8 +185,10 @@ maxtxfee=1.0
   - `estimatesmartfee 5` (floor against `minRelayTxFee = 0.0001 KRISTA/kB`)
 - **Batch Withdrawals:**
   - `sendmany "" '{"KT...": 12.5, "7...": 25.0}'` or `createrawtransaction` + `fundrawtransaction` + `signrawtransaction` + `sendrawtransaction`
-- **Cold-Storage Multi-Party / Offline Signing (BIP174 PSBT):**
-  - Supported natively: `createpsbt`, `utxoupdatepsbt`, `decodepsbt`, `analyzepsbt`, `combinepsbt`, `finalizepsbt`
+- **Cold-Storage Multi-Party / Offline Signing & Auditing:**
+  - BIP-174 / BIP-371 / BIP-373 PSBT: `createpsbt`, `utxoupdatepsbt`, `decodepsbt`, `analyzepsbt`, `combinepsbt`, `walletprocesspsbt`, `finalizepsbt`
+  - BIP-380..390 Descriptors, SQLite3 & UTXO Audit: `createwallet` (`format="sqlite"`, `descriptors=true`), `migratewallet`, `getdescriptorinfo`, `deriveaddresses`, `importdescriptors`, `listdescriptors`, `scantxoutset`, `gettxoutsetinfo "muhash"` (with `-coinstatsindex`)
+  - Custody Fee & Package Controls: `testmempoolaccept`, `submitpackage`, `bumpfee`, `psbtbumpfee`, `estimatesmartfee`, `decodesilentpaymentaddress`, and BIP-322 `signmessage` / `verifymessage`
 
 ---
 
@@ -252,7 +255,7 @@ Standard `mm2` `coins` JSON historically expects single-byte `pubtype` / `p2shty
 | Swap Mode | KRISTA Compatibility | Engineering Notes |
 |---|---|---|
 | **Secret-Hash HTLC Swaps** (`KRISTA ↔ BTC / LTC / DOGE / BCH / DASH / PIVX / PART`) | **Directly Compatible (Best First Target)** | Python coin adapters in BasicSwap define `pubkey_address` (`bytes([10, 100])`) and `script_address` (`bytes([16])`) **independently**, so KRISTA's asymmetric Base58 prefix works cleanly without Zcash-`taddr` collisions. |
-| **Wallet / Watch-Only RPC Interface** | **Legacy Bitcoin Core Pattern** | `kristatechd` exposes `importaddress`, `importpubkey`, `importprivkey`, `listunspent`, `createrawtransaction`, `signrawtransaction`, `sendrawtransaction`. Note that `importmulti` and descriptor wallets are **not** present, so the BasicSwap adapter should subclass/follow the `PIVX` / `DASH` / non-descriptor UTXO adapter pattern rather than Bitcoin Core v24+ descriptors. |
+| **Wallet / Watch-Only & Descriptor RPC Interface** | **Full Bitcoin Core v24+ & Legacy Dual Support** | `kristatechd` exposes both legacy (`importaddress`, `importpubkey`, `importprivkey`, `listunspent`) and modern SQLite3 / BIP-380..390 descriptor wallet RPCs (`createwallet`, `importdescriptors`, `listdescriptors`, `scantxoutset`, `testmempoolaccept`, `submitpackage`, `bumpfee`), as well as `psbt` workflows. *(Note: `importmulti` is omitted in favor of `importdescriptors` / `importaddress`.)* |
 | **Scriptless Adaptor Signatures (OtVES)** (`KRISTA ↔ XMR`) | **Protocol-Ready (Block `1+` under `BASE_NETWORK`)** | With BIP-141/143/144 SegWit active permanently from Height `1`, KRISTA provides non-malleable `txid`s (`wtxid` separation), enabling both **Secret-Hash (HTLC)** and SegWit-based **Adaptor Signature (OtVES)** atomic swap adapters cleanly. |
 
 ### 6.4 Pre-Listing & Pre-Swap Readiness Checklist

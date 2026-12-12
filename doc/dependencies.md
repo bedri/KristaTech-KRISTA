@@ -23,15 +23,17 @@ These are the dependencies currently used by KristaTech Core. You can find instr
 | librsvg | |  |  |  |  |
 | libsecp256k1 | [0.7.1](https://github.com/bitcoin-core/secp256k1) (bundled in `src/secp256k1`) |  | No |  |  |
 | MiniUPnPc | [2.3.5](http://miniupnp.free.fr/files) |  | No |  |  |
-| OpenSSL | [3.5.10](https://www.openssl.org/source) | 1.1.1+ | No |  |  |
 | PCRE2 |  |  |  |  | [Yes](https://github.com/bedri/KristaTech-KRISTA/blob/develop/depends/packages/qt.mk#L82) |
 | Python (tests) |  | [3.5](https://www.python.org/downloads) |  |  |  |
 | qrencode | [4.1.1](https://fukuchi.org/works/qrencode) |  | No |  |  |
 | Qt | [6.10.3](https://download.qt.io/archive/qt/6.10/) | 6.2.0 (`cmake` required) | No |  |  |
+| SQLite3 | [3.46.1](https://sqlite.org/download.html) (static in `depends/packages/sqlite.mk`) | 3.7.17 | No |  |  |
 | XCB / xcb-util / xcb-util-cursor | [1.14 / 0.4.x / 0.1.6](https://xcb.freedesktop.org/dist/) | 1.11 | No | Yes (libxcb) |  |
 | libxkbcommon | [0.8.4](https://xkbcommon.org/) | 0.5.0 | No |  |  |
 | ZeroMQ | [4.3.5](https://github.com/zeromq/libzmq/releases) | 4.0.0 | No |  |  |
 | zlib | [1.4](https://zlib.net/) |  |  |  | No |
+
+> **Zero OpenSSL Policy:** Since Faz 1 (modernization roadmap), KristaTech Core has completely removed OpenSSL (`libssl` / `libcrypto`) from all node, CLI, Qt, and test binaries (`NO_OPENSSL_LINKED`, `ZERO_OPENSSL_SYMBOLS`). Cryptographic primitives are handled directly by `libsecp256k1` `v0.7.1`, `blst` `0.3.17`, internal SHA-2/AES/ChaCha20-Poly1305/MuHash implementations, and modern OS/HW CSPRNG.
 
 Controlling dependencies
 ------------------------
@@ -39,7 +41,7 @@ Some dependencies are not needed in all configurations. The following are some f
 
 #### Options passed to `./configure`
 * MiniUPnPc is not needed with `--with-miniupnpc=no`.
-* Berkeley DB is not needed with `--disable-wallet`.
+* Berkeley DB and SQLite3 are not needed with `--disable-wallet`.
 * Qt is not needed with `--without-gui`.
 * `libqrencode` is required whenever building the Qt GUI (`--with-gui`).
 * ZeroMQ is enabled by default (`--enable-zmq`) and can be disabled with `--disable-zmq`.

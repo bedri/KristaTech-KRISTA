@@ -1,3 +1,35 @@
+# Release Notes - Unreleased (`develop`, post-`v2.4.1.0`, `PROTOCOL_VERSION = 71012`: Modernization Roadmap — Dalga 1–3 & Faz 1–5.3B)
+
+All updates below live on `develop` above tag `v2.4.1.0` (`PROTOCOL_VERSION = 71012`, `MIN_PEER_PROTO_VERSION = 71012`). **Dalga 1–2** and **Faz 1–5.3B** are **100% non-consensus** (preserving Genesis, `pszTimestamp`, `pchMessageStart`, and `strTreasuryPubKey`); **Dalga 3** activates height-gated at `nAdamQuorumResilienceHeight = 16600` on Mainnet (`1` on Testnet/Regtest).
+
+- **Dalga 1 & Dalga 2 — Non-Consensus Stability, P2P, Mempool, SharedMN, PSBT & Qt6 Hardening (`a07ea3e6c`, `f7f24ad4d`):**
+  - P2P, mempool, liveness, auxiliary-DB, Shared Masternode (`CSharedMNOffer`), PSBT, wallet, RPC, and Qt6 hardening fixes without altering consensus rules.
+- **Dalga 3 — LLMQ Mid-Epoch Turnover Fallback & Banned MN Exclusion (`nAdamQuorumResilienceHeight = 16600` Mainnet / `1` Testnet/Regtest, `aeee31fa6`):**
+  - Excludes PoSe-banned Masternodes deterministically and enables height-gated LLMQ mid-epoch turnover fallback from `nAdamQuorumResilienceHeight` in [src/consensus/params.h](../src/consensus/params.h), [src/chainparams.cpp](../src/chainparams.cpp), and [src/llmq.cpp](../src/llmq.cpp).
+- **Faz 1 — Zero-OpenSSL Removal, Modern CSPRNG, P2P Eclipse Hardening, Mempool Persistence & Fuzz Suite (`c7ba70cd8`):**
+  - Eliminated all runtime and build-time OpenSSL dependencies (`NO_OPENSSL_LINKED`, `ZERO_OPENSSL_SYMBOLS`), replaced legacy PRNG entropy with modern OS + hardware CSPRNG, added BIP-32/ChaCha20-Poly1305/HKDF/SipHash hardening cleanly inside built-in crypto primitives.
+  - Added ASMap (`-asmap`) ASN bucketing in `addrman`, anchor connections, netgroup-diverse eviction, `mempool.dat` persistence across restarts (`-persistmempool`, `savemempool`), and introduced the LibFuzzer-compatible fuzzing binary `test/fuzz_kristatech`.
+- **Faz 2 — BIP-155 `ADDRv2`, BIP-339 `WTXIDRELAY` / `TxOrphanage` & `testmempoolaccept` (`5b010139e`):**
+  - Added BIP-155 `ADDRv2` peer serialization and network support for Tor v3 `.onion` (`32`-byte Ed25519 pubkey), I2P `.b32.i2p` (`-i2p=<ip:port>`, `-onlynet=i2p`), and CJDNS `fc00::/8` (`-cjdnsreachable`, `-onlynet=cjdns`).
+  - Added BIP-339 `WTXIDRELAY` handshake/inventory negotiation, bounded `CTxOrphanage` tracking, and `testmempoolaccept` RPC ([src/rpc/rawtransaction.cpp](../src/rpc/rawtransaction.cpp)).
+- **Faz 3 — BIP-125 RBF, TRUC v3 / P2A, 1P1C Package Relay & 3-Horizon Fee Estimator (`b583ac116`):**
+  - Enabled full opt-in BIP-125 RBF (`-walletrbf`, default `1`), TRUC v3 transaction topology & Pay-to-Anchor (`OP_1 0x4e73`) ephemeral anchors, 1-parent-1-child (`1P1C`) package acceptance (`AcceptPackage` / `submitpackage`), wallet `bumpfee` / `psbtbumpfee`, and 3-horizon fee estimation (`estimatesmartfee` across short/medium/long decay targets).
+- **Faz 4.1 — Static SQLite3 Wallet Backend, Multi-Wallet Manager & Lossless `migratewallet` (`74aa4d762`):**
+  - Added static SQLite3 (`3.46.1` via [depends/packages/sqlite.mk](../depends/packages/sqlite.mk)) alongside legacy Berkeley DB 4.8, runtime multi-wallet lifecycle management (`createwallet`, `loadwallet`, `unloadwallet`, `listwallets`, `listwalletdir`, `-walletdir`), and lossless SHA-256-verified BDB $\rightarrow$ SQLite3 migration via `migratewallet`.
+- **Faz 4.2 — BIP-380..390 Descriptors, BIP-84/86 Taproot Derivation, `scantxoutset`, HWI External Signer & BIP-322 (`175f66575`):**
+  - Added output script descriptor parsing, checksums, and wallet derivation (`getdescriptorinfo`, `deriveaddresses`, `importdescriptors`, `listdescriptors`), native BIP-84/86 wallet address types (`-addresstype=bech32|bech32m`, `-changetype`), `scantxoutset`, HWI hardware wallet interface (`-signer=<cmd>`, `enumeratesigners`, `walletdisplayaddress`, documented in [doc/external-signer.md](./external-signer.md)), and BIP-322 generic message proof signing/verification (`signmessage`, `verifymessage`, `createmusig2bip322`).
+- **Faz 5.1 — BIP-157/158 Compact Block Filters, Block Pruning & BIP-159 `NODE_NETWORK_LIMITED` (`7e9f4f6b0`):**
+  - Added GCS (`M=784931`, `P=19`) basic compact block filters (`-blockfilterindex=basic`, `NODE_COMPACT_FILTERS`, `getblockfilter`, `getindexinfo`), manual/automatic block pruning (`-prune`, `pruneblockchain`), and BIP-159 `NODE_NETWORK_LIMITED` (`288`+ retained blocks) service signaling.
+- **Faz 5.2 — `-assumevalid`, `-minimumchainwork`, `MuHash3072`, `-coinstatsindex` & Tri-State AssumeUTXO (`909badb28`):**
+  - Added `-assumevalid=<hex>` and `-minimumchainwork=<hex>` IBD controls, zero-OpenSSL 3072-bit `MuHash3072` UTXO set commitment ([src/crypto/muhash.cpp](../src/crypto/muhash.cpp)), `-coinstatsindex` (`gettxoutsetinfo muhash`), and tri-state AssumeUTXO snapshot lifecycle (`dumptxoutset`, `loadtxoutset`, `verifytxoutset`).
+- **Faz 5.3A — BIP-330 Erlay Set-Reconciliation Transaction Relay (`5b07f5a41`):**
+  - Implemented zero-dependency `PinSketch32` over `GF(2^32)` ([src/minisketch_erlay.cpp](../src/minisketch_erlay.cpp)), BIP-330 `TxReconciliationTracker` ([src/txreconciliation.cpp](../src/txreconciliation.cpp)), P2P negotiation & set reconciliation messages (`SENDTXRCNCL`, `REQRECON`, `REQSKETCHEXT`, `SKETCH`, `RECONCILDIFF`), `-txreconciliation` flag, and `getpeerinfo.txreconciliation` observability.
+- **Faz 5.3B — BIP-352 Silent Payments (`1ec824258`):**
+  - Implemented zero-OpenSSL BIP-352 static reusable payment addresses (`ktsp1q...` mainnet / `tksp1q...` testnet / `ktrtsp1q...` regtest; [src/silentpayments.cpp](../src/silentpayments.cpp)), untweaked P2TR output-key signing (`TaprootSpendInfo::untweakedOutputKey` via `CKey::SignSchnorr`), persistent `spmeta`/`splabel`/`spkey` wallet storage, automatic + `CBlockUndo` historical scanning (`scansilentpayments`), coin-pinned sending (`sendsilentpayment`), `getsilentpaymentaddress`, and `decodesilentpaymentaddress`.
+- **Verification Summary:** Built cleanly (`NO_OPENSSL_LINKED`, `ZERO_OPENSSL_SYMBOLS`), **80** Boost suites / **483** unit test cases (`test/test_kristatech`), **27** Qt6 GUI test slots (`URITests` 13 + `SharedMNSessionTests` 14), and **16** LibFuzzer targets (`2,008` runs/target in `test/fuzz_kristatech`).
+
+---
+
 # Release Notes - `v2.4.1.0` (`PROTOCOL_VERSION = 71012`, `MIN_PEER_PROTO_VERSION = 71012`: ADAM Emergency Stall Liveness & KTIP-0016 Auto-Registration Fixes)
 
 - **Protocol & Version Bump (`71011` -> `71012`, `v2.4.1.0`):**

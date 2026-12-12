@@ -16,9 +16,9 @@ Then install [Homebrew](https://brew.sh).
 Dependencies
 ----------------------
 
-    brew install autoconf automake berkeley-db4 cmake libtool boost miniupnpc openssl pkg-config python3 qt@6 zmq libevent qrencode gmp
+    brew install autoconf automake berkeley-db4 sqlite cmake libtool boost miniupnpc pkg-config python3 qt@6 zmq libevent qrencode gmp
 
-Note: `blst` (BLS12-381) can be built via `cd depends && make` or installed from source (`libblst`). See [dependencies.md](dependencies.md) for a complete overview.
+Note: `blst` (BLS12-381) can be built via `cd depends && make` or installed from source (`libblst`). KristaTech Core has zero OpenSSL dependency (`sqlite3` + `libsecp256k1` + `blst` + built-in crypto primitives). See [dependencies.md](dependencies.md) for a complete overview.
 
 If you want to build the disk image with `make deploy` (.dmg / optional), you need RSVG:
 
@@ -46,18 +46,13 @@ Build KristaTech Core
         git clone https://github.com/bedri/KristaTech-KRISTA
         cd KristaTech-KRISTA
 
-2.  Make the Homebrew OpenSSL headers visible to the configure script  (do ```brew info openssl``` to find out why this is necessary, or if you use Homebrew with installation folders different from the default).
-
-        export LDFLAGS+=-L/usr/local/opt/openssl/lib
-        export CPPFLAGS+=-I/usr/local/opt/openssl/include
-
-3.  Build KristaTech Core:
+2.  Build KristaTech Core:
 
         ./autogen.sh
         ./configure
         make
 
-4.  It is recommended to build and run the unit tests:
+3.  It is recommended to build and run the unit tests:
 
         make check
 

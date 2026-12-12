@@ -105,10 +105,10 @@ Instead of editing a plaintext `masternode.conf` file (and the retired `startmas
 Follow these steps on your VPS to set up and configure the KRISTA daemon (`kristatechd`).
 
 ### 3.1. Install Required Dependencies
-Update system packages and install prerequisites on your Ubuntu server (`libgmp-dev` is required; build `blst` 0.3.17 + Berkeley DB 4.8 via `depends/`, or use `./contrib/install_db4.sh` / `--with-incompatible-bdb` — see [build-unix.md](build-unix.md)):
+Update system packages and install prerequisites on your Ubuntu server (`libgmp-dev` is required; build `blst` 0.3.17, `sqlite` 3.46.1, and Berkeley DB 4.8 via `depends/`, or use `libsqlite3-dev` + `./contrib/install_db4.sh` / `--with-incompatible-bdb` — zero OpenSSL needed, see [build-unix.md](build-unix.md)):
 ```bash
 sudo apt update && sudo apt upgrade -y
-sudo apt install build-essential libtool autotools-dev autoconf pkg-config libssl-dev libgmp-dev libevent-dev bsdmainutils python3 libboost-system-dev libboost-filesystem-dev libboost-chrono-dev libboost-program-options-dev libboost-test-dev libboost-thread-dev libminiupnpc-dev libzmq3-dev -y
+sudo apt install build-essential libtool autotools-dev autoconf pkg-config libsqlite3-dev libgmp-dev libevent-dev bsdmainutils python3 libboost-system-dev libboost-filesystem-dev libboost-chrono-dev libboost-program-options-dev libboost-test-dev libboost-thread-dev libminiupnpc-dev libzmq3-dev -y
 ```
 Compile the KRISTA wallet or transfer the compiled binaries to your server.
 

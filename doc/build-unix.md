@@ -31,18 +31,20 @@ These dependencies are required:
 
  Library     | Purpose            | Description
  ------------|--------------------|----------------------
- libssl      | Crypto             | Random Number Generation, Elliptic Curve Cryptography (`3.5.10` in `depends`)
  libboost    | Utility            | Library for threading, data structures, etc (`1.92.0` in `depends`)
  libevent    | Networking         | OS independent asynchronous networking
  libgmp      | Bignum Arithmetic  | Precision arithmetic
  blst        | BLS12-381 Crypto   | BLS12-381 signatures and pairing verification for PoBLS / KTDIP3 / LLMQ (`depends/packages/blst.mk`, `0.3.17` in `depends`, mandatory `-lblst`)
+
+*(Note: KristaTech Core has zero OpenSSL dependency — all cryptographic operations use built-in primitives, `libsecp256k1` `v0.7.1`, and `blst` `0.3.17`.)*
 
 Optional dependencies:
 
  Library     | Purpose          | Description
  ------------|------------------|----------------------
  miniupnpc   | UPnP Support     | Firewall-jumping support
- libdb4.8    | Berkeley DB      | Wallet storage (only needed when wallet enabled)
+ libdb4.8    | Berkeley DB      | Legacy BDB wallet storage (only needed when wallet enabled)
+ libsqlite3  | SQLite3 Wallet   | Modern descriptor wallet storage (`3.46.1` static in `depends/packages/sqlite.mk`; only needed when wallet enabled)
  qt          | GUI              | GUI toolkit (Qt 6 >= 6.2.0 + `cmake`, only needed when GUI enabled)
  univalue    | Utility          | JSON parsing and encoding (bundled version will be used unless --with-system-univalue passed to configure)
  libzmq3     | ZMQ notification | Optional, allows generating ZMQ notifications (requires ZMQ version >= 4.0.0)
@@ -70,9 +72,9 @@ Build requirements:
 
     sudo apt-get install build-essential libtool bsdmainutils autotools-dev autoconf pkg-config automake python3
 
-Now, you can either build from self-compiled [depends](/depends/README.md) (which automatically compiles `blst` 0.3.17, Boost 1.92.0, OpenSSL 3.5.10, Berkeley DB 4.8, and Qt 6.10.3) or install the system dependencies:
+Now, you can either build from self-compiled [depends](/depends/README.md) (which automatically compiles `blst` 0.3.17, Boost 1.92.0, SQLite 3.46.1, Berkeley DB 4.8, and Qt 6.10.3 — zero OpenSSL required) or install the system dependencies:
 
-    sudo apt-get install libssl-dev libgmp-dev libevent-dev libboost-all-dev
+    sudo apt-get install libgmp-dev libevent-dev libboost-all-dev libsqlite3-dev
 
 BerkeleyDB is required for the wallet.
 
@@ -120,7 +122,7 @@ built by default.
 
 Build requirements:
 
-    sudo dnf install which gcc-c++ libtool make cmake autoconf automake openssl-devel libevent-devel boost-devel libdb4-devel libdb4-cxx-devel gmp-devel python3
+    sudo dnf install which gcc-c++ libtool make cmake autoconf automake libevent-devel boost-devel libdb4-devel libdb4-cxx-devel sqlite-devel gmp-devel python3
 
 Optional:
 

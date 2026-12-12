@@ -12,7 +12,7 @@ Quick links: [Website](https://krista.kristalteknoloji.com) · [Explorer](https:
 
 ### Coin Specs
 
-* **Current Release / Protocol**: `v2.4.0.0` (`PROTOCOL_VERSION = 71011`, `MIN_PEER_PROTO_VERSION = 71010`, `SHMN_OFFER_PROTO_VERSION = 71011` — Genesis, `pszTimestamp`, `pchMessageStart`, and `strTreasuryPubKey` strictly unchanged)
+* **Current Release / Protocol**: `v2.4.1.0+` (`develop` post-`v2.4.1.0`, `PROTOCOL_VERSION = 71012`, `MIN_PEER_PROTO_VERSION = 71012`, `SHMN_OFFER_PROTO_VERSION = 71011` — Genesis, `pszTimestamp`, `pchMessageStart`, and `strTreasuryPubKey` strictly unchanged)
 * **Ticker**: KRISTA
 * **PoW Algorithm**: X11KVS (Blocks 1–199) + ADAM Cooperative 17-Algorithm Puzzle Mining (single-algo in V11, 3-permutation compound hashing [`4,080` permutations] in V12; `10`-seat non-MN miner committee: `5` Coin-Lock `250 KRISTA` + `5` Free Entry `0 KRISTA`)
 * **Premine**: 0 KRISTA (No Premine — Blocks 0 and 1 mint 0 KRISTA on Mainnet)
@@ -22,8 +22,8 @@ Quick links: [Website](https://krista.kristalteknoloji.com) · [Explorer](https:
 * **Coinbase Maturity**: Mainnet: 100 Confirmations, Testnet: 15 Confirmations
 * **Stake Min Age / Min Depth**: Mainnet: 1 Hour (3600 seconds) / 600 Blocks (from block 200+ under `UPGRADE_MODELD` Stake Min Depth v2; PoS staking live at block `#602+` on outputs mined from block 2), Testnet: 0 Seconds / 30 Blocks
 * **Address Prefixes**:
-  * **Mainnet**: Base58: **KT** (starts with KT), Bech32 / Bech32m: **kt** (`kt1q...` / `kt1p...`)
-  * **Testnet**: Base58: **kt** (starts with kt), Bech32 / Bech32m: **tk** (`tk1q...` / `tk1p...`)
+  * **Mainnet**: Base58: **KT** (`7...` P2SH), Bech32 / Bech32m: **kt** (`kt1q...` / `kt1p...`), BIP-352 Silent Payments: **ktsp** (`ktsp1q...`)
+  * **Testnet**: Base58: **kt** (`8...`/`9...` P2SH), Bech32 / Bech32m: **tk** (`tk1q...` / `tk1p...`), BIP-352 Silent Payments: **tksp** (`tksp1q...`)
 * **Mainnet Ports**: 27999 (p2p) / 27979 (rpc)
 * **Testnet Ports**: 27989 (p2p) / 27919 (rpc)
 
@@ -123,7 +123,14 @@ To formally document and track consensus changes, upgrade rules, and cryptograph
 
 ---
 
-### Current Release: `v2.4.0.0` (`PROTOCOL_VERSION = 71011`, `MIN_PEER_PROTO_VERSION = 71010`)
+### Modern Core Stack & Hardening (`v2.4.1.0+` / `develop`, `PROTOCOL_VERSION = 71012`)
+
+* **Protocol & Liveness Upgrades (`71012`)**: Height-gated ADAM emergency stall liveness (`nAdamEmergencyLivenessHeight = 12165` Mainnet; `1` Testnet/Regtest) and LLMQ mid-epoch turnover fallback + PoSe-banned MN exclusion (`nAdamQuorumResilienceHeight = 16600` Mainnet; `1` Testnet/Regtest).
+* **Zero-OpenSSL Crypto & Security Hardening**: Completely removed OpenSSL linking (`ZERO_OPENSSL_SYMBOLS`), added modern OS + hardware CSPRNG, P2P eclipse defense (`-asmap` ASN bucketing, anchor connections), persistent mempool (`-persistmempool` / `savemempool`), and a 16-target LibFuzzer suite (`test/fuzz_kristatech`).
+* **Modern Wallets, Signers & Privacy**: Added static SQLite3 (`3.46.1`) wallet backend, runtime multi-wallet management + lossless `migratewallet`, BIP-380..390 output script descriptors (`importdescriptors`/`scantxoutset`), HWI external signer (`-signer`, [doc/external-signer.md](doc/external-signer.md)), BIP-322 message proofs, and **BIP-352 Silent Payments** (`ktsp1q...` / `getsilentpaymentaddress` / `sendsilentpayment` / `scansilentpayments`).
+* **Next-Gen P2P Relay, Mempool & Sync**: Implemented BIP-155 `ADDRv2` (Tor v3, I2P, CJDNS), BIP-339 `WTXIDRELAY`, BIP-125 RBF (`-walletrbf`), TRUC v3 / P2A (`OP_1 0x4e73`) + 1P1C package relay (`submitpackage` / `testmempoolaccept`), BIP-330 **Erlay** (`-txreconciliation`), BIP-157/158 compact block filters (`-blockfilterindex`), block pruning (`-prune`), BIP-159 `NODE_NETWORK_LIMITED`, `MuHash3072` (`-coinstatsindex`), `-assumevalid` / `-minimumchainwork`, and tri-state AssumeUTXO (`dumptxoutset` / `loadtxoutset` / `verifytxoutset`).
+
+### `v2.4.0.0` Shared Masternodes & PoS Milestones (`PROTOCOL_VERSION = 71011`, `MIN_PEER_PROTO_VERSION = 71010`)
 
 * **Trustless Shared Masternodes, Instant Coop Exit & P2P Open Offers (`KTIP-0013 Rev 3`, `71011` under `BASE_NETWORK`)**: Activated `OP_CHECKTEMPLATEVERIFY` (`OP_NOP4 = 0xb3` / `BIP-119`) and `libsecp256k1` `v0.7.1` `MuSig2` (`BIP-327`) with single-use `SecNonce` memory scrubbing; added **KTDIP3 v3** (`CProRegTx` / `CProUpRegTx`) with canonical `0x02 || Q_32B` Taproot collateral ownership, dual-mode `keypath` / `tapscript` authorization, immutable multi-payee `vPayees` (`1..5` co-owners, `>= 2,000` bps each, summing to `10,000` bps) accrued deterministically via `unsigned __int128` splitting inside `KTIP-0015` `rewarddb`, Instant N-of-N `MuSig2` Cooperative Exit (`build_coop_exit` / `finalize_coop_exit`, `COOP_EXIT_SEQUENCE = 0xfffffffd`), signed P2P `shmnoffer` open-offer discovery (`SHMN_OFFER_PROTO_VERSION = 71011`, `KTSMOFFER1:`, proof-of-funds `>= 15` confs, `10/60s` rate limit), full `BIP-371/373` PSBT support, and `sharedmn` / `musig2` / `protx *_shared` RPCs while keeping Genesis, `pszTimestamp`, `pchMessageStart`, `strTreasuryPubKey`, and single-owner KTDIP3 v2 100% intact.
 * **PoS Best-Kernel UTXO Selection, Unified Coordinator PoS Auction & `adamregcache_v5`**: Upgraded PoS staker selection to full `256`-UTXO batched scanning (top-`4` candidates ordered by `IsBetterPoSKernelScore`: earliest `nTime`, then exact 320-bit `hashKernel * stakeWeight`) paired with `ThreadPoSCoordAuction` (`src/adam/adam_pos_coord.cpp`, unifying local + remote `POSCOORDREQ` bids inside a `800ms` default `-poscoordauctionms` window, max `2,000ms`, `64` candidates, `32/15s` peer & `64/15s` `/16` subnet limits), raised `ADAM_SLOT_PRIORITY_WINDOW_MS` to **`2,500 ms`** (`src/miner.cpp`), and hardened reorg-safe LevelDB registration caching to `adamregcache_v5` (`src/txdb.h`).

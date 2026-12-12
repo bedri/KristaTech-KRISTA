@@ -105,10 +105,10 @@ Düz metin `masternode.conf` dosyası ve kaldırılan eski RPC'ler (`startmaster
 VPS sunucunuzda aşağıdaki adımları izleyerek KRISTA daemon'ını (`kristatechd`) kurup yapılandırın.
 
 ### 3.1. Gerekli Kütüphanelerin Kurulumu ve Derleme / İndirme
-Sunucunuzda sistem kütüphanelerini güncelleyin (`libgmp-dev` zorunludur; `blst` 0.3.17 ve Berkeley DB 4.8 `depends/` üzerinden derlenebilir veya `./contrib/install_db4.sh` / `--with-incompatible-bdb` kullanılabilir — bkz. [build-unix.md](build-unix.md)):
+Sunucunuzda sistem kütüphanelerini güncelleyin (`libgmp-dev` zorunludur; `blst` 0.3.17, `sqlite` 3.46.1 ve Berkeley DB 4.8 `depends/` üzerinden derlenebilir veya `libsqlite3-dev` + `./contrib/install_db4.sh` / `--with-incompatible-bdb` kullanılabilir — OpenSSL gerekmez, bkz. [build-unix.md](build-unix.md)):
 ```bash
 sudo apt update && sudo apt upgrade -y
-sudo apt install build-essential libtool autotools-dev autoconf pkg-config libssl-dev libgmp-dev libevent-dev bsdmainutils python3 libboost-system-dev libboost-filesystem-dev libboost-chrono-dev libboost-program-options-dev libboost-test-dev libboost-thread-dev libminiupnpc-dev libzmq3-dev -y
+sudo apt install build-essential libtool autotools-dev autoconf pkg-config libsqlite3-dev libgmp-dev libevent-dev bsdmainutils python3 libboost-system-dev libboost-filesystem-dev libboost-chrono-dev libboost-program-options-dev libboost-test-dev libboost-thread-dev libminiupnpc-dev libzmq3-dev -y
 ```
 KRISTA cüzdanını derleyin veya binary dosyalarını sunucunuza aktarın.
 
