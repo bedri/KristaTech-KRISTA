@@ -1985,14 +1985,12 @@ void CWalletTx::RelayWalletTransaction(CConnman* connman)
                 return;
             }
             uint256 hash = GetHash();
+            uint256 wtxid = GetWitnessHash();
             LogPrintf("Relaying wtx %s\n", hash.ToString());
 
-            int invType = MSG_TX;
-
             if (connman) {
-                CInv inv(invType, hash);
-                connman->ForEachNode([&inv](CNode* pnode) {
-                  pnode->PushInventory(inv);
+                connman->ForEachNode([&hash, &wtxid](CNode* pnode) {
+                  pnode->PushTxInventory(hash, wtxid);
                 });
             }
         }

@@ -1228,10 +1228,10 @@ UniValue sendrawtransaction(const JSONRPCRequest& request)
     if(!g_connman)
         throw JSONRPCError(RPC_CLIENT_P2P_DISABLED, "Error: Peer-to-peer functionality missing or disabled");
 
-    CInv inv(MSG_TX, hashTx);
-    g_connman->ForEachNode([&inv](CNode* pnode)
+    const uint256& wtxid = tx.GetWitnessHash();
+    g_connman->ForEachNode([&hashTx, &wtxid](CNode* pnode)
     {
-        pnode->PushInventory(inv);
+        pnode->PushTxInventory(hashTx, wtxid);
     });
     return hashTx.GetHex();
 }
@@ -1738,4 +1738,108 @@ UniValue analyzepsbt(const JSONRPCRequest& request)
         result.pushKV("next", "extractor");
     }
     return result;
+}
+
+UniValue testmempoolaccept(const JSONRPCRequest& request)
+{
+    if (request.fHelp || request.params.size() < 1 || request.params.size() > 2)
+        throw std::runtime_error(
+            "testmempoolaccept [\"rawtx\",...] ( maxfeerate )\n"
+            "\nReturns result of mempool acceptance tests indicating if raw transaction(s) (serialized, hex-encoded) would be accepted by mempool.\n"
+            "\nDoes not add transactions to the mempool.\n"
+
+            "\nArguments:\n"
+            "1. rawtxs          (array, required) An array of hex strings of raw transactions.\n"
+            "2. maxfeerate      (numeric, optional, default=0.10) Reject transactions whose fee rate is higher than this value (in " + CURRENCY_UNIT + "/kB). Set to 0 to accept any fee rate.\n"
+
+            "\nResult:\n"
+            "[                   (array) The result of the mempool acceptance test for each raw transaction in the input array.\n"
+            "  {\n"
+            "    \"txid\"           (string) The transaction hash in hex\n"
+            "    \"wtxid\"          (string) The transaction witness hash in hex\n"
+            "    \"allowed\"        (boolean) Whether the transaction would be accepted to the mempool\n"
+            "    \"vsize\"          (numeric, optional) Virtual transaction size as defined in BIP 141 (present if allowed)\n"
+            "    \"fees\": {        (object, optional) Transaction fees (present if allowed)\n"
+            "      \"base\"         (numeric) Transaction fee in " + CURRENCY_UNIT + "\n"
+            "    },\n"
+            "    \"reject-reason\"  (string, optional) Rejection reason (present if not allowed)\n"
+            "  }\n"
+            "]\n"
+
+            "\nExamples:\n"
+            + HelpExampleCli("testmempoolaccept", "\"[\\\"signedhex\\\"]\"")
+            + HelpExampleRpc("testmempoolaccept", "[\"signedhex\"]"));
+
+    RPCTypeCheck(request.params, boost::assign::list_of(UniValue::VARR)(UniValue::VNUM), true);
+    const UniValue& rawtxs = request.params[0].get_array();
+    if (rawtxs.empty()) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "rawtxs must be a non-empty array");
+    }
+
+    CAmount maxFeeRateAmount = COIN / 10; // default 0.10 KRISTA/kB
+    if (request.params.size() > 1 && !request.params[1].isNull()) {
+        maxFeeRateAmount = AmountFromValue(request.params[1]);
+        if (maxFeeRateAmount < 0) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "maxfeerate cannot be negative");
+        }
+    }
+    const CFeeRate maxFeeRate(maxFeeRateAmount);
+
+    std::vector<CTransaction> txs;
+    txs.reserve(rawtxs.size());
+    for (unsigned int i = 0; i < rawtxs.size(); ++i) {
+        if (!rawtxs[i].isStr()) {
+            throw JSONRPCError(RPC_TYPE_ERROR, "Expected hex string in rawtxs array");
+        }
+        CTransaction tx;
+        if (!DecodeHexTx(tx, rawtxs[i].get_str())) {
+            throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "TX decode failed");
+        }
+        txs.push_back(std::move(tx));
+    }
+
+    UniValue results(UniValue::VARR);
+    LOCK(cs_main);
+    if (!pcoinsTip) {
+        throw JSONRPCError(RPC_INTERNAL_ERROR, "Coins view not available");
+    }
+
+    for (const CTransaction& tx : txs) {
+        UniValue entry(UniValue::VOBJ);
+        entry.pushKV("txid", tx.GetHash().GetHex());
+        entry.pushKV("wtxid", tx.GetWitnessHash().GetHex());
+
+        CValidationState state;
+        bool fMissingInputs = false;
+        CAmount nFees = 0;
+        unsigned int nVSize = 0;
+        bool fAllowed = TestMempoolAccept(mempool, state, tx, &fMissingInputs, &nFees, &nVSize);
+        std::string rejectReason;
+        if (!fAllowed) {
+            if (fMissingInputs && !state.IsInvalid()) {
+                rejectReason = "missing-inputs";
+            } else {
+                rejectReason = state.GetRejectReason();
+                if (rejectReason.empty()) {
+                    rejectReason = "rejected";
+                }
+            }
+        } else if (maxFeeRate.GetFeePerK() > 0 && nFees > maxFeeRate.GetFee(nVSize)) {
+            fAllowed = false;
+            rejectReason = "max-fee-exceeded";
+        }
+
+        entry.pushKV("allowed", fAllowed);
+        if (fAllowed) {
+            entry.pushKV("vsize", static_cast<int64_t>(nVSize));
+            UniValue feesObj(UniValue::VOBJ);
+            feesObj.pushKV("base", ValueFromAmount(nFees));
+            entry.pushKV("fees", feesObj);
+        } else {
+            entry.pushKV("reject-reason", rejectReason);
+        }
+        results.push_back(entry);
+    }
+
+    return results;
 }

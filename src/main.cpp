@@ -53,6 +53,7 @@
 #include "pow.h"
 #include "txdb.h"
 #include "txmempool.h"
+#include "txorphanage.h"
 #include "guiinterface.h"
 #include "util.h"
 #include "utilmoneystr.h"
@@ -185,8 +186,6 @@ bool CheckSequenceLocks(const CTransaction& tx, const CCoinsViewCache& view, con
     return CheckSequenceLocksImpl(tx, view, pindexPrev);
 }
 
-std::map<uint256, COrphanTx> mapOrphanTransactions GUARDED_BY(cs_main);
-std::map<uint256, std::set<uint256> > mapOrphanTransactionsByPrev GUARDED_BY(cs_main);
 std::map<uint256, int64_t> mapRejectedBlocks;
 RecursiveMutex cs_quorum_sigs;
 std::map<uint256, std::map<COutPoint, std::vector<unsigned char>>> mapQuorumBlockSigs;
@@ -431,83 +430,27 @@ CBlockTreeDB* pblocktree = NULL;
 
 //////////////////////////////////////////////////////////////////////////////
 //
-// mapOrphanTransactions
+// TxOrphanage wrappers
 //
 
-bool AddOrphanTx(const CTransaction& tx, NodeId peer) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+bool AddOrphanTx(const CTransaction& tx, NodeId peer)
 {
-    uint256 hash = tx.GetHash();
-    if (mapOrphanTransactions.count(hash))
-        return false;
-
-    // Ignore big transactions, to avoid a
-    // send-big-orphans memory exhaustion attack. If a peer has a legitimate
-    // large transaction with a missing parent then we assume
-    // it will rebroadcast it later, after the parent transaction(s)
-    // have been mined or received.
-    // 10,000 orphans, each of which is at most 5,000 bytes big is
-    // at most 500 megabytes of orphans:
-    unsigned int sz = GetSerializeSize(tx, SER_NETWORK, CTransaction::CURRENT_VERSION);
-    if (sz > 5000) {
-        LogPrint(BCLog::MEMPOOL, "ignoring large orphan tx (size: %u, hash: %s)\n", sz, hash.ToString());
-        return false;
-    }
-
-    mapOrphanTransactions[hash].tx = tx;
-    mapOrphanTransactions[hash].fromPeer = peer;
-    for (const CTxIn& txin : tx.vin)
-        mapOrphanTransactionsByPrev[txin.prevout.hash].insert(hash);
-
-    LogPrint(BCLog::MEMPOOL, "stored orphan tx %s (mapsz %u prevsz %u)\n", hash.ToString(),
-        mapOrphanTransactions.size(), mapOrphanTransactionsByPrev.size());
-    return true;
+    return g_txorphanage.AddTx(tx, peer);
 }
 
-
-void EraseOrphanTx(uint256 hash) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+void EraseOrphanTx(uint256 wtxid)
 {
-    std::map<uint256, COrphanTx>::iterator it = mapOrphanTransactions.find(hash);
-    if (it == mapOrphanTransactions.end())
-        return;
-    for (const CTxIn& txin : it->second.tx.vin) {
-        std::map<uint256, std::set<uint256> >::iterator itPrev = mapOrphanTransactionsByPrev.find(txin.prevout.hash);
-        if (itPrev == mapOrphanTransactionsByPrev.end())
-            continue;
-        itPrev->second.erase(hash);
-        if (itPrev->second.empty())
-            mapOrphanTransactionsByPrev.erase(itPrev);
-    }
-    mapOrphanTransactions.erase(it);
+    g_txorphanage.EraseTx(wtxid);
 }
 
-void EraseOrphansFor(NodeId peer) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+void EraseOrphansFor(NodeId peer)
 {
-    int nErased = 0;
-    std::map<uint256, COrphanTx>::iterator iter = mapOrphanTransactions.begin();
-    while (iter != mapOrphanTransactions.end()) {
-        std::map<uint256, COrphanTx>::iterator maybeErase = iter++; // increment to avoid iterator becoming invalid
-        if (maybeErase->second.fromPeer == peer) {
-            EraseOrphanTx(maybeErase->second.tx.GetHash());
-            ++nErased;
-        }
-    }
-    if (nErased > 0) LogPrint(BCLog::MEMPOOL, "Erased %d orphan tx from peer %d\n", nErased, peer);
+    g_txorphanage.EraseForPeer(peer);
 }
 
-
-unsigned int LimitOrphanTxSize(unsigned int nMaxOrphans) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+unsigned int LimitOrphanTxSize(unsigned int nMaxOrphans)
 {
-    unsigned int nEvicted = 0;
-    while (mapOrphanTransactions.size() > nMaxOrphans) {
-        // Evict a random orphan:
-        uint256 randomhash = GetRandHash();
-        std::map<uint256, COrphanTx>::iterator it = mapOrphanTransactions.lower_bound(randomhash);
-        if (it == mapOrphanTransactions.end())
-            it = mapOrphanTransactions.begin();
-        EraseOrphanTx(it->first);
-        ++nEvicted;
-    }
-    return nEvicted;
+    return g_txorphanage.LimitOrphans(nMaxOrphans);
 }
 
 bool CheckFinalTx(const CTransaction& tx, int flags)
@@ -592,7 +535,7 @@ static int GetRegistrationBlsDoS(const std::string& strBlsErr)
 
 bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, const CTransaction &tx, bool fLimitFree,
                               bool* pfMissingInputs, int64_t nAcceptTime, bool fOverrideMempoolLimit, bool fRejectAbsurdFee, bool ignoreFees,
-                              std::vector<COutPoint>& coins_to_uncache)
+                              std::vector<COutPoint>& coins_to_uncache, bool test_accept = false, CAmount* pnFeesOut = nullptr, unsigned int* pnVSizeOut = nullptr)
 {
     AssertLockHeld(cs_main);
     if (pfMissingInputs)
@@ -1150,6 +1093,14 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState &state, const C
             }
         }
 
+        if (pnFeesOut) *pnFeesOut = nFees;
+        if (pnVSizeOut) *pnVSizeOut = nSize;
+
+        if (test_accept) {
+            // Dry-run check only: do not evict ProTx/MinerReg entries or mutate mempool.
+            return true;
+        }
+
         // Evict any conflicting mempool ProRegTx / ProUp*Tx after all signature and policy checks succeed
         for (const uint256& evictHash : vProTxToEvict) {
             CTxMemPool::txiter itEvict = pool.mapTx.find(evictHash);
@@ -1184,6 +1135,18 @@ bool AcceptToMemoryPoolWithTime(CTxMemPool& pool, CValidationState &state, const
     if (!res) {
         for (const COutPoint& outpoint: coins_to_uncache)
             pcoinsTip->Uncache(outpoint);
+    }
+    return res;
+}
+
+bool TestMempoolAccept(CTxMemPool& pool, CValidationState& state, const CTransaction& tx,
+                       bool* pfMissingInputs, CAmount* pnFeesOut, unsigned int* pnVSizeOut)
+{
+    std::vector<COutPoint> coins_to_uncache;
+    bool res = AcceptToMemoryPoolWorker(pool, state, tx, false, pfMissingInputs, GetTime(),
+                                        false, false, false, coins_to_uncache, true, pnFeesOut, pnVSizeOut);
+    for (const COutPoint& outpoint : coins_to_uncache) {
+        pcoinsTip->Uncache(outpoint);
     }
     return res;
 }
@@ -3327,8 +3290,9 @@ bool static ConnectTip(CValidationState& state, CBlockIndex* pindexNew, const CB
     nTimeChainState += nTime5 - nTime4;
     LogPrint(BCLog::BENCH, "  - Writing chainstate: %.2fms [%.2fs]\n", (nTime5 - nTime4) * 0.001, nTimeChainState * 0.000001);
 
-    // Remove conflicting transactions from the mempool.
+    // Remove conflicting transactions from the mempool and orphanage.
     mempool.removeForBlock(pblock->vtx, pindexNew->nHeight, txConflicted, !IsInitialBlockDownload());
+    g_txorphanage.EraseForBlock(*pblock);
     // Update chainActive & related variables.
     UpdateTip(pindexNew);
     ProcessOrphanAdamSolutions(pindexNew->GetBlockHash());
@@ -5498,8 +5462,7 @@ void UnloadBlockIndex()
     pindexBestInvalid = NULL;
     pindexBestHeader = NULL;
     mempool.clear();
-    mapOrphanTransactions.clear();
-    mapOrphanTransactionsByPrev.clear();
+    g_txorphanage.Clear();
     nSyncStarted = 0;
     mapBlocksUnlinked.clear();
     vinfoBlockFile.clear();
@@ -6025,7 +5988,6 @@ public:
         mapBlockIndex.clear();
 
         // orphan transactions
-        mapOrphanTransactions.clear();
-        mapOrphanTransactionsByPrev.clear();
+        g_txorphanage.Clear();
     }
 } instance_of_cmaincleanup;

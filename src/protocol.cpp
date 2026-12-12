@@ -53,6 +53,9 @@ const char* GETBLOCKTXN = "getblocktxn";
 const char* BLOCKTXN = "blocktxn";
 const char* FEEFILTER = "feefilter";
 const char* SHMNOFFER = "shmnoffer";
+const char* SENDADDRV2 = "sendaddrv2";
+const char* ADDRV2 = "addrv2";
+const char* WTXIDRELAY = "wtxidrelay";
 }; // namespace NetMsgType
 
 // ppszTypeName removed in favor of switch-based type resolution
@@ -96,6 +99,9 @@ const static std::string allNetMessageTypes[] = {
     NetMsgType::BLOCKTXN,
     NetMsgType::FEEFILTER,
     NetMsgType::SHMNOFFER,
+    NetMsgType::SENDADDRV2,
+    NetMsgType::ADDRV2,
+    NetMsgType::WTXIDRELAY,
 };
 const static std::vector<std::string> allNetMessageTypesVec(allNetMessageTypes, allNetMessageTypes + ARRAYLEN(allNetMessageTypes));
 
@@ -185,7 +191,7 @@ CInv::CInv(const std::string& strType, const uint256& hashIn)
     else if (strType == NetMsgType::CMPCTBLOCK) type = MSG_CMPCT_BLOCK;
     else if (strType == NetMsgType::SHMNOFFER) type = MSG_SHMN_OFFER;
     else if (strType == NetMsgType::IX) type = 4;
-    else if (strType == NetMsgType::IXLOCKVOTE) type = 5;
+    else if (strType == "wtx") type = MSG_WTX;
     else if (strType == "dstx") type = MSG_DSTX;
     else {
         type = 0;
@@ -209,7 +215,7 @@ bool CInv::IsKnownType() const
     case MSG_WITNESS_BLOCK:
     case MSG_FILTERED_WITNESS_BLOCK:
     case 4:
-    case 5:
+    case MSG_WTX:
     case MSG_DSTX:
     case MSG_CMPCT_BLOCK:
     case MSG_SHMN_OFFER:
@@ -239,7 +245,7 @@ const char* CInv::GetCommand() const
     case MSG_FILTERED_BLOCK:             return "filtered block";
     case MSG_FILTERED_WITNESS_BLOCK:     return "filtered block";
     case 4:                              return NetMsgType::IX;
-    case 5:                              return NetMsgType::IXLOCKVOTE;
+    case MSG_WTX:                        return "wtx";
     case MSG_DSTX:                       return "dstx";
     case MSG_CMPCT_BLOCK:                return NetMsgType::CMPCTBLOCK;
     case MSG_SHMN_OFFER:                 return NetMsgType::SHMNOFFER;

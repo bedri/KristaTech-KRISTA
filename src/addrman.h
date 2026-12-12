@@ -322,7 +322,7 @@ public:
     {
         LOCK(cs);
 
-        unsigned char nVersion = 1;
+        unsigned char nVersion = 2;
         s << nVersion;
         s << ((unsigned char)32);
         s << nKey;
@@ -331,6 +331,7 @@ public:
 
         int nUBuckets = ADDRMAN_NEW_BUCKET_COUNT ^ (1 << 30);
         s << nUBuckets;
+        OverrideStream<Stream> entryStream(&s, s.GetType(), s.GetVersion() | ADDRV2_FORMAT);
         std::map<int, int> mapUnkIds;
         int nIds = 0;
         for (std::map<int, CAddrInfo>::const_iterator it = mapInfo.begin(); it != mapInfo.end(); it++) {
@@ -338,7 +339,7 @@ public:
             const CAddrInfo& info = (*it).second;
             if (info.nRefCount) {
                 assert(nIds != nNew); // this means nNew was wrong, oh ow
-                s << info;
+                entryStream << info;
                 nIds++;
             }
         }
@@ -347,7 +348,7 @@ public:
             const CAddrInfo& info = (*it).second;
             if (info.fInTried) {
                 assert(nIds != nTried); // this means nTried was wrong, oh ow
-                s << info;
+                entryStream << info;
                 nIds++;
             }
         }
@@ -376,6 +377,9 @@ public:
 
         unsigned char nVersion;
         s >> nVersion;
+        if (nVersion > 2) {
+            throw std::ios_base::failure("Unsupported addrman version");
+        }
         unsigned char nKeySize;
         s >> nKeySize;
         if (nKeySize != 32) throw std::ios_base::failure("Incorrect keysize in addrman deserialization");
@@ -388,12 +392,14 @@ public:
             nUBuckets ^= (1 << 30);
         }
 
-        const bool fRebucketNew = (nVersion != 1 || nUBuckets != ADDRMAN_NEW_BUCKET_COUNT || !m_asmap.empty());
+        const bool fRebucketNew = (nVersion != 2 || nUBuckets != ADDRMAN_NEW_BUCKET_COUNT || !m_asmap.empty());
+        const int entryVersion = (nVersion >= 2) ? (s.GetVersion() | ADDRV2_FORMAT) : (s.GetVersion() & ~ADDRV2_FORMAT);
+        OverrideStream<Stream> entryStream(&s, s.GetType(), entryVersion);
 
         // Deserialize entries from the new table.
         for (int n = 0; n < nNew; n++) {
             CAddrInfo& info = mapInfo[n];
-            s >> info;
+            entryStream >> info;
             mapAddr[info] = n;
             info.nRandomPos = vRandom.size();
             vRandom.push_back(n);
@@ -414,7 +420,7 @@ public:
         int nLost = 0;
         for (int n = 0; n < nTried; n++) {
             CAddrInfo info;
-            s >> info;
+            entryStream >> info;
             int nKBucket = info.GetTriedBucket(nKey, m_asmap);
             int nKBucketPos = info.GetBucketPosition(nKey, false, nKBucket);
             if (vvTried[nKBucket][nKBucketPos] == -1) {

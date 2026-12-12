@@ -8,6 +8,9 @@
 
 #include "net.h"    // validateMasternodeIP
 #include "netbase.h"
+#include "protocol.h"
+#include "streams.h"
+#include "version.h"
 #include "test/test_kristatech.h"
 
 #include <string>
@@ -305,6 +308,123 @@ BOOST_AUTO_TEST_CASE(netbase_getgroup)
     BOOST_CHECK(ResolveIP("FD87:D87E:EB43:edb1:8e4:3588:e546:35ca").GetGroup() == boost::assign::list_of((unsigned char)NET_TOR)(239)); // Tor
     BOOST_CHECK(ResolveIP("2001:470:abcd:9999:9999:9999:9999:9999").GetGroup() == boost::assign::list_of((unsigned char)NET_IPV6)(32)(1)(4)(112)(175)); //he.net
     BOOST_CHECK(ResolveIP("2001:2001:9999:9999:9999:9999:9999:9999").GetGroup() == boost::assign::list_of((unsigned char)NET_IPV6)(32)(1)(32)(1)); //IPv6
+}
+
+BOOST_AUTO_TEST_CASE(bip155_addrv2_and_overlay_networks)
+{
+    // 1. Tor v3 (56-char base32 + .onion with SHA3-256 checksum)
+    const std::string onionV3 = "aebagbafaydqqcikbmga2dqpcaireeyuculbogazdinryhi6d4qcmeqd.onion";
+    CNetAddr torV3;
+    BOOST_CHECK(torV3.SetSpecial(onionV3));
+    BOOST_CHECK(torV3.IsValid());
+    BOOST_CHECK(torV3.IsRoutable());
+    BOOST_CHECK(torV3.IsTor());
+    BOOST_CHECK(torV3.IsTorV3());
+    BOOST_CHECK(!torV3.IsTorV2());
+    BOOST_CHECK(!torV3.IsAddrV1Compatible());
+    BOOST_CHECK_EQUAL(torV3.ToStringIP(), onionV3);
+    BOOST_CHECK(torV3.GetGroup() == boost::assign::list_of((unsigned char)NET_TOR)(0x0F));
+
+    CNetAddr badTor;
+    BOOST_CHECK(!badTor.SetSpecial("aebagbafaydqqcikbmga2dqpcaireeyuculbogazdinryhi6d4qcmeqe.onion"));
+    BOOST_CHECK(!badTor.SetSpecial("notvalidtor.onion"));
+
+    // Also verify SetRaw(NET_TOR, 32-byte key) matches SetSpecial
+    const uint8_t torPub[32] = {
+        0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
+        0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10,
+        0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18,
+        0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f, 0x20
+    };
+    CNetAddr torRaw;
+    torRaw.SetRaw(NET_TOR, torPub);
+    BOOST_CHECK(torRaw == torV3);
+
+    // 2. I2P (52-char base32 + .b32.i2p)
+    const std::string i2pHost = "vkvkvkvkvkvkvkvkvkvkvkvkvkvkvkvkvkvkvkvkvkvkvkvkvkva.b32.i2p";
+    CNetAddr i2p;
+    BOOST_CHECK(i2p.SetSpecial(i2pHost));
+    BOOST_CHECK(i2p.IsValid());
+    BOOST_CHECK(i2p.IsI2P());
+    BOOST_CHECK(!i2p.IsAddrV1Compatible());
+    BOOST_CHECK_EQUAL(i2p.ToStringIP(), i2pHost);
+    BOOST_CHECK(i2p.GetGroup() == boost::assign::list_of((unsigned char)NET_I2P)(0xAF));
+    BOOST_CHECK(!badTor.SetSpecial("tooshort.b32.i2p"));
+
+    // 3. CJDNS (fc00::/8)
+    const uint8_t cjdnsRaw[16] = {0xFC, 0x01, 0x02, 0x03, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01};
+    CNetAddr cjdns;
+    cjdns.SetRaw(NET_CJDNS, cjdnsRaw);
+    BOOST_CHECK(cjdns.IsValid());
+    BOOST_CHECK(cjdns.IsCJDNS());
+    BOOST_CHECK(!cjdns.IsAddrV1Compatible());
+    BOOST_CHECK(cjdns.GetGroup() == boost::assign::list_of((unsigned char)NET_CJDNS)(0xFC)(0x01));
+
+    // 4. Default ADDRv1 serialization invariance (18 bytes for CService)
+    CService ipv4Svc(ResolveIP("1.2.3.4"), 27999);
+    CDataStream ssV1(SER_NETWORK, PROTOCOL_VERSION);
+    ssV1 << ipv4Svc;
+    BOOST_CHECK_EQUAL(ssV1.size(), 18U);
+
+    // 5. ADDRV2_FORMAT CAddress roundtrip across Tor v3, I2P, CJDNS, IPv4
+    for (const CNetAddr& net : {torV3, i2p, cjdns, ResolveIP("1.2.3.4")}) {
+        CAddress addrIn(CService(net, 27999), NODE_NETWORK);
+        addrIn.nTime = 1700000000;
+        CDataStream ss(SER_NETWORK, PROTOCOL_VERSION | ADDRV2_FORMAT);
+        ss << addrIn;
+        CAddress addrOut;
+        ss >> addrOut;
+        BOOST_CHECK(addrOut == addrIn);
+        BOOST_CHECK_EQUAL(addrOut.GetPort(), 27999);
+        BOOST_CHECK_EQUAL(addrOut.nServices, NODE_NETWORK);
+        BOOST_CHECK_EQUAL(addrOut.nTime, 1700000000U);
+        BOOST_CHECK(addrOut.GetKey() == addrIn.GetKey());
+    }
+
+    // 6. Unknown BIP-155 network ID (<= 512 bytes) is ignored without throwing
+    {
+        CDataStream ss(SER_NETWORK, PROTOCOL_VERSION | ADDRV2_FORMAT);
+        ss << uint8_t(0x7F);
+        WriteCompactSize(ss, 16);
+        std::vector<uint8_t> payload(16, 0x42);
+        ss.write(reinterpret_cast<const char*>(payload.data()), payload.size());
+        CNetAddr parsed;
+        parsed.SetRaw(NET_CJDNS, cjdnsRaw);
+        ss >> parsed;
+        BOOST_CHECK(!parsed.IsValid());
+    }
+
+    // 7. Oversized BIP-155 payload (> 512 bytes) and wrong known-network length must throw
+    {
+        CDataStream ssOver(SER_NETWORK, PROTOCOL_VERSION | ADDRV2_FORMAT);
+        ssOver << uint8_t(0x7F);
+        WriteCompactSize(ssOver, 513);
+        std::vector<uint8_t> payload(513, 0x11);
+        ssOver.write(reinterpret_cast<const char*>(payload.data()), payload.size());
+        CNetAddr parsed;
+        BOOST_CHECK_THROW(ssOver >> parsed, std::ios_base::failure);
+    }
+    {
+        CDataStream ssWrongLen(SER_NETWORK, PROTOCOL_VERSION | ADDRV2_FORMAT);
+        ssWrongLen << uint8_t(BIP155_NET_TORV3);
+        WriteCompactSize(ssWrongLen, 31);
+        std::vector<uint8_t> payload(31, 0x22);
+        ssWrongLen.write(reinterpret_cast<const char*>(payload.data()), payload.size());
+        CNetAddr parsed;
+        BOOST_CHECK_THROW(ssWrongLen >> parsed, std::ios_base::failure);
+    }
+
+    // 8. IPv4-mapped IPv6 under BIP155_NET_IPV6 must be ignored (!IsValid)
+    {
+        CDataStream ssMapped(SER_NETWORK, PROTOCOL_VERSION | ADDRV2_FORMAT);
+        ssMapped << uint8_t(BIP155_NET_IPV6);
+        WriteCompactSize(ssMapped, 16);
+        const uint8_t v4mapped[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 1, 2, 3, 4};
+        ssMapped.write(reinterpret_cast<const char*>(v4mapped), 16);
+        CNetAddr parsed;
+        ssMapped >> parsed;
+        BOOST_CHECK(!parsed.IsValid());
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

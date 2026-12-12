@@ -734,6 +734,8 @@ void CNode::copyStats(CNodeStats& stats)
     X(fRelayTxes);
     X(m_conn_type);
     stats.m_mapped_as = 0;
+    stats.m_wants_addrv2 = m_wants_addrv2.load();
+    stats.m_wtxid_relay = m_wtxid_relay.load();
 
     // It is common for nodes with good ping times to suddenly become lagged,
     // due to a new block arriving or other large transfer.

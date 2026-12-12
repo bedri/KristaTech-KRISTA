@@ -24,6 +24,7 @@
 #include "evo/sharedmn.h"
 #include "evo/sharedmnoffer.h"
 #include "httpserver.h"
+#include "keystore.h"
 #include "llmq.h"
 #include "main.h"
 #include "masternode.h"
@@ -33,6 +34,7 @@
 #include "psbt.h"
 #include "random.h"
 #include "script/interpreter.h"
+#include "script/sign.h"
 #include "script/standard.h"
 #include "txmempool.h"
 #include "util.h"
@@ -521,6 +523,76 @@ BOOST_AUTO_TEST_CASE(rpc_savemempool)
     BOOST_CHECK(fs::exists(dumpPath));
 
     fs::remove(dumpPath, ec);
+}
+
+BOOST_AUTO_TEST_CASE(rpc_testmempoolaccept)
+{
+    mempool.clear();
+
+    CKey key;
+    key.MakeNewKey(true);
+    CBasicKeyStore keystore;
+    BOOST_REQUIRE(keystore.AddKey(key));
+    const CScript spk = GetScriptForDestination(key.GetPubKey().GetID());
+
+    const COutPoint fundingOutpoint(GetRandHash(), 0);
+    {
+        LOCK(cs_main);
+        pcoinsTip->AddCoin(fundingOutpoint, Coin(CTxOut(50 * COIN, spk), 1, false, false), true);
+    }
+
+    auto makeSignedTx = [&](const COutPoint& prevout, CAmount inVal, CAmount outVal) -> CTransaction {
+        CMutableTransaction mtx;
+        mtx.nVersion = 2;
+        mtx.vin.emplace_back(prevout);
+        mtx.vout.emplace_back(outVal, spk);
+        BOOST_REQUIRE(SignSignature(keystore, spk, mtx, 0, inVal, SIGHASH_ALL));
+        return CTransaction(mtx);
+    };
+
+    // 1. Valid signed tx accepted in dry-run without mutating mempool
+    const CTransaction txValid = makeSignedTx(fundingOutpoint, 50 * COIN, 50 * COIN - 100000);
+    const UniValue resValid = CallRPC(strprintf("testmempoolaccept [\"%s\"]", EncodeHexTx(txValid)));
+    BOOST_REQUIRE(resValid.isArray());
+    BOOST_REQUIRE_EQUAL(resValid.size(), 1U);
+    BOOST_CHECK_EQUAL(find_value(resValid[0], "txid").get_str(), txValid.GetHash().GetHex());
+    BOOST_CHECK_EQUAL(find_value(resValid[0], "wtxid").get_str(), txValid.GetWitnessHash().GetHex());
+    BOOST_CHECK_EQUAL(find_value(resValid[0], "allowed").get_bool(), true);
+    BOOST_CHECK_GT(find_value(resValid[0], "vsize").get_int64(), 0);
+    BOOST_CHECK_EQUAL(AmountFromValue(find_value(find_value(resValid[0], "fees"), "base")), 100000);
+    BOOST_CHECK_EQUAL(mempool.size(), 0U);
+
+    // 2. High fee tx exceeds default maxfeerate (0.10 KRISTA/kB), allowed when maxfeerate=0
+    const CTransaction txHighFee = makeSignedTx(fundingOutpoint, 50 * COIN, 48 * COIN);
+    const UniValue resHigh = CallRPC(strprintf("testmempoolaccept [\"%s\"]", EncodeHexTx(txHighFee)));
+    BOOST_REQUIRE(resHigh.isArray());
+    BOOST_REQUIRE_EQUAL(resHigh.size(), 1U);
+    BOOST_CHECK_EQUAL(find_value(resHigh[0], "allowed").get_bool(), false);
+    BOOST_CHECK_EQUAL(find_value(resHigh[0], "reject-reason").get_str(), "max-fee-exceeded");
+
+    const UniValue resHighOverride = CallRPC(strprintf("testmempoolaccept [\"%s\"] 0", EncodeHexTx(txHighFee)));
+    BOOST_REQUIRE(resHighOverride.isArray());
+    BOOST_REQUIRE_EQUAL(resHighOverride.size(), 1U);
+    BOOST_CHECK_EQUAL(find_value(resHighOverride[0], "allowed").get_bool(), true);
+    BOOST_CHECK_EQUAL(mempool.size(), 0U);
+
+    // 3. Missing inputs rejected cleanly
+    const CTransaction txMissing = makeSignedTx(COutPoint(GetRandHash(), 0), 10 * COIN, 9 * COIN);
+    const UniValue resMissing = CallRPC(strprintf("testmempoolaccept [\"%s\"]", EncodeHexTx(txMissing)));
+    BOOST_REQUIRE(resMissing.isArray());
+    BOOST_REQUIRE_EQUAL(resMissing.size(), 1U);
+    BOOST_CHECK_EQUAL(find_value(resMissing[0], "allowed").get_bool(), false);
+    BOOST_CHECK_EQUAL(find_value(resMissing[0], "reject-reason").get_str(), "missing-inputs");
+
+    // 4. Invalid hex and empty array throw RPC errors
+    BOOST_CHECK_THROW(CallRPC("testmempoolaccept [\"deadbeef\"]"), std::runtime_error);
+    BOOST_CHECK_THROW(CallRPC("testmempoolaccept []"), std::runtime_error);
+
+    {
+        LOCK(cs_main);
+        pcoinsTip->SpendCoin(fundingOutpoint);
+    }
+    mempool.clear();
 }
 
 BOOST_AUTO_TEST_SUITE_END()

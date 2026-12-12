@@ -18,21 +18,48 @@
 #include <string>
 #include <vector>
 
+/** Serialization version bit enabling BIP-155 ADDRv2 encoding. */
+static const int ADDRV2_FORMAT = 0x20000000;
+
 enum Network {
     NET_UNROUTABLE = 0,
     NET_IPV4,
     NET_IPV6,
     NET_TOR,
+    NET_I2P,
+    NET_CJDNS,
 
     NET_MAX,
 };
 
-/** IP address (IPv6, or IPv4 using mapped IPv6 range (::FFFF:0:0/96)) */
+enum BIP155Network : uint8_t {
+    BIP155_NET_IPV4 = 1,
+    BIP155_NET_IPV6 = 2,
+    BIP155_NET_TORV2 = 3,
+    BIP155_NET_TORV3 = 4,
+    BIP155_NET_I2P = 5,
+    BIP155_NET_CJDNS = 6,
+};
+
+static constexpr size_t ADDR_IPV4_SIZE = 4;
+static constexpr size_t ADDR_IPV6_SIZE = 16;
+static constexpr size_t ADDR_TORV2_SIZE = 10;
+static constexpr size_t ADDR_TORV3_SIZE = 32;
+static constexpr size_t ADDR_I2P_SIZE = 32;
+static constexpr size_t ADDR_CJDNS_SIZE = 16;
+static constexpr size_t ADDRV2_MAX_ADDR_SIZE = 512;
+
+/** Network address (IPv4, IPv6, Tor v2/v3, I2P, or CJDNS) */
 class CNetAddr
 {
 protected:
-    unsigned char ip[16]; // in network byte order
-    uint32_t scopeId;     // for scoped/link-local ipv6 addresses
+    Network m_net{NET_IPV6};
+    std::vector<uint8_t> m_addr; // in network byte order
+    uint32_t scopeId{0};         // for scoped/link-local ipv6 addresses
+
+    void GetAddrV1Bytes(unsigned char ip16[16]) const;
+    uint8_t GetBIP155NetworkId() const;
+    bool SetBIP155Address(uint8_t net_id, const std::vector<uint8_t>& addr_bytes);
 
 public:
     CNetAddr();
@@ -40,15 +67,18 @@ public:
     void Init();
     void SetIP(const CNetAddr& ip);
 
+    /** Set address from a legacy 16-byte v1 IPv6/IPv4-mapped/OnionCat representation. */
+    void SetLegacyIPv6(const unsigned char* ipv6);
+
     /**
-         * Set raw IPv4 or IPv6 address (in network byte order)
-         * @note Only NET_IPV4 and NET_IPV6 are allowed for network.
+         * Set raw address bytes for NET_IPV4 (4 B), NET_IPV6 (16 B),
+         * NET_TOR (32 B Tor v3), NET_I2P (32 B), or NET_CJDNS (16 B).
          */
     void SetRaw(Network network, const uint8_t* data);
 
-    bool SetSpecial(const std::string& strName); // for Tor addresses
-    bool IsIPv4() const;                         // IPv4 mapped address (::FFFF:0:0/96, 0.0.0.0/0)
-    bool IsIPv6() const;                         // IPv6 address (not mapped IPv4, not Tor)
+    bool SetSpecial(const std::string& strName); // for Tor v2/v3 and I2P addresses
+    bool IsIPv4() const;                         // IPv4 address (4 bytes)
+    bool IsIPv6() const;                         // IPv6 address (16 bytes, not Tor/I2P/CJDNS)
     bool IsRFC1918() const;                      // IPv4 private networks (10.0.0.0/8, 192.168.0.0/16, 172.16.0.0/12)
     bool IsRFC2544() const;                      // IPv4 inter-network communcations (192.18.0.0/15)
     bool IsRFC6598() const;                      // IPv4 ISP-level NAT (100.64.0.0/10)
@@ -63,6 +93,11 @@ public:
     bool IsRFC6052() const;                      // IPv6 well-known prefix (64:FF9B::/96)
     bool IsRFC6145() const;                      // IPv6 IPv4-translated address (::FFFF:0:0:0/96)
     bool IsTor() const;
+    bool IsTorV2() const;
+    bool IsTorV3() const;
+    bool IsI2P() const;
+    bool IsCJDNS() const;
+    bool IsAddrV1Compatible() const;
     bool IsLocal() const;
     bool IsRoutable() const;
     bool IsValid() const;
@@ -85,12 +120,45 @@ public:
     friend bool operator!=(const CNetAddr& a, const CNetAddr& b);
     friend bool operator<(const CNetAddr& a, const CNetAddr& b);
 
-    ADD_SERIALIZE_METHODS;
-
-    template <typename Stream, typename Operation>
-    inline void SerializationOp(Stream& s, Operation ser_action)
+    template <typename Stream>
+    void Serialize(Stream& s) const
     {
-        READWRITE(FLATDATA(ip));
+        if (s.GetVersion() & ADDRV2_FORMAT) {
+            const uint8_t net_id = GetBIP155NetworkId();
+            s << net_id;
+            WriteCompactSize(s, m_addr.size());
+            if (!m_addr.empty()) {
+                s.write(reinterpret_cast<const char*>(m_addr.data()), m_addr.size());
+            }
+        } else {
+            unsigned char ip16[16];
+            GetAddrV1Bytes(ip16);
+            s.write(reinterpret_cast<const char*>(ip16), sizeof(ip16));
+        }
+    }
+
+    template <typename Stream>
+    void Unserialize(Stream& s)
+    {
+        if (s.GetVersion() & ADDRV2_FORMAT) {
+            uint8_t net_id = 0;
+            s >> net_id;
+            const uint64_t addr_len = ReadCompactSize(s);
+            if (addr_len > ADDRV2_MAX_ADDR_SIZE) {
+                throw std::ios_base::failure("Address too long: " + std::to_string(addr_len) + " > " + std::to_string(ADDRV2_MAX_ADDR_SIZE));
+            }
+            std::vector<uint8_t> addr_bytes(addr_len);
+            if (addr_len > 0) {
+                s.read(reinterpret_cast<char*>(addr_bytes.data()), addr_len);
+            }
+            if (!SetBIP155Address(net_id, addr_bytes)) {
+                throw std::ios_base::failure("Invalid BIP155 address length for network id " + std::to_string(net_id));
+            }
+        } else {
+            unsigned char ip16[16];
+            s.read(reinterpret_cast<char*>(ip16), sizeof(ip16));
+            SetLegacyIPv6(ip16);
+        }
     }
 
     friend class CSubNet;
@@ -166,7 +234,7 @@ public:
     template <typename Stream, typename Operation>
     inline void SerializationOp(Stream& s, Operation ser_action)
     {
-        READWRITE(FLATDATA(ip));
+        READWRITE(*(CNetAddr*)this);
         unsigned short portN = htons(port);
         READWRITE(FLATDATA(portN));
         if (ser_action.ForRead())

@@ -241,6 +241,18 @@ extern const char* FEEFILTER;
  * @since protocol version 71011 (SHMN_OFFER_PROTO_VERSION).
  */
 extern const char* SHMNOFFER;
+/**
+ * Indicates that a node can receive BIP155 addrv2 messages.
+ */
+extern const char* SENDADDRV2;
+/**
+ * Transmits peer addresses using BIP155 variable-length format.
+ */
+extern const char* ADDRV2;
+/**
+ * Indicates that a node prefers transaction inventory via wtxid (BIP339).
+ */
+extern const char* WTXIDRELAY;
 }; // namespace NetMsgType
 
 /* Get a vector of all valid message types (see above) */
@@ -296,14 +308,23 @@ public:
     {
         if (ser_action.ForRead())
             Init();
+        const bool fAddrV2 = (s.GetVersion() & ADDRV2_FORMAT) != 0;
         int nVersion = s.GetVersion();
-        if (s.GetType() & SER_DISK)
+        if (s.GetType() & SER_DISK) {
             READWRITE(nVersion);
+            if (ser_action.ForRead() && fAddrV2 && !(nVersion & ADDRV2_FORMAT)) {
+                throw std::ios_base::failure("Legacy CAddress format in ADDRv2 disk stream");
+            }
+        }
         if ((s.GetType() & SER_DISK) ||
             (nVersion >= CADDR_TIME_VERSION && !(s.GetType() & SER_GETHASH)))
             READWRITE(nTime);
         uint64_t nServicesInt = nServices;
-        READWRITE(nServicesInt);
+        if (fAddrV2) {
+            READWRITE(COMPACTSIZE(nServicesInt));
+        } else {
+            READWRITE(nServicesInt);
+        }
         nServices = (ServiceFlags)nServicesInt;
         READWRITE(*(CService*)this);
     }
@@ -356,7 +377,7 @@ enum {
     // MSG_FILTERED_BLOCK should not appear in any invs except as a part of getdata.
     MSG_FILTERED_BLOCK              = 3,
     // MSG_TXLOCK_REQUEST              = 4,
-    // MSG_TXLOCK_VOTE                 = 5,
+    MSG_WTX                         = 5,
     // MSG_SPORK                       = 6, (retired — do not reuse wire ID)
     MSG_DSTX                        = 16,
     MSG_CMPCT_BLOCK                 = 20,

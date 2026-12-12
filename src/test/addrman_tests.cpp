@@ -877,4 +877,83 @@ BOOST_FIXTURE_TEST_CASE(asmap_sanity_decode_and_addrman_grouping, TestingSetup)
     fs::remove(mapPath, ec);
 }
 
+BOOST_AUTO_TEST_CASE(addrman_addrv2_and_legacy_v1_compat)
+{
+    CNetAddr torAddr;
+    BOOST_REQUIRE(torAddr.SetSpecial("aebagbafaydqqcikbmga2dqpcaireeyuculbogazdinryhi6d4qcmeqd.onion"));
+    CNetAddr i2pAddr;
+    BOOST_REQUIRE(i2pAddr.SetSpecial("vkvkvkvkvkvkvkvkvkvkvkvkvkvkvkvkvkvkvkvkvkvkvkvkvkva.b32.i2p"));
+    const uint8_t cjdnsRaw[16] = {0xFC, 0x01, 0x02, 0x03, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01};
+    CNetAddr cjdnsAddr;
+    cjdnsAddr.SetRaw(NET_CJDNS, cjdnsRaw);
+    const CNetAddr ipv4Addr = ResolveIP("1.2.3.4");
+    const CNetAddr source = ResolveIP("252.2.2.2");
+
+    const CService svcTor(torAddr, 27999);
+    const CService svcI2p(i2pAddr, 27999);
+    const CService svcCjdns(cjdnsAddr, 27999);
+    const CService svcIpv4(ipv4Addr, 27999);
+
+    const int64_t now = GetAdjustedTime() - 10;
+    auto makeAddr = [now](const CService& svc) {
+        CAddress a(svc, NODE_NETWORK);
+        a.nTime = now;
+        return a;
+    };
+
+    CAddrManTest amOut;
+    BOOST_CHECK(amOut.Add(makeAddr(svcTor), source));
+    BOOST_CHECK(amOut.Add(makeAddr(svcI2p), source));
+    BOOST_CHECK(amOut.Add(makeAddr(svcCjdns), source));
+    BOOST_CHECK(amOut.Add(makeAddr(svcIpv4), source));
+    amOut.Good(svcTor);
+    BOOST_CHECK_EQUAL(amOut.size(), 4U);
+
+    CDataStream ssV2(SER_DISK, CLIENT_VERSION);
+    ssV2 << amOut;
+    BOOST_REQUIRE(!ssV2.empty());
+    BOOST_CHECK_EQUAL(static_cast<unsigned char>(ssV2.str().at(0)), 2U);
+
+    CAddrManTest amIn;
+    ssV2 >> amIn;
+    BOOST_CHECK_EQUAL(amIn.size(), 4U);
+
+    const CAddrInfo* foundTor = amIn.Find(svcTor);
+    const CAddrInfo* foundI2p = amIn.Find(svcI2p);
+    const CAddrInfo* foundCjdns = amIn.Find(svcCjdns);
+    const CAddrInfo* foundIpv4 = amIn.Find(svcIpv4);
+    BOOST_REQUIRE(foundTor != nullptr);
+    BOOST_REQUIRE(foundI2p != nullptr);
+    BOOST_REQUIRE(foundCjdns != nullptr);
+    BOOST_REQUIRE(foundIpv4 != nullptr);
+    BOOST_CHECK(foundTor->IsTorV3());
+    BOOST_CHECK(foundI2p->IsI2P());
+    BOOST_CHECK(foundCjdns->IsCJDNS());
+    BOOST_CHECK(foundIpv4->IsIPv4());
+
+    // Legacy nVersion = 1 stream without ADDRV2_FORMAT must still deserialize cleanly
+    CDataStream ssLegacy(SER_DISK, CLIENT_VERSION);
+    ssLegacy << static_cast<unsigned char>(1);
+    ssLegacy << static_cast<unsigned char>(32);
+    ssLegacy << uint256();
+    ssLegacy << int(1); // nNew
+    ssLegacy << int(0); // nTried
+    ssLegacy << int(ADDRMAN_NEW_BUCKET_COUNT ^ (1 << 30));
+
+    const CService legacySvc(ResolveIP("9.8.7.6"), 27999);
+    CAddress legacyAddr(legacySvc, NODE_NETWORK);
+    legacyAddr.nTime = now;
+    CAddrInfo legacyInfo(legacyAddr, ResolveIP("9.8.7.6"));
+    ssLegacy << legacyInfo;
+
+    for (int b = 0; b < ADDRMAN_NEW_BUCKET_COUNT; ++b) {
+        ssLegacy << int(0);
+    }
+
+    CAddrManTest amLegacy;
+    ssLegacy >> amLegacy;
+    BOOST_CHECK_EQUAL(amLegacy.size(), 1U);
+    BOOST_CHECK(amLegacy.Find(legacySvc) != nullptr);
+}
+
 BOOST_AUTO_TEST_SUITE_END()

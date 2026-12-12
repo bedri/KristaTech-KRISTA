@@ -275,6 +275,9 @@ bool AcceptToMemoryPool(CTxMemPool& pool, CValidationState& state, const CTransa
 /** (try to) add transaction to memory pool using a specific acceptance timestamp **/
 bool AcceptToMemoryPoolWithTime(CTxMemPool& pool, CValidationState& state, const CTransaction& tx, bool fLimitFree, bool* pfMissingInputs, int64_t nAcceptTime, bool fOverrideMempoolLimit = false, bool fRejectInsaneFee = false, bool ignoreFees = false);
 
+/** Dry-run transaction validation against mempool & UTXO without modifying mempool state. */
+bool TestMempoolAccept(CTxMemPool& pool, CValidationState& state, const CTransaction& tx, bool* pfMissingInputs, CAmount* pnFeesOut = nullptr, unsigned int* pnVSizeOut = nullptr);
+
 /** Dump/Load mempool transactions to/from disk (mempool.dat) */
 static const bool DEFAULT_PERSIST_MEMPOOL = true;
 static const uint64_t MEMPOOL_DUMP_VERSION = 1;

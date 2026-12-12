@@ -354,6 +354,7 @@ static const CRPCCommand vRPCCommands[] =
         {"rawtransactions", "getrawtransaction", &getrawtransaction, true },
         {"rawtransactions", "fundrawtransaction", &fundrawtransaction, false},
         {"rawtransactions", "sendrawtransaction", &sendrawtransaction, false },
+        {"rawtransactions", "testmempoolaccept", &testmempoolaccept, false },
         {"rawtransactions", "signrawtransaction", &signrawtransaction, false }, /* uses wallet if enabled */
         {"rawtransactions", "decodepsbt", &decodepsbt, true },
         {"rawtransactions", "createpsbt", &createpsbt, true },

@@ -229,7 +229,7 @@ bool DumpAnchors(const fs::path& anchors_file_path, const std::vector<CAddress>&
     GetRandBytes((unsigned char*)&randv, sizeof(randv));
     const fs::path pathTmp(anchors_file_path.string() + strprintf(".%04x", randv));
 
-    CDataStream ssAnchors(SER_DISK, CLIENT_VERSION);
+    CDataStream ssAnchors(SER_DISK, CLIENT_VERSION | ADDRV2_FORMAT);
     ssAnchors << FLATDATA(Params().MessageStart());
     ssAnchors << capped;
     const uint256 hash = Hash(ssAnchors.begin(), ssAnchors.end());
@@ -281,13 +281,19 @@ std::vector<CAddress> ReadAnchors(const fs::path& anchors_file_path)
                 filein >> hashIn;
                 filein.fclose();
 
-                CDataStream ssAnchors(vchData, SER_DISK, CLIENT_VERSION);
+                CDataStream ssAnchors(vchData, SER_DISK, CLIENT_VERSION | ADDRV2_FORMAT);
                 const uint256 hashTmp = Hash(ssAnchors.begin(), ssAnchors.end());
                 if (hashIn == hashTmp) {
                     unsigned char pchMsgTmp[4];
                     ssAnchors >> FLATDATA(pchMsgTmp);
                     if (memcmp(pchMsgTmp, Params().MessageStart(), sizeof(pchMsgTmp)) == 0) {
-                        ssAnchors >> anchors;
+                        CDataStream ssLegacy(ssAnchors.begin(), ssAnchors.end(), SER_DISK, CLIENT_VERSION);
+                        try {
+                            ssAnchors >> anchors;
+                        } catch (const std::exception&) {
+                            anchors.clear();
+                            ssLegacy >> anchors;
+                        }
                         if (anchors.size() > MAX_ANCHORS) {
                             anchors.resize(MAX_ANCHORS);
                         }

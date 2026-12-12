@@ -23,6 +23,7 @@
 #include "llmq.h"
 #include "main.h"
 #include "txmempool.h"
+#include "txorphanage.h"
 #include "masternode.h"
 #include "net.h"
 #include "net_processing.h"
@@ -42,12 +43,10 @@
 #include <boost/date_time/posix_time/posix_time_types.hpp>
 #include <boost/test/unit_test.hpp>
 
-// Tests this internal-to-main.cpp method:
+// Tests these internal-to-main.cpp orphan helpers backed by TxOrphanage:
 extern bool AddOrphanTx(const CTransaction& tx, NodeId peer);
 extern void EraseOrphansFor(NodeId peer);
 extern unsigned int LimitOrphanTxSize(unsigned int nMaxOrphans);
-extern std::map<uint256, COrphanTx> mapOrphanTransactions;
-extern std::map<uint256, std::set<uint256> > mapOrphanTransactionsByPrev;
 
 CService ip(uint32_t i)
 {
@@ -148,11 +147,9 @@ BOOST_AUTO_TEST_CASE(DoS_bantime)
 
 CTransaction RandomOrphan()
 {
-    std::map<uint256, COrphanTx>::iterator it;
-    it = mapOrphanTransactions.lower_bound(InsecureRand256());
-    if (it == mapOrphanTransactions.end())
-        it = mapOrphanTransactions.begin();
-    return it->second.tx;
+    CTransaction tx;
+    BOOST_CHECK(g_txorphanage.GetRandomOrphan(tx));
+    return tx;
 }
 
 BOOST_AUTO_TEST_CASE(DoS_mapOrphans)
@@ -221,19 +218,136 @@ BOOST_AUTO_TEST_CASE(DoS_mapOrphans)
     // Test EraseOrphansFor:
     for (NodeId i = 0; i < 3; i++)
     {
-        size_t sizeBefore = mapOrphanTransactions.size();
+        size_t sizeBefore = g_txorphanage.Size();
         EraseOrphansFor(i);
-        BOOST_CHECK(mapOrphanTransactions.size() < sizeBefore);
+        BOOST_CHECK(g_txorphanage.Size() < sizeBefore);
     }
 
     // Test LimitOrphanTxSize() function:
     LimitOrphanTxSize(40);
-    BOOST_CHECK(mapOrphanTransactions.size() <= 40);
+    BOOST_CHECK(g_txorphanage.Size() <= 40);
     LimitOrphanTxSize(10);
-    BOOST_CHECK(mapOrphanTransactions.size() <= 10);
+    BOOST_CHECK(g_txorphanage.Size() <= 10);
     LimitOrphanTxSize(0);
-    BOOST_CHECK(mapOrphanTransactions.empty());
-    BOOST_CHECK(mapOrphanTransactionsByPrev.empty());
+    BOOST_CHECK_EQUAL(g_txorphanage.Size(), 0U);
+    BOOST_CHECK_EQUAL(g_txorphanage.OutpointIndexSize(), 0U);
+}
+
+BOOST_AUTO_TEST_CASE(txorphanage_wtxid_fair_eviction_and_expiry)
+{
+    g_txorphanage.Clear();
+
+    // 1. Two witness-malleated txs sharing identical txid but distinct wtxid
+    CMutableTransaction parent;
+    parent.vout.resize(1);
+    parent.vout[0].nValue = 10 * COIN;
+    parent.vout[0].scriptPubKey = CScript() << OP_TRUE;
+    CTransaction txParent(parent);
+
+    CMutableTransaction mtxA;
+    mtxA.vin.resize(1);
+    mtxA.vin[0].prevout = COutPoint(txParent.GetHash(), 0);
+    mtxA.vin[0].scriptWitness.stack.push_back(std::vector<unsigned char>{0x01});
+    mtxA.vout.resize(1);
+    mtxA.vout[0].nValue = 9 * COIN;
+    mtxA.vout[0].scriptPubKey = CScript() << OP_TRUE;
+
+    CMutableTransaction mtxB = mtxA;
+    mtxB.vin[0].scriptWitness.stack[0] = std::vector<unsigned char>{0x02};
+
+    CTransaction txA(mtxA);
+    CTransaction txB(mtxB);
+    BOOST_CHECK(txA.GetHash() == txB.GetHash());
+    BOOST_CHECK(txA.GetWitnessHash() != txB.GetWitnessHash());
+
+    BOOST_CHECK(g_txorphanage.AddTx(txA, 1));
+    BOOST_CHECK(!g_txorphanage.AddTx(txA, 2)); // same wtxid rejected
+    BOOST_CHECK(g_txorphanage.AddTx(txB, 2));  // same txid, different wtxid accepted
+    BOOST_CHECK_EQUAL(g_txorphanage.Size(), 2U);
+    BOOST_CHECK(g_txorphanage.HaveTx(txA.GetWitnessHash()));
+    BOOST_CHECK(g_txorphanage.HaveTx(txB.GetWitnessHash()));
+    BOOST_CHECK(g_txorphanage.HaveTxFromTxid(txA.GetHash()));
+
+    std::set<uint256> workSet;
+    g_txorphanage.AddChildrenToWorkSet(txParent, workSet);
+    BOOST_CHECK_EQUAL(workSet.size(), 2U);
+    BOOST_CHECK(workSet.count(txA.GetWitnessHash()) == 1U);
+    BOOST_CHECK(workSet.count(txB.GetWitnessHash()) == 1U);
+
+    // 2. Fair per-peer eviction protects honest peers
+    g_txorphanage.Clear();
+    for (int i = 0; i < 2; ++i) {
+        CMutableTransaction mtx;
+        mtx.vin.resize(1);
+        mtx.vin[0].prevout = COutPoint(InsecureRand256(), i);
+        mtx.vout.resize(1);
+        mtx.vout[0].nValue = 1 * COIN;
+        BOOST_CHECK(g_txorphanage.AddTx(CTransaction(mtx), 10));
+    }
+    for (int i = 0; i < 10; ++i) {
+        CMutableTransaction mtx;
+        mtx.vin.resize(1);
+        mtx.vin[0].prevout = COutPoint(InsecureRand256(), i + 100);
+        mtx.vout.resize(1);
+        mtx.vout[0].nValue = 1 * COIN;
+        BOOST_CHECK(g_txorphanage.AddTx(CTransaction(mtx), 20));
+    }
+    BOOST_CHECK_EQUAL(g_txorphanage.Size(), 12U);
+    g_txorphanage.LimitOrphans(4);
+    BOOST_CHECK_EQUAL(g_txorphanage.Size(), 4U);
+    BOOST_CHECK_EQUAL(g_txorphanage.PeerOrphanCount(10), 2U);
+    BOOST_CHECK_EQUAL(g_txorphanage.PeerOrphanCount(20), 2U);
+
+    // 3. EraseForBlock removes confirmed and conflicting orphans while keeping unrelated ones
+    g_txorphanage.Clear();
+    COutPoint sharedOutpoint(InsecureRand256(), 0);
+    CMutableTransaction orphanConflict;
+    orphanConflict.vin.resize(1);
+    orphanConflict.vin[0].prevout = sharedOutpoint;
+    orphanConflict.vout.resize(1);
+    orphanConflict.vout[0].nValue = 1 * COIN;
+
+    CMutableTransaction orphanConfirmed;
+    orphanConfirmed.vin.resize(1);
+    orphanConfirmed.vin[0].prevout = COutPoint(InsecureRand256(), 1);
+    orphanConfirmed.vout.resize(1);
+    orphanConfirmed.vout[0].nValue = 2 * COIN;
+
+    CMutableTransaction orphanUnrelated;
+    orphanUnrelated.vin.resize(1);
+    orphanUnrelated.vin[0].prevout = COutPoint(InsecureRand256(), 2);
+    orphanUnrelated.vout.resize(1);
+    orphanUnrelated.vout[0].nValue = 3 * COIN;
+
+    CTransaction txConflict(orphanConflict);
+    CTransaction txConfirmed(orphanConfirmed);
+    CTransaction txUnrelated(orphanUnrelated);
+    BOOST_CHECK(g_txorphanage.AddTx(txConflict, 30));
+    BOOST_CHECK(g_txorphanage.AddTx(txConfirmed, 30));
+    BOOST_CHECK(g_txorphanage.AddTx(txUnrelated, 30));
+
+    CMutableTransaction blockSpender;
+    blockSpender.vin.resize(1);
+    blockSpender.vin[0].prevout = sharedOutpoint;
+    blockSpender.vout.resize(1);
+    blockSpender.vout[0].nValue = 5 * COIN;
+
+    CBlock block;
+    block.vtx.push_back(CTransaction(blockSpender));
+    block.vtx.push_back(txConfirmed);
+    g_txorphanage.EraseForBlock(block);
+
+    BOOST_CHECK(!g_txorphanage.HaveTx(txConflict.GetWitnessHash()));
+    BOOST_CHECK(!g_txorphanage.HaveTx(txConfirmed.GetWitnessHash()));
+    BOOST_CHECK(g_txorphanage.HaveTx(txUnrelated.GetWitnessHash()));
+
+    // 4. Time expiration via nNow parameter
+    const int64_t now = GetTime();
+    BOOST_CHECK_EQUAL(g_txorphanage.LimitOrphans(100, now + ORPHAN_TX_EXPIRE_TIME - 10), 0U);
+    BOOST_CHECK(g_txorphanage.HaveTx(txUnrelated.GetWitnessHash()));
+    BOOST_CHECK_EQUAL(g_txorphanage.LimitOrphans(100, now + ORPHAN_TX_EXPIRE_TIME + 10), 1U);
+    BOOST_CHECK_EQUAL(g_txorphanage.Size(), 0U);
+    BOOST_CHECK_EQUAL(g_txorphanage.OutpointIndexSize(), 0U);
 }
 
 static void PushV1WireMessage(CNode& node, const std::string& strCommand, const std::string& payloadBytes, CConnman& connman)

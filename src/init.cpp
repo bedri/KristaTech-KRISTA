@@ -450,6 +450,7 @@ std::string HelpMessage(HelpMessageMode mode)
     strUsage += HelpMessageOpt("-banscore=<n>", strprintf(_("Threshold for disconnecting misbehaving peers (default: %u)"), DEFAULT_BANSCORE_THRESHOLD));
     strUsage += HelpMessageOpt("-bantime=<n>", strprintf(_("Number of seconds to keep misbehaving peers from reconnecting (default: %u)"), DEFAULT_MISBEHAVING_BANTIME));
     strUsage += HelpMessageOpt("-bind=<addr>", _("Bind to given address and always listen on it. Use [host]:port notation for IPv6"));
+    strUsage += HelpMessageOpt("-cjdnsreachable", _("If set, then this host is configured for CJDNS (connecting to fc00::/8 addresses would lead us to the CJDNS network, default: 0)"));
     strUsage += HelpMessageOpt("-connect=<ip>", _("Connect only to the specified node(s); -noconnect or -connect=0 alone to disable automatic connections"));
     strUsage += HelpMessageOpt("-discover", _("Discover own IP address (default: 1 when listening and no -externalip)"));
     strUsage += HelpMessageOpt("-dns", strprintf(_("Allow DNS lookups for -addnode, -seednode and -connect (default: %u)"), DEFAULT_NAME_LOOKUP));
@@ -457,13 +458,14 @@ std::string HelpMessage(HelpMessageMode mode)
     strUsage += HelpMessageOpt("-externalip=<ip>", _("Specify your own public address"));
     strUsage += HelpMessageOpt("-forcednsseed", strprintf(_("Always query for peer addresses via DNS lookup (default: %u)"), DEFAULT_FORCEDNSSEED));
     strUsage += HelpMessageOpt("-hostip=<ip>", _("Specify default host IP for outbound connections"));
+    strUsage += HelpMessageOpt("-i2p=<ip:port>", _("Use separate SOCKS5 proxy to reach peers via I2P .b32.i2p addresses (default: none)"));
     strUsage += HelpMessageOpt("-listen", strprintf(_("Accept connections from outside (default: %u if no -proxy or -connect/-noconnect)"), DEFAULT_LISTEN));
     strUsage += HelpMessageOpt("-listenonion", strprintf(_("Automatically create Tor hidden service (default: %d)"), DEFAULT_LISTEN_ONION));
     strUsage += HelpMessageOpt("-maxconnections=<n>", strprintf(_("Maintain at most <n> connections to peers (default: %u)"), DEFAULT_MAX_PEER_CONNECTIONS));
     strUsage += HelpMessageOpt("-maxreceivebuffer=<n>", strprintf(_("Maximum per-connection receive buffer, <n>*1000 bytes (default: %u)"), DEFAULT_MAXRECEIVEBUFFER));
     strUsage += HelpMessageOpt("-maxsendbuffer=<n>", strprintf(_("Maximum per-connection send buffer, <n>*1000 bytes (default: %u)"), DEFAULT_MAXSENDBUFFER));
     strUsage += HelpMessageOpt("-onion=<ip:port>", strprintf(_("Use separate SOCKS5 proxy to reach peers via Tor hidden services (default: %s)"), "-proxy"));
-    strUsage += HelpMessageOpt("-onlynet=<net>", _("Only connect to nodes in network <net> (ipv4, ipv6 or onion)"));
+    strUsage += HelpMessageOpt("-onlynet=<net>", _("Only connect to nodes in network <net> (ipv4, ipv6, onion, i2p or cjdns)"));
     strUsage += HelpMessageOpt("-permitbaremultisig", strprintf(_("Relay non-P2SH multisig (default: %u)"), DEFAULT_PERMIT_BAREMULTISIG));
     strUsage += HelpMessageOpt("-peerbloomfilters", strprintf(_("Support filtering of blocks and transaction with bloom filters (default: %u)"), DEFAULT_PEERBLOOMFILTERS));
     strUsage += HelpMessageOpt("-port=<port>", strprintf(_("Listen for connections on <port> (default: %u or testnet: %u)"), Params(CBaseChainParams::MAIN).GetDefaultPort(), Params(CBaseChainParams::TESTNET).GetDefaultPort()));
@@ -1416,17 +1418,17 @@ bool AppInit2()
             strSubVersion.size(), MAX_SUBVERSION_LENGTH));
     }
 
+    std::set<enum Network> onlynets;
     if (mapArgs.count("-onlynet")) {
-        std::set<enum Network> nets;
         for (std::string snet : mapMultiArgs["-onlynet"]) {
             enum Network net = ParseNetwork(snet);
             if (net == NET_UNROUTABLE)
                 return UIError(strprintf(_("Unknown network specified in -onlynet: '%s'"), snet));
-            nets.insert(net);
+            onlynets.insert(net);
         }
         for (int n = 0; n < NET_MAX; n++) {
             enum Network net = (enum Network)n;
-            if (!nets.count(net))
+            if (!onlynets.count(net))
                 SetLimited(net);
         }
     }
@@ -1467,6 +1469,8 @@ bool AppInit2()
     // -noproxy (or -proxy=0) as well as the empty string can be used to not set a proxy, this is the default
     std::string proxyArg = GetArg("-proxy", "");
     SetLimited(NET_TOR);
+    SetLimited(NET_I2P);
+    SetLimited(NET_CJDNS);
     if (proxyArg != "" && proxyArg != "0") {
         CService proxyAddr;
         if (!Lookup(proxyArg.c_str(), proxyAddr, 9050, fNameLookup)) {
@@ -1481,7 +1485,9 @@ bool AppInit2()
         SetProxy(NET_IPV6, addrProxy);
         SetProxy(NET_TOR, addrProxy);
         SetNameProxy(addrProxy);
-        SetLimited(NET_TOR, false); // by default, -proxy sets onion as reachable, unless -noonion later
+        if (onlynets.empty() || onlynets.count(NET_TOR)) {
+            SetLimited(NET_TOR, false); // by default, -proxy sets onion as reachable, unless -noonion or -onlynet disables it
+        }
     }
 
     // -onion can be used to set only a proxy for .onion, or override normal proxy for .onion addresses
@@ -1500,8 +1506,33 @@ bool AppInit2()
             if (!addrOnion.IsValid())
                 return UIError(strprintf(_("Invalid -onion address or hostname: '%s'"), onionArg));
             SetProxy(NET_TOR, addrOnion);
-            SetLimited(NET_TOR, false);
+            if (onlynets.empty() || onlynets.count(NET_TOR)) {
+                SetLimited(NET_TOR, false);
+            }
         }
+    }
+
+    std::string i2pArg = GetArg("-i2p", "");
+    if (!i2pArg.empty()) {
+        if (i2pArg == "0") {
+            SetLimited(NET_I2P);
+        } else {
+            CService i2pProxy;
+            if (!Lookup(i2pArg.c_str(), i2pProxy, 4447, fNameLookup)) {
+                return UIError(strprintf(_("Invalid -i2p address or hostname: '%s'"), i2pArg));
+            }
+            proxyType addrI2p = proxyType(i2pProxy, proxyRandomize);
+            if (!addrI2p.IsValid())
+                return UIError(strprintf(_("Invalid -i2p address or hostname: '%s'"), i2pArg));
+            SetProxy(NET_I2P, addrI2p);
+            if (onlynets.empty() || onlynets.count(NET_I2P)) {
+                SetLimited(NET_I2P, false);
+            }
+        }
+    }
+
+    if (GetBoolArg("-cjdnsreachable", false) && (onlynets.empty() || onlynets.count(NET_CJDNS))) {
+        SetLimited(NET_CJDNS, false);
     }
 
     // see Step 2: parameter interactions for more information about these

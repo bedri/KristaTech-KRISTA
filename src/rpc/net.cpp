@@ -93,6 +93,8 @@ UniValue getpeerinfo(const JSONRPCRequest& request)
             "    \"relaytxes\": true|false,   (boolean) Whether we relay transactions to this peer\n"
             "    \"connection_type\": \"...\", (string) Type of connection (inbound, outbound-full-relay, block-relay-only, manual, feeler)\n"
             "    \"mapped_as\": n,            (numeric, optional) The mapped AS (Autonomous System) number if ASMap is enabled\n"
+            "    \"addrv2\": true|false,      (boolean) Whether the peer negotiated BIP155 addrv2 messages\n"
+            "    \"wtxidrelay\": true|false,  (boolean) Whether the peer negotiated BIP339 wtxid transaction relay\n"
             "    \"startingheight\": n,       (numeric) The starting height (block) of the peer\n"
             "    \"banscore\": n,             (numeric) The ban score\n"
             "    \"synced_headers\": n,       (numeric) The last header we have in common with this peer\n"
@@ -153,6 +155,8 @@ UniValue getpeerinfo(const JSONRPCRequest& request)
         if (stats.m_mapped_as != 0) {
             obj.push_back(Pair("mapped_as", static_cast<int64_t>(stats.m_mapped_as)));
         }
+        obj.push_back(Pair("addrv2", stats.m_wants_addrv2));
+        obj.push_back(Pair("wtxidrelay", stats.m_wtxid_relay));
         obj.push_back(Pair("startingheight", stats.nStartingHeight));
         if (fStateStats) {
             obj.push_back(Pair("banscore", statestats.nMisbehavior));
@@ -389,7 +393,7 @@ UniValue getnetworkinfo(const JSONRPCRequest& request)
             "  \"connections_out\": xxxxx,              (numeric) the number of outbound connections\n"
             "  \"networks\": [                          (array) information per network\n"
             "  {\n"
-            "    \"name\": \"xxx\",                     (string) network (ipv4, ipv6 or onion)\n"
+            "    \"name\": \"xxx\",                     (string) network (ipv4, ipv6, onion, i2p, cjdns)\n"
             "    \"limited\": true|false,               (boolean) is the network limited using -onlynet?\n"
             "    \"reachable\": true|false,             (boolean) is the network reachable?\n"
             "    \"proxy\": \"host:port\"               (string) the proxy that is used for this network, or empty if none\n"

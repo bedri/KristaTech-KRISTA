@@ -11,6 +11,7 @@
 #include "crypto/bls.h"
 #include "hash.h"
 #include "llmq_messages.h"
+#include "main.h"
 #include "net.h"
 #include "net_processing.h"
 #include "netbase.h"
@@ -18,6 +19,7 @@
 #include "protocol.h"
 #include "serialize.h"
 #include "streams.h"
+#include "txmempool.h"
 #include "version.h"
 
 #include "test/test_kristatech.h"
@@ -592,6 +594,219 @@ BOOST_FIXTURE_TEST_CASE(block_relay_only_protocol_isolation, TestingSetup)
 
     bool fUnusedUpdateTime = false;
     GetNodeSignals().FinalizeNode(peer.GetId(), fUnusedUpdateTime);
+}
+
+BOOST_FIXTURE_TEST_CASE(sendaddrv2_addrv2_negotiation_and_relay, TestingSetup)
+{
+    const bool wasTorLimited = IsLimited(NET_TOR);
+    SetLimited(NET_TOR, false);
+
+    auto makeTestPeer = [&](NodeId id) -> std::unique_ptr<CNode> {
+        CService peerSvc;
+        BOOST_REQUIRE(Lookup("250.8.2.1", peerSvc, 27999, false));
+        const ServiceFlags peerServices = ServiceFlags(NODE_NETWORK | NODE_WITNESS);
+        CAddress peerAddr(peerSvc, peerServices);
+        std::unique_ptr<CNode> node(new CNode(id, peerServices, 0, INVALID_SOCKET, peerAddr, 0, 123456ULL + id, "", true));
+        node->fV2Transport = false;
+        node->fV2AutoDetect = false;
+        node->SetSendVersion(PROTOCOL_VERSION);
+        node->nVersion = PROTOCOL_VERSION;
+        GetNodeSignals().InitializeNode(node.get(), *g_connman);
+        return node;
+    };
+
+    auto feedMsg = [&](CNode& node, CSerializedNetMsg&& msg) {
+        CMessageHeader hdr(Params().MessageStart(), msg.command.c_str(), static_cast<unsigned int>(msg.data.size()));
+        uint256 h = Hash(msg.data.begin(), msg.data.end());
+        memcpy(hdr.pchChecksum, h.begin(), CMessageHeader::CHECKSUM_SIZE);
+        CDataStream wire(SER_NETWORK, PROTOCOL_VERSION);
+        wire << hdr;
+        if (!msg.data.empty()) {
+            wire.write(reinterpret_cast<const char*>(msg.data.data()), msg.data.size());
+        }
+        const std::string s = wire.str();
+        bool complete = false;
+        BOOST_REQUIRE(node.ReceiveMsgBytes(s.data(), static_cast<unsigned int>(s.size()), complete));
+        BOOST_REQUIRE(complete);
+        node.QueueCompleteRecvMessages(g_connman->GetReceiveFloodSize());
+        std::atomic<bool> interruptDummy(false);
+        while (GetNodeSignals().ProcessMessages(&node, *g_connman, interruptDummy)) {}
+    };
+
+    auto peer = makeTestPeer(102);
+    auto postVerackPeer = makeTestPeer(103);
+    postVerackPeer->fSuccessfullyConnected = true;
+
+    CNetMsgMaker msgMaker(PROTOCOL_VERSION);
+
+    // 1. Pre-VERACK SENDADDRV2 enables ADDRv2 support
+    feedMsg(*peer, msgMaker.Make(NetMsgType::SENDADDRV2));
+    BOOST_CHECK(peer->m_wants_addrv2.load());
+    CNodeStats stats;
+    peer->copyStats(stats);
+    BOOST_CHECK(stats.m_wants_addrv2);
+
+    // 2. Post-VERACK SENDADDRV2 is ignored without disconnecting
+    feedMsg(*postVerackPeer, msgMaker.Make(NetMsgType::SENDADDRV2));
+    BOOST_CHECK(!postVerackPeer->m_wants_addrv2.load());
+    BOOST_CHECK(!postVerackPeer->fDisconnect);
+
+    // 3. ADDRV2 payload relays Tor v3 addresses into addrman and PushAddress filters legacy peers
+    peer->fSuccessfullyConnected = true;
+    CNetAddr torNet;
+    BOOST_REQUIRE(torNet.SetSpecial("aebagbafaydqqcikbmga2dqpcaireeyuculbogazdinryhi6d4qcmeqd.onion"));
+    CAddress torAddr(CService(torNet, 27999), NODE_NETWORK);
+    torAddr.nTime = GetAdjustedTime();
+    std::vector<CAddress> vAddrs = {torAddr};
+    const size_t beforeAddrCount = g_connman->GetAddressCount();
+    feedMsg(*peer, msgMaker.Make(ADDRV2_FORMAT, NetMsgType::ADDRV2, vAddrs));
+    BOOST_CHECK(peer->addrKnown.contains(torAddr.GetKey()));
+    BOOST_CHECK_GE(g_connman->GetAddressCount(), beforeAddrCount + 1U);
+
+    // PushAddress must skip non-v1 addresses for legacy peers, and queue them for v2 peers
+    const uint8_t otherTorPub[32] = {
+        0x20, 0x1f, 0x1e, 0x1d, 0x1c, 0x1b, 0x1a, 0x19,
+        0x18, 0x17, 0x16, 0x15, 0x14, 0x13, 0x12, 0x11,
+        0x10, 0x0f, 0x0e, 0x0d, 0x0c, 0x0b, 0x0a, 0x09,
+        0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01
+    };
+    CNetAddr otherTorNet;
+    otherTorNet.SetRaw(NET_TOR, otherTorPub);
+    CAddress otherTorAddr(CService(otherTorNet, 27999), NODE_NETWORK);
+    otherTorAddr.nTime = GetAdjustedTime();
+
+    FastRandomContext insecureRand;
+    postVerackPeer->PushAddress(otherTorAddr, insecureRand);
+    BOOST_CHECK(postVerackPeer->vAddrToSend.empty());
+
+    peer->PushAddress(otherTorAddr, insecureRand);
+    BOOST_CHECK_EQUAL(peer->vAddrToSend.size(), 1U);
+
+    bool fUnusedUpdateTime = false;
+    GetNodeSignals().FinalizeNode(peer->GetId(), fUnusedUpdateTime);
+    GetNodeSignals().FinalizeNode(postVerackPeer->GetId(), fUnusedUpdateTime);
+    SetLimited(NET_TOR, wasTorLimited);
+}
+
+BOOST_FIXTURE_TEST_CASE(wtxidrelay_negotiation_and_inv_getdata, TestingSetup)
+{
+    mempool.clear();
+
+    auto makeTestPeer = [&](NodeId id) -> std::unique_ptr<CNode> {
+        CService peerSvc;
+        BOOST_REQUIRE(Lookup("250.8.3.1", peerSvc, 27999, false));
+        const ServiceFlags peerServices = ServiceFlags(NODE_NETWORK | NODE_WITNESS);
+        CAddress peerAddr(peerSvc, peerServices);
+        std::unique_ptr<CNode> node(new CNode(id, peerServices, 0, INVALID_SOCKET, peerAddr, 0, 123456ULL + id, "", true));
+        node->fV2Transport = false;
+        node->fV2AutoDetect = false;
+        node->SetSendVersion(PROTOCOL_VERSION);
+        node->nVersion = PROTOCOL_VERSION;
+        GetNodeSignals().InitializeNode(node.get(), *g_connman);
+        return node;
+    };
+
+    auto feedMsg = [&](CNode& node, CSerializedNetMsg&& msg) {
+        CMessageHeader hdr(Params().MessageStart(), msg.command.c_str(), static_cast<unsigned int>(msg.data.size()));
+        uint256 h = Hash(msg.data.begin(), msg.data.end());
+        memcpy(hdr.pchChecksum, h.begin(), CMessageHeader::CHECKSUM_SIZE);
+        CDataStream wire(SER_NETWORK, PROTOCOL_VERSION);
+        wire << hdr;
+        if (!msg.data.empty()) {
+            wire.write(reinterpret_cast<const char*>(msg.data.data()), msg.data.size());
+        }
+        const std::string s = wire.str();
+        bool complete = false;
+        BOOST_REQUIRE(node.ReceiveMsgBytes(s.data(), static_cast<unsigned int>(s.size()), complete));
+        BOOST_REQUIRE(complete);
+        node.QueueCompleteRecvMessages(g_connman->GetReceiveFloodSize());
+        std::atomic<bool> interruptDummy(false);
+        while (GetNodeSignals().ProcessMessages(&node, *g_connman, interruptDummy)) {}
+    };
+
+    auto peer = makeTestPeer(104);
+    auto postVerackPeer = makeTestPeer(105);
+    postVerackPeer->fSuccessfullyConnected = true;
+
+    CNetMsgMaker msgMaker(PROTOCOL_VERSION);
+
+    // 1. Pre-VERACK WTXIDRELAY sets m_wtxid_relay
+    feedMsg(*peer, msgMaker.Make(NetMsgType::WTXIDRELAY));
+    BOOST_CHECK(peer->m_wtxid_relay.load());
+    CNodeStats stats;
+    peer->copyStats(stats);
+    BOOST_CHECK(stats.m_wtxid_relay);
+
+    // 2. Post-VERACK WTXIDRELAY must disconnect per BIP-339
+    feedMsg(*postVerackPeer, msgMaker.Make(NetMsgType::WTXIDRELAY));
+    BOOST_CHECK(!postVerackPeer->m_wtxid_relay.load());
+    BOOST_CHECK(postVerackPeer->fDisconnect);
+
+    // 3. PushTxInventory selects MSG_WTX for negotiated peers and MSG_TX for legacy peers
+    peer->fSuccessfullyConnected = true;
+    CMutableTransaction mtx;
+    mtx.vin.resize(1);
+    mtx.vin[0].prevout = COutPoint(GetRandHash(), 0);
+    mtx.vin[0].scriptWitness.stack.push_back(std::vector<unsigned char>{0x42});
+    mtx.vout.resize(1);
+    mtx.vout[0].nValue = 1 * COIN;
+    mtx.vout[0].scriptPubKey = CScript() << OP_TRUE;
+    const CTransaction tx(mtx);
+    BOOST_REQUIRE(tx.GetHash() != tx.GetWitnessHash());
+
+    peer->PushTxInventory(tx.GetHash(), tx.GetWitnessHash());
+    postVerackPeer->PushTxInventory(tx.GetHash(), tx.GetWitnessHash());
+    {
+        LOCK(peer->cs_inventory);
+        BOOST_REQUIRE_EQUAL(peer->vInventoryToSend.size(), 1U);
+        BOOST_CHECK_EQUAL(peer->vInventoryToSend[0].type, MSG_WTX);
+        BOOST_CHECK(peer->vInventoryToSend[0].hash == tx.GetWitnessHash());
+    }
+    {
+        LOCK(postVerackPeer->cs_inventory);
+        BOOST_REQUIRE_EQUAL(postVerackPeer->vInventoryToSend.size(), 1U);
+        BOOST_CHECK_EQUAL(postVerackPeer->vInventoryToSend[0].type, MSG_TX);
+        BOOST_CHECK(postVerackPeer->vInventoryToSend[0].hash == tx.GetHash());
+    }
+
+    // 4. MSG_WTX INV queues MSG_WTX in mapAskFor for negotiated peers and is ignored otherwise
+    const uint256 randWtxid = GetRandHash();
+    const std::vector<CInv> vWtxInv = {CInv(MSG_WTX, randWtxid)};
+    feedMsg(*peer, msgMaker.Make(NetMsgType::INV, vWtxInv));
+    bool foundWtxAsk = false;
+    for (const auto& kv : peer->mapAskFor) {
+        if (kv.second.type == MSG_WTX && kv.second.hash == randWtxid) {
+            foundWtxAsk = true;
+            break;
+        }
+    }
+    BOOST_CHECK(foundWtxAsk);
+    feedMsg(*postVerackPeer, msgMaker.Make(NetMsgType::INV, vWtxInv));
+    BOOST_CHECK(postVerackPeer->mapAskFor.empty());
+
+    // 5. mempool wtxid lookup & GETDATA(MSG_WTX) response
+    BOOST_REQUIRE(mempool.addUnchecked(tx.GetHash(), CTxMemPoolEntry(tx, 10000, GetTime(), 0.0, 1, false, 0, false, 10000)));
+    BOOST_CHECK(mempool.exists_wtxid(tx.GetWitnessHash()));
+    CTransaction lookedUp;
+    BOOST_REQUIRE(mempool.lookup_wtxid(tx.GetWitnessHash(), lookedUp));
+    BOOST_CHECK(lookedUp.GetWitnessHash() == tx.GetWitnessHash());
+
+    {
+        LOCK(peer->cs_vSend);
+        peer->vSendMsg.clear();
+        peer->nSendSize = 0;
+    }
+    const std::vector<CInv> vGetData = {CInv(MSG_WTX, tx.GetWitnessHash())};
+    feedMsg(*peer, msgMaker.Make(NetMsgType::GETDATA, vGetData));
+    {
+        LOCK(peer->cs_vSend);
+        BOOST_CHECK(!peer->vSendMsg.empty());
+    }
+
+    mempool.clear();
+    bool fUnusedUpdateTime = false;
+    GetNodeSignals().FinalizeNode(peer->GetId(), fUnusedUpdateTime);
+    GetNodeSignals().FinalizeNode(postVerackPeer->GetId(), fUnusedUpdateTime);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

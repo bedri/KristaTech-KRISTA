@@ -184,6 +184,18 @@ struct mempoolentry_txid
     }
 };
 
+// extracts a TxMemPoolEntry's witness transaction hash (wtxid)
+struct mempoolentry_wtxid
+{
+    typedef uint256 result_type;
+    result_type operator() (const CTxMemPoolEntry &entry) const
+    {
+        return entry.GetTx().GetWitnessHash();
+    }
+};
+
+struct index_by_wtxid {};
+
 /** \class CompareTxMemPoolEntryByFee
  *
  *  Sort an entry by max(feerate of entry's tx, feerate with all descendants).
@@ -397,6 +409,12 @@ public:
             boost::multi_index::ordered_unique<
                     boost::multi_index::identity<CTxMemPoolEntry>,
                     CompareTxMemPoolEntryByScore
+            >,
+            // indexed by wtxid (BIP339)
+            boost::multi_index::hashed_unique<
+                boost::multi_index::tag<index_by_wtxid>,
+                mempoolentry_wtxid,
+                SaltedTxidHasher
             >
         >
     > indexed_transaction_set;
@@ -600,6 +618,8 @@ public:
     }
 
     bool lookup(uint256 hash, CTransaction& result) const;
+    bool exists_wtxid(const uint256& wtxid) const;
+    bool lookup_wtxid(const uint256& wtxid, CTransaction& result) const;
 
     /** Estimate fee rate needed to get into the next nBlocks
      *  If no answer can be given at nBlocks, return an estimate

@@ -208,6 +208,7 @@ BITCOIN_CORE_H = \
   torcontrol.h \
   txdb.h \
   txmempool.h \
+  txorphanage.h \
   guiinterface.h \
   guiinterfaceutil.h \
   uint256.h \
@@ -295,6 +296,7 @@ libbitcoin_server_a_SOURCES = \
   torcontrol.cpp \
   txdb.cpp \
   txmempool.cpp \
+  txorphanage.cpp \
   validation_adam.cpp \
   validation_treasury.cpp \
   validationinterface.cpp \
@@ -346,6 +348,7 @@ crypto_libbitcoin_crypto_base_a_SOURCES = \
   crypto/aes.h \
   crypto/sha1.cpp \
   crypto/sha256.cpp \
+  crypto/sha3.cpp \
   crypto/sha512.cpp \
   crypto/chacha20.h \
   crypto/chacha20.cpp \
@@ -367,6 +370,7 @@ crypto_libbitcoin_crypto_base_a_SOURCES = \
   crypto/skein.c \
   crypto/common.h \
   crypto/sha256.h \
+  crypto/sha3.h \
   crypto/sha512.h \
   crypto/google_authenticator.h \
   crypto/hmac_sha1.h \
@@ -576,6 +580,7 @@ libbitcoinconsensus_la_SOURCES = \
   crypto/scrypt.cpp \
   crypto/sha1.cpp \
   crypto/sha256.cpp \
+  crypto/sha3.cpp \
   crypto/sha512.cpp \
   crypto/ripemd160.cpp \
   hash.cpp \

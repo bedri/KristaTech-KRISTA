@@ -4,6 +4,7 @@
 // Distributed under the MIT/X11 software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include "crypto/sha3.h"
 #include "hash.h"
 #include "primitives/transaction.h"
 #include "utilstrencodings.h"
@@ -151,6 +152,41 @@ BOOST_AUTO_TEST_CASE(siphash)
         BOOST_CHECK_EQUAL(SipHashUint256(k1, k2, x), sip256.Finalize());
         BOOST_CHECK_EQUAL(SipHashUint256Extra(k1, k2, x, n), sip288.Finalize());
     }
+}
+
+BOOST_AUTO_TEST_CASE(sha3_256_vectors)
+{
+    auto sha3hex = [](const std::string& in) {
+        unsigned char out[SHA3_256::OUTPUT_SIZE];
+        SHA3_256().Write(reinterpret_cast<const unsigned char*>(in.data()), in.size()).Finalize(out);
+        return HexStr(out, out + SHA3_256::OUTPUT_SIZE);
+    };
+
+    BOOST_CHECK_EQUAL(sha3hex(""),
+                      "a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a");
+    BOOST_CHECK_EQUAL(sha3hex("abc"),
+                      "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532");
+    BOOST_CHECK_EQUAL(sha3hex("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
+                      "41c0dba2a9d6240849100376a8235e2c82e1b9998a999e21db32dd97496d3376");
+
+    const std::string multiBlock(200, 'a');
+    BOOST_CHECK_EQUAL(sha3hex(multiBlock),
+                      "cce34485baf2bf2aca99b94833892a4f52896d3d153f7b840cc4f9fe695f1387");
+
+    // Incremental Write across rate boundaries + Reset() reuse
+    SHA3_256 hasher;
+    unsigned char out1[SHA3_256::OUTPUT_SIZE];
+    unsigned char out2[SHA3_256::OUTPUT_SIZE];
+    hasher.Write(reinterpret_cast<const unsigned char*>(multiBlock.data()), 73);
+    hasher.Write(reinterpret_cast<const unsigned char*>(multiBlock.data() + 73), 63);
+    hasher.Write(reinterpret_cast<const unsigned char*>(multiBlock.data() + 136), 64);
+    hasher.Finalize(out1);
+    BOOST_CHECK_EQUAL(HexStr(out1, out1 + SHA3_256::OUTPUT_SIZE),
+                      "cce34485baf2bf2aca99b94833892a4f52896d3d153f7b840cc4f9fe695f1387");
+
+    hasher.Reset().Write(reinterpret_cast<const unsigned char*>("abc"), 3).Finalize(out2);
+    BOOST_CHECK_EQUAL(HexStr(out2, out2 + SHA3_256::OUTPUT_SIZE),
+                      "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532");
 }
 
 BOOST_AUTO_TEST_SUITE_END()

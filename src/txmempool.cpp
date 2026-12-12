@@ -907,6 +907,23 @@ bool CTxMemPool::lookup(uint256 hash, CTransaction& result) const
     return true;
 }
 
+bool CTxMemPool::exists_wtxid(const uint256& wtxid) const
+{
+    LOCK(cs);
+    const auto& idx = mapTx.get<index_by_wtxid>();
+    return idx.find(wtxid) != idx.end();
+}
+
+bool CTxMemPool::lookup_wtxid(const uint256& wtxid, CTransaction& result) const
+{
+    LOCK(cs);
+    const auto& idx = mapTx.get<index_by_wtxid>();
+    auto it = idx.find(wtxid);
+    if (it == idx.end()) return false;
+    result = it->GetTx();
+    return true;
+}
+
 CFeeRate CTxMemPool::estimateFee(int nBlocks) const
 {
     LOCK(cs);

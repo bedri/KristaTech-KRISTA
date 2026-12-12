@@ -121,6 +121,8 @@ static const CRPCConvertParam vRPCConvertParams[] =
         {"walletprocesspsbt", 4},
         {"sendrawtransaction", 1},
         {"sendrawtransaction", 2},
+        {"testmempoolaccept", 0},
+        {"testmempoolaccept", 1},
         {"sethdseed", 0},
         {"gettxout", 1},
         {"gettxout", 2},

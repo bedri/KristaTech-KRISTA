@@ -64,4 +64,20 @@ FUZZ_TARGET(p2p_messages)
     tryDeserialize(CQuorumSigShareMsg());
     tryDeserialize(CPoSCoordSignRequestMsg());
     tryDeserialize(CPoSCoordSignResponseMsg());
+
+    // 3. BIP-155 ADDRv2 address list deserialization and special address parsing
+    try {
+        CDataStream ssAddrV2(reinterpret_cast<const char*>(buffer.data()),
+                             reinterpret_cast<const char*>(buffer.data() + buffer.size()),
+                             SER_NETWORK, PROTOCOL_VERSION | ADDRV2_FORMAT);
+        std::vector<CAddress> vAddrV2;
+        ssAddrV2 >> vAddrV2;
+    } catch (const std::exception&) {
+    }
+    try {
+        CNetAddr special;
+        (void)special.SetSpecial(std::string(reinterpret_cast<const char*>(buffer.data()),
+                                             std::min<size_t>(buffer.size(), 128)));
+    } catch (const std::exception&) {
+    }
 }

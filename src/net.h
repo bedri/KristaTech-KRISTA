@@ -519,6 +519,8 @@ public:
     bool fRelayTxes;
     ConnectionType m_conn_type;
     uint32_t m_mapped_as;
+    bool m_wants_addrv2{false};
+    bool m_wtxid_relay{false};
 };
 
 
@@ -617,6 +619,8 @@ public:
     // b) the peer may tell us in their version message that we should not relay tx invs
     //    until they have initialized their bloom filter.
     bool fRelayTxes;
+    std::atomic<bool> m_wants_addrv2{false};
+    std::atomic<bool> m_wtxid_relay{false};
     CSemaphoreGrant grantOutbound;
     RecursiveMutex cs_filter;
     CBloomFilter* pfilter;
@@ -790,6 +794,9 @@ public:
         // Known checking here is only to save space from duplicates.
         // SendMessages will filter it again for knowns that were added
         // after addresses were pushed.
+        if (!_addr.IsAddrV1Compatible() && !m_wants_addrv2.load()) {
+            return;
+        }
         if (_addr.IsValid() && !addrKnown.contains(_addr.GetKey())) {
             if (vAddrToSend.size() >= MAX_ADDR_TO_SEND) {
                 vAddrToSend[insecure_rand.randrange(vAddrToSend.size())] = _addr;
@@ -812,7 +819,7 @@ public:
     {
         {
             LOCK(cs_inventory);
-            if ((inv.type == MSG_TX || inv.type == MSG_SHMN_OFFER) && filterInventoryKnown.contains(inv.hash))
+            if ((inv.type == MSG_TX || inv.type == MSG_WTX || inv.type == MSG_SHMN_OFFER) && filterInventoryKnown.contains(inv.hash))
                 return;
             if (inv.type == MSG_SHMN_OFFER &&
                 std::find_if(vInventoryToSend.begin(), vInventoryToSend.end(),
@@ -826,6 +833,18 @@ public:
             if (vInventoryToSend.size() >= MAX_INV_SZ)
                 return;
             vInventoryToSend.push_back(inv);
+        }
+    }
+
+    void PushTxInventory(const uint256& txid, const uint256& wtxid)
+    {
+        if (IsBlockOnlyConn()) {
+            return;
+        }
+        if (m_wtxid_relay.load()) {
+            PushInventory(CInv(MSG_WTX, wtxid));
+        } else {
+            PushInventory(CInv(MSG_TX, txid));
         }
     }
 

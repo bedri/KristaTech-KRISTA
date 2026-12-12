@@ -45,6 +45,7 @@
 #include "pow.h"
 #include "txdb.h"
 #include "txmempool.h"
+#include "txorphanage.h"
 #include "guiinterface.h"
 #include "util.h"
 #include "utilmoneystr.h"
@@ -394,6 +395,7 @@ std::map<uint256, NodeId> mapBlockSource;
      * Memory used: 1.7MB
      */
 boost::scoped_ptr<CRollingBloomFilter> recentRejects;
+boost::scoped_ptr<CRollingBloomFilter> recentRejectsWtxid;
 uint256 hashRecentRejectsChainTip;
 
 /** Blocks that are in flight, and that are in the queue to be downloaded. Protected by cs_main. */
@@ -967,31 +969,42 @@ void ClearNetProcessingState()
     mapHeadersSyncState.clear();
     nTotalPresyncBytes = 0;
     recentRejects.reset(nullptr);
+    recentRejectsWtxid.reset(nullptr);
 }
 
 void ResetRecentRejects()
 {
     recentRejects.reset(new CRollingBloomFilter(120000, 0.000001));
+    recentRejectsWtxid.reset(new CRollingBloomFilter(120000, 0.000001));
 }
 
 bool static AlreadyHave(const CInv& inv) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
 {
-    switch (inv.type & MSG_TYPE_MASK) {
-    case MSG_TX: {
+    if (inv.type == MSG_TX || inv.type == MSG_WTX || (inv.type & MSG_TYPE_MASK) == MSG_TX) {
         assert(recentRejects);
+        assert(recentRejectsWtxid);
         if (chainActive.Tip()->GetBlockHash() != hashRecentRejectsChainTip) {
             // If the chain tip has changed previously rejected transactions
             // might be now valid, e.g. due to a nLockTime'd tx becoming valid,
-            // or a double-spend. Reset the rejects filter and give those
+            // or a double-spend. Reset the rejects filters and give those
             // txs a second chance.
             hashRecentRejectsChainTip = chainActive.Tip()->GetBlockHash();
             recentRejects->reset();
+            recentRejectsWtxid->reset();
         }
+    }
 
+    if (inv.type == MSG_WTX) {
+        return recentRejectsWtxid->contains(inv.hash) ||
+               mempool.exists_wtxid(inv.hash) ||
+               g_txorphanage.HaveTx(inv.hash);
+    }
 
+    switch (inv.type & MSG_TYPE_MASK) {
+    case MSG_TX: {
         return recentRejects->contains(inv.hash) ||
                mempool.exists(inv.hash) ||
-               mapOrphanTransactions.count(inv.hash) ||
+               g_txorphanage.HaveTxFromTxid(inv.hash) ||
                pcoinsTip->HaveCoinInCache(COutPoint(inv.hash, 0)) || // Best effort: only try output 0 and 1
                pcoinsTip->HaveCoinInCache(COutPoint(inv.hash, 1));
     }
@@ -1024,13 +1037,11 @@ void RelaySharedMNOffer(const uint256& offerId, CConnman& connman, NodeId skipPe
 
 static void RelayTransaction(const CTransaction& tx, CConnman& connman)
 {
-    CInv inv(MSG_TX, tx.GetHash());
-    connman.ForEachNode([&inv](CNode* pnode)
+    const uint256& txid = tx.GetHash();
+    const uint256& wtxid = tx.GetWitnessHash();
+    connman.ForEachNode([&txid, &wtxid](CNode* pnode)
     {
-        if (pnode->IsBlockOnlyConn()) {
-            return;
-        }
-        pnode->PushInventory(inv);
+        pnode->PushTxInventory(txid, wtxid);
     });
 }
 
@@ -1044,9 +1055,11 @@ static void RelayAddress(const CAddress& addr, bool fReachable, CConnman& connma
     uint64_t hashAddr = addr.GetHash();
     std::multimap<uint64_t, CNode*> mapMix;
     const CSipHasher hasher = connman.GetDeterministicRandomizer(RANDOMIZER_ID_ADDRESS_RELAY).Write(hashAddr << 32).Write((GetTime() + hashAddr) / (24*60*60));
+    const bool fV1Compat = addr.IsAddrV1Compatible();
 
-    auto sortfunc = [&mapMix, &hasher](CNode* pnode) {
-        if (!pnode->IsBlockOnlyConn() && pnode->nVersion >= CADDR_TIME_VERSION) {
+    auto sortfunc = [&mapMix, &hasher, fV1Compat](CNode* pnode) {
+        if (!pnode->IsBlockOnlyConn() && pnode->nVersion >= CADDR_TIME_VERSION &&
+            (fV1Compat || pnode->m_wants_addrv2.load())) {
             uint64_t hashKey = CSipHasher(hasher).Write(pnode->id).Finalize();
             mapMix.emplace(hashKey, pnode);
         }
@@ -1155,10 +1168,13 @@ void static ProcessGetData(CNode* pfrom, CConnman& connman, std::atomic<bool>& i
                 // Block-relay-only peers must never be served non-block inventory items
                 bool pushed = false;
                 if (!pfrom->IsBlockOnlyConn()) {
-                    if (inv.type == MSG_TX || inv.type == MSG_WITNESS_TX) {
+                    if (inv.type == MSG_TX || inv.type == MSG_WITNESS_TX || inv.type == MSG_WTX) {
                         CTransaction tx;
-                        if (mempool.lookup(inv.hash, tx)) {
-                            const int nTxSendFlags = (inv.type & MSG_WITNESS_FLAG) ? 0 : SERIALIZE_TRANSACTION_NO_WITNESS;
+                        const bool found = (inv.type == MSG_WTX)
+                            ? mempool.lookup_wtxid(inv.hash, tx)
+                            : mempool.lookup(inv.hash, tx);
+                        if (found) {
+                            const int nTxSendFlags = ((inv.type & MSG_WITNESS_FLAG) || inv.type == MSG_WTX) ? 0 : SERIALIZE_TRANSACTION_NO_WITNESS;
                             connman.PushMessage(pfrom, msgMaker.Make(nTxSendFlags, NetMsgType::TX, tx));
                             pushed = true;
                         }
@@ -1424,6 +1440,79 @@ bool ProcessHeadersMessage(CNode* pfrom, CDataStream& vRecv, CConnman& connman)
     return true;
 }
 
+static bool ProcessAddrMessage(CNode* pfrom, CDataStream& vRecv, CConnman& connman, bool is_addrv2, const std::atomic<bool>& interruptMsgProc)
+{
+    if (is_addrv2) {
+        vRecv.SetVersion(vRecv.GetVersion() | ADDRV2_FORMAT);
+    }
+
+    std::vector<CAddress> vAddr;
+    vRecv >> vAddr;
+
+    if (pfrom->IsBlockOnlyConn()) {
+        LogPrint(BCLog::NET, "Ignoring %s message from block-relay-only peer=%d\n",
+                 is_addrv2 ? NetMsgType::ADDRV2 : NetMsgType::ADDR, pfrom->id);
+        return true;
+    }
+
+    // Don't want addr from older versions unless seeding
+    if (!is_addrv2 && pfrom->nVersion < CADDR_TIME_VERSION && connman.GetAddressCount() > 1000)
+        return true;
+    if (vAddr.size() > 1000) {
+        LOCK(cs_main);
+        Misbehaving(pfrom->GetId(), 20);
+        return error("message %s size() = %u", is_addrv2 ? "addrv2" : "addr", vAddr.size());
+    }
+
+    // Token-bucket rate limiting for ADDR/ADDRV2 messages (CVE-2021-3401 mitigation)
+    const int64_t nAddrNow = GetTime();
+    if (pfrom->nLastAddrTokenUpdate == 0) {
+        pfrom->nLastAddrTokenUpdate = nAddrNow;
+    } else if (nAddrNow > pfrom->nLastAddrTokenUpdate) {
+        pfrom->nAddrTokenBucket = std::min(1000.0, pfrom->nAddrTokenBucket + 0.1 * (double)(nAddrNow - pfrom->nLastAddrTokenUpdate));
+        pfrom->nLastAddrTokenUpdate = nAddrNow;
+    }
+    if (pfrom->nAddrTokenBucket < (double)vAddr.size() && !pfrom->fWhitelisted) {
+        LogPrint(BCLog::NET, "%s rate limit exceeded from peer=%d (bucket=%.1f, count=%u)\n",
+                 is_addrv2 ? "addrv2" : "addr", pfrom->id, pfrom->nAddrTokenBucket, vAddr.size());
+        return true;
+    }
+    pfrom->nAddrTokenBucket = std::max(0.0, pfrom->nAddrTokenBucket - (double)vAddr.size());
+
+    // Store the new addresses
+    std::vector<CAddress> vAddrOk;
+    int64_t nNow = GetAdjustedTime();
+    int64_t nSince = nNow - 10 * 60;
+    for (CAddress& addr : vAddr) {
+        if (interruptMsgProc)
+            return true;
+
+        if (!addr.IsValid())
+            continue;
+
+        if ((addr.nServices & REQUIRED_SERVICES) != REQUIRED_SERVICES)
+            continue;
+
+        if (addr.nTime <= 100000000 || addr.nTime > nNow + 10 * 60)
+            addr.nTime = nNow - 5 * 24 * 60 * 60;
+        pfrom->AddAddressKnown(addr);
+        bool fReachable = IsReachable(addr);
+        if (addr.nTime > nSince && !pfrom->fGetAddr && vAddr.size() <= 10 && addr.IsRoutable()) {
+            // Relay to a limited number of other nodes
+            RelayAddress(addr, fReachable, connman);
+        }
+        // Do not store addresses outside our network
+        if (fReachable)
+            vAddrOk.push_back(addr);
+    }
+    connman.AddNewAddresses(vAddrOk, pfrom->addr, 2 * 60 * 60);
+    if (vAddr.size() < 1000)
+        pfrom->fGetAddr = false;
+    if (pfrom->fOneShot)
+        pfrom->fDisconnect = true;
+    return true;
+}
+
 bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vRecv, int64_t nTimeReceived, CConnman& connman, std::atomic<bool>& interruptMsgProc)
 {
     LogPrint(BCLog::NET, "received: %s (%u bytes) peer=%d\n", SanitizeString(strCommand), vRecv.size(), pfrom->id);
@@ -1497,6 +1586,13 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         // Be shy and don't send version until we hear
         if (pfrom->fInbound)
             PushNodeVersion(pfrom, connman, GetAdjustedTime());
+
+        if (!pfrom->IsBlockOnlyConn()) {
+            connman.PushMessage(pfrom, CNetMsgMaker(INIT_PROTO_VERSION).Make(NetMsgType::SENDADDRV2));
+            if (!GetBoolArg("-blocksonly", false)) {
+                connman.PushMessage(pfrom, CNetMsgMaker(INIT_PROTO_VERSION).Make(NetMsgType::WTXIDRELAY));
+            }
+        }
 
         connman.PushMessage(pfrom, CNetMsgMaker(INIT_PROTO_VERSION).Make(NetMsgType::VERACK));
 
@@ -1664,66 +1760,31 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
     }
 
 
-    else if (strCommand == NetMsgType::ADDR) {
-        std::vector<CAddress> vAddr;
-        vRecv >> vAddr;
-
-        if (pfrom->IsBlockOnlyConn()) {
-            LogPrint(BCLog::NET, "Ignoring addr message from block-relay-only peer=%d\n", pfrom->id);
+    else if (strCommand == NetMsgType::SENDADDRV2) {
+        if (pfrom->fSuccessfullyConnected) {
+            LogPrint(BCLog::NET, "Ignoring sendaddrv2 received after verack from peer=%d\n", pfrom->id);
             return true;
         }
+        pfrom->m_wants_addrv2 = true;
+        return true;
+    }
 
-        // Don't want addr from older versions unless seeding
-        if (pfrom->nVersion < CADDR_TIME_VERSION && connman.GetAddressCount() > 1000)
-            return true;
-        if (vAddr.size() > 1000) {
-            LOCK(cs_main);
-            Misbehaving(pfrom->GetId(), 20);
-            return error("message addr size() = %u", vAddr.size());
-        }
-
-        // Token-bucket rate limiting for ADDR messages (CVE-2021-3401 mitigation)
-        const int64_t nAddrNow = GetTime();
-        if (pfrom->nLastAddrTokenUpdate == 0) {
-            pfrom->nLastAddrTokenUpdate = nAddrNow;
-        } else if (nAddrNow > pfrom->nLastAddrTokenUpdate) {
-            pfrom->nAddrTokenBucket = std::min(1000.0, pfrom->nAddrTokenBucket + 0.1 * (double)(nAddrNow - pfrom->nLastAddrTokenUpdate));
-            pfrom->nLastAddrTokenUpdate = nAddrNow;
-        }
-        if (pfrom->nAddrTokenBucket < (double)vAddr.size() && !pfrom->fWhitelisted) {
-            LogPrint(BCLog::NET, "addr rate limit exceeded from peer=%d (bucket=%.1f, count=%u)\n", pfrom->id, pfrom->nAddrTokenBucket, vAddr.size());
-            return true;
-        }
-        pfrom->nAddrTokenBucket = std::max(0.0, pfrom->nAddrTokenBucket - (double)vAddr.size());
-
-        // Store the new addresses
-        std::vector<CAddress> vAddrOk;
-        int64_t nNow = GetAdjustedTime();
-        int64_t nSince = nNow - 10 * 60;
-        for (CAddress& addr : vAddr) {
-            if (interruptMsgProc)
-                return true;
-
-            if ((addr.nServices & REQUIRED_SERVICES) != REQUIRED_SERVICES)
-                continue;
-
-            if (addr.nTime <= 100000000 || addr.nTime > nNow + 10 * 60)
-                addr.nTime = nNow - 5 * 24 * 60 * 60;
-            pfrom->AddAddressKnown(addr);
-            bool fReachable = IsReachable(addr);
-            if (addr.nTime > nSince && !pfrom->fGetAddr && vAddr.size() <= 10 && addr.IsRoutable()) {
-                // Relay to a limited number of other nodes
-                RelayAddress(addr, fReachable, connman);
-            }
-            // Do not store addresses outside our network
-            if (fReachable)
-                vAddrOk.push_back(addr);
-        }
-        connman.AddNewAddresses(vAddrOk, pfrom->addr, 2 * 60 * 60);
-        if (vAddr.size() < 1000)
-            pfrom->fGetAddr = false;
-        if (pfrom->fOneShot)
+    else if (strCommand == NetMsgType::WTXIDRELAY) {
+        if (pfrom->fSuccessfullyConnected) {
+            LogPrint(BCLog::NET, "Disconnecting peer=%d for sending wtxidrelay after verack\n", pfrom->id);
             pfrom->fDisconnect = true;
+            return true;
+        }
+        pfrom->m_wtxid_relay = true;
+        return true;
+    }
+
+    else if (strCommand == NetMsgType::ADDR) {
+        return ProcessAddrMessage(pfrom, vRecv, connman, false, interruptMsgProc);
+    }
+
+    else if (strCommand == NetMsgType::ADDRV2) {
+        return ProcessAddrMessage(pfrom, vRecv, connman, true, interruptMsgProc);
     }
 
 
@@ -1766,7 +1827,10 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
                     continue;
                 }
             }
-            if (fBlocksOnly && baseType == MSG_TX) {
+            if (fBlocksOnly && (baseType == MSG_TX || inv.type == MSG_WTX)) {
+                continue;
+            }
+            if (inv.type == MSG_WTX && !pfrom->m_wtxid_relay.load()) {
                 continue;
             }
             if (!fAlreadyHave && !fImporting && !fReindex && !fIsBlock) {
@@ -1781,7 +1845,7 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
                     }
                     ++nOfferAsked;
                 }
-                pfrom->AskFor(CInv(inv.type & MSG_TYPE_MASK, inv.hash));
+                pfrom->AskFor(CInv(inv.type == MSG_WTX ? MSG_WTX : (inv.type & MSG_TYPE_MASK), inv.hash));
             }
 
 
@@ -1944,19 +2008,20 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         if (pfrom->IsBlockOnlyConn() || (GetBoolArg("-blocksonly", false) && !pfrom->fWhitelisted)) {
             return true;
         }
-        std::vector<uint256> vWorkQueue;
-        std::vector<uint256> vEraseQueue;
         CTransaction tx;
 
         //masternode signed transaction
         bool ignoreFees = false;
-        CTxIn vin;
-        std::vector<unsigned char> vchSig;
 
         vRecv >> tx;
 
-        CInv inv(MSG_TX, tx.GetHash());
+        const uint256& txid = tx.GetHash();
+        const uint256& wtxid = tx.GetWitnessHash();
+        CInv inv(MSG_TX, txid);
         pfrom->AddInventoryKnown(inv);
+        if (wtxid != txid) {
+            pfrom->AddInventoryKnown(CInv(MSG_WTX, wtxid));
+        }
 
         LOCK(cs_main);
 
@@ -1964,80 +2029,83 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         CValidationState state;
 
         mapAlreadyAskedFor.erase(inv);
+        mapAlreadyAskedFor.erase(CInv(MSG_WTX, wtxid));
 
         if (AcceptToMemoryPool(mempool, state, tx, true, &fMissingInputs, false, ignoreFees)) {
             mempool.check(pcoinsTip);
             RelayTransaction(tx, connman);
-            vWorkQueue.push_back(inv.hash);
+            std::set<uint256> setWorkQueue;
+            g_txorphanage.AddChildrenToWorkSet(tx, setWorkQueue);
 
             LogPrint(BCLog::MEMPOOL, "%s : peer=%d %s : accepted %s (poolsz %u txn, %u kB)\n",
-                __func__, pfrom->id, pfrom->cleanSubVer, tx.GetHash().ToString(),
+                __func__, pfrom->id, pfrom->cleanSubVer, txid.ToString(),
                 mempool.size(), mempool.DynamicMemoryUsage() / 1000);
 
             // Recursively process any orphan transactions that depended on this one
             std::set<NodeId> setMisbehaving;
-            for (unsigned int i = 0; i < vWorkQueue.size(); i++) {
-                std::map<uint256, std::set<uint256> >::iterator itByPrev = mapOrphanTransactionsByPrev.find(vWorkQueue[i]);
-                if (itByPrev == mapOrphanTransactionsByPrev.end())
+            while (!setWorkQueue.empty()) {
+                const uint256 orphanWtxid = *setWorkQueue.begin();
+                setWorkQueue.erase(setWorkQueue.begin());
+
+                CTransaction orphanTx;
+                NodeId fromPeer = -1;
+                if (!g_txorphanage.GetTx(orphanWtxid, orphanTx, fromPeer)) {
                     continue;
-                for (std::set<uint256>::iterator mi = itByPrev->second.begin();
-                     mi != itByPrev->second.end();
-                     ++mi) {
-                    const uint256& orphanHash = *mi;
-                    const CTransaction& orphanTx = mapOrphanTransactions[orphanHash].tx;
-                    NodeId fromPeer = mapOrphanTransactions[orphanHash].fromPeer;
-                    bool fMissingInputs2 = false;
-                    // Use a dummy CValidationState so someone can't setup nodes to counter-DoS based on orphan
-                    // resolution (that is, feeding people an invalid transaction based on LegitTxX in order to get
-                    // anyone relaying LegitTxX banned)
-                    CValidationState stateDummy;
-
-
-                    if (setMisbehaving.count(fromPeer))
-                        continue;
-                    if (AcceptToMemoryPool(mempool, stateDummy, orphanTx, true, &fMissingInputs2)) {
-                        LogPrint(BCLog::MEMPOOL, "   accepted orphan tx %s\n", orphanHash.ToString());
-                        RelayTransaction(orphanTx, connman);
-                        vWorkQueue.push_back(orphanHash);
-                        vEraseQueue.push_back(orphanHash);
-                    } else if (!fMissingInputs2) {
-                        int nDos = 0;
-                        if (stateDummy.IsInvalid(nDos) && nDos > 0) {
-                            // Punish peer that gave us an invalid orphan tx
-                            Misbehaving(fromPeer, nDos);
-                            setMisbehaving.insert(fromPeer);
-                            LogPrint(BCLog::MEMPOOL, "   invalid orphan tx %s\n", orphanHash.ToString());
-                        }
-                        // Has inputs but not accepted to mempool
-                        // Probably non-standard or insufficient fee/priority
-                        LogPrint(BCLog::MEMPOOL, "   removed orphan tx %s\n", orphanHash.ToString());
-                        vEraseQueue.push_back(orphanHash);
-                        if (!orphanTx.HasWitness()) {
-                            assert(recentRejects);
-                            recentRejects->insert(orphanHash);
-                        }
-                    }
-                    mempool.check(pcoinsTip);
                 }
+                if (setMisbehaving.count(fromPeer)) {
+                    continue;
+                }
+
+                bool fMissingInputs2 = false;
+                // Use a dummy CValidationState so someone can't setup nodes to counter-DoS based on orphan
+                // resolution (that is, feeding people an invalid transaction based on LegitTxX in order to get
+                // anyone relaying LegitTxX banned)
+                CValidationState stateDummy;
+                if (AcceptToMemoryPool(mempool, stateDummy, orphanTx, true, &fMissingInputs2)) {
+                    LogPrint(BCLog::MEMPOOL, "   accepted orphan tx %s\n", orphanTx.GetHash().ToString());
+                    RelayTransaction(orphanTx, connman);
+                    g_txorphanage.AddChildrenToWorkSet(orphanTx, setWorkQueue);
+                    g_txorphanage.EraseTx(orphanWtxid);
+                } else if (!fMissingInputs2) {
+                    int nDos = 0;
+                    if (stateDummy.IsInvalid(nDos) && nDos > 0) {
+                        // Punish peer that gave us an invalid orphan tx
+                        Misbehaving(fromPeer, nDos);
+                        setMisbehaving.insert(fromPeer);
+                        LogPrint(BCLog::MEMPOOL, "   invalid orphan tx %s\n", orphanTx.GetHash().ToString());
+                    }
+                    // Has inputs but not accepted to mempool
+                    // Probably non-standard or insufficient fee/priority
+                    LogPrint(BCLog::MEMPOOL, "   removed orphan tx %s\n", orphanTx.GetHash().ToString());
+                    g_txorphanage.EraseTx(orphanWtxid);
+                    assert(recentRejectsWtxid);
+                    recentRejectsWtxid->insert(orphanWtxid);
+                    if (!orphanTx.HasWitness()) {
+                        assert(recentRejects);
+                        recentRejects->insert(orphanTx.GetHash());
+                    }
+                }
+                mempool.check(pcoinsTip);
             }
-
-            for (uint256 hash : vEraseQueue)
-                EraseOrphanTx(hash);
         } else if (fMissingInputs) {
-            AddOrphanTx(tx, pfrom->GetId());
+            g_txorphanage.AddTx(tx, pfrom->GetId());
 
-            // DoS prevention: do not allow mapOrphanTransactions to grow unbounded
+            // DoS prevention: do not allow orphanage to grow unbounded
             unsigned int nMaxOrphanTx = (unsigned int)std::max((int64_t)0, GetArg("-maxorphantx", DEFAULT_MAX_ORPHAN_TRANSACTIONS));
-            unsigned int nEvicted = LimitOrphanTxSize(nMaxOrphanTx);
+            unsigned int nEvicted = g_txorphanage.LimitOrphans(nMaxOrphanTx);
             if (nEvicted > 0)
-                LogPrint(BCLog::MEMPOOL, "mapOrphan overflow, removed %u tx\n", nEvicted);
+                LogPrint(BCLog::MEMPOOL, "TxOrphanage overflow, removed %u tx\n", nEvicted);
         } else {
             // AcceptToMemoryPool() returned false, possibly because the tx is
             // already in the mempool; if the tx isn't in the mempool that
             // means it was rejected and we shouldn't ask for it again.
-            if (!mempool.exists(tx.GetHash()) && !tx.HasWitness()) {
-                assert(recentRejects);
-                recentRejects->insert(tx.GetHash());
+            if (!mempool.exists(txid)) {
+                assert(recentRejectsWtxid);
+                recentRejectsWtxid->insert(wtxid);
+                if (!tx.HasWitness()) {
+                    assert(recentRejects);
+                    recentRejects->insert(txid);
+                }
             }
             if (pfrom->fWhitelisted) {
                 // Always relay transactions received from whitelisted peers, even
@@ -2512,10 +2580,12 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             if (pfrom->fPauseSend) {
                 break;
             }
-            CInv inv(MSG_TX, hash);
             CTransaction tx;
             bool fInMemPool = mempool.lookup(hash, tx);
             if (!fInMemPool) continue; // another thread removed since queryHashes, maybe...
+            const CInv inv = pfrom->m_wtxid_relay.load()
+                ? CInv(MSG_WTX, tx.GetWitnessHash())
+                : CInv(MSG_TX, hash);
             if ((pfrom->pfilter && pfrom->pfilter->IsRelevantAndUpdate(tx)) ||
                 (!pfrom->pfilter))
                 vInv.push_back(inv);
@@ -4193,26 +4263,32 @@ bool SendMessages(CNode* pto, CConnman& connman, std::atomic<bool>& interruptMsg
             }
 
             //
-            // Message: addr
+            // Message: addr / addrv2
             //
             if (pto->nNextAddrSend < nNow) {
                 pto->nNextAddrSend = PoissonNextSend(nNow, AVG_ADDRESS_BROADCAST_INTERVAL);
+                const bool wantsAddrV2 = pto->m_wants_addrv2.load();
+                const int addrSendFlags = wantsAddrV2 ? ADDRV2_FORMAT : 0;
+                const char* addrCmd = wantsAddrV2 ? NetMsgType::ADDRV2 : NetMsgType::ADDR;
                 std::vector<CAddress> vAddr;
                 vAddr.reserve(pto->vAddrToSend.size());
                 for (const CAddress& addr : pto->vAddrToSend) {
+                    if (!wantsAddrV2 && !addr.IsAddrV1Compatible()) {
+                        continue;
+                    }
                     if (!pto->addrKnown.contains(addr.GetKey())) {
                         pto->addrKnown.insert(addr.GetKey());
                         vAddr.push_back(addr);
                         // receiver rejects addr messages larger than 1000
                         if (vAddr.size() >= 1000) {
-                            connman.PushMessage(pto, msgMaker.Make(NetMsgType::ADDR, vAddr));
+                            connman.PushMessage(pto, msgMaker.Make(addrSendFlags, addrCmd, vAddr));
                             vAddr.clear();
                         }
                     }
                 }
                 pto->vAddrToSend.clear();
                 if (!vAddr.empty())
-                    connman.PushMessage(pto, msgMaker.Make(NetMsgType::ADDR, vAddr));
+                    connman.PushMessage(pto, msgMaker.Make(addrSendFlags, addrCmd, vAddr));
             }
         } else {
             pto->vAddrToSend.clear();
@@ -4261,28 +4337,44 @@ bool SendMessages(CNode* pto, CConnman& connman, std::atomic<bool>& interruptMsg
             vInvWait.reserve(pto->vInventoryToSend.size());
             const bool fBlocksOnly = GetBoolArg("-blocksonly", false) || pto->IsBlockOnlyConn();
             for (const CInv& inv : pto->vInventoryToSend) {
-                if ((inv.type == MSG_TX || inv.type == MSG_SHMN_OFFER) && fBlocksOnly)
+                const bool isTxInv = (inv.type == MSG_TX || inv.type == MSG_WTX);
+                if ((isTxInv || inv.type == MSG_SHMN_OFFER) && fBlocksOnly)
                     continue;
-                if ((inv.type == MSG_TX || inv.type == MSG_SHMN_OFFER) && pto->filterInventoryKnown.contains(inv.hash))
+                if ((isTxInv || inv.type == MSG_SHMN_OFFER) && pto->filterInventoryKnown.contains(inv.hash))
                     continue;
-                if (inv.type == MSG_TX && pto->minFeeFilter > 0) {
-                    auto itTx = mempool.mapTx.find(inv.hash);
-                    if (itTx != mempool.mapTx.end()) {
-                        if (IsZeroCoinPoWTransaction(itTx->GetTx())) {
+                if (isTxInv && pto->minFeeFilter > 0) {
+                    bool fFilterOut = false;
+                    auto checkFeeFilter = [&](const CTxMemPoolEntry& entry) {
+                        if (IsZeroCoinPoWTransaction(entry.GetTx())) {
                             if (pto->minFeeFilter >= Params().GetConsensus().nMaxMoneyOut) {
-                                continue;
+                                fFilterOut = true;
                             }
                         } else {
-                            const CFeeRate txFeeRate(itTx->GetFee(), itTx->GetTxSize());
+                            const CFeeRate txFeeRate(entry.GetFee(), entry.GetTxSize());
                             if (txFeeRate.GetFeePerK() < pto->minFeeFilter) {
-                                continue;
+                                fFilterOut = true;
                             }
                         }
+                    };
+                    if (inv.type == MSG_WTX) {
+                        const auto& idxWtx = mempool.mapTx.get<index_by_wtxid>();
+                        auto itTx = idxWtx.find(inv.hash);
+                        if (itTx != idxWtx.end()) {
+                            checkFeeFilter(*itTx);
+                        }
+                    } else {
+                        auto itTx = mempool.mapTx.find(inv.hash);
+                        if (itTx != mempool.mapTx.end()) {
+                            checkFeeFilter(*itTx);
+                        }
+                    }
+                    if (fFilterOut) {
+                        continue;
                     }
                 }
 
                 // trickle out tx inv to protect privacy
-                if (inv.type == MSG_TX && !fSendTrickle) {
+                if (isTxInv && !fSendTrickle) {
                     // 1/4 of tx invs blast to all immediately
                     static uint256 hashSalt;
                     if (hashSalt.IsNull())

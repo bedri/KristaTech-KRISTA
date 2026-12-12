@@ -18,25 +18,18 @@ class CBlockHeader;
 class CBlockIndex;
 class CValidationState;
 
-struct COrphanTx {
-    CTransaction tx;
-    NodeId fromPeer;
-};
-
 enum FlushStateMode {
     FLUSH_STATE_IF_NEEDED,
     FLUSH_STATE_PERIODIC,
     FLUSH_STATE_ALWAYS
 };
 
-extern std::map<uint256, COrphanTx> mapOrphanTransactions GUARDED_BY(cs_main);
-extern std::map<uint256, std::set<uint256> > mapOrphanTransactionsByPrev GUARDED_BY(cs_main);
 extern int nSyncStarted;
 
-bool AddOrphanTx(const CTransaction& tx, NodeId peer) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
-void EraseOrphanTx(uint256 hash) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
-void EraseOrphansFor(NodeId peer) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
-unsigned int LimitOrphanTxSize(unsigned int nMaxOrphans) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+bool AddOrphanTx(const CTransaction& tx, NodeId peer);
+void EraseOrphanTx(uint256 wtxid);
+void EraseOrphansFor(NodeId peer);
+unsigned int LimitOrphanTxSize(unsigned int nMaxOrphans);
 bool FlushStateToDisk(CValidationState& state, FlushStateMode mode);
 void CheckBlockIndex();
 bool CheckBlockTime(const CBlockHeader& block, CValidationState& state, CBlockIndex* const pindexPrev);
