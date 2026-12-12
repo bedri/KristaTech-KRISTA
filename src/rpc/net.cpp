@@ -157,6 +157,7 @@ UniValue getpeerinfo(const JSONRPCRequest& request)
         }
         obj.push_back(Pair("addrv2", stats.m_wants_addrv2));
         obj.push_back(Pair("wtxidrelay", stats.m_wtxid_relay));
+        obj.push_back(Pair("txreconciliation", stats.m_txreconciliation));
         obj.push_back(Pair("startingheight", stats.nStartingHeight));
         if (fStateStats) {
             obj.push_back(Pair("banscore", statestats.nMisbehavior));

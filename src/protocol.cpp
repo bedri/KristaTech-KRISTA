@@ -56,6 +56,11 @@ const char* SHMNOFFER = "shmnoffer";
 const char* SENDADDRV2 = "sendaddrv2";
 const char* ADDRV2 = "addrv2";
 const char* WTXIDRELAY = "wtxidrelay";
+const char* SENDTXRCNCL = "sendtxrcncl";
+const char* REQRECON = "reqrecon";
+const char* REQSKETCHEXT = "reqsketchext";
+const char* SKETCH = "sketch";
+const char* RECONCILDIFF = "reconcildiff";
 const char* GETCFILTERS = "getcfilters";
 const char* CFILTER = "cfilter";
 const char* GETCFHEADERS = "getcfheaders";
@@ -108,6 +113,11 @@ const static std::string allNetMessageTypes[] = {
     NetMsgType::SENDADDRV2,
     NetMsgType::ADDRV2,
     NetMsgType::WTXIDRELAY,
+    NetMsgType::SENDTXRCNCL,
+    NetMsgType::REQRECON,
+    NetMsgType::REQSKETCHEXT,
+    NetMsgType::SKETCH,
+    NetMsgType::RECONCILDIFF,
     NetMsgType::GETCFILTERS,
     NetMsgType::CFILTER,
     NetMsgType::GETCFHEADERS,

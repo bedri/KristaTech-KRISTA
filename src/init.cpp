@@ -452,6 +452,7 @@ std::string HelpMessage(HelpMessageMode mode)
     strUsage += HelpMessageOpt("-pid=<file>", strprintf(_("Specify pid file (default: %s)"), KRISTATECH_PID_FILENAME));
 #endif
     strUsage += HelpMessageOpt("-prune=<n>", strprintf(_("Reduce storage requirements by enabling pruning (deleting) of old blocks. This allows the pruneblockchain RPC to be called to delete specific blocks, and enables automatic pruning of old blocks if a target size in MiB is provided. 0 = disable (default), 1 = allow manual pruning via RPC, >=%u = automatically prune block files to stay under the specified target size in MiB."), MIN_DISK_SPACE_FOR_BLOCK_FILES / 1024 / 1024));
+    strUsage += HelpMessageOpt("-txreconciliation", _("Enable transaction set reconciliation relay (BIP-330 Erlay, default: 1)"));
     strUsage += HelpMessageOpt("-assumevalid=<hex>", _("If this block is in the chain assume that it and its ancestors are valid and potentially skip their script verification (0 to verify all, default: disabled)"));
     strUsage += HelpMessageOpt("-minimumchainwork=<hex>", _("Minimum work assumed to exist on a valid chain in hex (default: 0)"));
     strUsage += HelpMessageOpt("-assumeutxo=<h>:<blk>:<snap>", _("Register a trusted tri-state AssumeUTXO snapshot commitment (height:blockhash:snapshot_hash)"));

@@ -49,6 +49,7 @@
 #include "txdb.h"
 #include "txmempool.h"
 #include "txorphanage.h"
+#include "txreconciliation.h"
 #include "guiinterface.h"
 #include "util.h"
 #include "utilmoneystr.h"
@@ -685,6 +686,7 @@ void FinalizeNode(NodeId nodeid, bool& fUpdateConnectionTime)
     }
     nPreferredDownload -= state->fPreferredDownload;
 
+    g_txreconciliation.ForgetPeer(nodeid);
     mapNodeState.erase(nodeid);
 }
 
@@ -1051,9 +1053,28 @@ static void RelayTransaction(const CTransaction& tx, CConnman& connman)
 {
     const uint256& txid = tx.GetHash();
     const uint256& wtxid = tx.GetWitnessHash();
-    connman.ForEachNode([&txid, &wtxid](CNode* pnode)
+    size_t floodedOutboundErlay = 0;
+    connman.ForEachNode([&](CNode* pnode)
     {
-        pnode->PushTxInventory(txid, wtxid);
+        if (pnode->IsBlockOnlyConn()) {
+            return;
+        }
+        if (!pnode->m_txreconciliation.load()) {
+            pnode->PushTxInventory(txid, wtxid);
+            return;
+        }
+        if (pnode->HasInventoryKnown(wtxid) || pnode->HasInventoryKnown(txid)) {
+            return;
+        }
+        if (!pnode->fInbound && !pnode->fFeeler && !pnode->fOneShot &&
+            pnode->fRelayTxes && floodedOutboundErlay < erlay::ERLAY_FLOOD_OUTBOUND_TARGET) {
+            ++floodedOutboundErlay;
+            pnode->PushTxInventory(txid, wtxid);
+            return;
+        }
+        if (!g_txreconciliation.AddTxToReconcile(pnode->GetId(), wtxid)) {
+            pnode->PushTxInventory(txid, wtxid);
+        }
     });
 }
 
@@ -1596,6 +1617,10 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             connman.PushMessage(pfrom, CNetMsgMaker(INIT_PROTO_VERSION).Make(NetMsgType::SENDADDRV2));
             if (!GetBoolArg("-blocksonly", false)) {
                 connman.PushMessage(pfrom, CNetMsgMaker(INIT_PROTO_VERSION).Make(NetMsgType::WTXIDRELAY));
+                if (fRelay && GetBoolArg("-txreconciliation", true) && !pfrom->fFeeler) {
+                    const uint64_t localSalt = g_txreconciliation.PreRegisterPeer(pfrom->GetId());
+                    connman.PushMessage(pfrom, CNetMsgMaker(INIT_PROTO_VERSION).Make(NetMsgType::SENDTXRCNCL, erlay::TXRECON_VERSION, localSalt));
+                }
             }
         }
 
@@ -1730,6 +1755,23 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         }
         pfrom->fSuccessfullyConnected = true;
 
+        if (GetBoolArg("-txreconciliation", true) &&
+            !GetBoolArg("-blocksonly", false) &&
+            !pfrom->IsBlockOnlyConn() &&
+            !pfrom->fFeeler &&
+            pfrom->fRelayTxes &&
+            pfrom->m_wtxid_relay.load() &&
+            pfrom->m_peer_sent_txrcncl.load() &&
+            g_txreconciliation.RegisterPeer(
+                pfrom->GetId(),
+                pfrom->fInbound,
+                pfrom->m_peer_recon_version.load(),
+                pfrom->m_peer_recon_salt.load())) {
+            pfrom->m_txreconciliation.store(true);
+        } else {
+            g_txreconciliation.ForgetPeer(pfrom->GetId());
+        }
+
         // Sync cached current-tip ADAM solutions to newly connected peers so
         // reconnecting or restarting nodes receive solutions broadcast prior to VERACK.
         bool expectedAdamSolSync = false;
@@ -1785,6 +1827,160 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             return true;
         }
         pfrom->m_wtxid_relay = true;
+        return true;
+    }
+
+    else if (strCommand == NetMsgType::SENDTXRCNCL) {
+        if (pfrom->fSuccessfullyConnected) {
+            LogPrint(BCLog::NET, "Disconnecting peer=%d for sending sendtxrcncl after verack\n", pfrom->id);
+            pfrom->fDisconnect = true;
+            return true;
+        }
+        uint32_t reconVersion = 0;
+        uint64_t remoteSalt = 0;
+        vRecv >> reconVersion >> remoteSalt;
+        if (reconVersion < 1 || pfrom->m_peer_sent_txrcncl.load()) {
+            LogPrint(BCLog::NET, "Ignoring invalid/duplicate sendtxrcncl (ver=%u) from peer=%d\n", reconVersion, pfrom->id);
+            return true;
+        }
+        pfrom->m_peer_recon_version.store(reconVersion);
+        pfrom->m_peer_recon_salt.store(remoteSalt);
+        pfrom->m_peer_sent_txrcncl.store(true);
+        return true;
+    }
+
+    else if (strCommand == NetMsgType::REQRECON) {
+        if (!pfrom->fSuccessfullyConnected || !pfrom->m_txreconciliation.load()) {
+            LOCK(cs_main);
+            Misbehaving(pfrom->GetId(), 20);
+            return true;
+        }
+        uint16_t setSize = 0;
+        uint16_t qCoeff = 0;
+        vRecv >> setSize >> qCoeff;
+        std::vector<unsigned char> sketchBytes;
+        std::vector<uint256> vFloodFallback;
+        const erlay::ReconResult res = g_txreconciliation.RespondToReqRecon(
+            pfrom->GetId(), setSize, qCoeff, sketchBytes, vFloodFallback);
+        if (res == erlay::ReconResult::PROTOCOL_ERROR) {
+            LOCK(cs_main);
+            Misbehaving(pfrom->GetId(), 20);
+            return true;
+        }
+        if (res == erlay::ReconResult::FLOOD_FALLBACK) {
+            for (const uint256& wtxid : vFloodFallback) {
+                pfrom->PushInventory(CInv(MSG_WTX, wtxid));
+            }
+            connman.PushMessage(pfrom, msgMaker.Make(NetMsgType::SKETCH, std::vector<unsigned char>{}));
+            return true;
+        }
+        connman.PushMessage(pfrom, msgMaker.Make(NetMsgType::SKETCH, sketchBytes));
+        return true;
+    }
+
+    else if (strCommand == NetMsgType::REQSKETCHEXT) {
+        if (!pfrom->fSuccessfullyConnected || !pfrom->m_txreconciliation.load()) {
+            LOCK(cs_main);
+            Misbehaving(pfrom->GetId(), 20);
+            return true;
+        }
+        std::vector<unsigned char> sketchBytes;
+        std::vector<uint256> vFloodFallback;
+        const erlay::ReconResult res = g_txreconciliation.RespondToReqSketchExt(
+            pfrom->GetId(), sketchBytes, vFloodFallback);
+        if (res == erlay::ReconResult::PROTOCOL_ERROR) {
+            LOCK(cs_main);
+            Misbehaving(pfrom->GetId(), 20);
+            return true;
+        }
+        if (res == erlay::ReconResult::FLOOD_FALLBACK) {
+            for (const uint256& wtxid : vFloodFallback) {
+                pfrom->PushInventory(CInv(MSG_WTX, wtxid));
+            }
+            connman.PushMessage(pfrom, msgMaker.Make(NetMsgType::SKETCH, std::vector<unsigned char>{}));
+            return true;
+        }
+        connman.PushMessage(pfrom, msgMaker.Make(NetMsgType::SKETCH, sketchBytes));
+        return true;
+    }
+
+    else if (strCommand == NetMsgType::SKETCH) {
+        if (!pfrom->fSuccessfullyConnected || !pfrom->m_txreconciliation.load()) {
+            LOCK(cs_main);
+            Misbehaving(pfrom->GetId(), 20);
+            return true;
+        }
+        const uint64_t nBytes = ReadCompactSize(vRecv);
+        if (nBytes > erlay::MAX_ERLAY_SKETCH_CAPACITY * 4) {
+            LOCK(cs_main);
+            Misbehaving(pfrom->GetId(), 20);
+            return true;
+        }
+        std::vector<unsigned char> sketchBytes(static_cast<size_t>(nBytes));
+        if (nBytes > 0) {
+            vRecv.read(reinterpret_cast<char*>(sketchBytes.data()), static_cast<size_t>(nBytes));
+        }
+        std::vector<uint256> vMissingForRemote;
+        std::vector<uint32_t> vAskShortIds;
+        std::vector<uint256> vFloodFallback;
+        const erlay::ReconResult res = g_txreconciliation.ProcessSketch(
+            pfrom->GetId(), sketchBytes, vMissingForRemote, vAskShortIds, vFloodFallback);
+        if (res == erlay::ReconResult::PROTOCOL_ERROR) {
+            LOCK(cs_main);
+            Misbehaving(pfrom->GetId(), 20);
+            return true;
+        }
+        if (res == erlay::ReconResult::NEED_EXTENSION) {
+            connman.PushMessage(pfrom, msgMaker.Make(NetMsgType::REQSKETCHEXT));
+            return true;
+        }
+        if (res == erlay::ReconResult::FLOOD_FALLBACK) {
+            for (const uint256& wtxid : vFloodFallback) {
+                pfrom->PushInventory(CInv(MSG_WTX, wtxid));
+            }
+            // Only notify responder if responder actually kept an open RESPONDING round (non-empty sketch).
+            if (!sketchBytes.empty()) {
+                std::vector<uint32_t> noIds;
+                connman.PushMessage(pfrom, msgMaker.Make(NetMsgType::RECONCILDIFF, false, noIds));
+            }
+            return true;
+        }
+        for (const uint256& wtxid : vMissingForRemote) {
+            pfrom->PushInventory(CInv(MSG_WTX, wtxid));
+        }
+        connman.PushMessage(pfrom, msgMaker.Make(NetMsgType::RECONCILDIFF, true, vAskShortIds));
+        return true;
+    }
+
+    else if (strCommand == NetMsgType::RECONCILDIFF) {
+        if (!pfrom->fSuccessfullyConnected || !pfrom->m_txreconciliation.load()) {
+            LOCK(cs_main);
+            Misbehaving(pfrom->GetId(), 20);
+            return true;
+        }
+        bool success = false;
+        vRecv >> success;
+        const uint64_t nAsk = ReadCompactSize(vRecv);
+        if (nAsk > erlay::MAX_ERLAY_RECON_SET_SIZE) {
+            LOCK(cs_main);
+            Misbehaving(pfrom->GetId(), 20);
+            return true;
+        }
+        std::vector<uint32_t> askShortIds(static_cast<size_t>(nAsk));
+        for (size_t i = 0; i < askShortIds.size(); ++i) {
+            vRecv >> askShortIds[i];
+        }
+        std::vector<uint256> vWtxidsToAnnounce;
+        const erlay::ReconResult res = g_txreconciliation.ProcessReconcilDiff(
+            pfrom->GetId(), success, askShortIds, vWtxidsToAnnounce);
+        if (res == erlay::ReconResult::PROTOCOL_ERROR) {
+            LOCK(cs_main);
+            Misbehaving(pfrom->GetId(), 20);
+            return true;
+        }
+        for (const uint256& wtxid : vWtxidsToAnnounce) {
+            pfrom->PushInventory(CInv(MSG_WTX, wtxid));
+        }
         return true;
     }
 
@@ -1968,8 +2164,13 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             if (fBlocksOnly && (baseType == MSG_TX || inv.type == MSG_WTX)) {
                 continue;
             }
-            if (inv.type == MSG_WTX && !pfrom->m_wtxid_relay.load()) {
-                continue;
+            if (inv.type == MSG_WTX) {
+                if (!pfrom->m_wtxid_relay.load()) {
+                    continue;
+                }
+                if (pfrom->m_txreconciliation.load()) {
+                    g_txreconciliation.RemoveTxFromReconcile(pfrom->GetId(), inv.hash);
+                }
             }
             if (!fAlreadyHave && !fImporting && !fReindex && !fIsBlock) {
                 if (inv.type == MSG_SHMN_OFFER) {
@@ -2159,6 +2360,9 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         pfrom->AddInventoryKnown(inv);
         if (wtxid != txid) {
             pfrom->AddInventoryKnown(CInv(MSG_WTX, wtxid));
+        }
+        if (pfrom->m_txreconciliation.load()) {
+            g_txreconciliation.RemoveTxFromReconcile(pfrom->GetId(), wtxid);
         }
 
         LOCK(cs_main);
@@ -4590,6 +4794,16 @@ bool SendMessages(CNode* pto, CConnman& connman, std::atomic<bool>& interruptMsg
         }
         if (!vInv.empty())
             connman.PushMessage(pto, msgMaker.Make(NetMsgType::INV, vInv));
+
+        // Periodically initiate BIP-330 Erlay set reconciliation with outbound full-relay peers
+        if (pto->m_txreconciliation.load() && !pto->fInbound && pto->fSuccessfullyConnected &&
+            !pto->IsBlockOnlyConn() && !GetBoolArg("-blocksonly", false)) {
+            uint16_t setSize = 0;
+            uint16_t qCoeff = 0;
+            if (g_txreconciliation.MaybeBeginReconciliation(pto->GetId(), nNow, setSize, qCoeff)) {
+                connman.PushMessage(pto, msgMaker.Make(NetMsgType::REQRECON, setSize, qCoeff));
+            }
+        }
 
         // Periodically send BIP133 feefilter
         if (pto->nNextSendFeefilter < nNow && pto->fSuccessfullyConnected && !pto->IsBlockOnlyConn()) {

@@ -521,6 +521,7 @@ public:
     uint32_t m_mapped_as;
     bool m_wants_addrv2{false};
     bool m_wtxid_relay{false};
+    bool m_txreconciliation{false};
 };
 
 
@@ -621,6 +622,10 @@ public:
     bool fRelayTxes;
     std::atomic<bool> m_wants_addrv2{false};
     std::atomic<bool> m_wtxid_relay{false};
+    std::atomic<bool> m_txreconciliation{false};
+    std::atomic<bool> m_peer_sent_txrcncl{false};
+    std::atomic<uint32_t> m_peer_recon_version{0};
+    std::atomic<uint64_t> m_peer_recon_salt{0};
     CSemaphoreGrant grantOutbound;
     RecursiveMutex cs_filter;
     CBloomFilter* pfilter;
@@ -846,6 +851,12 @@ public:
         } else {
             PushInventory(CInv(MSG_TX, txid));
         }
+    }
+
+    bool HasInventoryKnown(const uint256& hash)
+    {
+        LOCK(cs_inventory);
+        return filterInventoryKnown.contains(hash);
     }
 
     void AskFor(const CInv& inv);

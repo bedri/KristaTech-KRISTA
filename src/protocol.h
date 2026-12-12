@@ -254,6 +254,26 @@ extern const char* ADDRV2;
  */
 extern const char* WTXIDRELAY;
 /**
+ * Indicates BIP-330 transaction reconciliation support and peer salt.
+ */
+extern const char* SENDTXRCNCL;
+/**
+ * Requests a BIP-330 Erlay set-reconciliation sketch.
+ */
+extern const char* REQRECON;
+/**
+ * Requests an extended-capacity sketch after initial decode failure.
+ */
+extern const char* REQSKETCHEXT;
+/**
+ * Delivers serialized PinSketch syndromes for BIP-330 reconciliation.
+ */
+extern const char* SKETCH;
+/**
+ * Reports short TXIDs needed after reconciliation decoding.
+ */
+extern const char* RECONCILDIFF;
+/**
  * Requests BIP-157 compact block filters for a height range.
  */
 extern const char* GETCFILTERS;

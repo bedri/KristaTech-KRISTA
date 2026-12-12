@@ -219,6 +219,8 @@ BITCOIN_CORE_H = \
   utxo_snapshot.h \
   txmempool.h \
   txorphanage.h \
+  minisketch_erlay.h \
+  txreconciliation.h \
   guiinterface.h \
   guiinterfaceutil.h \
   uint256.h \
@@ -316,6 +318,8 @@ libbitcoin_server_a_SOURCES = \
   utxo_snapshot.cpp \
   txmempool.cpp \
   txorphanage.cpp \
+  minisketch_erlay.cpp \
+  txreconciliation.cpp \
   validation_adam.cpp \
   validation_treasury.cpp \
   validationinterface.cpp \

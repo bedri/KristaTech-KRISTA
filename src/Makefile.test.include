@@ -96,6 +96,7 @@ BITCOIN_TESTS =\
   test/assumeutxo_tests.cpp \
   test/blockencodings_tests.cpp \
   test/blockfilter_tests.cpp \
+  test/erlay_tests.cpp \
   test/muhash_tests.cpp \
   test/prune_tests.cpp \
   test/bip322_tests.cpp \
