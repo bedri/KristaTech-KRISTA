@@ -100,6 +100,7 @@ struct Params {
     int nAdamQuorumEnforcementHeight;
     int nZeroCoinOwnerAuthHeight{1};
     int nAdamEmergencyLivenessHeight{1};
+    int nAdamQuorumResilienceHeight{1};
 
     int GetAdamMinersCount(int /*nHeight*/) const {
         return ADAM_MODELD_MINERS_COUNT;

@@ -6419,4 +6419,236 @@ BOOST_AUTO_TEST_CASE(pos_coord_auction_no_premature_eviction_on_failed_guard)
     BOOST_CHECK(HasLocalCandidateInPoSCoordAuction(openParents[0], coordPk));
 }
 
+BOOST_AUTO_TEST_CASE(dalga3_pose_banned_mn_owner_excluded_from_miner_committee_test)
+{
+    BOOST_CHECK_EQUAL(Params(CBaseChainParams::MAIN).GetConsensus().nAdamQuorumResilienceHeight, 16600);
+    BOOST_CHECK_EQUAL(Params(CBaseChainParams::TESTNET).GetConsensus().nAdamQuorumResilienceHeight, 1);
+    BOOST_CHECK_EQUAL(Params(CBaseChainParams::REGTEST).GetConsensus().nAdamQuorumResilienceHeight, 1);
+
+    ScopedChainParams chainScope(CBaseChainParams::MAIN);
+    LOCK(cs_main);
+
+    std::unique_ptr<dip3::CDeterministicMNManager> origDip3 = std::move(deterministicMNManager);
+    CBlockIndex* const pOrigTip = chainActive.Tip();
+    BOOST_REQUIRE(pOrigTip != nullptr);
+    const uint256 origCoinsBest = pcoinsTip->GetBestBlock();
+
+    std::vector<uint256> vHashes;
+    std::vector<CBlockIndex*> vIndices;
+    std::vector<COutPoint> vAddedCoins;
+    std::map<uint256, uint256> savedSeeds;
+    std::map<uint256, uint256> savedSeedRev;
+    {
+        LOCK(cs_adam_seeds);
+        savedSeeds = mapAdamSeeds;
+        savedSeedRev = mapSeedToBlockHash;
+    }
+
+    struct Cleanup {
+        CBlockIndex* origTip;
+        uint256 origCoins;
+        std::unique_ptr<dip3::CDeterministicMNManager>& curDip3;
+        std::unique_ptr<dip3::CDeterministicMNManager> savedDip3;
+        std::vector<uint256>& hashes;
+        std::vector<CBlockIndex*>& idxs;
+        std::vector<COutPoint>& coins;
+        std::map<uint256, uint256>& seeds;
+        std::map<uint256, uint256>& seedRev;
+        ~Cleanup()
+        {
+            BumpAdamStateGen();
+            for (const COutPoint& o : coins) {
+                if (pcoinsTip->HaveCoin(o)) pcoinsTip->SpendCoin(o);
+            }
+            pcoinsTip->SetBestBlock(origCoins);
+            chainActive.SetTip(origTip);
+            for (size_t i = 0; i < idxs.size(); ++i) {
+                mapBlockIndex.erase(hashes[i]);
+                delete idxs[i];
+            }
+            {
+                LOCK(cs_adam_seeds);
+                mapAdamSeeds = seeds;
+                mapSeedToBlockHash = seedRev;
+            }
+            curDip3 = std::move(savedDip3);
+            InitializeAdamMinerRegCache(true);
+        }
+    } cleanup{pOrigTip, origCoinsBest, deterministicMNManager, std::move(origDip3), vHashes, vIndices, vAddedCoins, savedSeeds, savedSeedRev};
+
+    deterministicMNManager.reset(new dip3::CDeterministicMNManager(1 << 20, true, true));
+    InitializeAdamMinerRegCache(true);
+
+    // Keys: active MN, PoSe-banned MN, revoked MN, and 3 non-MN Coin-Lock miners
+    CKey kActive, kBanned, kRevoked;
+    kActive.MakeNewKey(true);
+    kBanned.MakeNewKey(true);
+    kRevoked.MakeNewKey(true);
+    const CPubKey pkActive = kActive.GetPubKey();
+    const CPubKey pkBanned = kBanned.GetPubKey();
+    const CPubKey pkRevoked = kRevoked.GetPubKey();
+
+    std::vector<CKey> minerKeys(3);
+    std::set<CPubKey> validMinerPks;
+    for (int i = 0; i < 3; ++i) {
+        minerKeys[i].MakeNewKey(true);
+        validMinerPks.insert(minerKeys[i].GetPubKey());
+    }
+
+    auto makeMn = [](int idx, const CPubKey& ownerPk, int banHeight, uint16_t revReason) -> dip3::CDeterministicMN {
+        CBLSSecretKey opSk;
+        opSk.MakeNewKey();
+        dip3::CDeterministicMN dmn;
+        CHashWriter hwPro(SER_GETHASH, 0);
+        hwPro << std::string("dalga3-adam-mn") << idx;
+        dmn.proTxHash = hwPro.GetHash();
+        dmn.internalId = static_cast<uint64_t>(idx + 1);
+        dmn.collateralOutpoint = COutPoint(uint256S("aa00000000000000000000000000000000000000000000000000000000000001"), static_cast<uint32_t>(idx));
+        dmn.state.nRegisteredHeight = 16000;
+        dmn.state.nOperatorKeyHeight = 16000;
+        dmn.state.nPoSeBanHeight = banHeight;
+        dmn.state.nRevocationReason = revReason;
+        dmn.state.pubKeyOwner = ownerPk;
+        dmn.state.blsPubKeyOperator = CBLSPubKey(opSk);
+        dmn.state.keyIDVoting = ownerPk.GetID();
+        dmn.state.scriptPayout = GetScriptForDestination(ownerPk.GetID());
+        return dmn;
+    };
+
+    dip3::CDeterministicMNList mnListBase;
+    mnListBase.nHeight = 16598;
+    mnListBase.AddMN(makeMn(0, pkActive, -1, 0));
+    mnListBase.AddMN(makeMn(1, pkBanned, 16590, 0)); // PoSe-banned
+    mnListBase.AddMN(makeMn(2, pkRevoked, -1, 1));   // Revoked
+
+    // Build synthetic chain headers 1..16599 and inject miner registrations into 16593..16597
+    static const COutPoint zcSentinel(uint256S("0000000000000000000000000000000000000000000000000000000000000001"), 0);
+    const uint256 mainZeroTarget = GetZeroCoinPoWLimit("main");
+
+    CBlockIndex* pPrev = pOrigTip;
+    for (int h = pOrigTip->nHeight + 1; h <= 16599; ++h) {
+        CBlock blk;
+        blk.nVersion = 12;
+        blk.hashPrevBlock = pPrev->GetBlockHash();
+        blk.nTime = static_cast<uint32_t>(1800000000U + h * 30U);
+        blk.nBits = 0x207fffff;
+        blk.nNonce = static_cast<uint32_t>(h);
+        CMutableTransaction cb;
+        cb.vin.emplace_back(COutPoint(), CScript() << h << OP_0);
+        cb.vout.emplace_back(0, CScript());
+        blk.vtx.push_back(cb);
+
+        if (h >= 16591 && h <= 16593) {
+            // 3 legitimate Coin-Lock non-MN miners (1 Coin-Lock tx per block per ADAM_MAX_COIN_LOCK_TX_PER_BLOCK; Mainnet nRegPeriod = 2880)
+            const int m = h - 16591;
+            CMutableTransaction mtx;
+            mtx.vin.emplace_back(COutPoint(uint256S("bb00000000000000000000000000000000000000000000000000000000000001"), static_cast<uint32_t>(m)));
+            mtx.vout.emplace_back(MINER_REGISTRATION_LOCK_AMOUNT, BuildTestCoinLockScript(minerKeys[m], h + 3000));
+            CTransaction tx(mtx);
+            COutPoint outp(tx.GetHash(), 0);
+            pcoinsTip->AddCoin(outp, Coin(tx.vout[0], h, false, false), true);
+            vAddedCoins.push_back(outp);
+            blk.vtx.push_back(tx);
+        } else if (h == 16594) {
+            // Banned MN owner submits Coin-Lock registration trying to re-enter ADAM miner committee
+            CMutableTransaction mtxBanCl;
+            mtxBanCl.vin.emplace_back(COutPoint(uint256S("bc00000000000000000000000000000000000000000000000000000000000001"), 0));
+            mtxBanCl.vout.emplace_back(MINER_REGISTRATION_LOCK_AMOUNT, BuildTestCoinLockScript(kBanned, h + 3000));
+            CTransaction txBanCl(mtxBanCl);
+            COutPoint outBanCl(txBanCl.GetHash(), 0);
+            pcoinsTip->AddCoin(outBanCl, Coin(txBanCl.vout[0], h, false, false), true);
+            vAddedCoins.push_back(outBanCl);
+            blk.vtx.push_back(txBanCl);
+        } else if (h == 16595) {
+            // Revoked MN owner submits Free-Entry Zero-Coin registration trying to re-enter ADAM miner committee
+            const uint256 chHash = pPrev->GetBlockHash();
+            const CBLSPubKey blsRev = DeriveTestBlsPubKey(kRevoked);
+            const uint32_t nonceRev = SolveZeroCoinPoWForTest(pkRevoked, chHash, mainZeroTarget, blsRev);
+            CMutableTransaction ztx;
+            ztx.vin.emplace_back(zcSentinel);
+            ztx.vout.emplace_back(0, BuildTestPoWLockScript(kRevoked, chHash, nonceRev, h + 260));
+            SignZeroCoinTxForTest(ztx, kRevoked);
+            blk.vtx.push_back(CTransaction(ztx));
+        }
+
+        blk.hashMerkleRoot = BlockMerkleRoot(blk);
+        const uint256 bh = blk.GetHash();
+        vHashes.push_back(bh);
+        CBlockIndex* pIdx = new CBlockIndex(blk);
+        pIdx->nHeight = h;
+        pIdx->pprev = pPrev;
+        auto ins = mapBlockIndex.emplace(bh, pIdx);
+        pIdx->phashBlock = &(ins.first->first);
+        pIdx->BuildSkip();
+        vIndices.push_back(pIdx);
+        chainActive.SetTip(pIdx);
+
+        if (h >= 16591 && h <= 16595) {
+            pcoinsTip->SetBestBlock(bh);
+            RegisterBlockAdamActivity(blk, h, pcoinsTip);
+        }
+        pPrev = pIdx;
+    }
+
+    // Commit DIP3 MN list at both pre-activation tip (16598 -> next height 16599) and post-activation tip (16599 -> next height 16600)
+    CBlockIndex* pIdx16598 = chainActive[16598];
+    CBlockIndex* pIdx16599 = chainActive[16599];
+    mnListBase.nHeight = 16598;
+    mnListBase.blockHash = pIdx16598->GetBlockHash();
+    BOOST_REQUIRE(deterministicMNManager->CommitBlockList(pIdx16598->GetBlockHash(), mnListBase, uint256()));
+    mnListBase.nHeight = 16599;
+    mnListBase.blockHash = pIdx16599->GetBlockHash();
+    BOOST_REQUIRE(deterministicMNManager->CommitBlockList(pIdx16599->GetBlockHash(), mnListBase, uint256()));
+
+    // 1. Pre-activation boundary (pindexTip = 16598, next height = 16599 < 16600):
+    // Banned & revoked MN owners are NOT yet filtered by #19 (preserves historical consensus).
+    pcoinsTip->SetBestBlock(pIdx16598->GetBlockHash());
+    BumpAdamStateGen();
+    CAdamMinerPoolSnapshotCPtr snapPre = GetAdamMinerPoolSnapshot(16598, pcoinsTip, pIdx16598);
+    BOOST_REQUIRE(snapPre != nullptr);
+    BOOST_CHECK(snapPre->setMasternodeKeys.count(pkActive) == 1);
+    BOOST_CHECK(snapPre->setMasternodeKeys.count(pkBanned) == 0);
+    BOOST_CHECK(snapPre->setMasternodeKeys.count(pkRevoked) == 0);
+    BOOST_CHECK(std::find(snapPre->vPool.begin(), snapPre->vPool.end(), pkBanned) != snapPre->vPool.end());
+    BOOST_CHECK(snapPre->setCoinLockKeys.count(pkBanned) == 1);
+    BOOST_CHECK(std::find(snapPre->vPool.begin(), snapPre->vPool.end(), pkRevoked) != snapPre->vPool.end());
+
+    // 2. Post-activation boundary (pindexTip = 16599, next height = 16600 >= 16600):
+    // Both PoSe-banned and revoked MN owners are strictly excluded from vPool, coinLock, and committee election.
+    pcoinsTip->SetBestBlock(pIdx16599->GetBlockHash());
+    BumpAdamStateGen();
+    CAdamMinerPoolSnapshotCPtr snapPost = GetAdamMinerPoolSnapshot(16599, pcoinsTip, pIdx16599);
+    BOOST_REQUIRE(snapPost != nullptr);
+    BOOST_CHECK(snapPost->setMasternodeKeys.count(pkActive) == 1);
+    BOOST_CHECK(snapPost->setMasternodeKeys.count(pkBanned) == 0);
+    BOOST_CHECK(snapPost->setMasternodeKeys.count(pkRevoked) == 0);
+    BOOST_CHECK(std::find(snapPost->vPool.begin(), snapPost->vPool.end(), pkBanned) == snapPost->vPool.end());
+    BOOST_CHECK(snapPost->setCoinLockKeys.count(pkBanned) == 0);
+    BOOST_CHECK(std::find(snapPost->vPool.begin(), snapPost->vPool.end(), pkRevoked) == snapPost->vPool.end());
+    for (const auto& mp : validMinerPks) {
+        BOOST_CHECK(std::find(snapPost->vPool.begin(), snapPost->vPool.end(), mp) != snapPost->vPool.end());
+        BOOST_CHECK(snapPost->setCoinLockKeys.count(mp) == 1);
+    }
+
+    // Verify SelectAdamNodes at height 16600 elects pkActive as coordinator and excludes pkBanned/pkRevoked from committee
+    const uint256 seed16599 = uint256S("ccc1659900000000000000000000000000000000000000000000000000000003");
+    {
+        LOCK(cs_adam_seeds);
+        CacheAdamSeedLocked(pIdx16599->GetBlockHash(), seed16599);
+    }
+    std::vector<CPubKey> vSelected;
+    std::vector<CPubKey> vStandby;
+    CPubKey coord;
+    BOOST_REQUIRE(SelectAdamNodes(seed16599, Params().GetConsensus(), vSelected, coord, 16600, pcoinsTip, &vStandby, pIdx16599));
+    BOOST_CHECK(coord == pkActive);
+    BOOST_CHECK_EQUAL(vSelected.size(), 3U);
+    BOOST_CHECK(std::find(vSelected.begin(), vSelected.end(), pkBanned) == vSelected.end());
+    BOOST_CHECK(std::find(vSelected.begin(), vSelected.end(), pkRevoked) == vSelected.end());
+    BOOST_CHECK(std::find(vStandby.begin(), vStandby.end(), pkBanned) == vStandby.end());
+    BOOST_CHECK(std::find(vStandby.begin(), vStandby.end(), pkRevoked) == vStandby.end());
+    for (const auto& spk : vSelected) {
+        BOOST_CHECK(validMinerPks.count(spk) == 1);
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()

@@ -143,6 +143,7 @@ public:
         consensus.nAdamQuorumEnforcementHeight = 200;
         consensus.nZeroCoinOwnerAuthHeight = 6500;
         consensus.nAdamEmergencyLivenessHeight = 12165;
+        consensus.nAdamQuorumResilienceHeight = 16600;
 
         // KTDIP3 parameters
         consensus.nPoseReviveCooldownBlocks = 120;
@@ -249,6 +250,7 @@ public:
         consensus.nAdamQuorumEnforcementHeight = 0;
         consensus.nZeroCoinOwnerAuthHeight = 1;
         consensus.nAdamEmergencyLivenessHeight = 1;
+        consensus.nAdamQuorumResilienceHeight = 1;
 
         // KTDIP3 parameters
         consensus.nPoseReviveCooldownBlocks = 12;
@@ -359,6 +361,7 @@ public:
         consensus.nAdamQuorumEnforcementHeight = 0;
         consensus.nZeroCoinOwnerAuthHeight = 1;
         consensus.nAdamEmergencyLivenessHeight = 1;
+        consensus.nAdamQuorumResilienceHeight = 1;
 
         // KTDIP3 parameters
         consensus.nPoseReviveCooldownBlocks = 12;

@@ -769,12 +769,18 @@ CAdamMinerPoolSnapshotCPtr GetAdamMinerPoolSnapshot(int nHeight, const CCoinsVie
     const size_t maxZeroCoinOrdered = MAX_ZEROCOIN_BOOTSTRAP_MINERS_FAIRNESS;
     const size_t maxZeroCoinCap = MAX_ZEROCOIN_BOOTSTRAP_MINERS_FAIRNESS;
 
+    const bool fExcludeInactiveMnOwners = ((currentRefHeight + 1) >= Params().GetConsensus().nAdamQuorumResilienceHeight);
+    std::set<CPubKey> allRegisteredMnOwnerKeys;
+
     if (deterministicMNManager) {
         const dip3::CDeterministicMNListCPtr mnList = pindexTip
             ? deterministicMNManager->GetListForBlockPtr(pindexTip)
             : deterministicMNManager->GetListAtChainTipPtr();
         for (const auto& kv : mnList->mapMNs) {
             const auto& dmn = kv.second;
+            if (fExcludeInactiveMnOwners && dmn.state.pubKeyOwner.IsValid()) {
+                allRegisteredMnOwnerKeys.insert(dmn.state.pubKeyOwner);
+            }
             if (!dmn.state.IsValid()) {
                 continue;
             }
@@ -788,6 +794,13 @@ CAdamMinerPoolSnapshotCPtr GetAdamMinerPoolSnapshot(int nHeight, const CCoinsVie
             const int nMnKeyHeight = (dmn.state.nOperatorKeyHeight >= 0) ? dmn.state.nOperatorKeyHeight : dmn.state.nRegisteredHeight;
             if (nMnKeyHeight >= 0 && (currentRefHeight + 1 - nMnKeyHeight) >= ADAM_VRF_KEY_MATURITY) {
                 maturedKeys.insert(dmn.state.pubKeyOwner);
+            }
+        }
+        if (fExcludeInactiveMnOwners) {
+            for (const auto& regMnPk : allRegisteredMnOwnerKeys) {
+                if (!masternodeKeys.count(regMnPk)) {
+                    uniqueKeys.erase(regMnPk);
+                }
             }
         }
     }
@@ -855,6 +868,9 @@ CAdamMinerPoolSnapshotCPtr GetAdamMinerPoolSnapshot(int nHeight, const CCoinsVie
                 if (entry.lockTime >= LOCKTIME_THRESHOLD) continue;
                 if (!entry.blsPubKey.IsValid()) continue;
                 if (entry.isCoinLock) {
+                    if (fExcludeInactiveMnOwners && allRegisteredMnOwnerKeys.count(entry.pubkey) && !masternodeKeys.count(entry.pubkey)) {
+                        continue;
+                    }
                     if (entry.lockTime < pindex->nHeight + nRegPeriod) continue;
                     if (!hasCoinAtRefTip(entry, pindex->nHeight)) continue;
                     auto itUsed = mapUsedBlsToOwner.find(entry.blsPubKey);
@@ -891,6 +907,9 @@ CAdamMinerPoolSnapshotCPtr GetAdamMinerPoolSnapshot(int nHeight, const CCoinsVie
                         }
                     }
                 } else if (entry.nValue == 0) {
+                    if (fExcludeInactiveMnOwners && allRegisteredMnOwnerKeys.count(entry.pubkey) && !masternodeKeys.count(entry.pubkey)) {
+                        continue;
+                    }
                     if (entry.lockTime < pindex->nHeight + GetZeroCoinRegPeriod(pindex->nHeight)) continue;
                     const int64_t nEffectiveExpiry = std::min<int64_t>(entry.lockTime, (int64_t)pindex->nHeight + nZeroActivePeriod);
                     if (nTipHeight >= nEffectiveExpiry) continue;
@@ -999,7 +1018,7 @@ CAdamMinerPoolSnapshotCPtr GetAdamMinerPoolSnapshot(int nHeight, const CCoinsVie
                         : (pcur->nHeight > 1 && (pcur->nHeight - 1) <= chainActive.Height() ? chainActive[pcur->nHeight - 1] : nullptr);
                 }
                 for (const auto& k : activeBootstrapKeys) {
-                    if (masternodeKeys.count(k)) continue;
+                    if (masternodeKeys.count(k) || (fExcludeInactiveMnOwners && allRegisteredMnOwnerKeys.count(k))) continue;
                     const size_t curNonMn = (uniqueKeys.size() >= masternodeKeys.size()) ? (uniqueKeys.size() - masternodeKeys.size()) : 0;
                     if (curNonMn >= maxBootstrapPoolSize) break;
                     if (uniqueKeys.insert(k).second) {

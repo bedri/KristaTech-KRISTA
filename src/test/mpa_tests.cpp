@@ -4259,4 +4259,230 @@ BOOST_AUTO_TEST_CASE(llmq_block_qsig_ram_cache_and_cv_wakeup_test)
     }
 }
 
+BOOST_AUTO_TEST_CASE(dalga3_llmq_mid_epoch_turnover_and_0_miner_resilience_test)
+{
+    BOOST_CHECK_EQUAL(Params(CBaseChainParams::MAIN).GetConsensus().nAdamQuorumResilienceHeight, 16600);
+    BOOST_CHECK_EQUAL(Params(CBaseChainParams::TESTNET).GetConsensus().nAdamQuorumResilienceHeight, 1);
+    BOOST_CHECK_EQUAL(Params(CBaseChainParams::REGTEST).GetConsensus().nAdamQuorumResilienceHeight, 1);
+
+    ScopedMpaChainParams chainScope(CBaseChainParams::MAIN);
+    LOCK(cs_main);
+
+    std::unique_ptr<dip3::CDeterministicMNManager> origDip3 = std::move(deterministicMNManager);
+    CBlockIndex* const pOrigTip = chainActive.Tip();
+    BOOST_REQUIRE(pOrigTip != nullptr);
+    const uint256 origCoinsBest = pcoinsTip->GetBestBlock();
+
+    std::vector<uint256> vHashes;
+    std::vector<CBlockIndex*> vIndices;
+    std::map<uint256, uint256> savedSeeds;
+    std::map<uint256, uint256> savedSeedRev;
+    {
+        LOCK(cs_adam_seeds);
+        savedSeeds = mapAdamSeeds;
+        savedSeedRev = mapSeedToBlockHash;
+    }
+
+    struct Cleanup {
+        CBlockIndex* origTip;
+        uint256 origCoins;
+        std::unique_ptr<dip3::CDeterministicMNManager>& curDip3;
+        std::unique_ptr<dip3::CDeterministicMNManager> savedDip3;
+        std::vector<uint256>& hashes;
+        std::vector<CBlockIndex*>& idxs;
+        std::map<uint256, uint256>& seeds;
+        std::map<uint256, uint256>& seedRev;
+        ~Cleanup()
+        {
+            llmq::ClearQuorumCache();
+            BumpAdamStateGen();
+            pcoinsTip->SetBestBlock(origCoins);
+            chainActive.SetTip(origTip);
+            for (size_t i = 0; i < idxs.size(); ++i) {
+                mapBlockIndex.erase(hashes[i]);
+                delete idxs[i];
+            }
+            {
+                LOCK(cs_adam_seeds);
+                mapAdamSeeds = seeds;
+                mapSeedToBlockHash = seedRev;
+            }
+            curDip3 = std::move(savedDip3);
+            InitializeAdamMinerRegCache(true);
+        }
+    } cleanup{pOrigTip, origCoinsBest, deterministicMNManager, std::move(origDip3), vHashes, vIndices, savedSeeds, savedSeedRev};
+
+    deterministicMNManager.reset(new dip3::CDeterministicMNManager(1 << 20, true, true));
+    llmq::ClearQuorumCache();
+    InitializeAdamMinerRegCache(true);
+
+    // Build lightweight synthetic CBlockIndex chain from pOrigTip->nHeight + 1 up to 16655
+    CBlockIndex* pPrev = pOrigTip;
+    for (int h = pOrigTip->nHeight + 1; h <= 16655; ++h) {
+        CHashWriter hw(SER_GETHASH, 0);
+        hw << std::string("dalga3-llmq-chain") << h;
+        const uint256 bh = hw.GetHash();
+        vHashes.push_back(bh);
+        CBlockIndex* pIdx = new CBlockIndex();
+        pIdx->nVersion = 12;
+        pIdx->nHeight = h;
+        pIdx->nTime = static_cast<uint32_t>(1800000000U + h * 30U);
+        pIdx->pprev = pPrev;
+        auto ins = mapBlockIndex.emplace(bh, pIdx);
+        pIdx->phashBlock = &(ins.first->first);
+        pIdx->BuildSkip();
+        vIndices.push_back(pIdx);
+        pPrev = pIdx;
+    }
+    chainActive.SetTip(pPrev);
+
+    // Seed deterministic ADAM seeds for epoch seed heights 16499 and 16599
+    {
+        LOCK(cs_adam_seeds);
+        CacheAdamSeedLocked(chainActive[16499]->GetBlockHash(), uint256S("aaa1649900000000000000000000000000000000000000000000000000000001"));
+        CacheAdamSeedLocked(chainActive[16599]->GetBlockHash(), uint256S("bbb1659900000000000000000000000000000000000000000000000000000002"));
+    }
+
+    auto makeMn = [](int idx, bool fBanned, int banHeight, int regHeight) -> dip3::CDeterministicMN {
+        CKey ownerKey;
+        ownerKey.MakeNewKey(true);
+        CBLSSecretKey opSk;
+        opSk.MakeNewKey();
+        dip3::CDeterministicMN dmn;
+        CHashWriter hwPro(SER_GETHASH, 0);
+        hwPro << std::string("dalga3-mn-protx") << idx;
+        dmn.proTxHash = hwPro.GetHash();
+        dmn.internalId = static_cast<uint64_t>(idx + 1);
+        dmn.collateralOutpoint = COutPoint(uint256S("9900000000000000000000000000000000000000000000000000000000000001"), static_cast<uint32_t>(idx));
+        dmn.state.nRegisteredHeight = regHeight;
+        dmn.state.nOperatorKeyHeight = regHeight;
+        dmn.state.nPoSeBanHeight = fBanned ? banHeight : -1;
+        dmn.state.pubKeyOwner = ownerKey.GetPubKey();
+        dmn.state.blsPubKeyOperator = CBLSPubKey(opSk);
+        dmn.state.keyIDVoting = dmn.state.pubKeyOwner.GetID();
+        dmn.state.scriptPayout = GetScriptForDestination(dmn.state.pubKeyOwner.GetID());
+        return dmn;
+    };
+
+    std::vector<dip3::CDeterministicMN> oldMns; // MN0..MN4
+    std::vector<dip3::CDeterministicMN> newMns; // MN5..MN9
+    std::set<CPubKey> oldPks, newPks;
+    for (int i = 0; i < 5; ++i) {
+        oldMns.push_back(makeMn(i, false, -1, 16400));
+        oldPks.insert(oldMns.back().state.pubKeyOwner);
+        newMns.push_back(makeMn(5 + i, false, -1, 16510));
+        newPks.insert(newMns.back().state.pubKeyOwner);
+    }
+
+    // Helper to build a CDeterministicMNList at block index pIdx
+    auto commitListAt = [&](CBlockIndex* pIdx, const std::vector<dip3::CDeterministicMN>& mns) {
+        dip3::CDeterministicMNList lst;
+        lst.nHeight = pIdx->nHeight;
+        lst.blockHash = pIdx->GetBlockHash();
+        for (const auto& m : mns) {
+            lst.AddMN(m);
+        }
+        BOOST_REQUIRE(deterministicMNManager->CommitBlockList(pIdx->GetBlockHash(), lst, uint256()));
+    };
+
+    // --- 1. Pre-activation (h = 16550 < 16600): snapHeight=16498 has MN0..MN4; p16549 has all MN0..MN4 PoSe-banned + MN5..MN9 active; 0 miners -> 0 members ---
+    {
+        commitListAt(chainActive[16498], oldMns);
+        std::vector<dip3::CDeterministicMN> cur16549;
+        for (auto m : oldMns) {
+            m.state.nPoSeBanHeight = 16520;
+            cur16549.push_back(m);
+        }
+        for (const auto& m : newMns) {
+            cur16549.push_back(m);
+        }
+        commitListAt(chainActive[16549], cur16549);
+
+        pcoinsTip->SetBestBlock(chainActive[16549]->GetBlockHash());
+        llmq::ClearQuorumCache();
+        const std::vector<llmq::CQuorumMember> qPre = llmq::ElectQuorumMembers(16550, 0, chainActive[16549], pcoinsTip);
+        BOOST_CHECK(qPre.empty());
+    }
+
+    // --- 2. Post-activation Case A: Total Mid-Epoch Turnover (h = 16650 >= 16600) with 0 miners -> 5 valid members from MN5..MN9 ---
+    {
+        commitListAt(chainActive[16598], oldMns);
+        std::vector<dip3::CDeterministicMN> cur16649;
+        for (auto m : oldMns) {
+            m.state.nPoSeBanHeight = 16620;
+            cur16649.push_back(m);
+        }
+        for (const auto& m : newMns) {
+            cur16649.push_back(m);
+        }
+        commitListAt(chainActive[16649], cur16649);
+
+        pcoinsTip->SetBestBlock(chainActive[16649]->GetBlockHash());
+        llmq::ClearQuorumCache();
+        const std::vector<llmq::CQuorumMember> qPostFull = llmq::ElectQuorumMembers(16650, 0, chainActive[16649], pcoinsTip);
+        BOOST_REQUIRE_EQUAL(qPostFull.size(), 5U);
+        std::set<CPubKey> seen;
+        for (const auto& mem : qPostFull) {
+            BOOST_CHECK(newPks.count(mem.pubKeyMasternode) > 0);
+            BOOST_CHECK(oldPks.count(mem.pubKeyMasternode) == 0);
+            BOOST_CHECK(mem.blsPubKey.IsValid());
+            BOOST_CHECK(seen.insert(mem.pubKeyMasternode).second);
+        }
+    }
+
+    // --- 3. Post-activation Case B: Partial Turnover Priority (h = 16651 >= 16600) ---
+    // 2 snapshot survivors (MN0, MN1) + 5 post-snapshot active MNs (MN5..MN9) -> MN0 & MN1 MUST be included, remaining 3 from MN5..MN9
+    {
+        std::vector<dip3::CDeterministicMN> cur16650;
+        for (int i = 0; i < 5; ++i) {
+            auto m = oldMns[i];
+            if (i >= 2) {
+                m.state.nPoSeBanHeight = 16630;
+            }
+            cur16650.push_back(m);
+        }
+        for (const auto& m : newMns) {
+            cur16650.push_back(m);
+        }
+        commitListAt(chainActive[16650], cur16650);
+
+        pcoinsTip->SetBestBlock(chainActive[16650]->GetBlockHash());
+        llmq::ClearQuorumCache();
+        const std::vector<llmq::CQuorumMember> qPostPartial = llmq::ElectQuorumMembers(16651, 0, chainActive[16650], pcoinsTip);
+        BOOST_REQUIRE_EQUAL(qPostPartial.size(), 5U);
+        std::set<CPubKey> electedPks;
+        for (const auto& mem : qPostPartial) {
+            BOOST_CHECK(mem.blsPubKey.IsValid());
+            electedPks.insert(mem.pubKeyMasternode);
+        }
+        BOOST_CHECK_EQUAL(electedPks.size(), 5U);
+        // Snapshot survivors MN0 and MN1 cannot be displaced
+        BOOST_CHECK(electedPks.count(oldMns[0].state.pubKeyOwner) == 1);
+        BOOST_CHECK(electedPks.count(oldMns[1].state.pubKeyOwner) == 1);
+        // No banned MNs MN2..MN4
+        for (int i = 2; i < 5; ++i) {
+            BOOST_CHECK(electedPks.count(oldMns[i].state.pubKeyOwner) == 0);
+        }
+    }
+
+    // --- 4. Post-activation Case C: Normal Snapshot (>= 5 survivors, h = 16652 >= 16600) ---
+    // All 5 MN0..MN4 valid alongside MN5..MN7 -> only snapshot members MN0..MN4 may be elected
+    {
+        std::vector<dip3::CDeterministicMN> cur16651 = oldMns;
+        for (int i = 0; i < 3; ++i) {
+            cur16651.push_back(newMns[i]);
+        }
+        commitListAt(chainActive[16651], cur16651);
+
+        pcoinsTip->SetBestBlock(chainActive[16651]->GetBlockHash());
+        llmq::ClearQuorumCache();
+        const std::vector<llmq::CQuorumMember> qNormal = llmq::ElectQuorumMembers(16652, 0, chainActive[16651], pcoinsTip);
+        BOOST_REQUIRE_EQUAL(qNormal.size(), 5U);
+        for (const auto& mem : qNormal) {
+            BOOST_CHECK(oldPks.count(mem.pubKeyMasternode) == 1);
+            BOOST_CHECK(newPks.count(mem.pubKeyMasternode) == 0);
+        }
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()

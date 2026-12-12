@@ -694,6 +694,7 @@ std::vector<CQuorumMember> ElectQuorumMembers(int nHeight, int nQuorumSize, cons
 
     const CBlockIndex* pSnapshotIdx = nullptr;
     std::vector<QuorumCandidate> enabledMns;
+    std::vector<QuorumCandidate> fallbackMns;
     dip3::CDeterministicMNListCPtr mnList;
     const bool fUseDip3 = (deterministicMNManager != nullptr);
     {
@@ -756,20 +757,25 @@ std::vector<CQuorumMember> ElectQuorumMembers(int nHeight, int nQuorumSize, cons
                     enabledMns.push_back(QuorumCandidate{dmn.collateralOutpoint, dmn.state.pubKeyOwner, dmn.proTxHash});
                 }
             }
+
+            // Height-gated mid-epoch turnover resilience: if snapshot survivors drop below 5,
+            // deterministically top up / fall back to currently valid MNs before returning empty or hitting 0-miner halt.
+            if (fHasSnapshot && enabledMns.size() < 5 &&
+                nHeight >= Params().GetConsensus().nAdamQuorumResilienceHeight) {
+                for (const auto& kv : mnList->mapMNs) {
+                    const dip3::CDeterministicMN& dmn = kv.second;
+                    if (!dmn.state.IsValid()) {
+                        continue;
+                    }
+                    if (dmn.state.pubKeyOwner.IsValid() && seenOutpoints.insert(dmn.collateralOutpoint).second) {
+                        fallbackMns.push_back(QuorumCandidate{dmn.collateralOutpoint, dmn.state.pubKeyOwner, dmn.proTxHash});
+                    }
+                }
+            }
         }
     }
 
-    std::sort(enabledMns.begin(), enabledMns.end(), [](const QuorumCandidate& a, const QuorumCandidate& b) {
-        if (a.collateralOutpoint != b.collateralOutpoint) {
-            return a.collateralOutpoint < b.collateralOutpoint;
-        }
-        if (a.proTxHash != b.proTxHash) {
-            return a.proTxHash < b.proTxHash;
-        }
-        return a.pubKeyMasternode < b.pubKeyMasternode;
-    });
-
-    const size_t nVerifiedOnChainMNs = enabledMns.size();
+    const size_t nVerifiedOnChainMNs = enabledMns.size() + fallbackMns.size();
     const int nEffectiveQuorumSize = (nQuorumSize > 0) ? nQuorumSize : GetTargetQuorumSize(nHeight, nVerifiedOnChainMNs);
 
     auto scoreCandidate = [&](const COutPoint& prevout, const uint256& proTxHash) -> uint256 {
@@ -781,19 +787,35 @@ std::vector<CQuorumMember> ElectQuorumMembers(int nHeight, int nQuorumSize, cons
         return ss.GetHash();
     };
 
-    // Sort verified Active Masternodes deterministically by score(seed, collateral outpoint, proTxHash)
-    std::vector<std::pair<uint256, QuorumCandidate>> sortedMns;
-    sortedMns.reserve(enabledMns.size());
-    for (const auto& cand : enabledMns) {
-        sortedMns.push_back({scoreCandidate(cand.collateralOutpoint, cand.proTxHash), cand});
-    }
-    std::sort(sortedMns.begin(), sortedMns.end(), [](const std::pair<uint256, QuorumCandidate>& a, const std::pair<uint256, QuorumCandidate>& b) {
-        return a.first < b.first;
-    });
-
     std::set<CPubKey> selectedPubKeys;
     std::set<CBLSPubKey> seenQuorumBlsKeys;
-    {
+    auto appendRankedCandidates = [&](std::vector<QuorumCandidate>& cands) {
+        std::sort(cands.begin(), cands.end(), [](const QuorumCandidate& a, const QuorumCandidate& b) {
+            if (a.collateralOutpoint != b.collateralOutpoint) {
+                return a.collateralOutpoint < b.collateralOutpoint;
+            }
+            if (a.proTxHash != b.proTxHash) {
+                return a.proTxHash < b.proTxHash;
+            }
+            return a.pubKeyMasternode < b.pubKeyMasternode;
+        });
+
+        // Sort verified Active Masternodes deterministically by score(seed, collateral outpoint, proTxHash)
+        std::vector<std::pair<uint256, QuorumCandidate>> sortedMns;
+        sortedMns.reserve(cands.size());
+        for (const auto& cand : cands) {
+            sortedMns.push_back({scoreCandidate(cand.collateralOutpoint, cand.proTxHash), cand});
+        }
+        std::sort(sortedMns.begin(), sortedMns.end(), [](const std::pair<uint256, QuorumCandidate>& a, const std::pair<uint256, QuorumCandidate>& b) {
+            if (a.first != b.first) {
+                return a.first < b.first;
+            }
+            if (a.second.collateralOutpoint != b.second.collateralOutpoint) {
+                return a.second.collateralOutpoint < b.second.collateralOutpoint;
+            }
+            return a.second.proTxHash < b.second.proTxHash;
+        });
+
         for (size_t i = 0; i < sortedMns.size() && members.size() < (size_t)nEffectiveQuorumSize; ++i) {
             const QuorumCandidate& mn = sortedMns[i].second;
             CBLSPubKey onChainBls;
@@ -813,6 +835,11 @@ std::vector<CQuorumMember> ElectQuorumMembers(int nHeight, int nQuorumSize, cons
             members.push_back(CQuorumMember(mn.collateralOutpoint, mn.pubKeyMasternode, onChainBls));
             selectedPubKeys.insert(mn.pubKeyMasternode);
         }
+    };
+
+    appendRankedCandidates(enabledMns);
+    if (!fallbackMns.empty() && members.size() < (size_t)nEffectiveQuorumSize) {
+        appendRankedCandidates(fallbackMns);
     }
 
     // Bootstrap fallback when < 5 verified Active Masternodes exist:
