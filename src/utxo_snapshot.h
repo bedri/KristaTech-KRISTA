@@ -15,9 +15,14 @@
 #include <string>
 
 static constexpr unsigned char KRISTA_SNAPSHOT_MAGIC[5] = {'k', 't', 'u', 'x', 'o'};
-static constexpr uint16_t KRISTA_SNAPSHOT_VERSION = 1;
+static constexpr uint16_t KRISTA_SNAPSHOT_VERSION = 2;
 static constexpr uint64_t MAX_SNAPSHOT_COINS = 100000000ULL;
 static constexpr uint64_t MAX_SNAPSHOT_REWARD_ENTRIES = 10000000ULL;
+static constexpr uint64_t MAX_SNAPSHOT_AUX_SEEDS = 16ULL;
+static constexpr uint64_t MAX_SNAPSHOT_AUX_DIP3_LISTS = 8ULL;
+static constexpr uint64_t MAX_SNAPSHOT_BLS_PINS = 200000ULL;
+static constexpr uint64_t MAX_SNAPSHOT_REG_BLOCKS = 4096ULL;
+static constexpr uint64_t MAX_SNAPSHOT_BOOTSTRAP_KEYS = 2048ULL;
 
 /**
  * Trusted AssumeUTXO commitment entry registered via -assumeutxo=<height>:<blockhash>:<snapshot_hash>
@@ -31,8 +36,9 @@ struct AssumeutxoData {
 };
 
 /**
- * Fixed-size (183-byte) binary metadata header committing jointly to KristaTech's
- * UTXO set (MuHash3072), DIP3 Deterministic Masternode List, and KTIP-0015 Reward Ledger.
+ * Fixed-size (279-byte) binary metadata header committing jointly to KristaTech's
+ * UTXO set (MuHash3072), DIP3 Deterministic Masternode List, KTIP-0015 Reward Ledger,
+ * PoS StakeModifierV2, ADAM seed, and epoch/registration consensus auxiliary state.
  */
 struct KristaSnapshotMetadata {
     unsigned char magic[5]{'k', 't', 'u', 'x', 'o'};
@@ -44,6 +50,9 @@ struct KristaSnapshotMetadata {
     uint256 utxo_muhash;
     uint256 dip3_list_hash;
     uint256 reward_ledger_hash;
+    uint256 stake_modifier_v2;
+    uint256 adam_seed;
+    uint256 consensus_aux_hash;
     uint256 snapshot_hash;
 
     ADD_SERIALIZE_METHODS;
@@ -60,11 +69,14 @@ struct KristaSnapshotMetadata {
         READWRITE(utxo_muhash);
         READWRITE(dip3_list_hash);
         READWRITE(reward_ledger_hash);
+        READWRITE(stake_modifier_v2);
+        READWRITE(adam_seed);
+        READWRITE(consensus_aux_hash);
         READWRITE(snapshot_hash);
     }
 };
 
-/** Compute the tagged SHA-256 tri-state commitment hash over all snapshot components. */
+/** Compute the tagged SHA-256 consensus commitment hash over all snapshot v2 components. */
 uint256 ComputeSnapshotCommitment(
     const CMessageHeader::MessageStartChars& networkMagic,
     const uint256& baseBlockHash,
@@ -72,7 +84,10 @@ uint256 ComputeSnapshotCommitment(
     uint64_t coinsCount,
     const uint256& utxoMuhash,
     const uint256& dip3ListHash,
-    const uint256& rewardLedgerHash);
+    const uint256& rewardLedgerHash,
+    const uint256& stakeModifierV2,
+    const uint256& adamSeed,
+    const uint256& consensusAuxHash);
 
 /** Register a trusted AssumeUTXO commitment for the current runtime session. */
 void RegisterTrustedAssumeutxo(const AssumeutxoData& data);

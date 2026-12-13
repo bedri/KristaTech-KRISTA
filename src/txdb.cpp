@@ -26,6 +26,7 @@ static const char DB_BEST_BLOCK = 'B';
 static const char DB_FLAG = 'F';
 static const char DB_REINDEX_FLAG = 'R';
 static const char DB_LAST_BLOCK = 'l';
+static const char DB_ADAM_SEED = 'A';
 
 namespace {
 
@@ -241,6 +242,16 @@ bool CBlockTreeDB::WriteInt(const std::string& name, int nValue)
 bool CBlockTreeDB::ReadInt(const std::string& name, int& nValue)
 {
     return Read(std::make_pair('I', name), nValue);
+}
+
+bool CBlockTreeDB::WriteAdamSeed(const uint256& blockHash, const uint256& seed)
+{
+    return Write(std::make_pair(DB_ADAM_SEED, blockHash), seed);
+}
+
+bool CBlockTreeDB::ReadAdamSeed(const uint256& blockHash, uint256& seedOut) const
+{
+    return Read(std::make_pair(DB_ADAM_SEED, blockHash), seedOut);
 }
 
 bool CBlockTreeDB::LoadBlockIndexGuts(boost::function<CBlockIndex*(const uint256&)> insertBlockIndex)

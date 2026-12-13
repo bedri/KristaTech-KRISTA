@@ -3823,6 +3823,9 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
             LOCK(cs_adam_seeds);
             CacheAdamSeedLocked(pindex->GetBlockHash(), newSeed);
         }
+        if (pblocktree && !newSeed.IsNull()) {
+            pblocktree->WriteAdamSeed(pindex->GetBlockHash(), newSeed);
+        }
     }
 
     if (!fJustCheck && !fVerifyingBlocks) {
@@ -4242,6 +4245,9 @@ bool static DisconnectTip(CValidationState& state)
 {
     CBlockIndex* pindexDelete = chainActive.Tip();
     assert(pindexDelete);
+    if (fAssumeUtxoLoaded && pindexDelete->nHeight <= g_snapshot_base_height && !(pindexDelete->nStatus & BLOCK_HAVE_DATA)) {
+        return state.Error("Refusing to disconnect below AssumeUTXO snapshot base without historical block data");
+    }
     // Read block from disk.
     CBlock block;
     if (!ReadBlockFromDisk(block, pindexDelete))
@@ -4529,8 +4535,10 @@ bool DisconnectBlocks(int nBlocks)
     CValidationState state;
 
     LogPrintf("%s: Got command to replay %d blocks\n", __func__, nBlocks);
-    for (int i = 0; i <= nBlocks; i++)
-        DisconnectTip(state);
+    for (int i = 0; i <= nBlocks; i++) {
+        if (!DisconnectTip(state))
+            return false;
+    }
 
     return true;
 }
@@ -4690,6 +4698,13 @@ static bool ActivateBestChainStep(CValidationState& state, CBlockIndex* pindexMo
     const CBlockIndex* pindexFork = chainActive.FindFork(pindexMostWork);
 
     // Disconnect active blocks which are no longer in the best chain.
+    if (fAssumeUtxoLoaded && g_snapshot_base_height > 0 && chainActive.Height() >= g_snapshot_base_height &&
+        (!pindexFork || pindexFork->nHeight < g_snapshot_base_height)) {
+        const CBlockIndex* pSnapIdx = chainActive[g_snapshot_base_height];
+        if (pSnapIdx && !(pSnapIdx->nStatus & BLOCK_HAVE_DATA)) {
+            return state.Error("Refusing reorg below AssumeUTXO snapshot base without historical block data");
+        }
+    }
     bool fBlocksDisconnected = false;
     while (chainActive.Tip() && chainActive.Tip() != pindexFork) {
         if (!DisconnectTip(state))
@@ -4874,6 +4889,14 @@ bool ActivateBestChain(CValidationState& state, const CBlock* pblock, bool fAlre
 bool InvalidateBlock(CValidationState& state, CBlockIndex* pindex)
 {
     AssertLockHeld(cs_main);
+
+    if (fAssumeUtxoLoaded && g_snapshot_base_height > 0 && chainActive.Contains(pindex) &&
+        pindex->nHeight <= g_snapshot_base_height) {
+        const CBlockIndex* pSnapIdx = chainActive[g_snapshot_base_height];
+        if (pSnapIdx && !(pSnapIdx->nStatus & BLOCK_HAVE_DATA)) {
+            return state.Error("Refusing to invalidate block at or below AssumeUTXO snapshot base without historical block data");
+        }
+    }
 
     // Mark the block itself as invalid.
     pindex->nStatus |= BLOCK_FAILED_VALID;
@@ -6355,7 +6378,13 @@ bool static LoadBlockIndexDB(std::string& strError)
 
     boost::this_thread::interruption_point();
 
-    // Check whether an AssumeUTXO snapshot has been loaded
+    // Check whether an incomplete or completed AssumeUTXO snapshot load is present
+    bool fSnapInProgress = false;
+    pblocktree->ReadFlag("assumeutxo_in_progress", fSnapInProgress);
+    if (fSnapInProgress) {
+        strError = _("Detected incomplete AssumeUTXO snapshot load; restart with -reindex.");
+        return false;
+    }
     pblocktree->ReadFlag("assumeutxo_loaded", fAssumeUtxoLoaded);
     int nSavedSnapChainTx = 0;
     if (fAssumeUtxoLoaded) {
@@ -6383,7 +6412,14 @@ bool static LoadBlockIndexDB(std::string& strError)
 
         CBlockIndex* pindex = item.second;
         pindex->nChainWork = (pindex->pprev ? pindex->pprev->nChainWork : 0) + GetBlockProof(*pindex);
-        if (pindex->nTx) {
+        const bool fSnapshotCandidate = (fAssumeUtxoLoaded && !g_snapshot_base_hash.IsNull() && pindex->GetBlockHash() == g_snapshot_base_hash);
+        if (fSnapshotCandidate) {
+            if (pindex->pprev && pindex->pprev->nChainTx && pindex->nTx) {
+                pindex->nChainTx = pindex->pprev->nChainTx + pindex->nTx;
+            } else {
+                pindex->nChainTx = static_cast<unsigned int>(std::max<int>(nSavedSnapChainTx, std::max<int>(static_cast<int>(pindex->nTx), 1)));
+            }
+        } else if (pindex->nTx) {
             if (pindex->pprev) {
                 if (pindex->pprev->nChainTx) {
                     pindex->nChainTx = pindex->pprev->nChainTx + pindex->nTx;
@@ -6394,10 +6430,7 @@ bool static LoadBlockIndexDB(std::string& strError)
             } else {
                 pindex->nChainTx = pindex->nTx;
             }
-        } else if (fAssumeUtxoLoaded && !g_snapshot_base_hash.IsNull() && pindex->GetBlockHash() == g_snapshot_base_hash) {
-            pindex->nChainTx = static_cast<unsigned int>(std::max(nSavedSnapChainTx, 1));
         }
-        const bool fSnapshotCandidate = (fAssumeUtxoLoaded && !g_snapshot_base_hash.IsNull() && pindex->GetBlockHash() == g_snapshot_base_hash);
         if (((pindex->nStatus & BLOCK_HAVE_DATA) && pindex->IsValid(BLOCK_VALID_TRANSACTIONS) && (pindex->nChainTx || pindex->pprev == NULL)) || fSnapshotCandidate)
             setBlockIndexCandidates.insert(pindex);
         if (pindex->nStatus & BLOCK_FAILED_MASK && (!pindexBestInvalid || pindex->nChainWork > pindexBestInvalid->nChainWork))

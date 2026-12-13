@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include "adam.h"
 #include "chainparams.h"
 #include "coins.h"
 #include "consensus/validation.h"
@@ -330,6 +331,7 @@ BOOST_AUTO_TEST_CASE(tristate_snapshot_dump_verify_tamper_load_and_restart)
     const fs::path redumpPath = GetDataDir() / "snapshot_h5_redump.dat";
 
     uint256 tipHash;
+    const uint256 expectedStakeMod = uint256S("0x112233445566778899aabbccddeeff00112233445566778899aabbccddeeff");
     uint256 expectedProTxHash = uint256S("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
     CScript rewardScript1 = MakeTestP2PKH(0xa1);
     CScript rewardScript2 = MakeTestP2PKH(0xb2);
@@ -359,6 +361,10 @@ BOOST_AUTO_TEST_CASE(tristate_snapshot_dump_verify_tamper_load_and_restart)
             node->nTx = 1;
             node->nChainTx = static_cast<unsigned int>(h + 1);
             node->nStatus = BLOCK_VALID_SCRIPTS;
+            if (h == 5) {
+                node->SetStakeModifier(expectedStakeMod);
+                node->nFlags |= BLOCK_STAKE_MODIFIER;
+            }
             dumpHashes[h - 1] = hdr.GetHash();
             node->phashBlock = &dumpHashes[h - 1];
             node->BuildSkip();
@@ -403,6 +409,14 @@ BOOST_AUTO_TEST_CASE(tristate_snapshot_dump_verify_tamper_load_and_restart)
         mn.state.keyIDVoting = votingKey.GetPubKey().GetID();
         mn.state.scriptPayout = MakeTestP2PKH(0x53);
 
+        dip3::CDeterministicMNList auxMnList;
+        auxMnList.blockHash = dumpHashes[3];
+        auxMnList.nHeight = 4;
+        auxMnList.nTotalRegisteredCount = 1;
+        auxMnList.mapMNs.emplace(mn.proTxHash, mn);
+        auxMnList.RebuildIndices();
+        BOOST_REQUIRE(deterministicMNManager->CommitBlockList(dumpHashes[3], auxMnList, uint256()));
+
         dip3::CDeterministicMNList mnList;
         mnList.blockHash = tipHash;
         mnList.nHeight = 5;
@@ -432,6 +446,9 @@ BOOST_AUTO_TEST_CASE(tristate_snapshot_dump_verify_tamper_load_and_restart)
     BOOST_CHECK_EQUAL(dumpRes["coins_written"].get_int64(), 2);
     BOOST_CHECK_EQUAL(dumpRes["base_height"].get_int(), 5);
     BOOST_CHECK_EQUAL(dumpRes["base_hash"].get_str(), tipHash.GetHex());
+    BOOST_CHECK_EQUAL(dumpRes["stake_modifier_v2"].get_str(), expectedStakeMod.GetHex());
+    BOOST_CHECK(!dumpRes["adam_seed"].get_str().empty());
+    BOOST_CHECK(dumpRes.exists("consensus_aux_hash"));
 
     // Parity against gettxoutsetinfo "muhash"
     UniValue mhArgs(UniValue::VARR);
@@ -480,8 +497,9 @@ BOOST_AUTO_TEST_CASE(tristate_snapshot_dump_verify_tamper_load_and_restart)
         badTrailing.push_back(0xAA);
         tamperCheck("bad_trailing.dat", badTrailing);
 
+        const size_t kHeaderSize = ::GetSerializeSize(KristaSnapshotMetadata{}, SER_DISK, CLIENT_VERSION);
         std::vector<unsigned char> badUtxo = origBytes;
-        badUtxo[183] ^= 0x01; // Flip bit in first UTXO outpoint hash
+        badUtxo[kHeaderSize] ^= 0x01; // Flip bit in first UTXO outpoint hash
         tamperCheck("bad_utxo.dat", badUtxo);
 
         std::vector<unsigned char> badHeaderMh = origBytes;
@@ -489,7 +507,7 @@ BOOST_AUTO_TEST_CASE(tristate_snapshot_dump_verify_tamper_load_and_restart)
         tamperCheck("bad_header_muhash.dat", badHeaderMh);
 
         std::vector<unsigned char> badSnapHash = origBytes;
-        badSnapHash[183 - 32] ^= 0x01; // Flip bit in snapshot_hash
+        badSnapHash[kHeaderSize - 32] ^= 0x01; // Flip bit in snapshot_hash
         tamperCheck("bad_snap_hash.dat", badSnapHash);
 
         std::vector<unsigned char> badPayloadTail = origBytes;
@@ -620,6 +638,9 @@ BOOST_AUTO_TEST_CASE(tristate_snapshot_dump_verify_tamper_load_and_restart)
         const dip3::CDeterministicMN* restoredMn = restoredList.GetMN(expectedProTxHash);
         BOOST_REQUIRE(restoredMn != nullptr);
         BOOST_CHECK_EQUAL(restoredMn->state.nRegisteredHeight, 5);
+        BOOST_CHECK(chainActive.Tip()->GetStakeModifierV2() == expectedStakeMod);
+        BOOST_CHECK(chainActive.Tip()->GeneratedStakeModifier());
+        BOOST_CHECK(deterministicMNManager->HasListForBlock(dumpHashes[3]));
     }
     BOOST_CHECK_EQUAL(rewardLedgerManager->GetTipHeight(), 5);
     BOOST_CHECK(rewardLedgerManager->GetTipBlockHash() == tipHash);
@@ -644,6 +665,224 @@ BOOST_AUTO_TEST_CASE(tristate_snapshot_dump_verify_tamper_load_and_restart)
     BOOST_CHECK_EQUAL(chainActive.Height(), 5);
     BOOST_REQUIRE(chainActive.Tip() != nullptr);
     BOOST_CHECK(chainActive.Tip()->GetBlockHash() == tipHash);
+    BOOST_CHECK(chainActive.Tip()->GetStakeModifierV2() == expectedStakeMod);
+    BOOST_CHECK(chainActive.Tip()->GeneratedStakeModifier());
+}
+
+BOOST_AUTO_TEST_CASE(assumeutxo_v2_flush_oom_recovery_and_reorg_guards)
+{
+    AssumeUtxoTestGuard guard;
+    ResetCleanRegtestEnv(pcoinsdbview);
+    fCheckBlockIndex = false;
+
+    const uint256 genesisHash = Params().GenesisBlock().GetHash();
+    const CMessageHeader::MessageStartChars& netMagic = Params().MessageStart();
+
+    // (a) Reward entry OOM / safety-bound guards reject huge declared nEntries without OOM
+    const uint64_t badEntryCounts[] = {
+        MAX_SNAPSHOT_REWARD_ENTRIES,
+        static_cast<uint64_t>(MAX_SNAPSHOT_REWARD_ENTRIES + 1)
+    };
+    for (const uint64_t declaredEntries : badEntryCounts) {
+        const fs::path badPath = GetDataDir() / strprintf("bad_oom_%llu.dat", (unsigned long long)declaredEntries);
+        FILE* f = fsbridge::fopen(badPath, "wb");
+        BOOST_REQUIRE(f != nullptr);
+        {
+            CAutoFile fileout(f, SER_DISK, CLIENT_VERSION);
+            KristaSnapshotMetadata meta;
+            std::memcpy(meta.magic, KRISTA_SNAPSHOT_MAGIC, sizeof(KRISTA_SNAPSHOT_MAGIC));
+            meta.version = KRISTA_SNAPSHOT_VERSION;
+            std::memcpy(meta.network_magic, netMagic, sizeof(netMagic));
+            meta.base_blockhash = genesisHash;
+            meta.base_height = 0;
+            meta.coins_count = 0;
+            meta.utxo_muhash = MuHash3072().GetHash();
+
+            dip3::CDeterministicMNList emptyDip3;
+            emptyDip3.blockHash = genesisHash;
+            emptyDip3.nHeight = 0;
+            rewardledger::CRewardLedgerTipMeta emptyReward;
+            emptyReward.tipBlockHash = genesisHash;
+            emptyReward.tipHeight = 0;
+
+            fileout << meta << emptyDip3 << emptyReward;
+            WriteCompactSize(fileout, declaredEntries);
+        }
+        KristaSnapshotMetadata readMeta;
+        bool fTrusted = false;
+        std::string err;
+        BOOST_CHECK(!VerifyKristaSnapshot(badPath, readMeta, fTrusted, err));
+        BOOST_CHECK(!fTrusted);
+    }
+
+    // Build a valid v2 snapshot at height 5 with 1 coin
+    const fs::path snapPath = GetDataDir() / "snapshot_v2_guards.dat";
+    std::vector<uint256> dumpHashes(5);
+    std::vector<CBlockIndex*> dumpNodes;
+    uint256 tipHash;
+    COutPoint snapOutpoint;
+    {
+        LOCK(cs_main);
+        CBlockIndex* prev = chainActive.Genesis();
+        BOOST_REQUIRE(prev != nullptr);
+        for (int h = 1; h <= 5; ++h) {
+            CBlockHeader hdr;
+            hdr.nVersion = 1;
+            hdr.hashPrevBlock = prev->GetBlockHash();
+            hdr.hashMerkleRoot = uint256S("0x4444");
+            hdr.nTime = prev->nTime + 60;
+            hdr.nBits = prev->nBits;
+            hdr.nNonce = static_cast<unsigned int>(h + 10);
+
+            CBlockIndex* node = new CBlockIndex(hdr);
+            node->pprev = prev;
+            node->nHeight = h;
+            node->nTx = 1;
+            node->nChainTx = static_cast<unsigned int>(h + 1);
+            node->nStatus = BLOCK_VALID_SCRIPTS;
+            dumpHashes[h - 1] = hdr.GetHash();
+            node->phashBlock = &dumpHashes[h - 1];
+            node->BuildSkip();
+            dumpNodes.push_back(node);
+            mapBlockIndex[dumpHashes[h - 1]] = node;
+            prev = node;
+        }
+        tipHash = prev->GetBlockHash();
+        chainActive.SetTip(prev);
+
+        CMutableTransaction txCoin;
+        txCoin.vin.resize(1);
+        txCoin.vin[0].prevout.SetNull();
+        txCoin.vout.emplace_back(123 * COIN, MakeTestP2PKH(0x61));
+        UpdateCoins(CTransaction(txCoin), *pcoinsTip, 5);
+        snapOutpoint = COutPoint(CTransaction(txCoin).GetHash(), 0);
+        pcoinsTip->SetBestBlock(tipHash);
+        BOOST_REQUIRE(pcoinsTip->Flush());
+
+        dip3::CDeterministicMNList mnList;
+        mnList.blockHash = tipHash;
+        mnList.nHeight = 5;
+        mnList.RebuildIndices();
+        BOOST_REQUIRE(deterministicMNManager->CommitBlockList(tipHash, mnList, uint256()));
+
+        rewardledger::CRewardLedgerTipMeta rMeta;
+        rMeta.tipBlockHash = tipHash;
+        rMeta.tipHeight = 5;
+        rMeta.nTotalAccrued = 0;
+        BOOST_REQUIRE(rewardLedgerManager->ImportSnapshotState(rMeta, {}));
+    }
+
+    KristaSnapshotMetadata dumpMeta;
+    std::string dumpErr;
+    BOOST_REQUIRE_MESSAGE(DumpKristaSnapshot(snapPath, dumpMeta, dumpErr), dumpErr);
+
+    AssumeutxoData trustedEntry;
+    trustedEntry.height = 5;
+    trustedEntry.blockhash = tipHash;
+    trustedEntry.snapshot_hash = dumpMeta.snapshot_hash;
+    RegisterTrustedAssumeutxo(trustedEntry);
+
+    {
+        LOCK(cs_main);
+        for (const uint256& h : dumpHashes) {
+            mapBlockIndex.erase(h);
+        }
+        chainActive.SetTip(nullptr);
+    }
+    for (CBlockIndex* p : dumpNodes) {
+        delete p;
+    }
+    dumpNodes.clear();
+
+    // Target header-only node at headers 0..5
+    ResetCleanRegtestEnv(pcoinsdbview);
+    {
+        LOCK(cs_main);
+        CBlockIndex* genesis = chainActive.Genesis();
+        std::vector<CBlockIndex*> hdrOwned;
+        std::vector<const CBlockIndex*> vDiskBlocks = {genesis};
+        CBlockIndex* prev = genesis;
+        for (int h = 1; h <= 5; ++h) {
+            CBlockHeader hdr;
+            hdr.nVersion = 1;
+            hdr.hashPrevBlock = prev->GetBlockHash();
+            hdr.hashMerkleRoot = uint256S("0x4444");
+            hdr.nTime = prev->nTime + 60;
+            hdr.nBits = prev->nBits;
+            hdr.nNonce = static_cast<unsigned int>(h + 10);
+
+            CBlockIndex* node = new CBlockIndex(hdr);
+            node->pprev = prev;
+            node->nHeight = h;
+            node->nTx = 0;
+            node->nChainTx = 0;
+            node->nStatus = BLOCK_VALID_TREE;
+            node->phashBlock = &dumpHashes[h - 1];
+            node->BuildSkip();
+            hdrOwned.push_back(node);
+            vDiskBlocks.push_back(node);
+            prev = node;
+        }
+        BOOST_REQUIRE(pblocktree->WriteBatchSync({}, 0, vDiskBlocks));
+        for (CBlockIndex* p : hdrOwned) {
+            delete p;
+        }
+    }
+
+    UnloadBlockIndex();
+    std::string loadErr;
+    BOOST_REQUIRE_MESSAGE(LoadBlockIndex(loadErr), loadErr);
+    fCheckBlockIndex = true;
+    CheckBlockIndex();
+
+    // (b) Dirty un-flushed RAM-spent coin in pcoinsTip must flush cleanly and never resurrect
+    const COutPoint dirtyOut(GetRandHash(), 0);
+    {
+        LOCK(cs_main);
+        pcoinsTip->AddCoin(dirtyOut, Coin(CTxOut(50 * COIN, MakeTestP2PKH(0x62)), 1, false, false), false);
+        BOOST_REQUIRE(pcoinsTip->Flush());
+        pcoinsTip->SpendCoin(dirtyOut); // deliberately dirty in RAM (not flushed)
+        BOOST_REQUIRE(!pcoinsTip->HaveCoin(dirtyOut));
+    }
+
+    KristaSnapshotMetadata loadMeta;
+    std::string snapLoadErr;
+    BOOST_REQUIRE_MESSAGE(LoadKristaSnapshot(snapPath, loadMeta, snapLoadErr), snapLoadErr);
+    {
+        LOCK(cs_main);
+        BOOST_CHECK(!pcoinsTip->HaveCoin(dirtyOut));
+        BOOST_CHECK(pcoinsTip->HaveCoin(snapOutpoint));
+    }
+    BOOST_CHECK_EQUAL(chainActive.Height(), 5);
+
+    // (c) Incomplete AssumeUTXO crash marker aborts LoadBlockIndex cleanly until cleared
+    BOOST_REQUIRE(pblocktree->WriteFlag("assumeutxo_in_progress", true));
+    UnloadBlockIndex();
+    std::string crashErr;
+    BOOST_CHECK(!LoadBlockIndex(crashErr));
+    BOOST_CHECK(!crashErr.empty());
+
+    BOOST_REQUIRE(pblocktree->WriteFlag("assumeutxo_in_progress", false));
+    UnloadBlockIndex();
+    BOOST_REQUIRE_MESSAGE(LoadBlockIndex(loadErr), loadErr);
+    CheckBlockIndex();
+    BOOST_CHECK(fAssumeUtxoLoaded);
+    BOOST_CHECK_EQUAL(chainActive.Height(), 5);
+    BOOST_REQUIRE(chainActive.Tip() != nullptr);
+    BOOST_CHECK(!(chainActive.Tip()->nStatus & BLOCK_HAVE_DATA));
+
+    // (d) InvalidateBlock and DisconnectBlocks fail gracefully without AbortNode below snapshot base
+    {
+        LOCK(cs_main);
+        CValidationState invState;
+        BOOST_CHECK(!InvalidateBlock(invState, chainActive.Tip()));
+        BOOST_CHECK(invState.IsError());
+        BOOST_CHECK(!(chainActive.Tip()->nStatus & BLOCK_FAILED_MASK));
+        BOOST_CHECK_EQUAL(chainActive.Height(), 5);
+
+        BOOST_CHECK(!DisconnectBlocks(0));
+        BOOST_CHECK_EQUAL(chainActive.Height(), 5);
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include "adam.h"
+#include "adam/adam_internal.h"
 #include "base58.h"
 #include "chain.h"
 #include "coins.h"
@@ -3356,5 +3357,113 @@ BOOST_AUTO_TEST_CASE(activemasternode_conf_inline_comment_parsing)
     BOOST_CHECK(entries[2].strMasterNodeBLSPrivKey.empty());
 }
 #endif
+
+BOOST_AUTO_TEST_CASE(proupreg_respects_passed_coins_view_cache)
+{
+    dip3::CDeterministicMNManager mgr(1 << 20, /*fMemory=*/true, /*fWipe=*/true);
+
+    CCoinsView coinsDummyWith, coinsDummyWithout;
+    CCoinsViewCache viewWithCoin(&coinsDummyWith);
+    CCoinsViewCache viewWithoutCoin(&coinsDummyWithout);
+
+    CKey owner, minerKey;
+    owner.MakeNewKey(true);
+    minerKey.MakeNewKey(true);
+
+    CBLSSecretKey opSk1, minerBlsSk;
+    opSk1.MakeNewKey();
+    minerBlsSk.MakeNewKey();
+    const CBLSPubKey minerBlsPk(minerBlsSk);
+    CBLSSignature minerBlsPoP;
+    BOOST_REQUIRE(minerBlsPoP.SignPoP(minerBlsSk));
+
+    const CAmount colAmt = CMasternode::GetMasternodeNodeCollateral(20);
+    const COutPoint col(GetRandHash(), 0);
+    const COutPoint fee1(GetRandHash(), 1);
+    const COutPoint fee2(GetRandHash(), 1);
+    const CScript ownerPayout = GetScriptForDestination(owner.GetPubKey().GetID());
+
+    for (CCoinsViewCache* pv : {&viewWithCoin, &viewWithoutCoin}) {
+        pv->AddCoin(col, Coin(CTxOut(colAmt, ownerPayout), 1, false, false), false);
+        pv->AddCoin(fee1, Coin(CTxOut(1 * COIN, ownerPayout), 1, false, false), false);
+        pv->AddCoin(fee2, Coin(CTxOut(1 * COIN, ownerPayout), 1, false, false), false);
+    }
+
+    CBlockIndex idxPrev0;
+    idxPrev0.nHeight = 19;
+    uint256 h0 = GetRandHash();
+    idxPrev0.phashBlock = &h0;
+    CValidationState st0;
+    BOOST_REQUIRE(mgr.ProcessBlock(CBlock(), &idxPrev0, st0, viewWithCoin, false));
+
+    const CTransaction txReg = BuildProRegTransaction(
+        col, LookupNumeric("10.10.0.1", 27999), owner, opSk1, ownerPayout, fee1);
+    CBlock block1;
+    block1.vtx.push_back(txReg);
+    CBlockIndex idx1;
+    idx1.nHeight = 20;
+    idx1.pprev = &idxPrev0;
+    uint256 h1 = GetRandHash();
+    idx1.phashBlock = &h1;
+    CValidationState st1;
+    BOOST_REQUIRE(mgr.ProcessBlock(block1, &idx1, st1, viewWithCoin, false));
+
+    // Coin-Lock miner registration at height 500 with distinct minerKey + minerBlsPk
+    const CPubKey minerPk = minerKey.GetPubKey();
+    const int64_t lockHeight = 500 + 3000;
+    CScript scriptCoinLock;
+    scriptCoinLock << std::vector<unsigned char>(minerBlsPk.begin(), minerBlsPk.end())
+                   << std::vector<unsigned char>(minerBlsPoP.begin(), minerBlsPoP.end())
+                   << OP_2DROP
+                   << std::vector<unsigned char>(minerPk.begin(), minerPk.end())
+                   << OP_DROP
+                   << CScriptNum(lockHeight) << OP_CHECKLOCKTIMEVERIFY << OP_DROP
+                   << OP_DUP << OP_HASH160 << ToByteVector(minerPk.GetID()) << OP_EQUALVERIFY << OP_CHECKSIG;
+
+    CMutableTransaction mtxLock;
+    mtxLock.vin.push_back(CTxIn(GetRandHash(), 0));
+    mtxLock.vout.emplace_back(MINER_REGISTRATION_LOCK_AMOUNT, scriptCoinLock);
+    const CTransaction txLock(mtxLock);
+
+    CBlock regBlock;
+    regBlock.vtx.push_back(txLock);
+    uint256 regBlockHash = regBlock.GetHash();
+
+    CBlockIndex idxPrev;
+    idxPrev.nHeight = 500;
+    idxPrev.pprev = &idx1;
+    idxPrev.phashBlock = &regBlockHash;
+    CValidationState stPrev;
+    BOOST_REQUIRE(mgr.ProcessBlock(CBlock(), &idxPrev, stPrev, viewWithCoin, false));
+    AdamInternal::CacheConnectedBlockMinerRegs(regBlock, idxPrev.nHeight);
+
+    const COutPoint coinLockOut(txLock.GetHash(), 0);
+    viewWithCoin.AddCoin(coinLockOut, Coin(txLock.vout[0], idxPrev.nHeight, false, false), false);
+
+    CMutableTransaction mtxUpReg;
+    mtxUpReg.vin.push_back(CTxIn(fee2));
+    dip3::CProUpRegTx upRegTx;
+    upRegTx.nVersion = 2;
+    upRegTx.proTxHash = txReg.GetHash();
+    upRegTx.blsPubKeyOperator = minerBlsPk;
+    BOOST_REQUIRE(upRegTx.blsPoP.SignPoP(minerBlsSk));
+    upRegTx.keyIDVoting = owner.GetPubKey().GetID();
+    upRegTx.scriptPayout = ownerPayout;
+    upRegTx.inputsHash = dip3::CalcProTxInputsHash(CTransaction(mtxUpReg));
+    BOOST_REQUIRE(owner.Sign(upRegTx.GetSignHash(), upRegTx.vchSig));
+    mtxUpReg.vout.push_back(CTxOut(0, dip3::BuildProTxScript(dip3::PROTX_UPREG, upRegTx)));
+    const CTransaction txUpReg(mtxUpReg);
+
+    // Present in passed viewWithCoin -> duplicate BLS operator key rejected
+    CValidationState stDup;
+    BOOST_CHECK(!mgr.CheckSpecialTx(txUpReg, &idxPrev, stDup, viewWithCoin));
+    BOOST_CHECK_EQUAL(stDup.GetRejectReason(), "bad-proupreg-dup-operator");
+
+    // Absent in passed viewWithoutCoin -> rotation succeeds cleanly
+    CValidationState stOk;
+    BOOST_CHECK_MESSAGE(mgr.CheckSpecialTx(txUpReg, &idxPrev, stOk, viewWithoutCoin), stOk.GetRejectReason());
+
+    BumpAdamStateGen();
+}
 
 BOOST_AUTO_TEST_SUITE_END()

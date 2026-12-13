@@ -1216,6 +1216,7 @@ static bool CheckProUpRegTx(const CTransaction& tx,
                             const std::vector<unsigned char>& vchPayload,
                             const CBlockIndex* pindexPrev,
                             CValidationState& state,
+                            const CCoinsViewCache& view,
                             const CDeterministicMNList& prevList,
                             CProUpRegTx& ptxOut) {
     try {
@@ -1283,7 +1284,7 @@ static bool CheckProUpRegTx(const CTransaction& tx,
         return state.DoS(10, false, REJECT_INVALID, "bad-proupreg-dup-operator");
     }
     if (pindexPrev && ptxOut.blsPubKeyOperator != pmn->state.blsPubKeyOperator) {
-        const CAdamMinerPoolSnapshotCPtr poolSnap = GetAdamMinerPoolSnapshot(pindexPrev->nHeight, nullptr, pindexPrev);
+        const CAdamMinerPoolSnapshotCPtr poolSnap = GetAdamMinerPoolSnapshot(pindexPrev->nHeight, &view, pindexPrev);
         auto itPoolOwner = poolSnap->mapBlsToOwner.find(ptxOut.blsPubKeyOperator);
         if (itPoolOwner != poolSnap->mapBlsToOwner.end() && itPoolOwner->second != pmn->state.pubKeyOwner) {
             return state.DoS(10, false, REJECT_INVALID, "bad-proupreg-dup-operator");
@@ -1382,7 +1383,7 @@ bool CDeterministicMNManager::CheckSpecialTx(const CTransaction& tx,
     }
     case PROTX_UPREG: {
         CProUpRegTx ptx;
-        return CheckProUpRegTx(tx, vchPayload, pindexPrev, state, prevList, ptx);
+        return CheckProUpRegTx(tx, vchPayload, pindexPrev, state, view, prevList, ptx);
     }
     case PROTX_UPREV: {
         CProUpRevTx ptx;
@@ -1680,7 +1681,7 @@ bool CDeterministicMNManager::ProcessBlock(const CBlock& block,
             newList.UpdateMN(ptx.proTxHash, st);
         } else if (type == PROTX_UPREG) {
             CProUpRegTx ptx;
-            if (!CheckProUpRegTx(tx, vchPayload, pindex->pprev, state, newList, ptx)) {
+            if (!CheckProUpRegTx(tx, vchPayload, pindex->pprev, state, view, newList, ptx)) {
                 return false;
             }
             const CDeterministicMN* pmn = newList.GetMN(ptx.proTxHash);
@@ -1820,7 +1821,9 @@ bool CDeterministicMNManager::UndoBlock(const CBlock& block, const CBlockIndex* 
     return true;
 }
 
-bool CDeterministicMNManager::ImportSnapshotList(const uint256& blockHash, const CDeterministicMNList& list) {
+bool CDeterministicMNManager::ImportSnapshotList(const uint256& blockHash,
+                                                 const CDeterministicMNList& list,
+                                                 const std::vector<CDeterministicMNList>& auxLists) {
     LOCK(cs);
     CDeterministicMNList cleanList(list);
     cleanList.blockHash = blockHash;
@@ -1828,9 +1831,19 @@ bool CDeterministicMNManager::ImportSnapshotList(const uint256& blockHash, const
     cleanList.nDiffChainLen = 0;
     cleanList.RebuildIndices();
 
+    std::vector<CDeterministicMNList> cleanAuxLists;
+    cleanAuxLists.reserve(auxLists.size());
+    for (const auto& aux : auxLists) {
+        if (aux.blockHash.IsNull() || aux.blockHash == blockHash) continue;
+        CDeterministicMNList cleanAux(aux);
+        cleanAux.prevBlockHash.SetNull();
+        cleanAux.nDiffChainLen = 0;
+        cleanAux.RebuildIndices();
+        cleanAuxLists.push_back(std::move(cleanAux));
+    }
+
     if (db) {
         CDBBatch batch;
-        bool fAnyErase = false;
         for (const char prefix : {'L', 'D'}) {
             std::unique_ptr<CDBIterator> it(db->NewIterator());
             it->Seek(prefix);
@@ -1840,18 +1853,27 @@ bool CDeterministicMNManager::ImportSnapshotList(const uint256& blockHash, const
                     break;
                 }
                 batch.Erase(key);
-                fAnyErase = true;
                 it->Next();
             }
         }
-        if (fAnyErase && !db->WriteBatch(batch, /*fSync=*/true)) {
+        for (const auto& cleanAux : cleanAuxLists) {
+            batch.Write(std::make_pair('L', cleanAux.blockHash), cleanAux);
+        }
+        batch.Write(std::make_pair('L', blockHash), cleanList);
+        batch.Write('T', blockHash);
+        if (!db->WriteBatch(batch, /*fSync=*/true)) {
             return false;
         }
     }
 
     listCacheOrder.clear();
     mapListCache.clear();
-    return WriteListToDB(blockHash, cleanList, /*fSync=*/true);
+    for (const auto& cleanAux : cleanAuxLists) {
+        TouchCacheLocked(cleanAux.blockHash, std::make_shared<CDeterministicMNList>(cleanAux));
+    }
+    TouchCacheLocked(blockHash, std::make_shared<CDeterministicMNList>(cleanList));
+    tipBlockHash = blockHash;
+    return true;
 }
 
 uint256 ComputeDeterministicMNListHash(const CDeterministicMNList& list) {

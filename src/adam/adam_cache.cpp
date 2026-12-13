@@ -446,12 +446,63 @@ void InitializeAdamState(bool fForceRescan) {
     ++g_nAdamStateGen;
     InitializeAdamMinerRegCache(fForceRescan);
     g_fAdamStateInitialized = true;
+    if (IsAdamActive(pindexTip->nHeight, Params().GetConsensus())) {
+        (void)GetAdamSeed(pindexTip);
+    }
     if (!fLoadedFromDB || nStartHeight <= nTipHeight) {
         FlushAdamStateToDisk(pindexTip->GetBlockHash());
     }
     LogPrintf("InitializeAdamState: Ready at height %d in %lld ms.\n",
         nTipHeight,
         (long long)(GetTimeMillis() - nStartMs));
+}
+
+void SetAdamSeedForBlock(const uint256& blockHash, const uint256& seed) {
+    if (blockHash.IsNull() || seed.IsNull()) {
+        return;
+    }
+    {
+        LOCK(cs_adam_seeds);
+        CacheAdamSeedLocked(blockHash, seed);
+    }
+    if (pblocktree) {
+        pblocktree->WriteAdamSeed(blockHash, seed);
+    }
+}
+
+void ClearAdamSeedCache() {
+    LOCK(cs_adam_seeds);
+    mapAdamSeeds.clear();
+    mapSeedToBlockHash.clear();
+    listAdamSeedLru.clear();
+    mapAdamSeedLruIt.clear();
+}
+
+void ImportAdamSnapshotState(const CAdamBlsPinCache& blsPins,
+                             const CAdamBlockRegStateCache& regCache,
+                             const CBlockIndex* pindexSnapshot) {
+    LOCK(cs_main);
+    const int nMaxHeight = pindexSnapshot ? pindexSnapshot->nHeight : 0;
+    std::map<CPubKey, uint256> mapPinHashes;
+    if (pindexSnapshot) {
+        for (const auto& pinPair : blsPins.mapPinnedBLS) {
+            const int pinH = pinPair.second.second;
+            if (pinH >= 0 && pinH <= nMaxHeight) {
+                const CBlockIndex* pAnc = pindexSnapshot->GetAncestor(pinH);
+                if (pAnc && pAnc->phashBlock) {
+                    mapPinHashes.emplace(pinPair.first, pAnc->GetBlockHash());
+                }
+            }
+        }
+    }
+    ClearPinnedBLSPubKeys();
+    ImportPinnedBLSPubKeysWithHashes(blsPins.mapPinnedBLS, mapPinHashes, nMaxHeight);
+    if (pblocktree) {
+        pblocktree->WriteAdamBlsPinState(blsPins);
+    }
+    AdamInternal::ImportAdamMinerRegCacheSnapshot(regCache);
+    g_fAdamStateInitialized = true;
+    BumpAdamStateGen();
 }
 
 uint256 ComputeNextAdamSeed(const uint256& prevSeed, const std::vector<unsigned char>& vAdamVRFProof) {
@@ -504,6 +555,12 @@ uint256 GetAdamSeed(const CBlockIndex* pindex) {
                 break;
             }
         }
+        if (pblocktree && pblocktree->ReadAdamSeed(curr->GetBlockHash(), seed) && !seed.IsNull()) {
+            LOCK(cs_adam_seeds);
+            CacheAdamSeedLocked(curr->GetBlockHash(), seed);
+            foundCached = true;
+            break;
+        }
         
         path.push_back(curr);
         curr = curr->pprev;
@@ -538,6 +595,9 @@ uint256 GetAdamSeed(const CBlockIndex* pindex) {
         {
             LOCK(cs_adam_seeds);
             CacheAdamSeedLocked(pindexCurr->GetBlockHash(), seed);
+        }
+        if (pblocktree && !seed.IsNull()) {
+            pblocktree->WriteAdamSeed(pindexCurr->GetBlockHash(), seed);
         }
     }
     

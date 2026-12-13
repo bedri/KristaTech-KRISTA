@@ -3,6 +3,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include "adam.h"
 #include "chainparams.h"
 #include "fs.h"
 #include "index/blockfilterindex.h"
@@ -227,8 +228,9 @@ BOOST_AUTO_TEST_CASE(prune_min_blocks_and_filter_cap)
 {
     PruneTestStateGuard guard;
 
-    // Mainnet safety horizon aligns above evodb/rewarddb 2000-block window
+    // Mainnet safety horizon aligns above evodb/rewarddb and 2880-block ADAM window
     SelectParams(CBaseChainParams::MAIN);
+    BOOST_CHECK_GE(KRISTA_MAINNET_MIN_BLOCKS_TO_KEEP, 3500U);
     BOOST_CHECK_EQUAL(GetPruneMinBlocksToKeep(), KRISTA_MAINNET_MIN_BLOCKS_TO_KEEP);
 
     // Regtest uses 288-block safety horizon
@@ -328,6 +330,37 @@ BOOST_AUTO_TEST_CASE(prune_manual_rpc_and_blockchaininfo)
     // CheckBlockIndex remains valid after full manual pruning
     LOCK(cs_main);
     CheckBlockIndex();
+}
+
+BOOST_AUTO_TEST_CASE(adam_seed_persists_across_pruning_and_cache_clear)
+{
+    PruneTestStateGuard guard;
+
+    BuildMultiFileRegtestChain(pcoinsdbview, /*tipHeight=*/220, /*file0End=*/100, /*file1End=*/210,
+                               200000, 10000, 200000, 10000, 100000, 5000);
+
+    LOCK(cs_main);
+    CBlockIndex* pIdx = chainActive[205];
+    BOOST_REQUIRE(pIdx != nullptr);
+    BOOST_REQUIRE(IsAdamActive(pIdx->nHeight, Params().GetConsensus()));
+
+    const uint256 expectedSeed = uint256S("0xfeedfacecafebeef0123456789abcdef0123456789abcdef0123456789abcdef");
+    SetAdamSeedForBlock(pIdx->GetBlockHash(), expectedSeed);
+
+    for (int h = 0; h <= 210; ++h) {
+        if (chainActive[h]) {
+            chainActive[h]->nStatus &= ~(BLOCK_HAVE_DATA | BLOCK_HAVE_UNDO);
+        }
+    }
+
+    ClearAdamSeedCache();
+    {
+        LOCK(cs_recent_vrf_proofs);
+        mapRecentVRFProofs.clear();
+    }
+
+    BOOST_CHECK(GetAdamSeed(pIdx) == expectedSeed);
+    ClearAdamSeedCache();
 }
 
 BOOST_AUTO_TEST_SUITE_END()

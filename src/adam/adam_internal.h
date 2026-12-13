@@ -24,6 +24,7 @@ struct MinerRank {
 };
 
 void CacheConnectedBlockMinerRegs(const CBlock& block, int nHeight);
+void ImportAdamMinerRegCacheSnapshot(const CAdamBlockRegStateCache& regCache);
 
 } // namespace AdamInternal
 

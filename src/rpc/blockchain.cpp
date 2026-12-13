@@ -2530,6 +2530,9 @@ UniValue dumptxoutset(const JSONRPCRequest& request)
     ret.pushKV("utxo_muhash", meta.utxo_muhash.GetHex());
     ret.pushKV("dip3_list_hash", meta.dip3_list_hash.GetHex());
     ret.pushKV("reward_ledger_hash", meta.reward_ledger_hash.GetHex());
+    ret.pushKV("stake_modifier_v2", meta.stake_modifier_v2.GetHex());
+    ret.pushKV("adam_seed", meta.adam_seed.GetHex());
+    ret.pushKV("consensus_aux_hash", meta.consensus_aux_hash.GetHex());
     ret.pushKV("snapshot_hash", meta.snapshot_hash.GetHex());
     return ret;
 }
@@ -2552,6 +2555,9 @@ UniValue verifytxoutset(const JSONRPCRequest& request)
             "  \"utxo_muhash\": \"hex\",\n"
             "  \"dip3_list_hash\": \"hex\",\n"
             "  \"reward_ledger_hash\": \"hex\",\n"
+            "  \"stake_modifier_v2\": \"hex\",\n"
+            "  \"adam_seed\": \"hex\",\n"
+            "  \"consensus_aux_hash\": \"hex\",\n"
             "  \"snapshot_hash\": \"hex\"\n"
             "}\n"
             "\nExamples:\n" +
@@ -2575,6 +2581,9 @@ UniValue verifytxoutset(const JSONRPCRequest& request)
     ret.pushKV("utxo_muhash", meta.utxo_muhash.GetHex());
     ret.pushKV("dip3_list_hash", meta.dip3_list_hash.GetHex());
     ret.pushKV("reward_ledger_hash", meta.reward_ledger_hash.GetHex());
+    ret.pushKV("stake_modifier_v2", meta.stake_modifier_v2.GetHex());
+    ret.pushKV("adam_seed", meta.adam_seed.GetHex());
+    ret.pushKV("consensus_aux_hash", meta.consensus_aux_hash.GetHex());
     ret.pushKV("snapshot_hash", meta.snapshot_hash.GetHex());
     return ret;
 }
@@ -2595,6 +2604,9 @@ UniValue loadtxoutset(const JSONRPCRequest& request)
             "  \"utxo_muhash\": \"hex\",\n"
             "  \"dip3_list_hash\": \"hex\",\n"
             "  \"reward_ledger_hash\": \"hex\",\n"
+            "  \"stake_modifier_v2\": \"hex\",\n"
+            "  \"adam_seed\": \"hex\",\n"
+            "  \"consensus_aux_hash\": \"hex\",\n"
             "  \"snapshot_hash\": \"hex\",\n"
             "  \"path\": \"str\"\n"
             "}\n"
@@ -2616,6 +2628,9 @@ UniValue loadtxoutset(const JSONRPCRequest& request)
     ret.pushKV("utxo_muhash", meta.utxo_muhash.GetHex());
     ret.pushKV("dip3_list_hash", meta.dip3_list_hash.GetHex());
     ret.pushKV("reward_ledger_hash", meta.reward_ledger_hash.GetHex());
+    ret.pushKV("stake_modifier_v2", meta.stake_modifier_v2.GetHex());
+    ret.pushKV("adam_seed", meta.adam_seed.GetHex());
+    ret.pushKV("consensus_aux_hash", meta.consensus_aux_hash.GetHex());
     ret.pushKV("snapshot_hash", meta.snapshot_hash.GetHex());
     ret.pushKV("path", inPath.string());
     return ret;

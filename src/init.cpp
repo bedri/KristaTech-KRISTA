@@ -1955,33 +1955,33 @@ bool AppInit2()
                         break;
                     }
 
-                    if (!ShutdownRequested() && fBlockFilterIndex) {
-                        g_blockfilter_index.reset(new BlockFilterIndex(BlockFilterType::BASIC, DEFAULT_FILTER_INDEX_CACHE, false, fReindex));
-                        if (!g_blockfilter_index->Init(chainActive, ShutdownRequested)) {
-                            g_blockfilter_index.reset();
-                            strLoadError = _("Failed to initialize block filter index. Rebuild the database using -reindex if blocks are pruned.");
-                            fVerifyingBlocks = false;
-                            break;
-                        }
-                    }
-
-                    if (!ShutdownRequested() && fCoinStatsIndex) {
-                        g_coinstats_index.reset(new CoinStatsIndex(DEFAULT_COINSTATS_INDEX_CACHE, false, fReindex));
-                        if (!g_coinstats_index->Init(chainActive, ShutdownRequested)) {
-                            g_coinstats_index.reset();
-                            strLoadError = _("Failed to initialize coinstats index. Rebuild the database using -reindex if blocks are pruned.");
-                            fVerifyingBlocks = false;
-                            break;
-                        }
-                    }
-
-                    if (fPruneMode && !fReindex) {
-                        fCheckForPruning = true;
-                    }
-
                     if (!ShutdownRequested()) {
                         BackfillRewardBreakdownHistory();
                     }
+                }
+
+                if (!ShutdownRequested() && fBlockFilterIndex) {
+                    g_blockfilter_index.reset(new BlockFilterIndex(BlockFilterType::BASIC, DEFAULT_FILTER_INDEX_CACHE, false, fReindex));
+                    if (!g_blockfilter_index->Init(chainActive, ShutdownRequested)) {
+                        g_blockfilter_index.reset();
+                        strLoadError = _("Failed to initialize block filter index. Rebuild the database using -reindex if blocks are pruned.");
+                        fVerifyingBlocks = false;
+                        break;
+                    }
+                }
+
+                if (!ShutdownRequested() && fCoinStatsIndex) {
+                    g_coinstats_index.reset(new CoinStatsIndex(DEFAULT_COINSTATS_INDEX_CACHE, false, fReindex));
+                    if (!g_coinstats_index->Init(chainActive, ShutdownRequested)) {
+                        g_coinstats_index.reset();
+                        strLoadError = _("Failed to initialize coinstats index. Rebuild the database using -reindex if blocks are pruned.");
+                        fVerifyingBlocks = false;
+                        break;
+                    }
+                }
+
+                if (fPruneMode && !fReindex) {
+                    fCheckForPruning = true;
                 }
             } catch (const std::exception& e) {
                 LogPrintf("%s\n", e.what());

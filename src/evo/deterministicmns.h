@@ -500,7 +500,9 @@ public:
     bool CommitBlockList(const uint256& blockHash, const CDeterministicMNList& list, const uint256& pruneHash);
     bool PruneLists(const std::vector<uint256>& pruneHashes);
     bool UndoBlock(const CBlock& block, const CBlockIndex* pindex);
-    bool ImportSnapshotList(const uint256& blockHash, const CDeterministicMNList& list);
+    bool ImportSnapshotList(const uint256& blockHash,
+                            const CDeterministicMNList& list,
+                            const std::vector<CDeterministicMNList>& auxLists = {});
 
     CDeterministicMNListCPtr GetListForBlockPtr(const CBlockIndex* pindex) const;
     CDeterministicMNListCPtr GetListAtChainTipPtr() const;

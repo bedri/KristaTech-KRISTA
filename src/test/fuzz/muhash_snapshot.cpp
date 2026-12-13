@@ -97,7 +97,8 @@ FUZZ_TARGET(muhash_snapshot)
             CMessageHeader::MessageStartChars netMagic = {0x4b, 0x52, 0x53, 0x54};
             (void)ComputeSnapshotCommitment(
                 netMagic, meta.base_blockhash, meta.base_height, meta.coins_count,
-                meta.utxo_muhash, meta.dip3_list_hash, meta.reward_ledger_hash);
+                meta.utxo_muhash, meta.dip3_list_hash, meta.reward_ledger_hash,
+                meta.stake_modifier_v2, meta.adam_seed, meta.consensus_aux_hash);
         } catch (const std::exception&) {
         }
     }

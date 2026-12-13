@@ -154,6 +154,9 @@ public:
     {
         return Read(std::make_pair('U', std::string("adamregcache_v5")), regCache);
     }
+
+    bool WriteAdamSeed(const uint256& blockHash, const uint256& seed);
+    bool ReadAdamSeed(const uint256& blockHash, uint256& seedOut) const;
 };
 
 #endif // BITCOIN_TXDB_H

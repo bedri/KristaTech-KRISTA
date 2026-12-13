@@ -554,51 +554,107 @@ void CacheConnectedBlockMinerRegs(const CBlock& block, int nHeight) {
     InsertBlockRegCacheLocked(blockHash, std::move(vecEntries), /*fOverwrite=*/true);
 }
 
+void ImportAdamMinerRegCacheSnapshot(const CAdamBlockRegStateCache& regCache) {
+    LOCK(cs_main);
+    LOCK(cs_miner_pool_cache);
+    ClearMinerPoolMemoryCaches();
+    ClearBlockRegCacheLocked();
+    mapBootstrapBlockKeyCache.clear();
+    cachedGenesisHash = !regCache.cachedGenesisHash.IsNull()
+        ? regCache.cachedGenesisHash
+        : (chainActive.Genesis() ? chainActive.Genesis()->GetBlockHash() : UINT256_ZERO);
+
+    for (const auto& pair : regCache.vRecentBlockRegs) {
+        std::vector<CCachedBlockRegEntry> copyEntries = pair.second;
+        InsertBlockRegCacheLocked(pair.first, std::move(copyEntries), /*fOverwrite=*/true);
+    }
+    for (const auto& pair : regCache.vBootstrapBlockKeys) {
+        if (mapBootstrapBlockKeyCache.size() > 2000) {
+            break;
+        }
+        mapBootstrapBlockKeyCache.emplace(pair.first, pair.second);
+    }
+    if (pblocktree) {
+        pblocktree->WriteAdamMinerRegCache(regCache);
+    }
+}
+
 } // namespace AdamInternal
+
+static bool BuildAdamMinerRegCacheState(const uint256& hashBestBlock, bool fAllowDiskFallback, CAdamBlockRegStateCache& state) {
+    if (hashBestBlock.IsNull()) {
+        return false;
+    }
+    state = CAdamBlockRegStateCache();
+    LOCK(cs_main);
+    LOCK(cs_miner_pool_cache);
+    state.hashBestBlock = hashBestBlock;
+    state.cachedGenesisHash = chainActive.Genesis() ? chainActive.Genesis()->GetBlockHash() : cachedGenesisHash;
+
+    CBlockIndex* pindexBest = nullptr;
+    auto mi = mapBlockIndex.find(hashBestBlock);
+    if (mi != mapBlockIndex.end() && mi->second) {
+        pindexBest = mi->second;
+    } else if (chainActive.Tip() && chainActive.Tip()->GetBlockHash() == hashBestBlock) {
+        pindexBest = chainActive.Tip();
+    }
+
+    if (pindexBest && pindexBest->nHeight > 0 && pindexBest->nHeight < Params().GetConsensus().nAdamBootstrapLimit) {
+        const int nBootLimit = std::min(199, pindexBest->nHeight);
+        CBlockIndex* pBoot = pindexBest->GetAncestor(nBootLimit);
+        state.vBootstrapBlockKeys.reserve((size_t)nBootLimit);
+        while (pBoot && pBoot->nHeight >= 1) {
+            const uint256 blkHash = pBoot->GetBlockHash();
+            auto itBoot = mapBootstrapBlockKeyCache.find(blkHash);
+            if (itBoot != mapBootstrapBlockKeyCache.end()) {
+                state.vBootstrapBlockKeys.emplace_back(blkHash, itBoot->second);
+            } else if (fAllowDiskFallback) {
+                CBlock block;
+                if (ReadBlockFromDisk(block, pBoot)) {
+                    CPubKey bootPk;
+                    ExtractBootstrapCoinbaseKey(block, bootPk);
+                    if (mapBootstrapBlockKeyCache.size() <= 2000) {
+                        mapBootstrapBlockKeyCache.emplace(blkHash, bootPk);
+                    }
+                    state.vBootstrapBlockKeys.emplace_back(blkHash, bootPk);
+                }
+            }
+            pBoot = pBoot->pprev
+                ? pBoot->pprev
+                : (pBoot->nHeight > 1 && (pBoot->nHeight - 1) <= chainActive.Height() ? chainActive[pBoot->nHeight - 1] : nullptr);
+        }
+    }
+
+    state.vRecentBlockRegs.reserve(2880);
+    for (int count = 0; pindexBest && count < 2880 && pindexBest->nHeight > 0; pindexBest = pindexBest->pprev, ++count) {
+        const uint256 blkHash = pindexBest->GetBlockHash();
+        const std::vector<CCachedBlockRegEntry>* pEntries = FindBlockRegCacheLocked(blkHash);
+        if (!pEntries && fAllowDiskFallback) {
+            CBlock block;
+            if (ReadBlockFromDisk(block, pindexBest)) {
+                std::vector<CCachedBlockRegEntry> vecEntries;
+                ExtractBlockMinerRegEntries(block, pindexBest->nHeight, vecEntries);
+                pEntries = &InsertBlockRegCacheLocked(blkHash, std::move(vecEntries));
+            }
+        }
+        if (pEntries) {
+            state.vRecentBlockRegs.emplace_back(blkHash, *pEntries);
+        }
+    }
+    return true;
+}
+
+bool ExportAdamMinerRegCacheSnapshot(const uint256& hashBestBlock, CAdamBlockRegStateCache& stateOut) {
+    return BuildAdamMinerRegCacheState(hashBestBlock, /*fAllowDiskFallback=*/true, stateOut);
+}
 
 bool FlushAdamMinerRegCacheToDisk(const uint256& hashBestBlock) {
     if (!pblocktree || hashBestBlock.IsNull()) {
         return false;
     }
     CAdamBlockRegStateCache state;
-    {
-        LOCK(cs_main);
-        LOCK(cs_miner_pool_cache);
-        state.hashBestBlock = hashBestBlock;
-        state.cachedGenesisHash = chainActive.Genesis() ? chainActive.Genesis()->GetBlockHash() : cachedGenesisHash;
-
-        CBlockIndex* pindexBest = nullptr;
-        auto mi = mapBlockIndex.find(hashBestBlock);
-        if (mi != mapBlockIndex.end() && mi->second) {
-            pindexBest = mi->second;
-        } else if (chainActive.Tip() && chainActive.Tip()->GetBlockHash() == hashBestBlock) {
-            pindexBest = chainActive.Tip();
-        }
-
-        if (pindexBest && pindexBest->nHeight > 0 && pindexBest->nHeight < Params().GetConsensus().nAdamBootstrapLimit) {
-            const int nBootLimit = std::min(199, pindexBest->nHeight);
-            CBlockIndex* pBoot = pindexBest->GetAncestor(nBootLimit);
-            state.vBootstrapBlockKeys.reserve((size_t)nBootLimit);
-            while (pBoot && pBoot->nHeight >= 1) {
-                const uint256 blkHash = pBoot->GetBlockHash();
-                auto itBoot = mapBootstrapBlockKeyCache.find(blkHash);
-                if (itBoot != mapBootstrapBlockKeyCache.end()) {
-                    state.vBootstrapBlockKeys.emplace_back(blkHash, itBoot->second);
-                }
-                pBoot = pBoot->pprev
-                    ? pBoot->pprev
-                    : (pBoot->nHeight > 1 && (pBoot->nHeight - 1) <= chainActive.Height() ? chainActive[pBoot->nHeight - 1] : nullptr);
-            }
-        }
-
-        state.vRecentBlockRegs.reserve(2880);
-        for (int count = 0; pindexBest && count < 2880 && pindexBest->nHeight > 0; pindexBest = pindexBest->pprev, ++count) {
-            const uint256 blkHash = pindexBest->GetBlockHash();
-            auto it = mapBlockRegCache.find(blkHash);
-            if (it != mapBlockRegCache.end()) {
-                state.vRecentBlockRegs.emplace_back(blkHash, it->second.first);
-            }
-        }
+    if (!BuildAdamMinerRegCacheState(hashBestBlock, /*fAllowDiskFallback=*/false, state)) {
+        return false;
     }
     return pblocktree->WriteAdamMinerRegCache(state);
 }

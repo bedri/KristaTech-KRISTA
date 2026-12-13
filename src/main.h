@@ -96,8 +96,8 @@ static const unsigned int UNDOFILE_CHUNK_SIZE = 0x100000; // 1 MiB
 static const uint64_t MIN_DISK_SPACE_FOR_BLOCK_FILES = 550 * 1024 * 1024;
 /** Minimum number of recent blocks kept unpruned on regtest */
 static const unsigned int MIN_BLOCKS_TO_KEEP = 288;
-/** Minimum number of recent blocks kept unpruned on mainnet/testnet (safely above evodb/rewarddb retention) */
-static const unsigned int KRISTA_MAINNET_MIN_BLOCKS_TO_KEEP = 2048;
+/** Minimum number of recent blocks kept unpruned on mainnet/testnet (above ADAM 2880-block reg window + evodb/rewarddb retention) */
+static const unsigned int KRISTA_MAINNET_MIN_BLOCKS_TO_KEEP = 3500;
 /** BIP-159 minimum recent blocks served by NODE_NETWORK_LIMITED peers */
 static const unsigned int NODE_NETWORK_LIMITED_MIN_BLOCKS = 288;
 /** Maximum number of script-checking threads allowed */

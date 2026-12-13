@@ -1807,7 +1807,8 @@ BOOST_AUTO_TEST_CASE(shared_mn_v3_rewarddb_split_conservation_and_breakdown)
     }
 
     // 3. DisconnectBlock (850 -> 849) cleanly restores rewarddb & breakdowns back to zero
-    BOOST_REQUIRE(DisconnectBlocks(1));
+    //    (DisconnectBlocks loops 0..nBlocks inclusive, so 0 disconnects 1 block)
+    BOOST_REQUIRE(DisconnectBlocks(0));
     BOOST_REQUIRE_EQUAL(chainActive.Height(), 849);
     BOOST_CHECK_EQUAL(rewardLedgerManager->GetTotalAccrued(), 0);
 
