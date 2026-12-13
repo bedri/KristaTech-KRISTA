@@ -4540,10 +4540,13 @@ bool DisconnectBlocks(int nBlocks)
 {
     LOCK(cs_main);
 
+    if (nBlocks <= 0)
+        return true;
+
     CValidationState state;
 
     LogPrintf("%s: Got command to replay %d blocks\n", __func__, nBlocks);
-    for (int i = 0; i <= nBlocks; i++) {
+    for (int i = 0; i < nBlocks; i++) {
         if (!DisconnectTip(state))
             return false;
     }

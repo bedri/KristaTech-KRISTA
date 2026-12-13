@@ -458,6 +458,46 @@ BOOST_AUTO_TEST_CASE(phase2_m3_m7_l1_regression_test)
         BOOST_CHECK(!CheckProofOfStake(posBlk, posErr, &idxNoV2, pcoinsTip));
         BOOST_CHECK_EQUAL(posErr, "missing-v2-stake-modifier");
         pcoinsTip->SpendCoin(stakePrevOut);
+
+        // Verify CheckProofOfStake pre-disk verification enforces NULLDUMMY and CHECKTEMPLATEVERIFY
+        // aligned with GetBlockScriptFlags. Use nHeight = 2300 so nNextHeight = 2301 >= 2280 saturates
+        // CheckStakeKernelTarget deterministically for regtest nBits = 0x207fffff.
+        CBlockIndex idxWithV2;
+        idxWithV2.nHeight = 2300;
+        idxWithV2.pprev = pOrigTip;
+        uint256 withV2Hash = GetRandHash();
+        idxWithV2.phashBlock = &withV2Hash;
+        idxWithV2.SetNewStakeModifier(GetRandHash());
+        BOOST_REQUIRE(!idxWithV2.GetStakeModifierV2().IsNull());
+
+        posBlk.hashPrevBlock = withV2Hash;
+        posBlk.nTime = std::max<uint32_t>(pOrigTip->nTime + 30, Params().Checkpoints().nTimeLastCheckpoint + 100);
+
+        const COutPoint outNullDummy(GetRandHash(), 0);
+        const CScript nullDummySpk = CScript() << OP_0 << OP_0 << OP_CHECKMULTISIG;
+        pcoinsTip->AddCoin(outNullDummy, Coin(CTxOut(100 * COIN, nullDummySpk), 0, false, false), true);
+        mtxCs.vin[0] = CTxIn(outNullDummy, CScript() << OP_0);
+        posBlk.vtx[1] = CTransaction(mtxCs);
+        posErr.clear();
+        BOOST_CHECK(CheckProofOfStake(posBlk, posErr, &idxWithV2, pcoinsTip));
+
+        mtxCs.vin[0] = CTxIn(outNullDummy, CScript() << OP_1);
+        posBlk.vtx[1] = CTransaction(mtxCs);
+        posErr.clear();
+        BOOST_CHECK(!CheckProofOfStake(posBlk, posErr, &idxWithV2, pcoinsTip));
+        BOOST_CHECK_EQUAL(posErr.find("signature fails:"), 0U);
+        BOOST_CHECK(posErr.find(ScriptErrorString(SCRIPT_ERR_SIG_NULLDUMMY)) != std::string::npos);
+        pcoinsTip->SpendCoin(outNullDummy);
+
+        const COutPoint outCtv(GetRandHash(), 0);
+        const CScript ctvSpk = CScript() << std::vector<unsigned char>(32, 0x42) << OP_CHECKTEMPLATEVERIFY << OP_DROP << OP_TRUE;
+        pcoinsTip->AddCoin(outCtv, Coin(CTxOut(100 * COIN, ctvSpk), 0, false, false), true);
+        mtxCs.vin[0] = CTxIn(outCtv, CScript());
+        posBlk.vtx[1] = CTransaction(mtxCs);
+        posErr.clear();
+        BOOST_CHECK(!CheckProofOfStake(posBlk, posErr, &idxWithV2, pcoinsTip));
+        BOOST_CHECK_EQUAL(posErr.find("signature fails:"), 0U);
+        pcoinsTip->SpendCoin(outCtv);
     }
 
     // 3. Treasury key integrity: consensus strTreasuryPubKey is valid across Mainnet, Testnet, and Regtest

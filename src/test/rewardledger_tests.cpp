@@ -814,8 +814,12 @@ BOOST_AUTO_TEST_CASE(end_to_end_pow_pos_conservation_and_reorg_test)
     BOOST_CHECK(fTestedFlushRejection);
     BOOST_CHECK(fTestedOvermintRejection);
 
-    // 15-block DisconnectBlock reorg (885 -> 870) via DisconnectBlocks(14) (DisconnectBlocks loops <= nBlocks)
-    BOOST_REQUIRE(DisconnectBlocks(14));
+    // 0-block DisconnectBlocks is a no-op (885 -> 885)
+    BOOST_REQUIRE(DisconnectBlocks(0));
+    BOOST_REQUIRE_EQUAL(chainActive.Height(), 885);
+
+    // 15-block DisconnectBlock reorg (885 -> 870)
+    BOOST_REQUIRE(DisconnectBlocks(15));
     BOOST_REQUIRE_EQUAL(chainActive.Height(), 870);
     pPrev = chainActive.Tip();
 
@@ -1807,8 +1811,7 @@ BOOST_AUTO_TEST_CASE(shared_mn_v3_rewarddb_split_conservation_and_breakdown)
     }
 
     // 3. DisconnectBlock (850 -> 849) cleanly restores rewarddb & breakdowns back to zero
-    //    (DisconnectBlocks loops 0..nBlocks inclusive, so 0 disconnects 1 block)
-    BOOST_REQUIRE(DisconnectBlocks(0));
+    BOOST_REQUIRE(DisconnectBlocks(1));
     BOOST_REQUIRE_EQUAL(chainActive.Height(), 849);
     BOOST_CHECK_EQUAL(rewardLedgerManager->GetTotalAccrued(), 0);
 

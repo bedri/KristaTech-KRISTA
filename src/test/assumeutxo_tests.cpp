@@ -880,7 +880,9 @@ BOOST_AUTO_TEST_CASE(assumeutxo_v2_flush_oom_recovery_and_reorg_guards)
         BOOST_CHECK(!(chainActive.Tip()->nStatus & BLOCK_FAILED_MASK));
         BOOST_CHECK_EQUAL(chainActive.Height(), 5);
 
-        BOOST_CHECK(!DisconnectBlocks(0));
+        BOOST_CHECK(DisconnectBlocks(0));
+        BOOST_CHECK_EQUAL(chainActive.Height(), 5);
+        BOOST_CHECK(!DisconnectBlocks(1));
         BOOST_CHECK_EQUAL(chainActive.Height(), 5);
     }
 }
