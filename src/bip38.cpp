@@ -7,7 +7,10 @@
 #include "bip38.h"
 #include "base58.h"
 #include "hash.h"
+#include "key.h"
 #include "pubkey.h"
+#include "script/standard.h"
+#include "support/cleanse.h"
 #include "util.h"
 #include "utilstrencodings.h"
 #include "random.h"
@@ -155,27 +158,38 @@ std::string BIP38_Encrypt(std::string strAddress, std::string strPassphrase, uin
 
 bool BIP38_Decrypt(std::string strPassphrase, std::string strEncryptedKey, uint256& privKey, bool& fCompressed)
 {
-    std::string strKey = DecodeBase58(strEncryptedKey.c_str());
+    privKey.SetNull();
 
-    //incorrect encoding of key, it must be 39 bytes - and another 4 bytes for base58 checksum
-    if (strKey.size() != (78 + 8))
+    std::vector<unsigned char> vchDecoded;
+    if (!DecodeBase58Check(strEncryptedKey, vchDecoded) || vchDecoded.size() != 39) {
+        if (!vchDecoded.empty()) {
+            memory_cleanse(vchDecoded.data(), vchDecoded.size());
+        }
         return false;
+    }
 
-    //invalid prefix
-    if (uint256(ReverseEndianString(strKey.substr(0, 2))) != uint256(0x01))
+    // Invalid prefix byte or type byte
+    const uint8_t prefixByte = vchDecoded[0];
+    const uint8_t typeByte = vchDecoded[1];
+    const uint8_t flagByte = vchDecoded[2];
+    if (prefixByte != 0x01 || (typeByte != 0x42 && typeByte != 0x43)) {
+        memory_cleanse(vchDecoded.data(), vchDecoded.size());
         return false;
+    }
+    if (typeByte == 0x42 && (flagByte & 0xDF) != 0xC0) {
+        memory_cleanse(vchDecoded.data(), vchDecoded.size());
+        return false;
+    }
 
-    uint256 type(ReverseEndianString(strKey.substr(2, 2)));
-    uint256 flag(ReverseEndianString(strKey.substr(4, 2)));
+    const std::string strKey = HexStr(vchDecoded);
     std::string strAddressHash = strKey.substr(6, 8);
     std::string ownersalt = strKey.substr(14, 16);
     uint256 encryptedPart1(ReverseEndianString(strKey.substr(30, 16)));
     uint256 encryptedPart2(ReverseEndianString(strKey.substr(46, 32)));
 
-    fCompressed = (flag & uint256(0x20)) != 0;
+    fCompressed = (flagByte & 0x20) != 0;
 
-    //not ec multiplied
-    if (type == uint256(0x42)) {
+    if (typeByte == 0x42) {
         uint512 hashed;
         encryptedPart1 = uint256(ReverseEndianString(strKey.substr(14, 32)));
         uint64_t salt = uint256S(ReverseEndianString(strAddressHash)).GetCheapHash();
@@ -197,82 +211,136 @@ bool BIP38_Decrypt(std::string strPassphrase, std::string strEncryptedKey, uint2
         //xor the decryption with the derived half 1 for the final key
         privKey = temp1 ^ derivedHalf1;
 
-        return true;
-    } else if (type != uint256(0x43)) //invalid type
-        return false;
+        memory_cleanse(hashed.begin(), hashed.size());
+        memory_cleanse(derivedHalf1.begin(), 32);
+        memory_cleanse(derivedHalf2.begin(), 32);
+        memory_cleanse(decryptedPart1.begin(), 32);
+        memory_cleanse(decryptedPart2.begin(), 32);
+        memory_cleanse(temp1.begin(), 32);
+    } else {
+        bool fLotSequence = (flagByte & 0x04) != 0;
 
-    bool fLotSequence = (flag & 0x04) != 0;
+        std::string prefactorSalt = ownersalt;
+        if (fLotSequence)
+            prefactorSalt = ownersalt.substr(0, 8);
 
-    std::string prefactorSalt = ownersalt;
-    if (fLotSequence)
-        prefactorSalt = ownersalt.substr(0, 8);
+        uint256 prefactor;
+        ComputePreFactor(strPassphrase, prefactorSalt, prefactor);
 
-    uint256 prefactor;
-    ComputePreFactor(strPassphrase, prefactorSalt, prefactor);
+        uint256 passfactor;
+        if (fLotSequence)
+            ComputePassfactor(ownersalt, prefactor, passfactor);
+        else
+            passfactor = prefactor;
 
-    uint256 passfactor;
-    if (fLotSequence)
-        ComputePassfactor(ownersalt, prefactor, passfactor);
-    else
-        passfactor = prefactor;
+        CPubKey passpoint;
+        if (!ComputePasspoint(passfactor, passpoint)) {
+            memory_cleanse(prefactor.begin(), 32);
+            memory_cleanse(passfactor.begin(), 32);
+            memory_cleanse(vchDecoded.data(), vchDecoded.size());
+            return false;
+        }
 
-    CPubKey passpoint;
-    if (!ComputePasspoint(passfactor, passpoint))
-        return false;
+        uint512 seedBPass;
+        ComputeSeedBPass(passpoint, strAddressHash, ownersalt, seedBPass);
 
-    uint512 seedBPass;
-    ComputeSeedBPass(passpoint, strAddressHash, ownersalt, seedBPass);
+        //get derived halfs, being mindful for endian switch
+        uint256 derivedHalf1(uint256S(seedBPass.ToString().substr(64, 64)));
+        uint256 derivedHalf2(uint256S(seedBPass.ToString().substr(0, 64)));
 
-    //get derived halfs, being mindful for endian switch
-    uint256 derivedHalf1(uint256S(seedBPass.ToString().substr(64, 64)));
-    uint256 derivedHalf2(uint256S(seedBPass.ToString().substr(0, 64)));
+        /** Decrypt encryptedpart2 using AES256Decrypt to yield the last 8 bytes of seedb and the last 8 bytes of encryptedpart1. **/
+        uint256 decryptedPart2;
+        DecryptAES(encryptedPart2, derivedHalf2, decryptedPart2);
 
-    /** Decrypt encryptedpart2 using AES256Decrypt to yield the last 8 bytes of seedb and the last 8 bytes of encryptedpart1. **/
-    uint256 decryptedPart2;
-    DecryptAES(encryptedPart2, derivedHalf2, decryptedPart2);
+        //xor decryptedPart2 and 2nd half of derived half 1
+        uint256 x0 = derivedHalf1 >> 128; //drop off the first half (note: endian)
+        uint256 x1 = decryptedPart2 ^ x0;
+        uint256 seedbPart2 = x1 >> 64;
 
-    //xor decryptedPart2 and 2nd half of derived half 1
-    uint256 x0 = derivedHalf1 >> 128; //drop off the first half (note: endian)
-    uint256 x1 = decryptedPart2 ^ x0;
-    uint256 seedbPart2 = x1 >> 64;
+        /** Decrypt encryptedpart1 to yield the remainder of seedb. **/
+        uint256 decryptedPart1;
+        uint256 x2 = x1 & uint256("0xffffffffffffffff"); // set x2 to seedbPart1 (still encrypted)
+        x2 = x2 << 64;                                   //make room to add encryptedPart1 to the front
+        x2 = encryptedPart1 | x2;                        //combine with encryptedPart1
+        DecryptAES(x2, derivedHalf2, decryptedPart1);
 
-    /** Decrypt encryptedpart1 to yield the remainder of seedb. **/
-    uint256 decryptedPart1;
-    uint256 x2 = x1 & uint256("0xffffffffffffffff"); // set x2 to seedbPart1 (still encrypted)
-    x2 = x2 << 64;                                   //make room to add encryptedPart1 to the front
-    x2 = encryptedPart1 | x2;                        //combine with encryptedPart1
-    DecryptAES(x2, derivedHalf2, decryptedPart1);
+        //decrypted part 1: seedb[0..15] xor derivedhalf1[0..15]
+        uint256 x3 = derivedHalf1 & uint256("0xffffffffffffffffffffffffffffffff");
+        uint256 seedbPart1 = decryptedPart1 ^ x3;
+        uint256 seedB = seedbPart1 | (seedbPart2 << 128);
 
-    //decrypted part 1: seedb[0..15] xor derivedhalf1[0..15]
-    uint256 x3 = derivedHalf1 & uint256("0xffffffffffffffffffffffffffffffff");
-    uint256 seedbPart1 = decryptedPart1 ^ x3;
-    uint256 seedB = seedbPart1 | (seedbPart2 << 128);
+        uint256 factorB;
+        ComputeFactorB(seedB, factorB);
 
-    uint256 factorB;
-    ComputeFactorB(seedB, factorB);
-
-    //multiply passfactor by factorb mod N to yield the priv key
-    secp256k1_context *ctx = secp256k1_context_create(SECP256K1_CONTEXT_SIGN);
-    assert(ctx != nullptr);
-    {
-        // Pass in a random blinding seed to the secp256k1 context.
-        std::vector<unsigned char, secure_allocator<unsigned char>> vseed(32);
-        GetRandBytes(vseed.data(), 32);
-        bool ret = secp256k1_context_randomize(ctx, vseed.data());
-        assert(ret);
-    }
-    privKey = factorB;
-    if (!secp256k1_ec_seckey_tweak_mul(ctx, privKey.begin(), passfactor.begin())) {
+        //multiply passfactor by factorb mod N to yield the priv key
+        secp256k1_context *ctx = secp256k1_context_create(SECP256K1_CONTEXT_SIGN);
+        assert(ctx != nullptr);
+        {
+            // Pass in a random blinding seed to the secp256k1 context.
+            std::vector<unsigned char, secure_allocator<unsigned char>> vseed(32);
+            GetRandBytes(vseed.data(), 32);
+            bool ret = secp256k1_context_randomize(ctx, vseed.data());
+            assert(ret);
+        }
+        privKey = factorB;
+        const bool fMulOk = secp256k1_ec_seckey_tweak_mul(ctx, privKey.begin(), passfactor.begin());
         secp256k1_context_destroy(ctx);
-        return false;
-    }
-    secp256k1_context_destroy(ctx);
 
-    //double check that the address hash matches our final privkey
+        memory_cleanse(prefactor.begin(), 32);
+        memory_cleanse(passfactor.begin(), 32);
+        memory_cleanse(seedBPass.begin(), seedBPass.size());
+        memory_cleanse(derivedHalf1.begin(), 32);
+        memory_cleanse(derivedHalf2.begin(), 32);
+        memory_cleanse(decryptedPart1.begin(), 32);
+        memory_cleanse(decryptedPart2.begin(), 32);
+        memory_cleanse(x0.begin(), 32);
+        memory_cleanse(x1.begin(), 32);
+        memory_cleanse(x2.begin(), 32);
+        memory_cleanse(x3.begin(), 32);
+        memory_cleanse(seedbPart1.begin(), 32);
+        memory_cleanse(seedbPart2.begin(), 32);
+        memory_cleanse(seedB.begin(), 32);
+        memory_cleanse(factorB.begin(), 32);
+
+        if (!fMulOk) {
+            memory_cleanse(privKey.begin(), 32);
+            privKey.SetNull();
+            memory_cleanse(vchDecoded.data(), vchDecoded.size());
+            return false;
+        }
+    }
+
+    // Shared scalar & BIP38 addresshash verification for both 0x42 and 0x43
     CKey k;
     k.Set(privKey.begin(), privKey.end(), fCompressed);
-    CPubKey pubkey = k.GetPubKey();
-    std::string address = EncodeDestination(pubkey.GetID());
+    if (!k.IsValid()) {
+        memory_cleanse(privKey.begin(), 32);
+        privKey.SetNull();
+        memory_cleanse(vchDecoded.data(), vchDecoded.size());
+        return false;
+    }
+    const CPubKey pubkey = k.GetPubKey();
+    if (!pubkey.IsValid()) {
+        memory_cleanse(privKey.begin(), 32);
+        privKey.SetNull();
+        memory_cleanse(vchDecoded.data(), vchDecoded.size());
+        return false;
+    }
+    const CKeyID keyId = pubkey.GetID();
+    bool fAddressHashMatch = (strAddressHash == AddressToBip38Hash(EncodeDestination(keyId)));
+    if (!fAddressHashMatch && fCompressed) {
+        const WitnessV0KeyHash wk(keyId);
+        const CScript p2wpkh = GetScriptForDestination(wk);
+        fAddressHashMatch =
+            (strAddressHash == AddressToBip38Hash(EncodeDestination(wk))) ||
+            (strAddressHash == AddressToBip38Hash(EncodeDestination(CScriptID(p2wpkh))));
+    }
+    memory_cleanse(vchDecoded.data(), vchDecoded.size());
+    if (!fAddressHashMatch) {
+        memory_cleanse(privKey.begin(), 32);
+        privKey.SetNull();
+        return false;
+    }
 
-    return strAddressHash == AddressToBip38Hash(address);
+    return true;
 }

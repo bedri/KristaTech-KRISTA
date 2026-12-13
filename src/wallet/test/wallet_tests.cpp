@@ -11,6 +11,7 @@
 #include "coincontrol.h"
 #include "consensus/merkle.h"
 #include "consensus/tx_verify.h"
+#include "crypto/aes.h"
 #include "crypto/musig2.h"
 #include "external_signer.h"
 #include "interface/wallet.h"
@@ -2782,6 +2783,201 @@ BOOST_AUTO_TEST_CASE(migratewallet_preserves_locked_state_on_failure)
     }
 
     pEnc.reset();
+    g_wallet_manager.UnloadAllWallets();
+    bitdb.Flush(true);
+    bitdb.Reset();
+    g_sqlitedb.Flush(true);
+    g_sqlitedb.Reset();
+    fs::remove_all(wPath.parent_path(), ecClean);
+}
+
+BOOST_AUTO_TEST_CASE(encrypted_bls_and_descriptor_tamper_and_legacy_upgrade)
+{
+    boost::system::error_code ecClean;
+    const std::string wName = "auth_bls_desc_tamper_unit";
+    const fs::path wPath = WalletManager::GetWalletDir() / "wallets" / wName / "wallet.dat";
+    fs::remove_all(wPath.parent_path(), ecClean);
+
+    std::string err, warn;
+    int rpcErr = 0;
+    const SecureString pass("AuthWalletPass#2026!");
+    std::shared_ptr<CWallet> pWallet = g_wallet_manager.CreateWallet(
+        wName, false, false, SecureString(), false, false, false,
+        WalletDBBackend::BDB, warn, err, rpcErr);
+    BOOST_REQUIRE_MESSAGE(pWallet != nullptr, err);
+
+    CKey ecKey1;
+    ecKey1.MakeNewKey(true);
+    const CKeyID id1 = ecKey1.GetPubKey().GetID();
+    CBLSSecretKey blsSk1;
+    blsSk1.MakeNewKey();
+    BOOST_REQUIRE(blsSk1.IsValid());
+
+    std::vector<unsigned char> descSeed1(32, 0x3A);
+    CExtKey masterExt1;
+    masterExt1.SetSeed(descSeed1.data(), descSeed1.size());
+    const std::string desc1 = AddDescriptorChecksum("wpkh(" + KeyIO::EncodeExtKey(masterExt1) + "/0/*)");
+
+    CExtKey wrongMasterExt;
+    std::vector<unsigned char> wrongSeed(32, 0x9F);
+    wrongMasterExt.SetSeed(wrongSeed.data(), wrongSeed.size());
+
+    uint256 descId1;
+    {
+        LOCK(pWallet->cs_wallet);
+        BOOST_REQUIRE(pWallet->AddKeyPubKey(ecKey1, ecKey1.GetPubKey()));
+        BOOST_REQUIRE(pWallet->AddBLSKey(id1, blsSk1));
+        std::vector<std::string> warningsOut;
+        std::string impErr;
+        BOOST_REQUIRE_MESSAGE(
+            pWallet->ImportDescriptorRecord(desc1, true, 0, 5, 0, 1, false, "", warningsOut, impErr),
+            impErr);
+        BOOST_REQUIRE_EQUAL(pWallet->mapDescriptors.size(), 1U);
+        descId1 = pWallet->mapDescriptors.begin()->first;
+        BOOST_REQUIRE(pWallet->EncryptWallet(pass));
+    }
+
+    // 1. Freshly encrypted cblskey and cdesckey must use authenticated "KTA1" format
+    BOOST_REQUIRE_EQUAL(pWallet->mapCryptedBLSKeys.count(id1), 1U);
+    BOOST_REQUIRE_EQUAL(pWallet->mapCryptedDescriptorExtKeys.count(descId1), 1U);
+    const auto encBls1 = pWallet->mapCryptedBLSKeys.at(id1);
+    const auto encDesc1 = pWallet->mapCryptedDescriptorExtKeys.at(descId1);
+    BOOST_REQUIRE_GE(encBls1.size(), size_t(4 + AES_BLOCKSIZE + 32));
+    BOOST_CHECK_EQUAL(encBls1.size() % AES_BLOCKSIZE, 4U);
+    BOOST_CHECK(std::memcmp(encBls1.data(), "KTA1", 4) == 0);
+    BOOST_REQUIRE_GE(encDesc1.size(), size_t(4 + AES_BLOCKSIZE + 32));
+    BOOST_CHECK_EQUAL(encDesc1.size() % AES_BLOCKSIZE, 4U);
+    BOOST_CHECK(std::memcmp(encDesc1.data(), "KTA1", 4) == 0);
+
+    // Derive vMasterKey via public CCrypter to seed legacy raw-CBC test records later
+    CKeyingMaterial recoveredMasterKey;
+    {
+        LOCK(pWallet->cs_wallet);
+        BOOST_REQUIRE(!pWallet->mapMasterKeys.empty());
+        const CMasterKey& mk = pWallet->mapMasterKeys.begin()->second;
+        CCrypter crypter;
+        BOOST_REQUIRE(crypter.SetKeyFromPassphrase(pass, mk.vchSalt, mk.nDeriveIterations, mk.nDerivationMethod));
+        BOOST_REQUIRE(crypter.Decrypt(mk.vchCryptedKey, recoveredMasterKey));
+    }
+
+    // Sanity check unlocked read before tampering
+    BOOST_REQUIRE(pWallet->Unlock(pass));
+    {
+        LOCK(pWallet->cs_wallet);
+        CBLSSecretKey okBls;
+        BOOST_CHECK(pWallet->GetBLSKey(id1, okBls));
+        BOOST_CHECK_EQUAL(std::memcmp(okBls.begin(), blsSk1.begin(), 32), 0);
+        std::vector<CExtKey> okExt;
+        BOOST_CHECK(pWallet->GetDescriptorExtKeys(descId1, okExt));
+        BOOST_REQUIRE_EQUAL(okExt.size(), 1U);
+        BOOST_CHECK(okExt[0] == masterExt1);
+    }
+    BOOST_REQUIRE(pWallet->Lock());
+
+    // 2. Tamper block 0 of cblskey and cdesckey on disk -> MAC fails; GetBLSKey/GetDescriptorExtKeys refuse
+    {
+        std::vector<unsigned char> tamperedBls = encBls1;
+        tamperedBls[4] ^= 0x01;
+        std::vector<unsigned char> tamperedDesc = encDesc1;
+        tamperedDesc[4] ^= 0x01;
+        CWalletDB db(pWallet->strWalletFile);
+        BOOST_REQUIRE(db.WriteCryptedBLSKey(id1, tamperedBls));
+        BOOST_REQUIRE(db.WriteCryptedDescExtKey(descId1, tamperedDesc));
+    }
+
+    {
+        CWallet reloadedTamper(pWallet->strWalletFile);
+        LOCK(reloadedTamper.cs_wallet);
+        BOOST_REQUIRE_EQUAL(CWalletDB(reloadedTamper.strWalletFile).LoadWallet(&reloadedTamper), DB_LOAD_OK);
+        BOOST_REQUIRE(reloadedTamper.Unlock(pass));
+
+        BOOST_CHECK(reloadedTamper.HaveKey(id1));
+        BOOST_CHECK_EQUAL(reloadedTamper.mapBLSKeys.count(id1), 0U);
+        BOOST_CHECK_EQUAL(reloadedTamper.mapDescriptorExtKeys.count(descId1), 0U);
+
+        CBLSSecretKey rejectedBls;
+        BOOST_CHECK(!reloadedTamper.GetBLSKey(id1, rejectedBls));
+        // Must NOT overwrite or fallback-derive when cblskey is present but tampered
+        BOOST_CHECK_EQUAL(reloadedTamper.mapCryptedBLSKeys.at(id1).at(4), encBls1.at(4) ^ 0x01);
+
+        std::vector<CExtKey> rejectedExt;
+        BOOST_CHECK(!reloadedTamper.GetDescriptorExtKeys(descId1, rejectedExt));
+    }
+
+    // 3. Legacy raw-CBC cdesckey whose decrypted xprv does not match rec.descriptor -> rejected cleanly
+    const uint256 descIV1 = (CHashWriter(SER_GETHASH, 0) << std::string("desckey") << descId1).GetHash();
+    const uint256 blsIV1 = (CHashWriter(SER_GETHASH, 0) << std::string("blskey") << id1).GetHash();
+    {
+        std::vector<unsigned char> rawWrong(BIP32_EXTKEY_SIZE);
+        wrongMasterExt.Encode(rawWrong.data());
+        CKeyingMaterial wrongPlain(rawWrong.begin(), rawWrong.end());
+        std::vector<unsigned char> wrongLegacyDesc;
+        BOOST_REQUIRE(EncryptSecret(recoveredMasterKey, wrongPlain, descIV1, wrongLegacyDesc));
+        CWalletDB db(pWallet->strWalletFile);
+        BOOST_REQUIRE(db.WriteCryptedDescExtKey(descId1, wrongLegacyDesc));
+    }
+    {
+        CWallet reloadedMismatch(pWallet->strWalletFile);
+        LOCK(reloadedMismatch.cs_wallet);
+        BOOST_REQUIRE_EQUAL(CWalletDB(reloadedMismatch.strWalletFile).LoadWallet(&reloadedMismatch), DB_LOAD_OK);
+        BOOST_REQUIRE(reloadedMismatch.Unlock(pass));
+        std::vector<CExtKey> mismatchedExt;
+        BOOST_CHECK(!reloadedMismatch.GetDescriptorExtKeys(descId1, mismatchedExt));
+    }
+
+    // 4. Valid legacy raw-CBC cblskey & cdesckey decrypt cleanly AND auto-upgrade on disk to KTA1
+    {
+        CKeyingMaterial plainBls(blsSk1.begin(), blsSk1.begin() + 32);
+        std::vector<unsigned char> legacyBls;
+        BOOST_REQUIRE(EncryptSecret(recoveredMasterKey, plainBls, blsIV1, legacyBls));
+        BOOST_CHECK_EQUAL(legacyBls.size() % AES_BLOCKSIZE, 0U);
+
+        std::vector<unsigned char> rawExt1(BIP32_EXTKEY_SIZE);
+        masterExt1.Encode(rawExt1.data());
+        CKeyingMaterial plainDesc(rawExt1.begin(), rawExt1.end());
+        std::vector<unsigned char> legacyDesc;
+        BOOST_REQUIRE(EncryptSecret(recoveredMasterKey, plainDesc, descIV1, legacyDesc));
+        BOOST_CHECK_EQUAL(legacyDesc.size() % AES_BLOCKSIZE, 0U);
+
+        CWalletDB db(pWallet->strWalletFile);
+        BOOST_REQUIRE(db.WriteCryptedBLSKey(id1, legacyBls));
+        BOOST_REQUIRE(db.WriteCryptedDescExtKey(descId1, legacyDesc));
+    }
+    {
+        CWallet reloadedUpgrade(pWallet->strWalletFile);
+        LOCK(reloadedUpgrade.cs_wallet);
+        BOOST_REQUIRE_EQUAL(CWalletDB(reloadedUpgrade.strWalletFile).LoadWallet(&reloadedUpgrade), DB_LOAD_OK);
+        BOOST_REQUIRE(reloadedUpgrade.Unlock(pass));
+
+        CBLSSecretKey upgradedBls;
+        BOOST_CHECK(reloadedUpgrade.GetBLSKey(id1, upgradedBls));
+        BOOST_CHECK_EQUAL(std::memcmp(upgradedBls.begin(), blsSk1.begin(), 32), 0);
+        std::vector<CExtKey> upgradedExt;
+        BOOST_CHECK(reloadedUpgrade.GetDescriptorExtKeys(descId1, upgradedExt));
+        BOOST_REQUIRE_EQUAL(upgradedExt.size(), 1U);
+        BOOST_CHECK(upgradedExt[0] == masterExt1);
+
+        const auto& newEncBls = reloadedUpgrade.mapCryptedBLSKeys.at(id1);
+        const auto& newEncDesc = reloadedUpgrade.mapCryptedDescriptorExtKeys.at(descId1);
+        BOOST_CHECK(newEncBls.size() >= 4 + AES_BLOCKSIZE + 32 && std::memcmp(newEncBls.data(), "KTA1", 4) == 0);
+        BOOST_CHECK(newEncDesc.size() >= 4 + AES_BLOCKSIZE + 32 && std::memcmp(newEncDesc.data(), "KTA1", 4) == 0);
+    }
+    {
+        // Confirm upgraded KTA1 records were persisted to disk and survive a cold reload
+        CWallet reloadedCold(pWallet->strWalletFile);
+        LOCK(reloadedCold.cs_wallet);
+        BOOST_REQUIRE_EQUAL(CWalletDB(reloadedCold.strWalletFile).LoadWallet(&reloadedCold), DB_LOAD_OK);
+        const auto& diskBls = reloadedCold.mapCryptedBLSKeys.at(id1);
+        const auto& diskDesc = reloadedCold.mapCryptedDescriptorExtKeys.at(descId1);
+        BOOST_CHECK(diskBls.size() >= 4 + AES_BLOCKSIZE + 32 && std::memcmp(diskBls.data(), "KTA1", 4) == 0);
+        BOOST_CHECK(diskDesc.size() >= 4 + AES_BLOCKSIZE + 32 && std::memcmp(diskDesc.data(), "KTA1", 4) == 0);
+        BOOST_REQUIRE(reloadedCold.Unlock(pass));
+        CBLSSecretKey diskFetchedBls;
+        BOOST_CHECK(reloadedCold.GetBLSKey(id1, diskFetchedBls));
+        BOOST_CHECK_EQUAL(std::memcmp(diskFetchedBls.begin(), blsSk1.begin(), 32), 0);
+    }
+
+    pWallet.reset();
     g_wallet_manager.UnloadAllWallets();
     bitdb.Flush(true);
     bitdb.Reset();

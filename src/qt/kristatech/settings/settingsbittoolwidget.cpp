@@ -625,6 +625,11 @@ void SettingsBitToolWidget::onDecryptClicked()
 
     key.Set(privKey.begin(), privKey.end(), fCompressed);
     memory_cleanse(privKey.begin(), 32);
+    if (!key.IsValid()) {
+        key = CKey();
+        setDecStatus(tr("Failed to decrypt.") + QString(" ") + tr("Please check the key and passphrase and try again."), ToneError);
+        return;
+    }
     CPubKey pubKey = key.GetPubKey();
     ui->lineEditDecryptResult->setText(QString::fromStdString(EncodeDestination(pubKey.GetID())));
     ui->pushButtonImport->setVisible(true);

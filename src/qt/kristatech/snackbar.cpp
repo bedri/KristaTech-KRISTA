@@ -30,6 +30,7 @@ SnackBar::SnackBar(KRISTATECHGUI* _window, QWidget *parent) :
 
     ui->snackContainer->setProperty("cssClass", "container-snackbar");
     ui->label->setProperty("cssClass", "text-snackbar");
+    ui->label->setTextFormat(Qt::PlainText);
     ui->label->setWordWrap(true);
     ui->pushButton->setProperty("cssClass", "ic-close");
     ui->pushButton->setFocusPolicy(Qt::NoFocus);

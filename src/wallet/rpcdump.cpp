@@ -906,8 +906,8 @@ UniValue bip38decrypt(const JSONRPCRequest& request)
         throw JSONRPCError(RPC_WALLET_ERROR, "Private Key Not Valid");
 
     CPubKey pubkey = key.GetPubKey();
-    pubkey.IsCompressed();
-    assert(key.VerifyPubKey(pubkey));
+    if (!key.VerifyPubKey(pubkey))
+        throw JSONRPCError(RPC_WALLET_ERROR, "Private Key Verification Failed");
     result.push_back(Pair("Address", EncodeDestination(pubkey.GetID())));
     CKeyID vchAddress = pubkey.GetID();
     {

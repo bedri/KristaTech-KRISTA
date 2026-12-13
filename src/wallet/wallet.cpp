@@ -279,6 +279,30 @@ static bool UnserializeExtKeyList(const std::vector<unsigned char>& raw, std::ve
     return true;
 }
 
+static bool ValidateDescriptorExtKeysForRecord(const std::map<uint256, WalletDescriptorRecord>& mapDescs,
+                                             const uint256& id,
+                                             const std::vector<CExtKey>& decoded)
+{
+    if (decoded.empty()) {
+        return false;
+    }
+    for (const CExtKey& ek : decoded) {
+        if (!ek.key.IsValid()) {
+            return false;
+        }
+    }
+    auto it = mapDescs.find(id);
+    if (it != mapDescs.end()) {
+        for (const CExtKey& ek : decoded) {
+            const std::string encodedXpub = KeyIO::EncodeExtPubKey(ek.Neuter());
+            if (encodedXpub.empty() || it->second.descriptor.find(encodedXpub) == std::string::npos) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 static uint256 ComputeDescriptorId(const std::string& canonicalPublicDesc)
 {
     return Hash(canonicalPublicDesc.begin(), canonicalPublicDesc.end());
@@ -422,7 +446,7 @@ bool CWallet::AddDescriptorExtKeys(const uint256& id, const std::vector<CExtKey>
             return false;
         }
         std::vector<unsigned char> vchCrypted;
-        if (!EncryptSecret(vMasterKey, plain, GetDescKeyIV(id), vchCrypted)) {
+        if (!EncryptAuthenticatedSecret(vMasterKey, plain, GetDescKeyIV(id), "cdesckey", vchCrypted)) {
             return false;
         }
         if (fFileBacked) {
@@ -464,17 +488,20 @@ bool CWallet::GetDescriptorExtKeys(const uint256& id, std::vector<CExtKey>& extK
         auto itEnc = mapCryptedDescriptorExtKeys.find(id);
         if (itEnc != mapCryptedDescriptorExtKeys.end()) {
             CKeyingMaterial plain;
-            if (DecryptSecret(vMasterKey, itEnc->second, GetDescKeyIV(id), plain)) {
+            bool fWasLegacy = false;
+            if (DecryptAuthenticatedSecret(vMasterKey, itEnc->second, GetDescKeyIV(id), "cdesckey", plain, &fWasLegacy)) {
                 std::vector<unsigned char> raw(plain.begin(), plain.end());
                 std::vector<CExtKey> decoded;
-                const bool ok = UnserializeExtKeyList(raw, decoded);
-                memory_cleanse(raw.data(), raw.size());
+                const bool ok = UnserializeExtKeyList(raw, decoded) &&
+                                ValidateDescriptorExtKeysForRecord(mapDescriptors, id, decoded);
+                if (!raw.empty()) memory_cleanse(raw.data(), raw.size());
                 if (ok) {
                     extKeysOut = decoded;
                     const_cast<CWallet*>(this)->mapDescriptorExtKeys[id] = std::move(decoded);
                     return true;
                 }
             }
+            LogPrintf("CWallet::GetDescriptorExtKeys(): Failed authenticating or validating descriptor key %s\n", id.ToString());
         }
     }
     return false;
@@ -958,7 +985,7 @@ bool CWallet::AddBLSKey(const CKeyID& keyid, const CBLSSecretKey& blsKey)
         }
         CKeyingMaterial vchPlaintext(blsKey.begin(), blsKey.begin() + 32);
         std::vector<unsigned char> vchCryptedSecret;
-        const bool fEncOk = EncryptSecret(vMasterKey, vchPlaintext, GetBLSKeyIV(keyid), vchCryptedSecret);
+        const bool fEncOk = EncryptAuthenticatedSecret(vMasterKey, vchPlaintext, GetBLSKeyIV(keyid), "cblskey", vchCryptedSecret);
         memory_cleanse(vchPlaintext.data(), vchPlaintext.size());
         if (!fEncOk) {
             return false;
@@ -1020,7 +1047,8 @@ bool CWallet::GetBLSKey(const CKeyID& keyid, CBLSSecretKey& blsSecretKeyOut) con
             auto itCrypted = mapCryptedBLSKeys.find(keyid);
             if (itCrypted != mapCryptedBLSKeys.end()) {
                 CKeyingMaterial vchPlaintext;
-                if (DecryptSecret(vMasterKey, itCrypted->second, GetBLSKeyIV(keyid), vchPlaintext) &&
+                bool fWasLegacy = false;
+                if (DecryptAuthenticatedSecret(vMasterKey, itCrypted->second, GetBLSKeyIV(keyid), "cblskey", vchPlaintext, &fWasLegacy) &&
                     vchPlaintext.size() == 32) {
                     CBLSSecretKey decryptedKey;
                     const bool fSetOk = decryptedKey.SetBuf(vchPlaintext.data(), vchPlaintext.size());
@@ -1033,6 +1061,8 @@ bool CWallet::GetBLSKey(const CKeyID& keyid, CBLSSecretKey& blsSecretKeyOut) con
                 } else if (!vchPlaintext.empty()) {
                     memory_cleanse(vchPlaintext.data(), vchPlaintext.size());
                 }
+                LogPrintf("CWallet::GetBLSKey(): Failed authenticating or decoding encrypted BLS key for %s\n", keyid.ToString());
+                return false;
             }
         }
     }
@@ -1277,6 +1307,9 @@ bool CWallet::Lock()
 
 bool CWallet::Unlock(const CKeyingMaterial& vMasterKeyIn)
 {
+    std::vector<std::pair<CKeyID, std::vector<unsigned char>>> vUpgradeCryptedBLS;
+    std::vector<std::pair<uint256, std::vector<unsigned char>>> vUpgradeCryptedDesc;
+
     {
         LOCK2(cs_wallet, cs_KeyStore);
         if (!SetCrypted())
@@ -1299,7 +1332,7 @@ bool CWallet::Unlock(const CKeyingMaterial& vMasterKeyIn)
             }
             CKey key;
             key.Set(vchSecret.begin(), vchSecret.end(), vchPubKey.IsCompressed());
-            if (key.GetPubKey() != vchPubKey) {
+            if (!key.IsValid() || key.GetPubKey() != vchPubKey) {
                 keyFail = true;
                 break;
             }
@@ -1321,11 +1354,24 @@ bool CWallet::Unlock(const CKeyingMaterial& vMasterKeyIn)
 
         for (const auto& kv : mapCryptedBLSKeys) {
             CKeyingMaterial vchPlaintext;
-            if (DecryptSecret(vMasterKeyIn, kv.second, GetBLSKeyIV(kv.first), vchPlaintext) && vchPlaintext.size() == 32) {
+            bool fWasLegacy = false;
+            bool fLoadedOk = false;
+            if (DecryptAuthenticatedSecret(vMasterKeyIn, kv.second, GetBLSKeyIV(kv.first), "cblskey", vchPlaintext, &fWasLegacy) &&
+                vchPlaintext.size() == 32) {
                 CBLSSecretKey blsKey;
                 if (blsKey.SetBuf(vchPlaintext.data(), vchPlaintext.size()) && blsKey.IsValid()) {
                     mapBLSKeys[kv.first] = blsKey;
+                    fLoadedOk = true;
+                    if (fWasLegacy) {
+                        std::vector<unsigned char> vchUpgraded;
+                        if (EncryptAuthenticatedSecret(vMasterKeyIn, vchPlaintext, GetBLSKeyIV(kv.first), "cblskey", vchUpgraded)) {
+                            vUpgradeCryptedBLS.emplace_back(kv.first, std::move(vchUpgraded));
+                        }
+                    }
                 }
+            }
+            if (!fLoadedOk) {
+                LogPrintf("CWallet::Unlock(): Skipping invalid or tampered encrypted BLS key %s\n", kv.first.ToString());
             }
             if (!vchPlaintext.empty()) {
                 memory_cleanse(vchPlaintext.data(), vchPlaintext.size());
@@ -1333,13 +1379,26 @@ bool CWallet::Unlock(const CKeyingMaterial& vMasterKeyIn)
         }
         for (const auto& kv : mapCryptedDescriptorExtKeys) {
             CKeyingMaterial vchPlaintext;
-            if (DecryptSecret(vMasterKeyIn, kv.second, GetDescKeyIV(kv.first), vchPlaintext)) {
+            bool fWasLegacy = false;
+            bool fLoadedOk = false;
+            if (DecryptAuthenticatedSecret(vMasterKeyIn, kv.second, GetDescKeyIV(kv.first), "cdesckey", vchPlaintext, &fWasLegacy)) {
                 std::vector<unsigned char> raw(vchPlaintext.begin(), vchPlaintext.end());
                 std::vector<CExtKey> decoded;
-                if (UnserializeExtKeyList(raw, decoded)) {
+                if (UnserializeExtKeyList(raw, decoded) &&
+                    ValidateDescriptorExtKeysForRecord(mapDescriptors, kv.first, decoded)) {
                     mapDescriptorExtKeys[kv.first] = std::move(decoded);
+                    fLoadedOk = true;
+                    if (fWasLegacy) {
+                        std::vector<unsigned char> vchUpgraded;
+                        if (EncryptAuthenticatedSecret(vMasterKeyIn, vchPlaintext, GetDescKeyIV(kv.first), "cdesckey", vchUpgraded)) {
+                            vUpgradeCryptedDesc.emplace_back(kv.first, std::move(vchUpgraded));
+                        }
+                    }
                 }
                 if (!raw.empty()) memory_cleanse(raw.data(), raw.size());
+            }
+            if (!fLoadedOk) {
+                LogPrintf("CWallet::Unlock(): Skipping invalid or tampered encrypted descriptor extkeys %s\n", kv.first.ToString());
             }
             if (!vchPlaintext.empty()) {
                 memory_cleanse(vchPlaintext.data(), vchPlaintext.size());
@@ -1350,6 +1409,49 @@ bool CWallet::Unlock(const CKeyingMaterial& vMasterKeyIn)
     bool fMigratedAny = false;
     {
         LOCK(cs_wallet);
+        if (!vUpgradeCryptedBLS.empty() || !vUpgradeCryptedDesc.empty()) {
+            if (fFileBacked) {
+                CWalletDB walletdb(strWalletFile);
+                if (walletdb.TxnBegin()) {
+                    bool fAllWritten = true;
+                    for (const auto& item : vUpgradeCryptedBLS) {
+                        if (!walletdb.WriteCryptedBLSKey(item.first, item.second)) {
+                            fAllWritten = false;
+                            break;
+                        }
+                    }
+                    if (fAllWritten) {
+                        for (const auto& item : vUpgradeCryptedDesc) {
+                            if (!walletdb.WriteCryptedDescExtKey(item.first, item.second)) {
+                                fAllWritten = false;
+                                break;
+                            }
+                        }
+                    }
+                    if (fAllWritten && walletdb.TxnCommit()) {
+                        fMigratedAny = true;
+                        LOCK(cs_KeyStore);
+                        for (auto& item : vUpgradeCryptedBLS) {
+                            mapCryptedBLSKeys[item.first] = std::move(item.second);
+                        }
+                        for (auto& item : vUpgradeCryptedDesc) {
+                            mapCryptedDescriptorExtKeys[item.first] = std::move(item.second);
+                        }
+                    } else {
+                        walletdb.TxnAbort();
+                        LogPrintf("CWallet::Unlock(): Failed committing authenticated KTA1 upgrade transaction\n");
+                    }
+                }
+            } else {
+                LOCK(cs_KeyStore);
+                for (auto& item : vUpgradeCryptedBLS) {
+                    mapCryptedBLSKeys[item.first] = std::move(item.second);
+                }
+                for (auto& item : vUpgradeCryptedDesc) {
+                    mapCryptedDescriptorExtKeys[item.first] = std::move(item.second);
+                }
+            }
+        }
         if (fFileBacked && !setLegacyUnencryptedBLSKeys.empty()) {
             struct MigratedBLSEntry {
                 CKeyID keyid;
@@ -1365,7 +1467,7 @@ bool CWallet::Unlock(const CKeyingMaterial& vMasterKeyIn)
                         if (walletdb.ReadBLSKey(keyid, legacyKey) && legacyKey.IsValid()) {
                             CKeyingMaterial vchPlaintext(legacyKey.begin(), legacyKey.begin() + 32);
                             std::vector<unsigned char> vchCryptedSecret;
-                            const bool fEnc = EncryptSecret(vMasterKeyIn, vchPlaintext, GetBLSKeyIV(keyid), vchCryptedSecret);
+                            const bool fEnc = EncryptAuthenticatedSecret(vMasterKeyIn, vchPlaintext, GetBLSKeyIV(keyid), "cblskey", vchCryptedSecret);
                             memory_cleanse(vchPlaintext.data(), vchPlaintext.size());
                             if (fEnc && walletdb.WriteCryptedBLSKey(keyid, vchCryptedSecret)) {
                                 vMigrated.push_back({keyid, std::move(vchCryptedSecret), legacyKey});
@@ -1378,7 +1480,7 @@ bool CWallet::Unlock(const CKeyingMaterial& vMasterKeyIn)
                         legacyKey.Reset();
                     }
                     if (walletdb.TxnCommit()) {
-                        fMigratedAny = !vMigrated.empty();
+                        fMigratedAny = !vMigrated.empty() || fMigratedAny;
                         LOCK(cs_KeyStore);
                         const bool fStillUnlocked = !IsLocked();
                         for (auto& item : vMigrated) {
@@ -1409,7 +1511,7 @@ bool CWallet::Unlock(const CKeyingMaterial& vMasterKeyIn)
                         CKeyingMaterial plain(rawExt.begin(), rawExt.end());
                         memory_cleanse(rawExt.data(), rawExt.size());
                         std::vector<unsigned char> enc;
-                        if (EncryptSecret(vMasterKeyIn, plain, GetDescKeyIV(did), enc) &&
+                        if (EncryptAuthenticatedSecret(vMasterKeyIn, plain, GetDescKeyIV(did), "cdesckey", enc) &&
                             walletdb.WriteCryptedDescExtKey(did, enc)) {
                             migratedDesc.emplace_back(did, std::move(enc));
                         }
@@ -1836,7 +1938,7 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
             }
             CKeyingMaterial vchPlaintext(kv.second.begin(), kv.second.begin() + 32);
             std::vector<unsigned char> vchCryptedSecret;
-            const bool fEncOk = EncryptSecret(vMasterKey, vchPlaintext, GetBLSKeyIV(kv.first), vchCryptedSecret);
+            const bool fEncOk = EncryptAuthenticatedSecret(vMasterKey, vchPlaintext, GetBLSKeyIV(kv.first), "cblskey", vchCryptedSecret);
             memory_cleanse(vchPlaintext.data(), vchPlaintext.size());
             if (!fEncOk ||
                 (fFileBacked && !pwalletdbEncryption->WriteCryptedBLSKey(kv.first, vchCryptedSecret))) {
@@ -1859,7 +1961,7 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
             CKeyingMaterial vchPlaintext(raw.begin(), raw.end());
             memory_cleanse(raw.data(), raw.size());
             std::vector<unsigned char> vchCryptedSecret;
-            const bool fEncOk = EncryptSecret(vMasterKey, vchPlaintext, GetDescKeyIV(kv.first), vchCryptedSecret);
+            const bool fEncOk = EncryptAuthenticatedSecret(vMasterKey, vchPlaintext, GetDescKeyIV(kv.first), "cdesckey", vchCryptedSecret);
             if (!fEncOk || (fFileBacked && !pwalletdbEncryption->WriteCryptedDescExtKey(kv.first, vchCryptedSecret))) {
                 if (fFileBacked) {
                     pwalletdbEncryption->TxnAbort();

@@ -8,12 +8,17 @@
 #include "crypter.h"
 
 #include "crypto/aes.h"
+#include "crypto/common.h"
+#include "crypto/hmac_sha256.h"
 #include "crypto/sha512.h"
 #include "script/script.h"
 #include "script/standard.h"
+#include "support/cleanse.h"
 #include "util.h"
 #include "init.h"
 #include "uint256.h"
+
+#include <cstring>
 
 #include "wallet/wallet.h"
 
@@ -129,6 +134,145 @@ bool DecryptSecret(const CKeyingMaterial& vMasterKey, const std::vector<unsigned
     return cKeyCrypter.Decrypt(vchCiphertext, *((CKeyingMaterial*)&vchPlaintext));
 }
 
+namespace {
+
+static constexpr unsigned char WALLET_AUTH_MAGIC[4] = {'K', 'T', 'A', '1'};
+static constexpr size_t WALLET_AUTH_TAG_SIZE = 32;
+
+bool DeriveAuthenticatedSecretSubkeys(const CKeyingMaterial& vMasterKey,
+                                      const std::string& strDomain,
+                                      CKeyingMaterial& encKeyOut,
+                                      CKeyingMaterial& macKeyOut)
+{
+    if (vMasterKey.size() != WALLET_CRYPTO_KEY_SIZE) {
+        return false;
+    }
+    encKeyOut.resize(WALLET_CRYPTO_KEY_SIZE);
+    macKeyOut.resize(WALLET_CRYPTO_KEY_SIZE);
+
+    const std::string encLabel = "krista-wallet-enc-v1:" + strDomain;
+    CHMAC_SHA256(vMasterKey.data(), vMasterKey.size())
+        .Write(reinterpret_cast<const unsigned char*>(encLabel.data()), encLabel.size())
+        .Finalize(encKeyOut.data());
+
+    const std::string macLabel = "krista-wallet-mac-v1:" + strDomain;
+    CHMAC_SHA256(vMasterKey.data(), vMasterKey.size())
+        .Write(reinterpret_cast<const unsigned char*>(macLabel.data()), macLabel.size())
+        .Finalize(macKeyOut.data());
+    return true;
+}
+
+void ComputeAuthenticatedSecretTag(const CKeyingMaterial& macKey,
+                                 const std::string& strDomain,
+                                 const uint256& nIV,
+                                 const unsigned char* rawCipher,
+                                 size_t rawLen,
+                                 unsigned char tagOut[WALLET_AUTH_TAG_SIZE])
+{
+    unsigned char domainLenLe[4];
+    WriteLE32(domainLenLe, static_cast<uint32_t>(strDomain.size()));
+    CHMAC_SHA256 mac(macKey.data(), macKey.size());
+    mac.Write(WALLET_AUTH_MAGIC, sizeof(WALLET_AUTH_MAGIC));
+    mac.Write(domainLenLe, sizeof(domainLenLe));
+    if (!strDomain.empty()) {
+        mac.Write(reinterpret_cast<const unsigned char*>(strDomain.data()), strDomain.size());
+    }
+    mac.Write(nIV.begin(), 32);
+    if (rawLen > 0 && rawCipher != nullptr) {
+        mac.Write(rawCipher, rawLen);
+    }
+    mac.Finalize(tagOut);
+}
+
+} // namespace
+
+bool EncryptAuthenticatedSecret(const CKeyingMaterial& vMasterKey,
+                                const CKeyingMaterial& vchPlaintext,
+                                const uint256& nIV,
+                                const std::string& strDomain,
+                                std::vector<unsigned char>& vchCiphertext)
+{
+    CKeyingMaterial encKey;
+    CKeyingMaterial macKey;
+    if (!DeriveAuthenticatedSecretSubkeys(vMasterKey, strDomain, encKey, macKey)) {
+        return false;
+    }
+
+    std::vector<unsigned char> rawCipher;
+    const bool fEncOk = EncryptSecret(encKey, vchPlaintext, nIV, rawCipher);
+    memory_cleanse(encKey.data(), encKey.size());
+    if (!fEncOk || rawCipher.empty() || (rawCipher.size() % AES_BLOCKSIZE) != 0) {
+        memory_cleanse(macKey.data(), macKey.size());
+        return false;
+    }
+
+    unsigned char tag[WALLET_AUTH_TAG_SIZE];
+    ComputeAuthenticatedSecretTag(macKey, strDomain, nIV, rawCipher.data(), rawCipher.size(), tag);
+    memory_cleanse(macKey.data(), macKey.size());
+
+    vchCiphertext.clear();
+    vchCiphertext.reserve(sizeof(WALLET_AUTH_MAGIC) + rawCipher.size() + sizeof(tag));
+    vchCiphertext.insert(vchCiphertext.end(), WALLET_AUTH_MAGIC, WALLET_AUTH_MAGIC + sizeof(WALLET_AUTH_MAGIC));
+    vchCiphertext.insert(vchCiphertext.end(), rawCipher.begin(), rawCipher.end());
+    vchCiphertext.insert(vchCiphertext.end(), tag, tag + sizeof(tag));
+    memory_cleanse(tag, sizeof(tag));
+    return true;
+}
+
+bool DecryptAuthenticatedSecret(const CKeyingMaterial& vMasterKey,
+                                const std::vector<unsigned char>& vchCiphertext,
+                                const uint256& nIV,
+                                const std::string& strDomain,
+                                CKeyingMaterial& vchPlaintext,
+                                bool* pfWasLegacyOut)
+{
+    if (vchCiphertext.size() >= sizeof(WALLET_AUTH_MAGIC) + AES_BLOCKSIZE + WALLET_AUTH_TAG_SIZE &&
+        std::memcmp(vchCiphertext.data(), WALLET_AUTH_MAGIC, sizeof(WALLET_AUTH_MAGIC)) == 0) {
+        if (pfWasLegacyOut) {
+            *pfWasLegacyOut = false;
+        }
+        const size_t rawLen = vchCiphertext.size() - sizeof(WALLET_AUTH_MAGIC) - WALLET_AUTH_TAG_SIZE;
+        if (rawLen == 0 || (rawLen % AES_BLOCKSIZE) != 0) {
+            return false;
+        }
+
+        CKeyingMaterial encKey;
+        CKeyingMaterial macKey;
+        if (!DeriveAuthenticatedSecretSubkeys(vMasterKey, strDomain, encKey, macKey)) {
+            return false;
+        }
+
+        const unsigned char* rawCipher = vchCiphertext.data() + sizeof(WALLET_AUTH_MAGIC);
+        const unsigned char* tag = rawCipher + rawLen;
+        unsigned char expectedTag[WALLET_AUTH_TAG_SIZE];
+        ComputeAuthenticatedSecretTag(macKey, strDomain, nIV, rawCipher, rawLen, expectedTag);
+        memory_cleanse(macKey.data(), macKey.size());
+
+        uint8_t diff = 0;
+        for (size_t i = 0; i < WALLET_AUTH_TAG_SIZE; ++i) {
+            diff |= static_cast<uint8_t>(expectedTag[i] ^ tag[i]);
+        }
+        memory_cleanse(expectedTag, sizeof(expectedTag));
+        if (diff != 0) {
+            memory_cleanse(encKey.data(), encKey.size());
+            return false;
+        }
+
+        std::vector<unsigned char> rawVec(rawCipher, rawCipher + rawLen);
+        const bool fDecOk = DecryptSecret(encKey, rawVec, nIV, vchPlaintext);
+        memory_cleanse(encKey.data(), encKey.size());
+        return fDecOk;
+    }
+
+    if (vchCiphertext.empty() || (vchCiphertext.size() % AES_BLOCKSIZE) != 0) {
+        return false;
+    }
+    if (pfWasLegacyOut) {
+        *pfWasLegacyOut = true;
+    }
+    return DecryptSecret(vMasterKey, vchCiphertext, nIV, vchPlaintext);
+}
+
 bool CCryptoKeyStore::SetCrypted()
 {
     LOCK(cs_KeyStore);
@@ -191,7 +335,11 @@ bool CCryptoKeyStore::GetKey(const CKeyID& address, CKey& keyOut) const
                 return false;
             if (vchSecret.size() != 32)
                 return false;
-            keyOut.Set(vchSecret.begin(), vchSecret.end(), vchPubKey.IsCompressed());
+            CKey candidate;
+            candidate.Set(vchSecret.begin(), vchSecret.end(), vchPubKey.IsCompressed());
+            if (!candidate.IsValid() || candidate.GetPubKey() != vchPubKey)
+                return false;
+            keyOut = candidate;
             return true;
         }
     }

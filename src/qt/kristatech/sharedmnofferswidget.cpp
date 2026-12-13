@@ -115,6 +115,8 @@ void SharedMNOffersWidget::buildUi()
     mainLay->setSpacing(14);
 
     m_lblStatusBanner = new QLabel(m_rootContainer);
+    m_lblStatusBanner->setObjectName(QStringLiteral("lblShmnStatusBanner"));
+    m_lblStatusBanner->setTextFormat(Qt::PlainText);
     m_lblStatusBanner->setWordWrap(true);
     m_lblStatusBanner->setVisible(false);
     mainLay->addWidget(m_lblStatusBanner);
@@ -511,6 +513,7 @@ void SharedMNOffersWidget::renderFilteredOffers()
         ++totalVisible;
 
         QLabel* srcBadge = new QLabel(SourceBadgeLabel(source), m_tblOpenOffers);
+        srcBadge->setTextFormat(Qt::PlainText);
         srcBadge->setAlignment(Qt::AlignCenter);
         srcBadge->setProperty("shmnPill", true);
         m_tblOpenOffers->setCellWidget(r, 0, srcBadge);
@@ -529,6 +532,7 @@ void SharedMNOffersWidget::renderFilteredOffers()
         csvLay->setContentsMargins(4, 2, 4, 2);
         csvLay->setSpacing(6);
         QLabel* lblCsv = new QLabel(QStringLiteral("%1 (%2 g)").arg(csvLock).arg(QString::number(csvDays, 'f', 1)), csvWrap);
+        lblCsv->setTextFormat(Qt::PlainText);
         csvLay->addWidget(lblCsv);
         if (stallWarn) {
             QLabel* lblWarn = new QLabel(tr("⚠ Uzun Kilit Riski"), csvWrap);

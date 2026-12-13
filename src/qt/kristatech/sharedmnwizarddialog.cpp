@@ -363,6 +363,7 @@ void SharedMNWizardDialog::buildUi()
     m_lblCoachTitle->setProperty("smwCoachTitle", true);
     m_lblCoachText = new QLabel(m_coachCard);
     m_lblCoachText->setObjectName(QStringLiteral("lblSmwCoachText"));
+    m_lblCoachText->setTextFormat(Qt::PlainText);
     m_lblCoachText->setWordWrap(true);
     coachTextLay->addWidget(m_lblCoachTitle);
     coachTextLay->addWidget(m_lblCoachText);
@@ -389,6 +390,7 @@ void SharedMNWizardDialog::buildUi()
     // Inline feedback banner
     m_lblBanner = new QLabel(m_rootFrame);
     m_lblBanner->setObjectName(QStringLiteral("lblSmwBanner"));
+    m_lblBanner->setTextFormat(Qt::PlainText);
     m_lblBanner->setWordWrap(true);
     m_lblBanner->setVisible(false);
     rootLay->addWidget(m_lblBanner);
@@ -463,10 +465,13 @@ QWidget* SharedMNWizardDialog::buildHeaderBar(QWidget* parent)
     titleRow->addStretch(1);
 
     m_lblSessionPill = new QLabel(hdr);
+    m_lblSessionPill->setTextFormat(Qt::PlainText);
     m_lblSessionPill->setProperty("smwPill", true);
     m_lblRolePill = new QLabel(hdr);
+    m_lblRolePill->setTextFormat(Qt::PlainText);
     m_lblRolePill->setProperty("smwPill", true);
     m_lblNetPill = new QLabel(hdr);
+    m_lblNetPill->setTextFormat(Qt::PlainText);
     m_lblNetPill->setProperty("smwPill", true);
     titleRow->addWidget(m_lblSessionPill);
     titleRow->addWidget(m_lblRolePill);
@@ -638,6 +643,7 @@ QWidget* SharedMNWizardDialog::buildStep0Page(QWidget* parent)
     paramLay->addLayout(presetRow);
 
     m_lblParamPlanSummary = new QLabel(m_paramCard);
+    m_lblParamPlanSummary->setTextFormat(Qt::PlainText);
     m_lblParamPlanSummary->setWordWrap(true);
     m_lblParamPlanSummary->setProperty("smwBold", true);
     paramLay->addWidget(m_lblParamPlanSummary);
@@ -710,6 +716,8 @@ QWidget* SharedMNWizardDialog::buildStep0Page(QWidget* parent)
     m_coOwnerRulesCard = MakeCardFrame(page, coRulesLay, tr("2. Koordinatörün Belirlediği Ortaklık Kuralları (Salt Okunur)"));
     m_coOwnerRulesCard->setObjectName(QStringLiteral("smwCoOwnerRulesCard"));
     m_lblCoOwnerRulesSummary = new QLabel(m_coOwnerRulesCard);
+    m_lblCoOwnerRulesSummary->setObjectName(QStringLiteral("lblSmwCoOwnerRulesSummary"));
+    m_lblCoOwnerRulesSummary->setTextFormat(Qt::PlainText);
     m_lblCoOwnerRulesSummary->setWordWrap(true);
     coRulesLay->addWidget(m_lblCoOwnerRulesSummary);
     m_coOwnerRulesCard->setVisible(false);
@@ -781,6 +789,7 @@ QWidget* SharedMNWizardDialog::buildStep0Page(QWidget* parent)
     });
 
     m_lblShareSumStatus = new QLabel(partCard);
+    m_lblShareSumStatus->setTextFormat(Qt::PlainText);
     partLay->addWidget(m_lblShareSumStatus);
     lay->addWidget(partCard);
 
@@ -897,6 +906,7 @@ QWidget* SharedMNWizardDialog::buildStep1Page(QWidget* parent)
     QVBoxLayout* sumLay = nullptr;
     QFrame* sumCard = MakeCardFrame(page, sumLay, tr("1. Ortak Kasa Adresi (Herkes Aynı Adresi Doğrular)"));
     m_lblVaultParamsSummary = new QLabel(sumCard);
+    m_lblVaultParamsSummary->setTextFormat(Qt::PlainText);
     m_lblVaultParamsSummary->setWordWrap(true);
     sumLay->addWidget(m_lblVaultParamsSummary);
 
@@ -956,6 +966,7 @@ QWidget* SharedMNWizardDialog::buildStep1Page(QWidget* parent)
 
     m_lblVaultVerifyStatus = new QLabel(sumCard);
     m_lblVaultVerifyStatus->setObjectName(QStringLiteral("lblSmwVaultVerifyStatus"));
+    m_lblVaultVerifyStatus->setTextFormat(Qt::PlainText);
     m_lblVaultVerifyStatus->setWordWrap(true);
     sumLay->addWidget(m_lblVaultVerifyStatus);
     lay->addWidget(sumCard);
@@ -1005,6 +1016,7 @@ QWidget* SharedMNWizardDialog::buildStep2Page(QWidget* parent)
     m_spinMyFeeSat->setValue(DEFAULT_PARTICIPANT_FEE_SAT);
     m_spinMyFeeSat->setMinimumWidth(130);
     m_lblComputedChange = new QLabel(myCard);
+    m_lblComputedChange->setTextFormat(Qt::PlainText);
 
     m_btnSaveMyInput = new QPushButton(tr("Ödememi Oturuma Ekle"), myCard);
     m_btnSaveMyInput->setProperty("smwSecondary", true);
@@ -1106,6 +1118,7 @@ QWidget* SharedMNWizardDialog::buildStep2Page(QWidget* parent)
     m_progColConfs->setRange(0, REQUIRED_COLLATERAL_CONFS);
     m_progColConfs->setValue(0);
     m_lblColConfsStatus = new QLabel(tr("Henüz yayınlanmadı."), confCard);
+    m_lblColConfsStatus->setTextFormat(Qt::PlainText);
     confLay->addWidget(m_progColConfs);
     confLay->addWidget(m_lblColConfsStatus);
     lay->addWidget(confCard);
@@ -1287,6 +1300,7 @@ QWidget* SharedMNWizardDialog::buildStep3Page(QWidget* parent)
     rotCardLay->addLayout(rGrid);
 
     m_lblRotProgress = new QLabel(rotCard);
+    m_lblRotProgress->setTextFormat(Qt::PlainText);
     rotCardLay->addWidget(m_lblRotProgress);
 
     QGridLayout* rBtnGrid = new QGridLayout();
@@ -1429,6 +1443,7 @@ QWidget* SharedMNWizardDialog::buildStep4Page(QWidget* parent)
     QHBoxLayout* ctvCtrlRow = new QHBoxLayout();
     ctvCtrlRow->setSpacing(10);
     m_lblCtvCsvStatus = new QLabel(m_grpCtvEmergency);
+    m_lblCtvCsvStatus->setTextFormat(Qt::PlainText);
     m_btnCtvRefreshConfs = new QPushButton(tr("Onay Sayısını Yenile"), m_grpCtvEmergency);
     m_btnCtvRefreshConfs->setProperty("smwSecondary", true);
     m_btnStep4CtvExit = new QPushButton(tr("Acil CTV Çıkışını Oluştur && Yayınla"), m_grpCtvEmergency);

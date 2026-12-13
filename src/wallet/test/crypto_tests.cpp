@@ -6,10 +6,13 @@
 
 #include "base58.h"
 #include "bip38.h"
+#include "chainparams.h"
 #include "crypter.h"
 #include "crypto/aes.h"
 #include "key.h"
+#include "key_io.h"
 #include "random.h"
+#include "script/standard.h"
 #include "test/test_kristatech.h"
 #include "utilstrencodings.h"
 
@@ -156,6 +159,7 @@ BOOST_AUTO_TEST_CASE(decrypt) {
 }
 
 BOOST_AUTO_TEST_CASE(bip38_roundtrip) {
+    SelectParams(CBaseChainParams::MAIN);
     for (bool fCompressed : {true, false}) {
         CKey key;
         key.MakeNewKey(fCompressed);
@@ -172,10 +176,108 @@ BOOST_AUTO_TEST_CASE(bip38_roundtrip) {
         BOOST_CHECK(decPriv == origPriv);
 
         uint256 wrongPriv;
+        wrongPriv.SetHex("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
         bool wrongCompressed = false;
-        BOOST_CHECK(BIP38_Decrypt("wrong-passphrase", encrypted, wrongPriv, wrongCompressed));
-        BOOST_CHECK(wrongPriv != origPriv);
+        BOOST_CHECK(!BIP38_Decrypt("wrong-passphrase", encrypted, wrongPriv, wrongCompressed));
+        BOOST_CHECK(wrongPriv.IsNull());
+
+        std::string badChecksum = encrypted;
+        badChecksum.back() = (badChecksum.back() == '1') ? '2' : '1';
+        BOOST_CHECK(!BIP38_Decrypt("krista-openssl3-passphrase", badChecksum, wrongPriv, wrongCompressed));
+        BOOST_CHECK(wrongPriv.IsNull());
+
+        BOOST_CHECK(!BIP38_Decrypt("krista-openssl3-passphrase", encrypted.substr(0, encrypted.size() - 2), wrongPriv, wrongCompressed));
+        BOOST_CHECK(!BIP38_Decrypt("krista-openssl3-passphrase", encrypted + "1", wrongPriv, wrongCompressed));
     }
+
+    // Bech32 (P2WPKH) and P2SH-P2WPKH addresses encrypted with BIP38 must decrypt with valid passphrase
+    CKey segwitKey;
+    segwitKey.MakeNewKey(true);
+    const WitnessV0KeyHash wk(segwitKey.GetPubKey().GetID());
+    for (const std::string& segwitAddr : {
+             EncodeDestination(wk),
+             EncodeDestination(CScriptID(GetScriptForDestination(wk)))}) {
+        const std::string enc = BIP38_Encrypt(segwitAddr, "segwit-bip38-pass", segwitKey.GetPrivKey_256(), true);
+        uint256 decPriv;
+        bool decComp = false;
+        BOOST_CHECK(BIP38_Decrypt("segwit-bip38-pass", enc, decPriv, decComp));
+        BOOST_CHECK(decComp);
+        BOOST_CHECK(decPriv == segwitKey.GetPrivKey_256());
+
+        uint256 badPriv;
+        BOOST_CHECK(!BIP38_Decrypt("wrong-segwit-pass", enc, badPriv, decComp));
+        BOOST_CHECK(badPriv.IsNull());
+    }
+}
+
+namespace {
+class TestCryptoKeyStore : public CCryptoKeyStore {
+public:
+    bool InitMasterKey(const CKeyingMaterial& mk) {
+        LOCK(cs_KeyStore);
+        if (!SetCrypted()) return false;
+        vMasterKey = mk;
+        return true;
+    }
+    bool CorruptCryptedKeyBlock(const CKeyID& id) {
+        LOCK(cs_KeyStore);
+        auto it = mapCryptedKeys.find(id);
+        if (it == mapCryptedKeys.end() || it->second.second.empty()) return false;
+        it->second.second[0] ^= 0x01;
+        return true;
+    }
+};
+} // namespace
+
+BOOST_AUTO_TEST_CASE(authenticated_secret_mac_and_legacy_compat)
+{
+    CKeyingMaterial masterKey(WALLET_CRYPTO_KEY_SIZE);
+    GetRandBytes(masterKey.data(), masterKey.size());
+    CKeyingMaterial plain(32);
+    GetRandBytes(plain.data(), plain.size());
+    const uint256 iv = GetRandHash();
+
+    std::vector<unsigned char> authCipher;
+    BOOST_REQUIRE(EncryptAuthenticatedSecret(masterKey, plain, iv, "cblskey", authCipher));
+    BOOST_REQUIRE_EQUAL(authCipher.size(), size_t(4 + 48 + 32));
+    BOOST_CHECK(std::memcmp(authCipher.data(), "KTA1", 4) == 0);
+
+    CKeyingMaterial recovered;
+    bool wasLegacy = true;
+    BOOST_REQUIRE(DecryptAuthenticatedSecret(masterKey, authCipher, iv, "cblskey", recovered, &wasLegacy));
+    BOOST_CHECK(!wasLegacy);
+    BOOST_CHECK(recovered == plain);
+
+    // Wrong domain or IV must fail MAC
+    BOOST_CHECK(!DecryptAuthenticatedSecret(masterKey, authCipher, iv, "cdesckey", recovered, &wasLegacy));
+    BOOST_CHECK(!DecryptAuthenticatedSecret(masterKey, authCipher, GetRandHash(), "cblskey", recovered, &wasLegacy));
+
+    // Bit flips in magic, first block, middle/padding block, and MAC tag must all fail
+    for (const size_t idx : {size_t(0), size_t(4), size_t(40), authCipher.size() - 1}) {
+        std::vector<unsigned char> tampered = authCipher;
+        tampered[idx] ^= 0x01;
+        BOOST_CHECK(!DecryptAuthenticatedSecret(masterKey, tampered, iv, "cblskey", recovered, &wasLegacy));
+    }
+
+    // Legacy raw AES-256-CBC ciphertexts remain readable and report fWasLegacy = true
+    std::vector<unsigned char> legacyCipher;
+    BOOST_REQUIRE(EncryptSecret(masterKey, plain, iv, legacyCipher));
+    BOOST_REQUIRE_EQUAL(legacyCipher.size() % AES_BLOCKSIZE, 0U);
+    BOOST_REQUIRE(DecryptAuthenticatedSecret(masterKey, legacyCipher, iv, "cblskey", recovered, &wasLegacy));
+    BOOST_CHECK(wasLegacy);
+    BOOST_CHECK(recovered == plain);
+
+    // CCryptoKeyStore::GetKey must reject corrupted first-block ckey ciphertext (pubkey mismatch)
+    TestCryptoKeyStore store;
+    BOOST_REQUIRE(store.InitMasterKey(masterKey));
+    CKey k;
+    k.MakeNewKey(true);
+    const CKeyID id = k.GetPubKey().GetID();
+    BOOST_REQUIRE(store.AddKeyPubKey(k, k.GetPubKey()));
+    CKey fetched;
+    BOOST_CHECK(store.GetKey(id, fetched));
+    BOOST_REQUIRE(store.CorruptCryptedKeyBlock(id));
+    BOOST_CHECK(!store.GetKey(id, fetched));
 }
 
 BOOST_AUTO_TEST_CASE(crypter_bounds_and_empty_decrypt_guard)

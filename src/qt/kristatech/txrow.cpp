@@ -25,6 +25,7 @@ TxRow::TxRow(QWidget *parent) :
     hLayout->setSpacing(12);
 
     lblTypeBadge = new QLabel(contentRow);
+    lblTypeBadge->setTextFormat(Qt::PlainText);
     lblTypeBadge->setFixedSize(68, 26);
     lblTypeBadge->setAlignment(Qt::AlignCenter);
 
@@ -33,15 +34,19 @@ TxRow::TxRow(QWidget *parent) :
     midCol->setSpacing(2);
 
     lblAddress = new QLabel(contentRow);
+    lblAddress->setTextFormat(Qt::PlainText);
     lblDate = new QLabel(contentRow);
+    lblDate->setTextFormat(Qt::PlainText);
     midCol->addWidget(lblAddress);
     midCol->addWidget(lblDate);
 
     lblStatus = new QLabel(contentRow);
+    lblStatus->setTextFormat(Qt::PlainText);
     lblStatus->setAlignment(Qt::AlignCenter);
     lblStatus->setFixedHeight(22);
 
     lblAmount = new QLabel(contentRow);
+    lblAmount->setTextFormat(Qt::PlainText);
     lblAmount->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     lblAmount->setMinimumWidth(145);
 
@@ -51,6 +56,7 @@ TxRow::TxRow(QWidget *parent) :
     hLayout->addWidget(lblAmount, 0, Qt::AlignVCenter);
 
     lblDivisory = new QLabel(this);
+    lblDivisory->setTextFormat(Qt::PlainText);
     lblDivisory->setFixedHeight(1);
 
     rootLayout->addWidget(contentRow, 1);

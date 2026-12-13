@@ -691,6 +691,30 @@ void SharedMNSessionTests::sharedOffersUiAndMasterNodesScopeTests()
     QVERIFY(widget.offerRowContactIsPlainText(0));
     QCOMPARE(widget.offerRowContactDisplayText(0), evilHtml);
 
+    QLabel* offersBanner = widget.findChild<QLabel*>(QStringLiteral("lblShmnStatusBanner"));
+    QVERIFY(offersBanner != nullptr);
+    QCOMPARE(offersBanner->textFormat(), Qt::PlainText);
+
+    // SharedMNWizardDialog dynamic banners/labels must force Qt::PlainText for untrusted offerContact payloads
+    {
+        SharedMNWizardDialog wiz(nullptr);
+        SharedMNSession sHtml = MakeSampleSession();
+        sHtml.role = SharedMNRole::CoOwner;
+        sHtml.offerContact = QStringLiteral("<b>phish</b><a href=\"https://evil.invalid\">click</a>");
+        wiz.setSessionForTesting(sHtml, 0);
+
+        QLabel* wizBanner = wiz.findChild<QLabel*>(QStringLiteral("lblSmwBanner"));
+        QLabel* wizCoach = wiz.findChild<QLabel*>(QStringLiteral("lblSmwCoachText"));
+        QLabel* wizCoRules = wiz.findChild<QLabel*>(QStringLiteral("lblSmwCoOwnerRulesSummary"));
+        QLabel* wizVaultSt = wiz.findChild<QLabel*>(QStringLiteral("lblSmwVaultVerifyStatus"));
+        QVERIFY(wizBanner != nullptr && wizCoach != nullptr && wizCoRules != nullptr && wizVaultSt != nullptr);
+        QCOMPARE(wizBanner->textFormat(), Qt::PlainText);
+        QCOMPARE(wizCoach->textFormat(), Qt::PlainText);
+        QCOMPARE(wizCoRules->textFormat(), Qt::PlainText);
+        QCOMPARE(wizVaultSt->textFormat(), Qt::PlainText);
+        QVERIFY(wizCoRules->text().contains(sHtml.offerContact));
+    }
+
     // Active shared MN population check
     UniValue activeList(UniValue::VARR);
     UniValue mnObj(UniValue::VOBJ);

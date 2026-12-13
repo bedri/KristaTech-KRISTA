@@ -47,6 +47,7 @@
 #include "qt/kristatech/smartcontractwidget.h"
 #include "qt/kristatech/snackbar.h"
 #include "qt/kristatech/topbar.h"
+#include "qt/kristatech/txrow.h"
 #include "qt/kristatech/visualdesignerdialog.h"
 #include "optionsmodel.h"
 #include "paymentserver.h"
@@ -1644,6 +1645,27 @@ void URITests::securityUiHardeningTests()
             lbl.setToolTip(QString());
             lbl.setToolTip(trustedHtml);
             QVERIFY(lbl.toolTip().contains(QStringLiteral("&lt;b&gt;Model&nbsp;D")));
+        }
+
+        // Dynamic TxRow and SnackBar labels must always enforce Qt::PlainText against HTML payloads
+        {
+            TxRow row(nullptr);
+            row.setLabel(QStringLiteral("<b>evil</b><script>x</script>"));
+            row.setAmount(QStringLiteral("<i>10</i>"));
+            row.setStatus(QStringLiteral("<u>ok</u>"), 0);
+            const QList<QLabel*> rowLabels = row.findChildren<QLabel*>();
+            QVERIFY(rowLabels.size() >= 5);
+            for (QLabel* lbl : rowLabels) {
+                QCOMPARE(lbl->textFormat(), Qt::PlainText);
+            }
+
+            SnackBar bar(nullptr, nullptr);
+            bar.setText(QStringLiteral("<img src=x>hello"));
+            const QList<QLabel*> barLabels = bar.findChildren<QLabel*>();
+            QVERIFY(!barLabels.isEmpty());
+            for (QLabel* lbl : barLabels) {
+                QCOMPARE(lbl->textFormat(), Qt::PlainText);
+            }
         }
     }
 }
