@@ -675,10 +675,22 @@ void AskPassphraseDialog::togglePassVisibility()
 AskPassphraseDialog::~AskPassphraseDialog()
 {
     // Overwrite passphrase inputs so they do not linger around in memory
-    if (ui->passEdit1) ui->passEdit1->setText(QString(" ").repeated(ui->passEdit1->text().size()));
-    if (ui->passEdit2) ui->passEdit2->setText(QString(" ").repeated(ui->passEdit2->text().size()));
-    if (ui->passEdit3) ui->passEdit3->setText(QString(" ").repeated(ui->passEdit3->text().size()));
-    if (confirmWordEdit) confirmWordEdit->setText(QString(" ").repeated(confirmWordEdit->text().size()));
+    if (ui->passEdit1) {
+        ui->passEdit1->setText(QString(" ").repeated(ui->passEdit1->text().size()));
+        ui->passEdit1->clear();
+    }
+    if (ui->passEdit2) {
+        ui->passEdit2->setText(QString(" ").repeated(ui->passEdit2->text().size()));
+        ui->passEdit2->clear();
+    }
+    if (ui->passEdit3) {
+        ui->passEdit3->setText(QString(" ").repeated(ui->passEdit3->text().size()));
+        ui->passEdit3->clear();
+    }
+    if (confirmWordEdit) {
+        confirmWordEdit->setText(QString(" ").repeated(confirmWordEdit->text().size()));
+        confirmWordEdit->clear();
+    }
     newpassCache.clear();
     delete ui;
 }

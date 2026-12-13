@@ -445,7 +445,7 @@ bool SendMultiRow::addressChanged(const QString& str, bool fOnlyValidate)
         if (GUIUtil::parseBitcoinURI(trimmedStr, &rcp)) {
             lineEditAddress->setText(rcp.address);
             if (rcp.amount > 0) {
-                lineEditAmount->setText(BitcoinUnits::format(displayUnit, rcp.amount, false));
+                lineEditAmount->setText(BitcoinUnits::format(displayUnit, rcp.amount, false, BitcoinUnits::separatorNever));
             }
             QString label = walletModel->getAddressTableModel()->labelForAddress(rcp.address);
             if (!label.isNull() && !label.isEmpty()) {
@@ -455,10 +455,11 @@ bool SendMultiRow::addressChanged(const QString& str, bool fOnlyValidate)
                 lineEditDescription->setText(rcp.message);
             }
             Q_EMIT onUriParsed(rcp);
-            addrInvalid = false;
+            const bool parsedValid = walletModel->validateAddress(rcp.address);
+            addrInvalid = !parsedValid;
             refreshInputStyles();
-            updateAddressBadge(rcp.address, walletModel->validateAddress(rcp.address));
-            return true;
+            updateAddressBadge(rcp.address, parsedValid);
+            return parsedValid;
         }
         addrInvalid = true;
         refreshInputStyles();
@@ -624,6 +625,11 @@ void SendMultiRow::setLabel(const QString& label)
 void SendMultiRow::setSubtractFeeFromAmount(bool checked)
 {
     if (checkSubtractFee) checkSubtractFee->setChecked(checked);
+}
+
+QString SendMultiRow::getAmountText() const
+{
+    return lineEditAmount ? lineEditAmount->text() : QString();
 }
 
 bool SendMultiRow::isSubtractFeeFromAmount() const

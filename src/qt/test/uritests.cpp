@@ -35,13 +35,17 @@
 #include "utilitydialog.h"
 #include "qt/kristatech/defaultdialog.h"
 #include "qt/kristatech/dashboardwidget.h"
+#include "qt/kristatech/kristatechgui.h"
 #include "qt/kristatech/masternodeswidget.h"
 #include "qt/kristatech/masternodewizarddialog.h"
 #include "qt/kristatech/minerhubwidget.h"
 #include "qt/kristatech/mnrow.h"
 #include "qt/kristatech/qtutils.h"
+#include "qt/kristatech/send.h"
 #include "qt/kristatech/sendconfirmdialog.h"
+#include "qt/kristatech/sendmultirow.h"
 #include "qt/kristatech/settings/settingsaboutwidget.h"
+#include "qt/kristatech/settings/settingsconsolewidget.h"
 #include "qt/kristatech/settings/settingsdisplayoptionswidget.h"
 #include "qt/kristatech/settings/settingsfaqwidget.h"
 #include "qt/kristatech/smartcontractwidget.h"
@@ -1666,6 +1670,55 @@ void URITests::securityUiHardeningTests()
             for (QLabel* lbl : barLabels) {
                 QCOMPARE(lbl->textFormat(), Qt::PlainText);
             }
+        }
+
+        // Wave 3C: RPC console descriptor/signing redaction, BIP-21 URI row validation & no thin-space formatting, and PaymentServer slot check
+        {
+            for (const char* cmd : {"listdescriptors", "importdescriptors", "getdescriptorinfo", "signmessagewithprivkey"}) {
+                const QString fullCmd = QString::fromLatin1(cmd) + QStringLiteral(" secret_arg");
+                QVERIFY(SettingsConsoleWidget::isSensitiveCommand(fullCmd));
+                QCOMPARE(SettingsConsoleWidget::redactCommand(fullCmd), QString::fromLatin1(cmd) + QStringLiteral(" ***"));
+            }
+
+            ECC_Start();
+            struct EccTestGuard {
+                ECCVerifyHandle verifyHandle;
+                ~EccTestGuard() { ECC_Stop(); }
+            } eccGuard;
+
+            SelectParams(CBaseChainParams::MAIN);
+            CKey destKey;
+            destKey.MakeNewKey(true);
+            const QString validAddr = QString::fromStdString(EncodeDestination(destKey.GetPubKey().GetID()));
+
+            CWallet uriWallet;
+            OptionsModel opts;
+            WalletModel wmodel(&uriWallet, &opts);
+
+            SendWidget sendW(nullptr);
+            sendW.setWalletModel(&wmodel);
+
+            SendMultiRow row(&sendW);
+            row.setWalletModel(&wmodel);
+            row.setAddress(QStringLiteral("kristatech:invalid_addr_here?amount=10"));
+            QVERIFY(row.isAddressInvalid());
+
+            row.setAddress(QStringLiteral("kristatech:%1?amount=12345.5").arg(validAddr));
+            QVERIFY(!row.isAddressInvalid());
+            QVERIFY(!row.getAmountText().contains(QChar(0x2009)));
+            QCOMPARE(row.getAmountValue(), static_cast<CAmount>(1234550000000LL));
+
+            SendCoinsRecipient badRcp;
+            badRcp.address = QStringLiteral("invalid_address");
+            QVERIFY(!sendW.handlePaymentRequest(badRcp));
+
+            SendCoinsRecipient goodRcp;
+            goodRcp.address = validAddr;
+            goodRcp.amount = 15000 * COIN;
+            goodRcp.label = QStringLiteral("Donor");
+            QVERIFY(sendW.handlePaymentRequest(goodRcp));
+
+            QVERIFY(KRISTATECHGUI::staticMetaObject.indexOfSlot("handlePaymentRequest(SendCoinsRecipient)") >= 0);
         }
     }
 }

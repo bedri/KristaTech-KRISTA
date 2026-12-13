@@ -10,14 +10,22 @@
 #include "rpc/protocol.h"
 
 #include "random.h"
+#include "support/cleanse.h"
 #include "tinyformat.h"
 #include "util.h"
 #include "utilstrencodings.h"
 #include "utiltime.h"
 #include "version.h"
 
+#include <cstring>
 #include <stdint.h>
 #include <fstream>
+#ifndef WIN32
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 
 /**
@@ -81,14 +89,68 @@ fs::path GetAuthCookieFile()
 bool GenerateAuthCookie(std::string *cookie_out)
 {
     unsigned char rand_pwd[32];
-    GetRandBytes(rand_pwd, 32);
-    std::string cookie = COOKIEAUTH_USER + ":" + EncodeBase64(&rand_pwd[0],32);
+    GetStrongRandBytes(rand_pwd, sizeof(rand_pwd));
+    std::string cookie = COOKIEAUTH_USER + ":" + EncodeBase64(&rand_pwd[0], sizeof(rand_pwd));
+    struct AuthCookieCleanseGuard {
+        unsigned char* randBuf;
+        size_t randLen;
+        std::string& cookieStr;
+        ~AuthCookieCleanseGuard()
+        {
+            if (randBuf && randLen > 0) memory_cleanse(randBuf, randLen);
+            if (!cookieStr.empty()) memory_cleanse(&cookieStr[0], cookieStr.size());
+        }
+    } cleanseGuard{rand_pwd, sizeof(rand_pwd), cookie};
 
-    /** the umask determines what permissions are used to create this file -
-     * these are set to 077 in init.cpp unless overridden with -sysperms.
-     */
-    std::ofstream file;
     fs::path filepath = GetAuthCookieFile();
+#ifndef WIN32
+    boost::system::error_code symEc;
+    const fs::file_status symSt = fs::symlink_status(filepath, symEc);
+    if (!symEc && fs::is_symlink(symSt)) {
+        LogPrintf("Refusing to overwrite symlink RPC authentication cookie %s\n", filepath.string());
+        return false;
+    }
+
+    unsigned char tmp_rand[8];
+    GetStrongRandBytes(tmp_rand, sizeof(tmp_rand));
+    const std::string tmpPath = filepath.string() + ".tmp." + HexStr(tmp_rand, tmp_rand + sizeof(tmp_rand));
+    memory_cleanse(tmp_rand, sizeof(tmp_rand));
+
+    const int fd = ::open(tmpPath.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, S_IRUSR | S_IWUSR);
+    if (fd < 0) {
+        LogPrintf("Unable to create temporary cookie authentication file %s (%s)\n", tmpPath, std::strerror(errno));
+        return false;
+    }
+    if (::fchmod(fd, S_IRUSR | S_IWUSR) != 0) {
+        LogPrintf("Unable to set 0600 permissions on temporary cookie file %s (%s)\n", tmpPath, std::strerror(errno));
+        ::close(fd);
+        ::unlink(tmpPath.c_str());
+        return false;
+    }
+    size_t totalWritten = 0;
+    while (totalWritten < cookie.size()) {
+        const ssize_t n = ::write(fd, cookie.data() + totalWritten, cookie.size() - totalWritten);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            LogPrintf("Failed writing RPC authentication cookie %s (%s)\n", tmpPath, std::strerror(errno));
+            ::close(fd);
+            ::unlink(tmpPath.c_str());
+            return false;
+        }
+        totalWritten += static_cast<size_t>(n);
+    }
+    (void)::fsync(fd);
+    if (::close(fd) != 0) {
+        ::unlink(tmpPath.c_str());
+        return false;
+    }
+    if (::rename(tmpPath.c_str(), filepath.string().c_str()) != 0) {
+        LogPrintf("Unable to move RPC authentication cookie into place %s (%s)\n", filepath.string(), std::strerror(errno));
+        ::unlink(tmpPath.c_str());
+        return false;
+    }
+#else
+    std::ofstream file;
     file.open(filepath.string().c_str());
     if (!file.is_open()) {
         LogPrintf("Unable to open cookie authentication file %s for writing\n", filepath.string());
@@ -96,6 +158,7 @@ bool GenerateAuthCookie(std::string *cookie_out)
     }
     file << cookie;
     file.close();
+#endif
     LogPrintf("Generated RPC authentication cookie %s\n", filepath.string());
 
     if (cookie_out)
@@ -107,6 +170,13 @@ bool GetAuthCookie(std::string *cookie_out)
 {
     std::ifstream file;
     std::string cookie;
+    struct AuthReadCleanseGuard {
+        std::string& s;
+        ~AuthReadCleanseGuard()
+        {
+            if (!s.empty()) memory_cleanse(&s[0], s.size());
+        }
+    } cleanseGuard{cookie};
     fs::path filepath = GetAuthCookieFile();
     file.open(filepath.string().c_str());
     if (!file.is_open())

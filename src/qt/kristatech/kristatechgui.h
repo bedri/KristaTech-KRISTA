@@ -79,6 +79,7 @@ public Q_SLOTS:
     void goToDashboard();
     void goToSend();
     void goToSendWithAddress(const QString& address, const QString& label = QString());
+    bool handlePaymentRequest(const SendCoinsRecipient& rcp);
     void goToReceive();
     void goToMinerHub();
     void goToSmartContract();

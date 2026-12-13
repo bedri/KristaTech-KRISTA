@@ -120,15 +120,15 @@ enum jtokentype getJsonToken(string& tokenVal, unsigned int& consumed,
         const char *first = raw;
 
         const char *firstDigit = first;
-        if (!json_isdigit(*firstDigit))
+        if (firstDigit < end && !json_isdigit(*firstDigit))
             firstDigit++;
-        if ((*firstDigit == '0') && json_isdigit(firstDigit[1]))
+        if (firstDigit + 1 < end && (*firstDigit == '0') && json_isdigit(firstDigit[1]))
             return JTOK_ERR;
 
         numStr += *raw;                       // copy first char
         raw++;
 
-        if ((*first == '-') && (raw < end) && (!json_isdigit(*raw)))
+        if ((*first == '-') && (raw >= end || !json_isdigit(*raw)))
             return JTOK_ERR;
 
         while (raw < end && json_isdigit(*raw)) {  // copy digits

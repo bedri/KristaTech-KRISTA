@@ -797,6 +797,39 @@ void SendWidget::setRecipientAddress(const QString& address, const QString& labe
     target->focusAmount();
 }
 
+bool SendWidget::handlePaymentRequest(const SendCoinsRecipient& rcp)
+{
+    if (!walletModel) return false;
+    const QString cleanAddr = rcp.address.trimmed();
+    if (cleanAddr.isEmpty() || !walletModel->validateAddress(cleanAddr)) {
+        return false;
+    }
+    SendMultiRow* target = nullptr;
+    for (SendMultiRow* e : entries) {
+        if (e && e->isClear()) {
+            target = e;
+            break;
+        }
+    }
+    if (!target) {
+        if (entries.size() >= MAX_SEND_POPUP_ENTRIES) {
+            target = entries.last();
+        } else {
+            addEntry();
+            target = entries.isEmpty() ? nullptr : entries.last();
+        }
+    }
+    if (!target) return false;
+    const QString uriLabelOrMsg = !rcp.label.trimmed().isEmpty() ? rcp.label.trimmed() : rcp.message.trimmed();
+    target->setAddressAndLabelOrDescription(cleanAddr, uriLabelOrMsg);
+    if (rcp.amount > 0) {
+        target->setAmount(BitcoinUnits::format(nDisplayUnit, rcp.amount, false, BitcoinUnits::separatorNever));
+    }
+    refreshAmounts();
+    target->focusAmount();
+    return true;
+}
+
 void SendWidget::clearAll(bool fClearSettings)
 {
     onResetCustomOptions(false);
@@ -1582,8 +1615,9 @@ void SendWidget::onPsbtClicked()
         return msgVal.isStr() ? QString::fromStdString(msgVal.get_str()) : QString::fromStdString(err.write());
     };
 
-    auto buildPsbtSummary = [this, runRpc](const QString& b64, bool& okOut) -> QString {
+    auto buildPsbtSummary = [this, runRpc](const QString& b64, bool& okOut, bool& feeKnownOut) -> QString {
         okOut = false;
+        feeKnownOut = false;
         const int dispUnit = (walletModel && walletModel->getOptionsModel())
             ? walletModel->getOptionsModel()->getDisplayUnit()
             : BitcoinUnits::PIV;
@@ -1593,8 +1627,44 @@ void SendWidget::onPsbtClicked()
         const UniValue& txObj = find_value(decRes, "tx");
         const UniValue& voutArr = txObj.isObject() ? find_value(txObj, "vout") : NullUniValue;
         const UniValue& vinArr = txObj.isObject() ? find_value(txObj, "vin") : NullUniValue;
+        const UniValue& psbtInputs = find_value(decRes, "inputs");
         const UniValue& feeVal = find_value(decRes, "fee");
-        CAmount totalOut = 0;
+
+        const unsigned int nInputs = vinArr.isArray() ? vinArr.size() : 0;
+        unsigned int knownInCount = 0;
+        CAmount totalKnownIn = 0;
+        if (psbtInputs.isArray() && psbtInputs.size() == nInputs) {
+            for (unsigned int k = 0; k < nInputs; ++k) {
+                const UniValue& inObj = psbtInputs[k];
+                const UniValue& wu = find_value(inObj, "witness_utxo");
+                if (wu.isObject()) {
+                    const UniValue& amtUv = find_value(wu, "amount");
+                    if (amtUv.isNum()) {
+                        totalKnownIn += AmountFromValue(amtUv);
+                        ++knownInCount;
+                        continue;
+                    }
+                }
+                const UniValue& nwu = find_value(inObj, "non_witness_utxo");
+                if (nwu.isObject() && vinArr.isArray() && k < vinArr.size()) {
+                    const UniValue& prevVoutUv = find_value(vinArr[k], "vout");
+                    const UniValue& nwVoutArr = find_value(nwu, "vout");
+                    if (prevVoutUv.isNum() && nwVoutArr.isArray()) {
+                        const int64_t prevIdx = prevVoutUv.get_int64();
+                        if (prevIdx >= 0 && static_cast<size_t>(prevIdx) < nwVoutArr.size()) {
+                            const UniValue& outValUv = find_value(nwVoutArr[static_cast<size_t>(prevIdx)], "value");
+                            if (outValUv.isNum()) {
+                                totalKnownIn += AmountFromValue(outValUv);
+                                ++knownInCount;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        CAmount totalExternalOut = 0;
+        CAmount totalChangeOut = 0;
         QStringList destSummaries;
         if (voutArr.isArray()) {
             for (unsigned int k = 0; k < voutArr.size(); ++k) {
@@ -1603,37 +1673,88 @@ void SendWidget::onPsbtClicked()
                 CAmount amt = 0;
                 if (valUv.isNum()) {
                     amt = AmountFromValue(valUv);
-                    totalOut += amt;
                 }
+                QString addrStr;
                 QString destDesc = tr("(non-address / OP_RETURN / contract)");
                 const UniValue& spkObj = find_value(o, "scriptPubKey");
                 if (spkObj.isObject()) {
                     const UniValue& addrs = find_value(spkObj, "addresses");
+                    const UniValue& singleAddr = find_value(spkObj, "address");
                     if (addrs.isArray() && !addrs.empty() && addrs[0].isStr()) {
-                        destDesc = QString::fromStdString(addrs[0].get_str());
+                        addrStr = QString::fromStdString(addrs[0].get_str());
+                        destDesc = addrStr;
+                    } else if (singleAddr.isStr()) {
+                        addrStr = QString::fromStdString(singleAddr.get_str());
+                        destDesc = addrStr;
                     } else if (find_value(spkObj, "type").isStr()) {
                         destDesc = QString::fromStdString(find_value(spkObj, "type").get_str());
                     }
                 }
-                if (destSummaries.size() < 6) {
-                    destSummaries << QString("  • %1 -> %2").arg(BitcoinUnits::formatWithUnit(dispUnit, amt), destDesc);
+                const bool isOwnChange = (walletModel && !addrStr.isEmpty() && walletModel->isMine(addrStr));
+                if (isOwnChange) {
+                    totalChangeOut += amt;
+                } else {
+                    totalExternalOut += amt;
                 }
-            }
-            if (voutArr.size() > 6) {
-                destSummaries << tr("  ... and %1 more output(s)").arg(voutArr.size() - 6);
+                destSummaries << QString("  %1. [%2] %3 -> %4")
+                    .arg(k + 1)
+                    .arg(isOwnChange ? tr("CHANGE / OWN") : tr("EXTERNAL"),
+                         BitcoinUnits::formatWithUnit(dispUnit, amt),
+                         destDesc);
             }
         }
-        const QString feeStr = feeVal.isNum()
+
+        feeKnownOut = feeVal.isNum();
+        const QString feeStr = feeKnownOut
             ? BitcoinUnits::formatWithUnit(dispUnit, AmountFromValue(feeVal))
-            : tr("WARNING: Unknown fee (missing UTXO data — verify all inputs before signing!)");
+            : tr("UNKNOWN — missing UTXO data; signing blocked!");
+        const QString inputInfo = (nInputs > 0 && knownInCount == nInputs)
+            ? tr("%1 (Known Total: %2)").arg(nInputs).arg(BitcoinUnits::formatWithUnit(dispUnit, totalKnownIn))
+            : tr("%1 (%2/%1 known UTXOs)").arg(nInputs).arg(knownInCount);
         okOut = true;
         return tr("• Inputs: %1  |  Outputs: %2\n"
-                  "• Total Output: %3\n"
-                  "• Fee: %4\n%5\n")
-            .arg(vinArr.isArray() ? static_cast<int>(vinArr.size()) : 0)
+                  "• External Spend: %3  |  Change / Own: %4\n"
+                  "• Fee: %5\n%6\n")
+            .arg(inputInfo)
             .arg(voutArr.isArray() ? static_cast<int>(voutArr.size()) : 0)
-            .arg(BitcoinUnits::formatWithUnit(dispUnit, totalOut), feeStr,
-                 destSummaries.isEmpty() ? QString() : (tr("• Destinations:\n") + destSummaries.join("\n") + "\n"));
+            .arg(BitcoinUnits::formatWithUnit(dispUnit, totalExternalOut),
+                 BitcoinUnits::formatWithUnit(dispUnit, totalChangeOut),
+                 feeStr,
+                 destSummaries.isEmpty() ? QString() : (tr("• Destinations (%1):\n").arg(destSummaries.size()) + destSummaries.join("\n") + "\n"));
+    };
+
+    auto summarizeOrUtxoUpdate = [runRpc, editPsbt, buildPsbtSummary](QString& psbtB64, bool& okOut, bool& feeKnownOut) -> QString {
+        okOut = false;
+        feeKnownOut = false;
+        try {
+            QString summary = buildPsbtSummary(psbtB64, okOut, feeKnownOut);
+            if (okOut && feeKnownOut) {
+                return summary;
+            }
+        } catch (...) {
+        }
+        try {
+            UniValue pUpd(UniValue::VARR);
+            pUpd.push_back(psbtB64.toStdString());
+            UniValue updRes = runRpc("utxoupdatepsbt", pUpd);
+            if (updRes.isStr()) {
+                const QString updatedB64 = QString::fromStdString(updRes.get_str());
+                if (!updatedB64.isEmpty() && updatedB64 != psbtB64) {
+                    bool updOk = false;
+                    bool updFeeKnown = false;
+                    QString updSummary = buildPsbtSummary(updatedB64, updOk, updFeeKnown);
+                    if (updOk) {
+                        psbtB64 = updatedB64;
+                        if (editPsbt) editPsbt->setPlainText(psbtB64);
+                        okOut = updOk;
+                        feeKnownOut = updFeeKnown;
+                        return updSummary;
+                    }
+                }
+            }
+        } catch (...) {
+        }
+        return buildPsbtSummary(psbtB64, okOut, feeKnownOut);
     };
 
     connect(btnDecode, &QPushButton::clicked, dlg.data(), [dlg, editPsbt, editResult, runRpc, extractRpcError]() {
@@ -1652,18 +1773,23 @@ void SendWidget::onPsbtClicked()
         }
     });
 
-    connect(btnSign, &QPushButton::clicked, dlg.data(), [this, self, dlg, editPsbt, editResult, runRpc, extractRpcError, buildPsbtSummary]() {
+    connect(btnSign, &QPushButton::clicked, dlg.data(), [this, self, dlg, editPsbt, editResult, runRpc, extractRpcError, summarizeOrUtxoUpdate]() {
         if (!self || !dlg || !walletModel) return;
         QString b64 = editPsbt->toPlainText().trimmed();
         if (b64.isEmpty()) return;
         try {
             bool summaryOk = false;
-            const QString summaryLines = buildPsbtSummary(b64, summaryOk);
+            bool feeKnown = false;
+            const QString summaryLines = summarizeOrUtxoUpdate(b64, summaryOk, feeKnown);
+            if (!summaryOk || !feeKnown) {
+                editResult->setPlainText(tr("Blocked signing PSBT: transaction fee is unknown (missing UTXO data even after utxoupdatepsbt). Provide complete input UTXOs before signing."));
+                return;
+            }
             QPointer<DefaultDialog> signConfirm = new DefaultDialog(dlg);
             signConfirm->setText(
                 tr("Confirm PSBT Signing"),
                 tr("Review and confirm signing this BIP174 PSBT with your wallet keys:\n\n%1")
-                    .arg(summaryOk ? summaryLines : tr("• Summary unavailable\n")),
+                    .arg(summaryLines),
                 tr("SIGN PSBT"),
                 tr("CANCEL")
             );
@@ -1696,17 +1822,17 @@ void SendWidget::onPsbtClicked()
         inform(tr("PSBT copied to clipboard"));
     });
 
-    connect(btnSend, &QPushButton::clicked, dlg.data(), [this, self, dlg, editPsbt, editResult, runRpc, extractRpcError, buildPsbtSummary]() {
+    connect(btnSend, &QPushButton::clicked, dlg.data(), [this, self, dlg, editPsbt, editResult, runRpc, extractRpcError, summarizeOrUtxoUpdate]() {
         if (!self || !dlg) return;
         QString b64 = editPsbt->toPlainText().trimmed();
         if (b64.isEmpty()) return;
         try {
-            QString psbtSummaryLines;
-            try {
-                bool summaryOk = false;
-                psbtSummaryLines = buildPsbtSummary(b64, summaryOk);
-            } catch (...) {
-                psbtSummaryLines = tr("• Outputs/Fee: Unavailable (decodepsbt failed)\n");
+            bool summaryOk = false;
+            bool feeKnown = false;
+            const QString psbtSummaryLines = summarizeOrUtxoUpdate(b64, summaryOk, feeKnown);
+            if (!summaryOk) {
+                editResult->setPlainText(tr("Cannot finalize or broadcast PSBT: decodepsbt failed."));
+                return;
             }
 
             UniValue pFin(UniValue::VARR);

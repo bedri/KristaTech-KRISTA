@@ -850,7 +850,9 @@ static bool IsSensitiveConsoleOutputCommand(const QString& cmd)
         verb == "encryptwallet" || verb == "sethdseed" ||
         verb == "signrawtransaction" || verb == "importmulti" ||
         verb == "importwallet" || verb == "createmasternodekey" ||
-        verb == "createblsprivkey") {
+        verb == "createblsprivkey" ||
+        verb == "listdescriptors" || verb == "importdescriptors" ||
+        verb == "getdescriptorinfo" || verb == "signmessagewithprivkey") {
         return true;
     }
     if (verb == "protx" && (sub == "bls_generate" || sub == "bls_pop" || sub == "update_service" || sub == "revoke")) {
@@ -889,7 +891,9 @@ static QString RedactSensitiveCommand(const QString& cmd)
         verb == "encryptwallet" || verb == "bip38encrypt" || verb == "bip38decrypt" ||
         verb == "sethdseed" || verb == "signrawtransaction" ||
         verb == "importmulti" || verb == "importwallet" ||
-        verb == "dumpprivkey" || verb == "dumpwallet") {
+        verb == "dumpprivkey" || verb == "dumpwallet" ||
+        verb == "listdescriptors" || verb == "importdescriptors" ||
+        verb == "getdescriptorinfo" || verb == "signmessagewithprivkey") {
         if (hasParen) {
             return dispVerb + QStringLiteral("(***)");
         }
@@ -902,6 +906,16 @@ static QString RedactSensitiveCommand(const QString& cmd)
         return hasArgs ? (dispVerb + QChar(' ') + sub + QStringLiteral(" ***")) : trimmed;
     }
     return trimmed;
+}
+
+bool SettingsConsoleWidget::isSensitiveCommand(const QString& cmd)
+{
+    return IsSensitiveConsoleOutputCommand(cmd);
+}
+
+QString SettingsConsoleWidget::redactCommand(const QString& cmd)
+{
+    return RedactSensitiveCommand(cmd);
 }
 
 void SettingsConsoleWidget::setCommandRunningState(bool running)

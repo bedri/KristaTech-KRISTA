@@ -42,6 +42,8 @@ public:
     void showEvent(QShowEvent *event) override;
     void hideEvent(QHideEvent *event) override;
     void shutdownExecutor();
+    static bool isSensitiveCommand(const QString& cmd);
+    static QString redactCommand(const QString& cmd);
 
     enum MessageClass {
         MC_ERROR,

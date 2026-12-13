@@ -335,6 +335,10 @@ static bool rest_mempool_contents(HTTPRequest* req, const std::string& strURIPar
 
     switch (rf) {
     case RF_JSON: {
+        static constexpr size_t MAX_REST_MEMPOOL_TXS = 5000;
+        if (mempool.size() > MAX_REST_MEMPOOL_TXS) {
+            return RESTERR(req, HTTP_BAD_REQUEST, "Mempool too large for unpaginated REST contents; use RPC getrawmempool");
+        }
         UniValue mempoolObject = mempoolToJSON(true);
 
         std::string strJSON = mempoolObject.write() + "\n";

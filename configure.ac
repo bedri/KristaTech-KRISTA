@@ -241,6 +241,13 @@ AC_ARG_WITH([sanitizers],
                     [comma separated list of extra sanitizers to build with (default is none enabled)])],
     [use_sanitizers=$withval])
 
+# Enable libFuzzer coverage-guided fuzzing harness
+AC_ARG_ENABLE([fuzz],
+    [AS_HELP_STRING([--enable-fuzz],
+                    [build fuzzing harness with libFuzzer (default is no)])],
+    [enable_fuzz=$enableval],
+    [enable_fuzz=no])
+
 # Enable gprof profiling
 AC_ARG_ENABLE([gprof],
     [AS_HELP_STRING([--enable-gprof],
@@ -300,6 +307,21 @@ if test x$use_sanitizers != x; then
     [[-fsanitize=$use_sanitizers]],
     [[SANITIZER_LDFLAGS=-fsanitize=$use_sanitizers]],
     [AC_MSG_ERROR([linker did not accept requested flags, you are missing required libraries])])
+fi
+
+FUZZ_CPPFLAGS=
+FUZZ_CXXFLAGS=
+FUZZ_LDFLAGS=
+if test "x$enable_fuzz" = "xyes"; then
+  FUZZ_CPPFLAGS="-DUSE_LIBFUZZER"
+  AX_CHECK_COMPILE_FLAG(
+    [[-fsanitize=fuzzer]],
+    [[FUZZ_CXXFLAGS=-fsanitize=fuzzer]],
+    [AC_MSG_ERROR([--enable-fuzz requested but compiler does not support -fsanitize=fuzzer])])
+  AX_CHECK_LINK_FLAG(
+    [[-fsanitize=fuzzer]],
+    [[FUZZ_LDFLAGS=-fsanitize=fuzzer]],
+    [AC_MSG_ERROR([--enable-fuzz requested but linker does not support -fsanitize=fuzzer])])
 fi
 
 ERROR_CXXFLAGS=
@@ -712,6 +734,17 @@ if test x$use_hardening != xno; then
   use_hardening=yes
   AX_CHECK_COMPILE_FLAG([-Wstack-protector],[HARDENED_CXXFLAGS="$HARDENED_CXXFLAGS -Wstack-protector"])
   AX_CHECK_COMPILE_FLAG([-fstack-protector-all],[HARDENED_CXXFLAGS="$HARDENED_CXXFLAGS -fstack-protector-all"])
+  AX_CHECK_COMPILE_FLAG([-fstack-clash-protection],[HARDENED_CXXFLAGS="$HARDENED_CXXFLAGS -fstack-clash-protection"])
+  AX_CHECK_COMPILE_FLAG([-fcf-protection=full],[HARDENED_CXXFLAGS="$HARDENED_CXXFLAGS -fcf-protection=full"])
+  AX_CHECK_COMPILE_FLAG([-fno-strict-overflow],[HARDENED_CXXFLAGS="$HARDENED_CXXFLAGS -fno-strict-overflow"])
+
+  AC_LANG_PUSH([C])
+  AX_CHECK_COMPILE_FLAG([-Wstack-protector],[HARDENED_CFLAGS="$HARDENED_CFLAGS -Wstack-protector"])
+  AX_CHECK_COMPILE_FLAG([-fstack-protector-all],[HARDENED_CFLAGS="$HARDENED_CFLAGS -fstack-protector-all"])
+  AX_CHECK_COMPILE_FLAG([-fstack-clash-protection],[HARDENED_CFLAGS="$HARDENED_CFLAGS -fstack-clash-protection"])
+  AX_CHECK_COMPILE_FLAG([-fcf-protection=full],[HARDENED_CFLAGS="$HARDENED_CFLAGS -fcf-protection=full"])
+  AX_CHECK_COMPILE_FLAG([-fno-strict-overflow],[HARDENED_CFLAGS="$HARDENED_CFLAGS -fno-strict-overflow"])
+  AC_LANG_POP([C])
 
   AX_CHECK_PREPROC_FLAG([-D_FORTIFY_SOURCE=2],[
     AX_CHECK_PREPROC_FLAG([-U_FORTIFY_SOURCE],[
@@ -1375,8 +1408,12 @@ AC_SUBST(ERROR_CXXFLAGS)
 AC_SUBST(GPROF_CXXFLAGS)
 AC_SUBST(GPROF_LDFLAGS)
 AC_SUBST(HARDENED_CXXFLAGS)
+AC_SUBST(HARDENED_CFLAGS)
 AC_SUBST(HARDENED_CPPFLAGS)
 AC_SUBST(HARDENED_LDFLAGS)
+AC_SUBST(FUZZ_CPPFLAGS)
+AC_SUBST(FUZZ_CXXFLAGS)
+AC_SUBST(FUZZ_LDFLAGS)
 AC_SUBST(PIC_FLAGS)
 AC_SUBST(PIE_FLAGS)
 AC_SUBST(SANITIZER_CXXFLAGS)

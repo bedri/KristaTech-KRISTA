@@ -171,7 +171,7 @@ void Notificator::notifyDBus(Class cls, const QString& title, const QString& tex
     args.append(title);
 
     // Body
-    args.append(text);
+    args.append(text.toHtmlEscaped());
 
     // Actions (none, actions are deprecated)
     QStringList actions;

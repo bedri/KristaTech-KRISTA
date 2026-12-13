@@ -73,6 +73,7 @@ private:
 
 /* Pre-base64-encoded authentication token */
 static std::string strRPCUserColonPass;
+static bool fGeneratedAuthCookie = false;
 /* Stored RPC timer interface (for unregistration) */
 static HTTPRPCTimerInterface* httpRPCTimerInterface = 0;
 
@@ -183,7 +184,7 @@ static bool IsValidRPCCSRFHeaders(HTTPRequest* req)
     if (!originHost.empty() && originHost.back() == '/') {
         originHost.pop_back();
     }
-    if (!IsAllowedHTTPRequestHost(originHost)) {
+    if (!IsAllowedRPCOriginHost(originHost)) {
         return false;
     }
     const std::pair<bool, std::string> ctHdr = req->GetHeader("content-type");
@@ -313,6 +314,7 @@ static bool HTTPReq_JSONRPC(HTTPRequest* req, const std::string &)
 
 static bool InitRPCAuthentication()
 {
+    fGeneratedAuthCookie = false;
     if (mapArgs["-rpcpassword"] == "")
     {
         LogPrintf("No rpcpassword set - using random cookie authentication\n");
@@ -322,6 +324,7 @@ static bool InitRPCAuthentication()
                 "", CClientUIInterface::MSG_ERROR);
             return false;
         }
+        fGeneratedAuthCookie = true;
     } else {
         strRPCUserColonPass = mapArgs["-rpcuser"] + ":" + mapArgs["-rpcpassword"];
     }
@@ -353,6 +356,14 @@ void StopHTTPRPC()
     LogPrint(BCLog::RPC, "Stopping HTTP RPC server\n");
     UnregisterHTTPHandler("/", true);
     UnregisterHTTPHandler("/wallet/", false);
+    if (fGeneratedAuthCookie) {
+        DeleteAuthCookie();
+        fGeneratedAuthCookie = false;
+    }
+    if (!strRPCUserColonPass.empty()) {
+        memory_cleanse(&strRPCUserColonPass[0], strRPCUserColonPass.size());
+        strRPCUserColonPass.clear();
+    }
     if (httpRPCTimerInterface) {
         RPCUnsetTimerInterface(httpRPCTimerInterface);
         delete httpRPCTimerInterface;

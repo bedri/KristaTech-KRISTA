@@ -22,12 +22,17 @@ FUZZ_SOURCES = \
   test/fuzz/psbt.cpp \
   test/fuzz/script_and_tx.cpp \
   test/fuzz/silentpayments.cpp \
+  test/fuzz/univalue_and_http.cpp \
+  test/fuzz/musig2_and_sharedmn.cpp \
+  test/fuzz/verify_script_taproot_ctv.cpp \
+  test/fuzz/torcontrol_and_bloom.cpp \
+  test/fuzz/external_signer_and_rpc.cpp \
   test/fuzz/FuzzedDataProvider.h \
   test/fuzz/fuzz.h
 
 test_fuzz_kristatech_SOURCES = $(FUZZ_SOURCES)
-test_fuzz_kristatech_CPPFLAGS = $(AM_CPPFLAGS) $(BITCOIN_INCLUDES) $(EVENT_FLAGS)
-test_fuzz_kristatech_CXXFLAGS = $(AM_CXXFLAGS) $(PIE_FLAGS)
+test_fuzz_kristatech_CPPFLAGS = $(AM_CPPFLAGS) $(BITCOIN_INCLUDES) $(EVENT_FLAGS) $(FUZZ_CPPFLAGS)
+test_fuzz_kristatech_CXXFLAGS = $(AM_CXXFLAGS) $(PIE_FLAGS) $(FUZZ_CXXFLAGS)
 test_fuzz_kristatech_LDADD = \
   $(LIBBITCOIN_SERVER) \
   $(LIBBITCOIN_CLI) \
@@ -48,10 +53,10 @@ test_fuzz_kristatech_LDADD += $(LIBBITCOIN_WALLET)
 endif
 
 test_fuzz_kristatech_LDADD += $(LIBBITCOIN_SERVER) $(LIBBITCOIN_COMMON) $(LIBUNIVALUE) $(LIBBITCOIN_UTIL) $(LIBSECP256K1)
-test_fuzz_kristatech_LDADD += $(LIBBITCOIN_CONSENSUS) $(BDB_LIBS) $(SQLITE_LIBS) $(MINIUPNPC_LIBS) $(LIBBITCOIN_CRYPTO) $(LIBLEVELDB) $(LIBLEVELDB_SSE42) $(LIBMEMENV) -lblst
+test_fuzz_kristatech_LDADD += $(BDB_LIBS) $(SQLITE_LIBS) $(MINIUPNPC_LIBS) $(LIBBITCOIN_CRYPTO) $(LIBLEVELDB) $(LIBLEVELDB_SSE42) $(LIBMEMENV) -lblst
 
 if ENABLE_ZMQ
 test_fuzz_kristatech_LDADD += $(LIBBITCOIN_ZMQ) $(ZMQ_LIBS)
 endif
 
-test_fuzz_kristatech_LDFLAGS = $(RELDFLAGS) $(AM_LDFLAGS) $(LIBTOOL_APP_LDFLAGS) -static
+test_fuzz_kristatech_LDFLAGS = $(RELDFLAGS) $(AM_LDFLAGS) $(LIBTOOL_APP_LDFLAGS) $(FUZZ_LDFLAGS)

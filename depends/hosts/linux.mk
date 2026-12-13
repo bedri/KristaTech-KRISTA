@@ -1,8 +1,9 @@
 linux_CFLAGS=-pipe -std=gnu17
 linux_CXXFLAGS=-pipe
 
-linux_release_CFLAGS=-O2
+linux_release_CFLAGS=-O2 -fstack-protector-strong -fno-strict-overflow
 linux_release_CXXFLAGS=$(linux_release_CFLAGS)
+linux_release_CPPFLAGS=-D_FORTIFY_SOURCE=2
 
 linux_debug_CFLAGS=-O1
 linux_debug_CXXFLAGS=$(linux_debug_CFLAGS)

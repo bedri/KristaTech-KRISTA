@@ -42,6 +42,9 @@
 #include "validation_treasury.h"
 
 #include "test/test_kristatech.h"
+#ifndef WIN32
+#include <sys/stat.h>
+#endif
 #ifdef ENABLE_WALLET
 #include "wallet/sqlite.h"
 #include "wallet/test/wallet_test_fixture.h"
@@ -826,6 +829,96 @@ BOOST_AUTO_TEST_CASE(http_host_header_rebinding_test)
     BOOST_CHECK(!IsAllowedHTTPRequestHost("other.internal"));
     if (hadRpcBind) mapMultiArgs["-rpcbind"] = prevRpcBind;
     else mapMultiArgs.erase("-rpcbind");
+}
+
+BOOST_AUTO_TEST_CASE(wave3c_http_origin_univalue_cookie_regressions)
+{
+    // 1. IsAllowedRPCOriginHost rejects external public IP literals unless explicitly bound via -rpcbind
+    BOOST_CHECK(IsAllowedRPCOriginHost("localhost"));
+    BOOST_CHECK(IsAllowedRPCOriginHost("LOCALHOST:27998"));
+    BOOST_CHECK(IsAllowedRPCOriginHost("127.0.0.1"));
+    BOOST_CHECK(IsAllowedRPCOriginHost("127.0.0.1:27998"));
+    BOOST_CHECK(IsAllowedRPCOriginHost("[::1]"));
+    BOOST_CHECK(IsAllowedRPCOriginHost("[::1]:27998"));
+    BOOST_CHECK(!IsAllowedRPCOriginHost("168.119.227.178:27998"));
+    BOOST_CHECK(!IsAllowedRPCOriginHost("8.8.8.8"));
+    BOOST_CHECK(!IsAllowedRPCOriginHost("evil.com"));
+
+    {
+        const bool hadRpcBind = mapMultiArgs.count("-rpcbind") > 0;
+        std::vector<std::string> prevRpcBind;
+        if (hadRpcBind) prevRpcBind = mapMultiArgs["-rpcbind"];
+        mapMultiArgs["-rpcbind"] = {"my-node.internal:27998", "168.119.227.178:27998"};
+        BOOST_CHECK(IsAllowedRPCOriginHost("my-node.internal:27998"));
+        BOOST_CHECK(IsAllowedRPCOriginHost("168.119.227.178:27998"));
+        BOOST_CHECK(!IsAllowedRPCOriginHost("95.217.188.96:27998"));
+        if (hadRpcBind) mapMultiArgs["-rpcbind"] = prevRpcBind;
+        else mapMultiArgs.erase("-rpcbind");
+    }
+
+    // 2. UniValue::read bounds on exact non-NUL-terminated character arrays
+    auto parseExact = [](const std::string& rawStr) -> bool {
+        std::vector<char> exact(rawStr.begin(), rawStr.end());
+        UniValue v;
+        return v.read(exact.empty() ? "" : exact.data(), exact.size());
+    };
+    BOOST_CHECK(!parseExact("-"));
+    BOOST_CHECK(parseExact("0"));
+    BOOST_CHECK(parseExact("-0"));
+    BOOST_CHECK(!parseExact("01"));
+    BOOST_CHECK(!parseExact("-01"));
+    BOOST_CHECK(parseExact("123"));
+    BOOST_CHECK(parseExact("-0.5"));
+
+    // 3. Auth cookie 0600 creation, symlink rejection, and DeleteAuthCookie cleanup
+    const fs::path tmpDir = GetDataDir() / ("wave3c_cookie_" + GetRandHash().GetHex().substr(0, 10));
+    fs::create_directories(tmpDir);
+    const fs::path cookiePath = tmpDir / ".cookie";
+    const bool hadCookieArg = mapArgs.count("-rpccookiefile") > 0;
+    const std::string prevCookieArg = hadCookieArg ? mapArgs["-rpccookiefile"] : "";
+    struct CookieTestCleanup {
+        fs::path dir;
+        bool hadArg;
+        std::string prevArg;
+        ~CookieTestCleanup()
+        {
+            if (hadArg) mapArgs["-rpccookiefile"] = prevArg;
+            else mapArgs.erase("-rpccookiefile");
+            boost::system::error_code ec;
+            fs::remove_all(dir, ec);
+        }
+    } cleanupGuard{tmpDir, hadCookieArg, prevCookieArg};
+
+    mapArgs["-rpccookiefile"] = cookiePath.string();
+#ifndef WIN32
+    const mode_t prevUmask = ::umask(0000);
+    struct UmaskRestore {
+        mode_t m;
+        ~UmaskRestore() { ::umask(m); }
+    } umaskGuard{prevUmask};
+#endif
+    std::string generatedCookie;
+    BOOST_REQUIRE(GenerateAuthCookie(&generatedCookie));
+    BOOST_CHECK(fs::exists(cookiePath));
+#ifndef WIN32
+    struct stat st{};
+    BOOST_REQUIRE_EQUAL(::stat(cookiePath.string().c_str(), &st), 0);
+    BOOST_CHECK_EQUAL(static_cast<unsigned int>(st.st_mode & 0777), 0600U);
+#endif
+    std::string readCookie;
+    BOOST_REQUIRE(GetAuthCookie(&readCookie));
+    BOOST_CHECK_EQUAL(readCookie, generatedCookie);
+
+    DeleteAuthCookie();
+    BOOST_CHECK(!fs::exists(cookiePath));
+
+#ifndef WIN32
+    const fs::path symlinkTarget = tmpDir / "target.txt";
+    fs::create_symlink(symlinkTarget, cookiePath);
+    std::string dummyCookie;
+    BOOST_CHECK(!GenerateAuthCookie(&dummyCookie));
+    BOOST_CHECK(!fs::exists(symlinkTarget));
+#endif
 }
 
 BOOST_AUTO_TEST_CASE(rpc_help_examples_port_test)

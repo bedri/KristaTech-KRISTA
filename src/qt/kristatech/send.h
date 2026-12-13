@@ -40,6 +40,7 @@ public:
 
     void addEntry();
     void setRecipientAddress(const QString& address, const QString& label = QString());
+    bool handlePaymentRequest(const SendCoinsRecipient& rcp);
 
     void loadClientModel() override;
     void loadWalletModel() override;

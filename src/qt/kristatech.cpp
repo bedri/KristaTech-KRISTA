@@ -540,7 +540,7 @@ void BitcoinApplication::initializeResult(int retval)
 #ifdef ENABLE_WALLET
         // Now that initialization/startup is done, process any command-line
         // KristaTech: URIs or payment requests:
-        //connect(paymentServer, &PaymentServer::receivedPaymentRequest, window, &KRISTATECHGUI::handlePaymentRequest);
+        connect(paymentServer, &PaymentServer::receivedPaymentRequest, window, &KRISTATECHGUI::handlePaymentRequest);
         connect(window, &KRISTATECHGUI::receivedURI, paymentServer, &PaymentServer::handleURIOrFile);
         connect(paymentServer, &PaymentServer::message, [this](const QString& title, const QString& message, unsigned int style) {
           window->message(title, message, style);

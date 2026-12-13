@@ -54,6 +54,8 @@ public:
     void setAddressAndLabelOrDescription(const QString& address, const QString& message);
     void setSubtractFeeFromAmount(bool checked);
     bool isSubtractFeeFromAmount() const;
+    bool isAddressInvalid() const { return addrInvalid; }
+    QString getAmountText() const;
     void setRemoveVisible(bool visible);
     void setMultiMode(bool isMulti);
     void applyTheme(bool isLight);

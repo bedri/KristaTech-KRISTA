@@ -659,6 +659,12 @@ void KRISTATECHGUI::goToSendWithAddress(const QString& address, const QString& l
     }
 }
 
+bool KRISTATECHGUI::handlePaymentRequest(const SendCoinsRecipient& rcp)
+{
+    goToSend();
+    return sendWidget ? sendWidget->handlePaymentRequest(rcp) : false;
+}
+
 void KRISTATECHGUI::goToAddresses()
 {
     showTop(addressesWidget);
@@ -1109,11 +1115,12 @@ void KRISTATECHGUI::incomingTransaction(const QString& date, int unit, const CAm
 static bool ThreadSafeMessageBox(KRISTATECHGUI* gui, const std::string& message, const std::string& caption, unsigned int style)
 {
     bool modal = (style & CClientUIInterface::MODAL);
-    // The SECURE flag has no effect in the Qt GUI.
-    // bool secure = (style & CClientUIInterface::SECURE);
+    const bool secure = (style & CClientUIInterface::SECURE);
     style &= ~CClientUIInterface::SECURE;
     bool ret = false;
-    std::cout << "thread safe box: " << message << std::endl;
+    if (!secure) {
+        std::cout << "thread safe box: " << message << std::endl;
+    }
     // In case of modal message, use blocking connection to wait for user to click a button
     QMetaObject::invokeMethod(gui, "message",
               modal ? GUIUtil::blockingGUIThreadConnection() : Qt::QueuedConnection,

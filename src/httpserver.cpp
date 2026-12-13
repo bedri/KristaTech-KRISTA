@@ -282,7 +282,7 @@ static std::string ToLowerASCII(const std::string& s)
     return out;
 }
 
-bool IsAllowedHTTPRequestHost(const std::string& rawHost)
+static bool CheckAllowedHTTPHostInternal(const std::string& rawHost, bool allowAnyNumericIp)
 {
     if (rawHost.empty() || rawHost.size() > 255) {
         return false;
@@ -329,13 +329,14 @@ bool IsAllowedHTTPRequestHost(const std::string& rawHost)
         return true;
     }
 
-    // Numeric IP literals (127.0.0.1, ::1, LAN/VPS IPs) are safe from DNS rebinding (fAllowLookup=false)
     CNetAddr numericAddr;
     if (LookupHost(hostOnly.c_str(), numericAddr, false) && numericAddr.IsValid()) {
-        return true;
+        if (allowAnyNumericIp || numericAddr.IsLocal()) {
+            return true;
+        }
     }
 
-    // Explicitly configured -rpcbind hostnames (if any) are also permitted
+    // Explicitly configured -rpcbind hostnames/IPs (if any) are also permitted
     if (mapMultiArgs.count("-rpcbind")) {
         for (const std::string& bindSpec : mapMultiArgs.at("-rpcbind")) {
             int bindPort = 0;
@@ -348,6 +349,16 @@ bool IsAllowedHTTPRequestHost(const std::string& rawHost)
     }
 
     return false;
+}
+
+bool IsAllowedHTTPRequestHost(const std::string& rawHost)
+{
+    return CheckAllowedHTTPHostInternal(rawHost, /*allowAnyNumericIp=*/true);
+}
+
+bool IsAllowedRPCOriginHost(const std::string& rawHost)
+{
+    return CheckAllowedHTTPHostInternal(rawHost, /*allowAnyNumericIp=*/false);
 }
 
 /** HTTP request callback */
@@ -364,11 +375,11 @@ static void http_request_cb(struct evhttp_request* req, void* arg)
         return;
     }
 
-    // Reject untrusted HTTP Host headers to defend localhost RPC against browser DNS-rebinding attacks
+    // Reject missing or untrusted HTTP Host headers to defend localhost RPC against browser DNS-rebinding attacks
     const std::pair<bool, std::string> hostHdr = hreq->GetHeader("host");
-    if (hostHdr.first && !IsAllowedHTTPRequestHost(hostHdr.second)) {
-        LogPrint(BCLog::HTTP, "Rejected HTTP request with disallowed Host header '%s' from %s\n",
-                 SanitizeString(hostHdr.second), hreq->GetPeer().ToString());
+    if (!hostHdr.first || !IsAllowedHTTPRequestHost(hostHdr.second)) {
+        LogPrint(BCLog::HTTP, "Rejected HTTP request with missing/disallowed Host header '%s' from %s\n",
+                 hostHdr.first ? SanitizeString(hostHdr.second) : std::string("<missing>"), hreq->GetPeer().ToString());
         hreq->WriteReply(HTTP_FORBIDDEN);
         return;
     }
