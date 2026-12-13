@@ -324,6 +324,44 @@ bool BlockFilterIndex::LookupFilterHeader(const CBlockIndex* pindex, uint256& he
     return ReadHashAndHeaderFromDB(pindex->GetBlockHash(), unused_hash, header_out);
 }
 
+bool BlockFilterIndex::LookupFilterByHash(const uint256& block_hash, int height, BlockFilter& filter_out) const
+{
+    if (height < 0) {
+        return false;
+    }
+    LOCK(m_cs);
+    if (!m_best_block_index || height > m_best_block_index->nHeight) {
+        return false;
+    }
+    return ReadFilterFromDB(block_hash, filter_out);
+}
+
+bool BlockFilterIndex::LookupFilterHeaderByHash(const uint256& block_hash, int height, uint256& header_out) const
+{
+    if (height < 0) {
+        return false;
+    }
+    LOCK(m_cs);
+    if (!m_best_block_index || height > m_best_block_index->nHeight) {
+        return false;
+    }
+    uint256 unused_hash;
+    return ReadHashAndHeaderFromDB(block_hash, unused_hash, header_out);
+}
+
+bool BlockFilterIndex::LookupFilterHashByHash(const uint256& block_hash, int height, uint256& hash_out) const
+{
+    if (height < 0) {
+        return false;
+    }
+    LOCK(m_cs);
+    if (!m_best_block_index || height > m_best_block_index->nHeight) {
+        return false;
+    }
+    uint256 unused_header;
+    return ReadHashAndHeaderFromDB(block_hash, hash_out, unused_header);
+}
+
 bool BlockFilterIndex::LookupFilterRange(int start_height, const CBlockIndex* stop_index,
                                          std::vector<BlockFilter>& filters_out) const
 {

@@ -977,4 +977,172 @@ BOOST_AUTO_TEST_CASE(package_1p1c_and_ephemeral_anchors)
     }
 }
 
+BOOST_AUTO_TEST_CASE(accept_package_descendant_limit_and_truc_security)
+{
+    mempool.clear();
+
+    CKey key;
+    key.MakeNewKey(true);
+    CBasicKeyStore keystore;
+    BOOST_REQUIRE(keystore.AddKey(key));
+    const CScript spk = GetScriptForDestination(key.GetPubKey().GetID());
+    const CScript anchorScript = GetPayToAnchorScript();
+
+    // Part A: Child's non-parent root mempool input must enforce exact descendant limits
+    // without leaving inconsistent mapLinks/descendant counters across 1P1C acceptance/removal.
+    const COutPoint fundRoot(GetRandHash(), 0);
+    std::vector<COutPoint> fundParents(25);
+    {
+        LOCK(cs_main);
+        pcoinsTip->AddCoin(fundRoot, Coin(CTxOut(30 * COIN, spk), 1, false, false), true);
+        for (size_t k = 0; k < fundParents.size(); ++k) {
+            fundParents[k] = COutPoint(GetRandHash(), 0);
+            pcoinsTip->AddCoin(fundParents[k], Coin(CTxOut(5 * COIN, spk), 1, false, false), true);
+        }
+    }
+
+    CMutableTransaction mtxRoot;
+    mtxRoot.nVersion = 2;
+    mtxRoot.vin.emplace_back(fundRoot, CScript(), MAX_BIP125_RBF_SEQUENCE);
+    for (size_t k = 0; k < 25; ++k) {
+        mtxRoot.vout.emplace_back(1 * COIN, spk);
+    }
+    BOOST_REQUIRE(SignSignature(keystore, spk, mtxRoot, 0, 30 * COIN, SIGHASH_ALL));
+    const CTransaction txRoot(mtxRoot);
+    {
+        LOCK(cs_main);
+        CValidationState state;
+        BOOST_REQUIRE(AcceptToMemoryPool(mempool, state, txRoot, false, nullptr));
+    }
+
+    std::vector<CTransaction> acceptedChildren;
+    for (size_t k = 0; k < 25; ++k) {
+        CMutableTransaction mtxP;
+        mtxP.nVersion = 2;
+        mtxP.vin.emplace_back(fundParents[k], CScript(), MAX_BIP125_RBF_SEQUENCE);
+        mtxP.vout.emplace_back(5 * COIN, spk); // 0-fee parent requires 1P1C package path
+        BOOST_REQUIRE(SignSignature(keystore, spk, mtxP, 0, 5 * COIN, SIGHASH_ALL));
+        const CTransaction txP(mtxP);
+
+        CMutableTransaction mtxC;
+        mtxC.nVersion = 2;
+        mtxC.vin.emplace_back(COutPoint(txP.GetHash(), 0), CScript(), MAX_BIP125_RBF_SEQUENCE);
+        mtxC.vin.emplace_back(COutPoint(txRoot.GetHash(), static_cast<uint32_t>(k)), CScript(), MAX_BIP125_RBF_SEQUENCE);
+        mtxC.vout.emplace_back(6 * COIN - 50000, spk);
+        BOOST_REQUIRE(SignSignature(keystore, spk, mtxC, 0, 5 * COIN, SIGHASH_ALL));
+        BOOST_REQUIRE(SignSignature(keystore, spk, mtxC, 1, 1 * COIN, SIGHASH_ALL));
+        const CTransaction txC(mtxC);
+
+        LOCK(cs_main);
+        PackageMempoolAcceptResult res;
+        const bool ok = AcceptPackage(mempool, {txP, txC}, res, false);
+        if (k < 24) {
+            BOOST_REQUIRE(ok);
+            BOOST_CHECK(mempool.exists(txP.GetHash()));
+            BOOST_CHECK(mempool.exists(txC.GetHash()));
+            acceptedChildren.push_back(txC);
+        } else {
+            // 25th child would push root txRoot to 26 descendants (> DEFAULT_DESCENDANT_LIMIT = 25)
+            BOOST_CHECK(!ok);
+            BOOST_CHECK(!mempool.exists(txP.GetHash()));
+            BOOST_CHECK(!mempool.exists(txC.GetHash()));
+            BOOST_REQUIRE_EQUAL(res.txResults.size(), 1U);
+            BOOST_CHECK_EQUAL(res.txResults[0].rejectReason, "too-long-mempool-chain");
+        }
+    }
+
+    {
+        LOCK(mempool.cs);
+        auto itRoot = mempool.mapTx.find(txRoot.GetHash());
+        BOOST_REQUIRE(itRoot != mempool.mapTx.end());
+        BOOST_CHECK_EQUAL(itRoot->GetCountWithDescendants(), 25U);
+        for (const CTransaction& child : acceptedChildren) {
+            std::list<CTransaction> removed;
+            mempool.remove(child, removed, true);
+        }
+        BOOST_CHECK_EQUAL(itRoot->GetCountWithDescendants(), 1U);
+    }
+
+    mempool.clear();
+
+    // Part B: Non-v3 1P1C package cannot spend an unconfirmed v3 (TRUC) mempool parent
+    const COutPoint fundTruc(GetRandHash(), 0);
+    const COutPoint fundNonTrucP(GetRandHash(), 0);
+    const COutPoint fundNonTrucC(GetRandHash(), 0);
+    {
+        LOCK(cs_main);
+        pcoinsTip->AddCoin(fundTruc, Coin(CTxOut(50 * COIN, spk), 1, false, false), true);
+        pcoinsTip->AddCoin(fundNonTrucP, Coin(CTxOut(50 * COIN, spk), 1, false, false), true);
+        pcoinsTip->AddCoin(fundNonTrucC, Coin(CTxOut(10 * COIN, spk), 1, false, false), true);
+    }
+
+    CMutableTransaction mtxTrucParent;
+    mtxTrucParent.nVersion = TRUC_VERSION;
+    mtxTrucParent.vin.emplace_back(fundTruc, CScript(), MAX_BIP125_RBF_SEQUENCE);
+    mtxTrucParent.vout.emplace_back(50 * COIN - 25000, spk);
+    mtxTrucParent.vout.emplace_back(5000, anchorScript);
+    BOOST_REQUIRE(SignSignature(keystore, spk, mtxTrucParent, 0, 50 * COIN, SIGHASH_ALL));
+    const CTransaction txTrucParent(mtxTrucParent);
+    {
+        LOCK(cs_main);
+        CValidationState state;
+        BOOST_REQUIRE(AcceptToMemoryPool(mempool, state, txTrucParent, false, nullptr));
+    }
+
+    // (b1) Non-v3 0-fee parent P_v2 spending txTrucParent's P2A anchor + non-v3 child C_v2
+    CMutableTransaction mtxPv2FromTruc;
+    mtxPv2FromTruc.nVersion = 2;
+    mtxPv2FromTruc.vin.emplace_back(COutPoint(txTrucParent.GetHash(), 1), CScript(), MAX_BIP125_RBF_SEQUENCE);
+    mtxPv2FromTruc.vout.emplace_back(5000, anchorScript);
+    const CTransaction txPv2FromTruc(mtxPv2FromTruc);
+
+    CMutableTransaction mtxCv2FromTruc;
+    mtxCv2FromTruc.nVersion = 2;
+    mtxCv2FromTruc.vin.emplace_back(COutPoint(txPv2FromTruc.GetHash(), 0), CScript(), MAX_BIP125_RBF_SEQUENCE);
+    mtxCv2FromTruc.vin.emplace_back(fundNonTrucC, CScript(), MAX_BIP125_RBF_SEQUENCE);
+    mtxCv2FromTruc.vout.emplace_back(10 * COIN + 5000 - 50000, spk);
+    BOOST_REQUIRE(SignSignature(keystore, spk, mtxCv2FromTruc, 1, 10 * COIN, SIGHASH_ALL));
+    {
+        LOCK(cs_main);
+        PackageMempoolAcceptResult res;
+        BOOST_CHECK(!AcceptPackage(mempool, {txPv2FromTruc, CTransaction(mtxCv2FromTruc)}, res, false));
+        BOOST_REQUIRE_EQUAL(res.txResults.size(), 1U);
+        BOOST_CHECK(res.txResults[0].rejectReason.find("TRUC-violation") != std::string::npos);
+    }
+
+    // (b2) Non-v3 0-fee parent P_v2 + non-v3 child C_v2 additionally spending txTrucParent's P2A anchor
+    CMutableTransaction mtxPv2Clean;
+    mtxPv2Clean.nVersion = 2;
+    mtxPv2Clean.vin.emplace_back(fundNonTrucP, CScript(), MAX_BIP125_RBF_SEQUENCE);
+    mtxPv2Clean.vout.emplace_back(50 * COIN, spk);
+    BOOST_REQUIRE(SignSignature(keystore, spk, mtxPv2Clean, 0, 50 * COIN, SIGHASH_ALL));
+    const CTransaction txPv2Clean(mtxPv2Clean);
+
+    CMutableTransaction mtxCv2Mixed;
+    mtxCv2Mixed.nVersion = 2;
+    mtxCv2Mixed.vin.emplace_back(COutPoint(txPv2Clean.GetHash(), 0), CScript(), MAX_BIP125_RBF_SEQUENCE);
+    mtxCv2Mixed.vin.emplace_back(COutPoint(txTrucParent.GetHash(), 1), CScript(), MAX_BIP125_RBF_SEQUENCE);
+    mtxCv2Mixed.vout.emplace_back(50 * COIN + 5000 - 50000, spk);
+    BOOST_REQUIRE(SignSignature(keystore, spk, mtxCv2Mixed, 0, 50 * COIN, SIGHASH_ALL));
+    {
+        LOCK(cs_main);
+        PackageMempoolAcceptResult res;
+        BOOST_CHECK(!AcceptPackage(mempool, {txPv2Clean, CTransaction(mtxCv2Mixed)}, res, false));
+        BOOST_REQUIRE_EQUAL(res.txResults.size(), 1U);
+        BOOST_CHECK(res.txResults[0].rejectReason.find("TRUC-violation") != std::string::npos);
+    }
+
+    mempool.clear();
+    {
+        LOCK(cs_main);
+        pcoinsTip->SpendCoin(fundRoot);
+        for (const COutPoint& op : fundParents) {
+            pcoinsTip->SpendCoin(op);
+        }
+        pcoinsTip->SpendCoin(fundTruc);
+        pcoinsTip->SpendCoin(fundNonTrucP);
+        pcoinsTip->SpendCoin(fundNonTrucC);
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()

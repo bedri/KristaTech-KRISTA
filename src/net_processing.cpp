@@ -118,6 +118,31 @@ struct PeerTokenBucketEntry {
         : dTokens(dTokensIn), nLastTimeMs(nLastTimeMsIn) {}
 };
 
+static bool AllowCFilterRequest(CNode* pfrom)
+{
+    if (!pfrom->fSuccessfullyConnected || pfrom->fPauseSend) {
+        return false;
+    }
+    static constexpr double CFILTER_MAX_BUCKET = 4.0;
+    static constexpr double CFILTER_REFILL_PER_SEC = 0.5;
+    const int64_t now_us = GetTimeMicros();
+    if (pfrom->nLastCFilterTokenUpdate == 0) {
+        pfrom->nLastCFilterTokenUpdate = now_us;
+        pfrom->nCFilterTokenBucket = CFILTER_MAX_BUCKET;
+    } else if (now_us > pfrom->nLastCFilterTokenUpdate) {
+        const double elapsed_sec = static_cast<double>(now_us - pfrom->nLastCFilterTokenUpdate) / 1000000.0;
+        pfrom->nCFilterTokenBucket = std::min(CFILTER_MAX_BUCKET, pfrom->nCFilterTokenBucket + elapsed_sec * CFILTER_REFILL_PER_SEC);
+        pfrom->nLastCFilterTokenUpdate = now_us;
+    } else if (now_us < pfrom->nLastCFilterTokenUpdate) {
+        pfrom->nLastCFilterTokenUpdate = now_us;
+    }
+    if (pfrom->nCFilterTokenBucket < 1.0) {
+        return false;
+    }
+    pfrom->nCFilterTokenBucket -= 1.0;
+    return true;
+}
+
 template <typename KeyT>
 static bool CheckSlidingRateLimitLocked(std::map<KeyT, PeerRateLimitEntry>& table, const KeyT& key, int64_t now, int64_t windowSecs, int maxCount, size_t maxEntries = 2048)
 {
@@ -1862,6 +1887,9 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         std::vector<uint256> vFloodFallback;
         const erlay::ReconResult res = g_txreconciliation.RespondToReqRecon(
             pfrom->GetId(), setSize, qCoeff, sketchBytes, vFloodFallback);
+        if (res == erlay::ReconResult::RATE_LIMITED) {
+            return true;
+        }
         if (res == erlay::ReconResult::PROTOCOL_ERROR) {
             LOCK(cs_main);
             Misbehaving(pfrom->GetId(), 20);
@@ -1888,6 +1916,9 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         std::vector<uint256> vFloodFallback;
         const erlay::ReconResult res = g_txreconciliation.RespondToReqSketchExt(
             pfrom->GetId(), sketchBytes, vFloodFallback);
+        if (res == erlay::ReconResult::RATE_LIMITED) {
+            return true;
+        }
         if (res == erlay::ReconResult::PROTOCOL_ERROR) {
             LOCK(cs_main);
             Misbehaving(pfrom->GetId(), 20);
@@ -1925,6 +1956,9 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         std::vector<uint256> vFloodFallback;
         const erlay::ReconResult res = g_txreconciliation.ProcessSketch(
             pfrom->GetId(), sketchBytes, vMissingForRemote, vAskShortIds, vFloodFallback);
+        if (res == erlay::ReconResult::RATE_LIMITED) {
+            return true;
+        }
         if (res == erlay::ReconResult::PROTOCOL_ERROR) {
             LOCK(cs_main);
             Misbehaving(pfrom->GetId(), 20);
@@ -1973,6 +2007,9 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         std::vector<uint256> vWtxidsToAnnounce;
         const erlay::ReconResult res = g_txreconciliation.ProcessReconcilDiff(
             pfrom->GetId(), success, askShortIds, vWtxidsToAnnounce);
+        if (res == erlay::ReconResult::RATE_LIMITED) {
+            return true;
+        }
         if (res == erlay::ReconResult::PROTOCOL_ERROR) {
             LOCK(cs_main);
             Misbehaving(pfrom->GetId(), 20);
@@ -2006,8 +2043,13 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         if (!filter_index || !filter_index->IsSynced()) {
             return true;
         }
+        if (!AllowCFilterRequest(pfrom)) {
+            return true;
+        }
 
-        std::vector<BlockFilter> filters;
+        int start = 0;
+        int count = 0;
+        std::vector<uint256> block_hashes;
         {
             LOCK(cs_main);
             BlockMap::iterator mi = mapBlockIndex.find(stop_hash);
@@ -2021,12 +2063,27 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
                 return error("getcfilters range invalid from peer=%d (start=%u, stop=%d)",
                              pfrom->id, start_height, stop_index->nHeight);
             }
-            if (!filter_index->LookupFilterRange(static_cast<int>(start_height), stop_index, filters)) {
-                return true;
+            start = static_cast<int>(start_height);
+            count = stop_index->nHeight - start + 1;
+            block_hashes.resize(static_cast<size_t>(count));
+            const CBlockIndex* pwalk = stop_index;
+            for (int i = count - 1; i >= 0; --i) {
+                if (!pwalk) {
+                    return true;
+                }
+                block_hashes[static_cast<size_t>(i)] = pwalk->GetBlockHash();
+                pwalk = pwalk->pprev;
             }
         }
 
-        for (const BlockFilter& filter : filters) {
+        for (int i = 0; i < count; ++i) {
+            if (pfrom->fPauseSend || interruptMsgProc) {
+                break;
+            }
+            BlockFilter filter;
+            if (!filter_index->LookupFilterByHash(block_hashes[static_cast<size_t>(i)], start + i, filter)) {
+                break;
+            }
             connman.PushMessage(pfrom, msgMaker.Make(NetMsgType::CFILTER, filter));
         }
         return true;
@@ -2046,9 +2103,15 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         if (!filter_index || !filter_index->IsSynced()) {
             return true;
         }
+        if (!AllowCFilterRequest(pfrom)) {
+            return true;
+        }
 
-        uint256 prev_header;
-        std::vector<uint256> filter_hashes;
+        int start = 0;
+        int count = 0;
+        bool has_prev = false;
+        uint256 prev_block_hash;
+        std::vector<uint256> block_hashes;
         {
             LOCK(cs_main);
             BlockMap::iterator mi = mapBlockIndex.find(stop_hash);
@@ -2062,13 +2125,35 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
                 return error("getcfheaders range invalid from peer=%d (start=%u, stop=%d)",
                              pfrom->id, start_height, stop_index->nHeight);
             }
-            if (start_height > 0) {
-                const CBlockIndex* prev_index = stop_index->GetAncestor(static_cast<int>(start_height - 1));
-                if (!prev_index || !filter_index->LookupFilterHeader(prev_index, prev_header)) {
+            start = static_cast<int>(start_height);
+            count = stop_index->nHeight - start + 1;
+            has_prev = (start > 0);
+            if (has_prev) {
+                const CBlockIndex* prev_index = stop_index->GetAncestor(start - 1);
+                if (!prev_index) {
                     return true;
                 }
+                prev_block_hash = prev_index->GetBlockHash();
             }
-            if (!filter_index->LookupFilterHashRange(static_cast<int>(start_height), stop_index, filter_hashes)) {
+            block_hashes.resize(static_cast<size_t>(count));
+            const CBlockIndex* pwalk = stop_index;
+            for (int i = count - 1; i >= 0; --i) {
+                if (!pwalk) {
+                    return true;
+                }
+                block_hashes[static_cast<size_t>(i)] = pwalk->GetBlockHash();
+                pwalk = pwalk->pprev;
+            }
+        }
+
+        uint256 prev_header;
+        if (has_prev && !filter_index->LookupFilterHeaderByHash(prev_block_hash, start - 1, prev_header)) {
+            return true;
+        }
+        std::vector<uint256> filter_hashes(static_cast<size_t>(count));
+        for (int i = 0; i < count; ++i) {
+            if (interruptMsgProc ||
+                !filter_index->LookupFilterHashByHash(block_hashes[static_cast<size_t>(i)], start + i, filter_hashes[static_cast<size_t>(i)])) {
                 return true;
             }
         }
@@ -2090,8 +2175,12 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         if (!filter_index || !filter_index->IsSynced()) {
             return true;
         }
+        if (!AllowCFilterRequest(pfrom)) {
+            return true;
+        }
 
-        std::vector<uint256> headers;
+        static constexpr int CFCHECKPT_INTERVAL = 1000;
+        std::vector<std::pair<int, uint256>> checkpoint_blocks;
         {
             LOCK(cs_main);
             BlockMap::iterator mi = mapBlockIndex.find(stop_hash);
@@ -2099,15 +2188,27 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             if (!stop_index || !chainActive.Contains(stop_index)) {
                 return true;
             }
-            static constexpr int CFCHECKPT_INTERVAL = 1000;
-            headers.reserve(stop_index->nHeight / CFCHECKPT_INTERVAL);
+            checkpoint_blocks.reserve(stop_index->nHeight / CFCHECKPT_INTERVAL);
             for (int h = CFCHECKPT_INTERVAL; h <= stop_index->nHeight; h += CFCHECKPT_INTERVAL) {
-                uint256 header;
-                if (!filter_index->LookupFilterHeader(chainActive[h], header)) {
+                const CBlockIndex* pcp = chainActive[h];
+                if (!pcp) {
                     return true;
                 }
-                headers.push_back(header);
+                checkpoint_blocks.emplace_back(h, pcp->GetBlockHash());
             }
+        }
+
+        std::vector<uint256> headers;
+        headers.reserve(checkpoint_blocks.size());
+        for (const auto& cp : checkpoint_blocks) {
+            if (interruptMsgProc) {
+                return true;
+            }
+            uint256 header;
+            if (!filter_index->LookupFilterHeaderByHash(cp.second, cp.first, header)) {
+                return true;
+            }
+            headers.push_back(header);
         }
 
         connman.PushMessage(pfrom, msgMaker.Make(NetMsgType::CFCHECKPT, filter_type_u8, stop_hash, headers));

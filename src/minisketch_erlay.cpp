@@ -6,6 +6,7 @@
 #include "minisketch_erlay.h"
 
 #include "crypto/common.h"
+#include "random.h"
 
 #include <algorithm>
 #include <utility>
@@ -271,13 +272,12 @@ bool FactorMonicSquareFree(const Poly& p, std::vector<uint32_t>& roots)
     }
 
     const size_t deg = p.size() - 1;
-    // Deterministic Cantor-Zassenhaus trace split over GF(2^32)
+    // Randomized Cantor-Zassenhaus trace split over GF(2^32)
     for (uint32_t attempt = 0; attempt < 64; ++attempt) {
-        uint32_t seed = (attempt + 1U) * 0x9e3779b9U ^ p[0] ^ static_cast<uint32_t>(deg);
-        seed ^= seed >> 16;
-        seed *= 0x85ebca6bU;
-        seed ^= seed >> 13;
-        const uint32_t r = (seed == 0) ? (attempt + 1U) : seed;
+        uint32_t r = static_cast<uint32_t>(GetRand(0xFFFFFFFFULL));
+        if (r == 0) {
+            r = attempt + 1U;
+        }
 
         Poly cur = {0U, r}; // r * x
         PolyModAssign(cur, p);

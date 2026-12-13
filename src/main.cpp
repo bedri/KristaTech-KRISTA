@@ -1501,6 +1501,10 @@ bool AcceptPackage(CTxMemPool& pool,
         }
 
         if (!parentAloneOk) {
+            PrecheckTxData preP;
+            PrecheckTxData preC;
+            CFeeRate packageFeeRate(0);
+            {
             LOCK(pool.cs);
             std::vector<COutPoint> coins_to_uncache;
             auto cleanupCoins = [&]() {
@@ -1624,7 +1628,6 @@ bool AcceptPackage(CTxMemPool& pool,
             }
 
             bool missingP = false;
-            PrecheckTxData preP;
             if (!PrecheckTxInputsLocked(pool, stateP, parentTx, viewP, dummy, coins_to_uncache, true,
                                         &missingP, chainHeight, false, setAllConflictHashes, preP)) {
                 cleanupCoins();
@@ -1647,7 +1650,6 @@ bool AcceptPackage(CTxMemPool& pool,
             UpdateCoins(parentTx, viewOverlay, static_cast<int>(MEMPOOL_HEIGHT));
 
             bool missingC = false;
-            PrecheckTxData preC;
             if (!PrecheckTxInputsLocked(pool, stateC, childTx, viewOverlay, dummy, coins_to_uncache, true,
                                         &missingC, chainHeight, false, setAllConflictHashes, preC)) {
                 cleanupCoins();
@@ -1660,7 +1662,7 @@ bool AcceptPackage(CTxMemPool& pool,
             // Package fee evaluation (1P1C CPFP)
             const CAmount packageFee = preP.nFees + preC.nFees;
             const unsigned int packageVSize = preP.nVSize + preC.nVSize;
-            const CFeeRate packageFeeRate(packageFee, packageVSize);
+            packageFeeRate = CFeeRate(packageFee, packageVSize);
 
             if (!Params().IsRegTestNet() && preC.nFees <= 0) {
                 cleanupCoins();
@@ -1714,16 +1716,23 @@ bool AcceptPackage(CTxMemPool& pool,
             const size_t nLimitAncestorSize = GetArg("-limitancestorsize", DEFAULT_ANCESTOR_SIZE_LIMIT) * 1000;
             const size_t nLimitDescendants = GetArg("-limitdescendantcount", DEFAULT_DESCENDANT_LIMIT) + setAllConflicts.size();
             const size_t nLimitDescendantSize = GetArg("-limitdescendantsize", DEFAULT_DESCENDANT_SIZE_LIMIT) * 1000 + nConflictingSize;
+            const uint64_t nNoLimit = std::numeric_limits<uint64_t>::max();
+            if (nLimitDescendants < 2 || preP.nVSize + preC.nVSize > nLimitDescendantSize) {
+                cleanupCoins();
+                result.txResults = {makeFailureResult(0, "too-long-mempool-chain")};
+                result.packageMsg = "transaction failed";
+                return false;
+            }
             std::string errAnc;
             if (!pool.CalculateMemPoolAncestors(entryP, setAncestorsP, nLimitAncestors, nLimitAncestorSize,
-                                                nLimitDescendants + 1, nLimitDescendantSize + preC.nVSize, errAnc)) {
+                                                nNoLimit, nNoLimit, errAnc)) {
                 cleanupCoins();
                 result.txResults = {makeFailureResult(0, "too-long-mempool-chain")};
                 result.packageMsg = "transaction failed";
                 return false;
             }
 
-            // Also verify child's non-parent ancestors combined with P stay within package/mempool limits
+            // Also collect child's non-parent mempool ancestors (including root inputs)
             CTxMemPool::setEntries setChildExtraAnc = setAncestorsP;
             for (const CTxIn& cin : childTx.vin) {
                 if (cin.prevout.hash == parentTx.GetHash()) continue;
@@ -1731,7 +1740,7 @@ bool AcceptPackage(CTxMemPool& pool,
                 if (itPar != pool.mapTx.end()) {
                     std::string errC;
                     if (!pool.CalculateMemPoolAncestors(*itPar, setChildExtraAnc, nLimitAncestors, nLimitAncestorSize,
-                                                        nLimitDescendants, nLimitDescendantSize, errC, false)) {
+                                                        nNoLimit, nNoLimit, errC, false)) {
                         cleanupCoins();
                         result.txResults = {makeFailureResult(1, "too-long-mempool-chain")};
                         result.packageMsg = "transaction failed";
@@ -1749,6 +1758,27 @@ bool AcceptPackage(CTxMemPool& pool,
                 result.txResults = {makeFailureResult(1, "too-long-mempool-chain")};
                 result.packageMsg = "transaction failed";
                 return false;
+            }
+
+            // Enforce exact descendant limits across all ancestors of parentTx and childTx
+            for (CTxMemPool::txiter it : setAncestorsP) {
+                if (it->GetCountWithDescendants() + 2 > nLimitDescendants ||
+                    it->GetSizeWithDescendants() + preP.nVSize + preC.nVSize > nLimitDescendantSize) {
+                    cleanupCoins();
+                    result.txResults = {makeFailureResult(0, "too-long-mempool-chain")};
+                    result.packageMsg = "transaction failed";
+                    return false;
+                }
+            }
+            for (CTxMemPool::txiter it : setChildExtraAnc) {
+                if (setAncestorsP.count(it)) continue;
+                if (it->GetCountWithDescendants() + 1 > nLimitDescendants ||
+                    it->GetSizeWithDescendants() + preC.nVSize > nLimitDescendantSize) {
+                    cleanupCoins();
+                    result.txResults = {makeFailureResult(1, "too-long-mempool-chain")};
+                    result.packageMsg = "transaction failed";
+                    return false;
+                }
             }
 
             // Full script/signature & DIP3/Coin-Lock checks on P then C
@@ -1835,8 +1865,9 @@ bool AcceptPackage(CTxMemPool& pool,
                                    pool.HasNoInputsOf(childTx), preC.inChainInputValue, preC.fSpendsCoinbaseOrCoinstake, preC.nSigOpsCost);
             CTxMemPool::setEntries setAncestorsC;
             std::string dummyAncErr;
-            pool.CalculateMemPoolAncestors(entryC, setAncestorsC, nLimitAncestors + 25, nLimitAncestorSize + 200000,
-                                           nLimitDescendants + 25, nLimitDescendantSize + 200000, dummyAncErr);
+            const bool fCalcAncCOk = pool.CalculateMemPoolAncestors(entryC, setAncestorsC, nNoLimit, nNoLimit,
+                                                                    nNoLimit, nNoLimit, dummyAncErr);
+            assert(fCalcAncCOk);
             pool.addUnchecked(childTx.GetHash(), entryC, setAncestorsC, false);
 
             LimitMempoolSize(pool, std::max<int64_t>(0, GetArg("-maxmempool", DEFAULT_MAX_MEMPOOL_SIZE)) * 1000000, GetArg("-mempoolexpiry", DEFAULT_MEMPOOL_EXPIRY) * 60 * 60);
@@ -1848,6 +1879,7 @@ bool AcceptPackage(CTxMemPool& pool,
                 result.txResults = {makeFailureResult(0, "mempool full")};
                 result.packageMsg = "transaction failed";
                 return false;
+            }
             }
 
             GetMainSignals().SyncTransaction(parentTx, nullptr, CMainSignals::SYNC_TRANSACTION_NOT_IN_BLOCK);

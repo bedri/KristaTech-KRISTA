@@ -34,6 +34,9 @@ static constexpr int64_t ERLAY_RECON_INTERVAL_US = 2 * 1000000LL;
 /** In-flight reconciliation round expiry timeout (microseconds). */
 static constexpr int64_t ERLAY_ROUND_TIMEOUT_US = 30 * 1000000LL;
 
+/** Minimum cooldown between inbound REQRECON rounds (microseconds). */
+static constexpr int64_t ERLAY_INBOUND_MIN_INTERVAL_US = 1500000LL;
+
 /** Fixed-point capacity scaling factor q * 2^15 (0x0800 ~= 0.0625). */
 static constexpr uint16_t ERLAY_DEFAULT_Q = 0x0800;
 
@@ -44,6 +47,7 @@ static constexpr uint16_t ERLAY_MAX_Q = 0x8000;
 enum class ReconResult {
     OK,
     PROTOCOL_ERROR,
+    RATE_LIMITED,
     NEED_EXTENSION,
     FLOOD_FALLBACK
 };
@@ -81,6 +85,8 @@ private:
         RoundState round_state{RoundState::IDLE};
         int64_t next_recon_time_us{0};
         int64_t round_start_time_us{0};
+        int64_t last_inbound_recon_time_us{0};
+        uint64_t round_id{0};
         size_t last_capacity{0};
         bool extended_once{false};
         std::vector<uint256> round_snapshot;
@@ -115,7 +121,8 @@ public:
         uint16_t remote_set_size,
         uint16_t q,
         std::vector<unsigned char>& sketch_out,
-        std::vector<uint256>& flood_fallback_out);
+        std::vector<uint256>& flood_fallback_out,
+        int64_t now_us = -1);
 
     ReconResult RespondToReqSketchExt(
         NodeId peer_id,

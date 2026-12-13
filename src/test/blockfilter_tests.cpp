@@ -288,6 +288,20 @@ BOOST_AUTO_TEST_CASE(blockfilter_index_sync_lookup_rewind_and_rpcs)
     BOOST_CHECK(g_blockfilter_index->LookupFilterHeader(pindex1, hdr1));
     BOOST_CHECK(range_filters[1].ComputeHeader(genesis_header) == hdr1);
 
+    // Lock-minimal hash-based lookups used by cs_main-free BIP-157 P2P handlers
+    BlockFilter bf_by_hash;
+    uint256 hdr_by_hash;
+    uint256 fhash_by_hash;
+    BOOST_CHECK(g_blockfilter_index->LookupFilterByHash(hash1, 1, bf_by_hash));
+    BOOST_CHECK(bf_by_hash.GetEncodedFilter() == range_filters[1].GetEncodedFilter());
+    BOOST_CHECK(g_blockfilter_index->LookupFilterHeaderByHash(hash1, 1, hdr_by_hash));
+    BOOST_CHECK(hdr_by_hash == hdr1);
+    BOOST_CHECK(g_blockfilter_index->LookupFilterHashByHash(hash1, 1, fhash_by_hash));
+    BOOST_CHECK(fhash_by_hash == range_hashes[1]);
+    BOOST_CHECK(!g_blockfilter_index->LookupFilterByHash(hash1, 2, bf_by_hash));
+    BOOST_CHECK(!g_blockfilter_index->LookupFilterHeaderByHash(hash1, -1, hdr_by_hash));
+    BOOST_CHECK(!g_blockfilter_index->LookupFilterHashByHash(hash1, 2, fhash_by_hash));
+
     // RPCs: getblockfilter & getindexinfo on genesis
     UniValue gbf_params(UniValue::VARR);
     gbf_params.push_back(genesis->GetBlockHash().GetHex());

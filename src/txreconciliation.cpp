@@ -15,6 +15,7 @@
 #include <cstring>
 #include <limits>
 #include <unordered_map>
+#include <unordered_set>
 
 erlay::TxReconciliationTracker g_txreconciliation;
 
@@ -59,6 +60,7 @@ void TxReconciliationTracker::CompleteRoundAndEraseSnapshot(PeerReconState& peer
     peer.round_state = RoundState::IDLE;
     peer.last_capacity = 0;
     peer.extended_once = false;
+    ++peer.round_id;
 }
 
 uint64_t TxReconciliationTracker::PreRegisterPeer(NodeId peer_id)
@@ -166,6 +168,7 @@ bool TxReconciliationTracker::MaybeBeginReconciliation(NodeId peer_id, int64_t n
             st.round_snapshot.clear();
             st.last_capacity = 0;
             st.extended_once = false;
+            ++st.round_id;
         } else {
             return false;
         }
@@ -181,6 +184,7 @@ bool TxReconciliationTracker::MaybeBeginReconciliation(NodeId peer_id, int64_t n
     st.next_recon_time_us = now_us + ERLAY_RECON_INTERVAL_US;
     st.last_capacity = 0;
     st.extended_once = false;
+    ++st.round_id;
 
     set_size_out = static_cast<uint16_t>(std::min<size_t>(st.round_snapshot.size(), 65535U));
     q_out = ERLAY_DEFAULT_Q;
@@ -204,6 +208,7 @@ bool TxReconciliationTracker::BeginReconciliationNow(NodeId peer_id, uint16_t& s
     st.round_start_time_us = GetTimeMicros();
     st.last_capacity = 0;
     st.extended_once = false;
+    ++st.round_id;
 
     set_size_out = static_cast<uint16_t>(std::min<size_t>(st.round_snapshot.size(), 65535U));
     q_out = q_override;
@@ -215,63 +220,88 @@ ReconResult TxReconciliationTracker::RespondToReqRecon(
     uint16_t remote_set_size,
     uint16_t q,
     std::vector<unsigned char>& sketch_out,
-    std::vector<uint256>& flood_fallback_out)
+    std::vector<uint256>& flood_fallback_out,
+    int64_t now_us)
 {
     sketch_out.clear();
     flood_fallback_out.clear();
 
-    LOCK(m_cs);
-    auto it = m_peers.find(peer_id);
-    if (it == m_peers.end() || !it->second.registered || it->second.we_initiate) {
-        return ReconResult::PROTOCOL_ERROR;
-    }
-    PeerReconState& st = it->second;
-    if (q > ERLAY_MAX_Q) {
-        return ReconResult::PROTOCOL_ERROR;
-    }
+    uint64_t local_k0 = 0;
+    uint64_t local_k1 = 0;
+    size_t cap = 0;
+    std::vector<uint256> snapshot;
 
-    const int64_t now_us = GetTimeMicros();
-    if (st.round_state != RoundState::IDLE) {
-        if ((now_us - st.round_start_time_us) > ERLAY_ROUND_TIMEOUT_US) {
-            st.round_state = RoundState::IDLE;
-            st.round_snapshot.clear();
-            st.last_capacity = 0;
-            st.extended_once = false;
-        } else {
+    {
+        LOCK(m_cs);
+        auto it = m_peers.find(peer_id);
+        if (it == m_peers.end() || !it->second.registered || it->second.we_initiate) {
             return ReconResult::PROTOCOL_ERROR;
         }
-    }
+        PeerReconState& st = it->second;
+        if (q > ERLAY_MAX_Q) {
+            return ReconResult::PROTOCOL_ERROR;
+        }
 
-    st.round_snapshot.assign(st.recon_set.begin(), st.recon_set.end());
-    const size_t localSize = st.round_snapshot.size();
-    const size_t remoteSize = static_cast<size_t>(remote_set_size);
+        const int64_t effective_now = (now_us >= 0) ? now_us : GetTimeMicros();
+        if (st.round_state != RoundState::IDLE) {
+            if ((effective_now - st.round_start_time_us) > ERLAY_ROUND_TIMEOUT_US) {
+                CompleteRoundAndEraseSnapshot(st);
+            } else {
+                return ReconResult::PROTOCOL_ERROR;
+            }
+        }
 
-    if (remoteSize == 0 && localSize > 0) {
-        flood_fallback_out = st.round_snapshot;
-        CompleteRoundAndEraseSnapshot(st);
-        return ReconResult::FLOOD_FALLBACK;
-    }
+        if (st.last_inbound_recon_time_us > 0 &&
+            effective_now >= st.last_inbound_recon_time_us &&
+            (effective_now - st.last_inbound_recon_time_us) < ERLAY_INBOUND_MIN_INTERVAL_US) {
+            return ReconResult::RATE_LIMITED;
+        }
 
-    const size_t diff = (localSize > remoteSize) ? (localSize - remoteSize) : (remoteSize - localSize);
-    const uint64_t extra = (static_cast<uint64_t>(q) * (localSize + remoteSize) + 32767ULL) / 32768ULL;
-    const size_t cap = std::max<size_t>(1, diff + static_cast<size_t>(extra));
+        st.round_snapshot.assign(st.recon_set.begin(), st.recon_set.end());
+        const size_t localSize = st.round_snapshot.size();
+        const size_t remoteSize = static_cast<size_t>(remote_set_size);
 
-    if (cap > MAX_ERLAY_SKETCH_CAPACITY) {
-        flood_fallback_out = st.round_snapshot;
-        CompleteRoundAndEraseSnapshot(st);
-        return ReconResult::FLOOD_FALLBACK;
+        if (localSize == 0) {
+            st.last_inbound_recon_time_us = effective_now;
+            CompleteRoundAndEraseSnapshot(st);
+            return ReconResult::FLOOD_FALLBACK;
+        }
+
+        if (remoteSize == 0) {
+            st.last_inbound_recon_time_us = effective_now;
+            flood_fallback_out = st.round_snapshot;
+            CompleteRoundAndEraseSnapshot(st);
+            return ReconResult::FLOOD_FALLBACK;
+        }
+
+        const size_t diff = (localSize > remoteSize) ? (localSize - remoteSize) : (remoteSize - localSize);
+        const uint64_t extra = (static_cast<uint64_t>(q) * (localSize + remoteSize) + 32767ULL) / 32768ULL;
+        cap = std::max<size_t>(1, diff + static_cast<size_t>(extra));
+
+        if (cap > MAX_ERLAY_SKETCH_CAPACITY) {
+            st.last_inbound_recon_time_us = effective_now;
+            flood_fallback_out = st.round_snapshot;
+            CompleteRoundAndEraseSnapshot(st);
+            return ReconResult::FLOOD_FALLBACK;
+        }
+
+        st.last_capacity = cap;
+        st.extended_once = false;
+        st.round_start_time_us = effective_now;
+        st.last_inbound_recon_time_us = effective_now;
+        st.round_state = RoundState::RESPONDING;
+        ++st.round_id;
+        local_k0 = st.k0;
+        local_k1 = st.k1;
+        snapshot = st.round_snapshot;
     }
 
     PinSketch32 sketch(cap);
-    for (const uint256& wtxid : st.round_snapshot) {
-        sketch.Add(ComputeShortTxId(st.k0, st.k1, wtxid));
+    for (const uint256& wtxid : snapshot) {
+        sketch.Add(ComputeShortTxId(local_k0, local_k1, wtxid));
     }
 
     sketch_out = sketch.Serialize();
-    st.last_capacity = cap;
-    st.extended_once = false;
-    st.round_start_time_us = now_us;
-    st.round_state = RoundState::RESPONDING;
     return ReconResult::OK;
 }
 
@@ -283,31 +313,43 @@ ReconResult TxReconciliationTracker::RespondToReqSketchExt(
     sketch_out.clear();
     flood_fallback_out.clear();
 
-    LOCK(m_cs);
-    auto it = m_peers.find(peer_id);
-    if (it == m_peers.end() || !it->second.registered || it->second.we_initiate) {
-        return ReconResult::PROTOCOL_ERROR;
-    }
-    PeerReconState& st = it->second;
-    if (st.round_state != RoundState::RESPONDING || st.extended_once) {
-        return ReconResult::PROTOCOL_ERROR;
-    }
+    uint64_t local_k0 = 0;
+    uint64_t local_k1 = 0;
+    size_t newCap = 0;
+    std::vector<uint256> snapshot;
 
-    const size_t newCap = std::min(MAX_ERLAY_SKETCH_CAPACITY, std::max(st.last_capacity + 1, st.last_capacity * 2));
-    if (newCap <= st.last_capacity) {
-        flood_fallback_out = st.round_snapshot;
-        CompleteRoundAndEraseSnapshot(st);
-        return ReconResult::FLOOD_FALLBACK;
+    {
+        LOCK(m_cs);
+        auto it = m_peers.find(peer_id);
+        if (it == m_peers.end() || !it->second.registered || it->second.we_initiate) {
+            return ReconResult::PROTOCOL_ERROR;
+        }
+        PeerReconState& st = it->second;
+        if (st.round_state != RoundState::RESPONDING || st.extended_once) {
+            return ReconResult::PROTOCOL_ERROR;
+        }
+
+        newCap = std::min(MAX_ERLAY_SKETCH_CAPACITY, std::max(st.last_capacity + 1, st.last_capacity * 2));
+        if (newCap <= st.last_capacity) {
+            flood_fallback_out = st.round_snapshot;
+            CompleteRoundAndEraseSnapshot(st);
+            return ReconResult::FLOOD_FALLBACK;
+        }
+
+        st.last_capacity = newCap;
+        st.extended_once = true;
+        ++st.round_id;
+        local_k0 = st.k0;
+        local_k1 = st.k1;
+        snapshot = st.round_snapshot;
     }
 
     PinSketch32 sketch(newCap);
-    for (const uint256& wtxid : st.round_snapshot) {
-        sketch.Add(ComputeShortTxId(st.k0, st.k1, wtxid));
+    for (const uint256& wtxid : snapshot) {
+        sketch.Add(ComputeShortTxId(local_k0, local_k1, wtxid));
     }
 
     sketch_out = sketch.Serialize();
-    st.last_capacity = newCap;
-    st.extended_once = true;
     return ReconResult::OK;
 }
 
@@ -322,27 +364,48 @@ ReconResult TxReconciliationTracker::ProcessSketch(
     vAskShortIdsOut.clear();
     vFloodFallbackOut.clear();
 
-    LOCK(m_cs);
-    auto it = m_peers.find(peer_id);
-    if (it == m_peers.end() || !it->second.registered || !it->second.we_initiate) {
-        return ReconResult::PROTOCOL_ERROR;
-    }
-    PeerReconState& st = it->second;
-    if (st.round_state != RoundState::AWAITING_SKETCH && st.round_state != RoundState::AWAITING_EXTENSION) {
-        return ReconResult::PROTOCOL_ERROR;
-    }
+    uint64_t local_k0 = 0;
+    uint64_t local_k1 = 0;
+    size_t cap = 0;
+    uint64_t expected_round_id = 0;
+    bool was_awaiting_sketch = false;
+    std::vector<uint256> snapshot;
 
-    if (remote_sketch_bytes.empty()) {
-        vFloodFallbackOut = st.round_snapshot;
-        CompleteRoundAndEraseSnapshot(st);
-        return ReconResult::FLOOD_FALLBACK;
-    }
-    if ((remote_sketch_bytes.size() % 4) != 0) {
-        return ReconResult::PROTOCOL_ERROR;
-    }
-    const size_t cap = remote_sketch_bytes.size() / 4;
-    if (cap == 0 || cap > MAX_ERLAY_SKETCH_CAPACITY) {
-        return ReconResult::PROTOCOL_ERROR;
+    {
+        LOCK(m_cs);
+        auto it = m_peers.find(peer_id);
+        if (it == m_peers.end() || !it->second.registered || !it->second.we_initiate) {
+            return ReconResult::PROTOCOL_ERROR;
+        }
+        PeerReconState& st = it->second;
+        if (st.round_state != RoundState::AWAITING_SKETCH && st.round_state != RoundState::AWAITING_EXTENSION) {
+            return ReconResult::PROTOCOL_ERROR;
+        }
+
+        if (remote_sketch_bytes.empty()) {
+            vFloodFallbackOut = st.round_snapshot;
+            CompleteRoundAndEraseSnapshot(st);
+            return ReconResult::FLOOD_FALLBACK;
+        }
+        if ((remote_sketch_bytes.size() % 4) != 0) {
+            return ReconResult::PROTOCOL_ERROR;
+        }
+        cap = remote_sketch_bytes.size() / 4;
+        if (cap == 0 || cap > MAX_ERLAY_SKETCH_CAPACITY) {
+            return ReconResult::PROTOCOL_ERROR;
+        }
+        if (st.round_state == RoundState::AWAITING_EXTENSION) {
+            const size_t maxExtCap = std::min(MAX_ERLAY_SKETCH_CAPACITY, std::max(st.last_capacity + 1, st.last_capacity * 2));
+            if (cap <= st.last_capacity || cap > maxExtCap) {
+                return ReconResult::PROTOCOL_ERROR;
+            }
+        }
+
+        local_k0 = st.k0;
+        local_k1 = st.k1;
+        expected_round_id = st.round_id;
+        was_awaiting_sketch = (st.round_state == RoundState::AWAITING_SKETCH);
+        snapshot = st.round_snapshot;
     }
 
     PinSketch32 remoteSketch;
@@ -352,9 +415,9 @@ ReconResult TxReconciliationTracker::ProcessSketch(
 
     PinSketch32 localSketch(cap);
     std::unordered_map<uint32_t, std::vector<uint256>> localByShortId;
-    localByShortId.reserve(st.round_snapshot.size());
-    for (const uint256& wtxid : st.round_snapshot) {
-        const uint32_t sid = ComputeShortTxId(st.k0, st.k1, wtxid);
+    localByShortId.reserve(snapshot.size());
+    for (const uint256& wtxid : snapshot) {
+        const uint32_t sid = ComputeShortTxId(local_k0, local_k1, wtxid);
         localSketch.Add(sid);
         localByShortId[sid].push_back(wtxid);
     }
@@ -364,24 +427,42 @@ ReconResult TxReconciliationTracker::ProcessSketch(
     }
 
     std::vector<uint32_t> diffIds;
-    if (remoteSketch.Decode(diffIds)) {
+    const bool decoded = remoteSketch.Decode(diffIds);
+
+    std::vector<uint256> missingForRemote;
+    std::vector<uint32_t> askShortIds;
+    if (decoded) {
         for (uint32_t sid : diffIds) {
             auto locIt = localByShortId.find(sid);
             if (locIt != localByShortId.end()) {
                 for (const uint256& wtxid : locIt->second) {
-                    vMissingForRemoteOut.push_back(wtxid);
+                    missingForRemote.push_back(wtxid);
                 }
             } else {
-                vAskShortIdsOut.push_back(sid);
+                askShortIds.push_back(sid);
             }
         }
+    }
+
+    LOCK(m_cs);
+    auto it = m_peers.find(peer_id);
+    if (it == m_peers.end() || !it->second.registered || !it->second.we_initiate ||
+        it->second.round_id != expected_round_id) {
+        return ReconResult::PROTOCOL_ERROR;
+    }
+    PeerReconState& st = it->second;
+
+    if (decoded) {
+        vMissingForRemoteOut = std::move(missingForRemote);
+        vAskShortIdsOut = std::move(askShortIds);
         CompleteRoundAndEraseSnapshot(st);
         return ReconResult::OK;
     }
 
-    if (st.round_state == RoundState::AWAITING_SKETCH && cap < MAX_ERLAY_SKETCH_CAPACITY) {
+    if (was_awaiting_sketch && cap < MAX_ERLAY_SKETCH_CAPACITY) {
         st.round_state = RoundState::AWAITING_EXTENSION;
         st.last_capacity = cap;
+        ++st.round_id;
         return ReconResult::NEED_EXTENSION;
     }
 
@@ -419,7 +500,12 @@ ReconResult TxReconciliationTracker::ProcessReconcilDiff(
         for (const uint256& wtxid : st.round_snapshot) {
             localByShortId[ComputeShortTxId(st.k0, st.k1, wtxid)].push_back(wtxid);
         }
+        std::unordered_set<uint32_t> seenAsks;
+        seenAsks.reserve(ask_shortids.size());
         for (uint32_t sid : ask_shortids) {
+            if (!seenAsks.insert(sid).second) {
+                continue;
+            }
             auto locIt = localByShortId.find(sid);
             if (locIt != localByShortId.end()) {
                 for (const uint256& wtxid : locIt->second) {

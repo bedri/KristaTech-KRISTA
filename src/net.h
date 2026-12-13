@@ -712,6 +712,8 @@ public:
     std::atomic<int64_t> nLastMempoolReq{0};
     double nAddrTokenBucket = 1.0;
     int64_t nLastAddrTokenUpdate = 0;
+    double nCFilterTokenBucket = 4.0;
+    int64_t nLastCFilterTokenUpdate = 0;
     CAmount minFeeFilter = 0;
     int64_t nNextSendFeefilter = 0;
 

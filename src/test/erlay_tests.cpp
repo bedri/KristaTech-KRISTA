@@ -268,7 +268,7 @@ BOOST_AUTO_TEST_CASE(erlay_full_protocol_rounds)
 
     std::vector<unsigned char> sketchBytes;
     std::vector<uint256> fb;
-    BOOST_REQUIRE(respTr.RespondToReqRecon(peerOnResp, setSize, qCoeff, sketchBytes, fb) == erlay::ReconResult::OK);
+    BOOST_REQUIRE(respTr.RespondToReqRecon(peerOnResp, setSize, qCoeff, sketchBytes, fb, t0) == erlay::ReconResult::OK);
     BOOST_CHECK(fb.empty());
 
     std::vector<uint256> missingForRemote;
@@ -322,25 +322,44 @@ BOOST_AUTO_TEST_CASE(erlay_full_protocol_rounds)
 
     BOOST_REQUIRE(initTr.BeginReconciliationNow(peerOnInit, setSize, qCoeff, /*q_override=*/0));
     BOOST_CHECK_EQUAL(setSize, 4);
-    BOOST_REQUIRE(respTr.RespondToReqRecon(peerOnResp, setSize, qCoeff, sketchBytes, fb) == erlay::ReconResult::OK);
+    BOOST_REQUIRE(respTr.RespondToReqRecon(peerOnResp, setSize, qCoeff, sketchBytes, fb, t0 + 3000000LL) == erlay::ReconResult::OK);
     BOOST_CHECK_EQUAL(sketchBytes.size(), 6U * 4U);
 
     BOOST_REQUIRE(initTr.ProcessSketch(peerOnInit, sketchBytes, missingForRemote, askShortIds, fb) == erlay::ReconResult::NEED_EXTENSION);
+    // Security check: extension round must reject stale/shrunk or >2x oversized sketches
+    BOOST_CHECK(initTr.ProcessSketch(peerOnInit, sketchBytes, missingForRemote, askShortIds, fb) == erlay::ReconResult::PROTOCOL_ERROR);
+    std::vector<unsigned char> tooLargeExt((6U * 2U + 1U) * 4U, 0);
+    BOOST_CHECK(initTr.ProcessSketch(peerOnInit, tooLargeExt, missingForRemote, askShortIds, fb) == erlay::ReconResult::PROTOCOL_ERROR);
+
     BOOST_REQUIRE(respTr.RespondToReqSketchExt(peerOnResp, sketchBytes, fb) == erlay::ReconResult::OK);
     BOOST_CHECK_EQUAL(sketchBytes.size(), 12U * 4U);
 
     BOOST_REQUIRE(initTr.ProcessSketch(peerOnInit, sketchBytes, missingForRemote, askShortIds, fb) == erlay::ReconResult::OK);
     BOOST_CHECK(std::set<uint256>(missingForRemote.begin(), missingForRemote.end()) == extInitOnly);
     BOOST_CHECK_EQUAL(askShortIds.size(), extRespOnly.size());
-    BOOST_REQUIRE(respTr.ProcessReconcilDiff(peerOnResp, true, askShortIds, toAnnounce) == erlay::ReconResult::OK);
+    // Deduplicate ask_shortids in ProcessReconcilDiff
+    std::vector<uint32_t> dupAsks = askShortIds;
+    dupAsks.insert(dupAsks.end(), askShortIds.begin(), askShortIds.end());
+    BOOST_REQUIRE(respTr.ProcessReconcilDiff(peerOnResp, true, dupAsks, toAnnounce) == erlay::ReconResult::OK);
+    BOOST_CHECK_EQUAL(toAnnounce.size(), extRespOnly.size());
     BOOST_CHECK(std::set<uint256>(toAnnounce.begin(), toAnnounce.end()) == extRespOnly);
 
-    // (c) Flood fallback when remote has 0 items or difference exceeds cap after extension
+    // (c) Flood fallback when remote has 0 items, local has 0 items (zero amplification), or diff exceeds cap
+    // Empty local set returns FLOOD_FALLBACK with empty sketch & empty fallback vector
+    BOOST_CHECK(respTr.RespondToReqRecon(peerOnResp, /*remote_set_size=*/256, erlay::ERLAY_DEFAULT_Q, sketchBytes, fb, t0 + 6000000LL) == erlay::ReconResult::FLOOD_FALLBACK);
+    BOOST_CHECK(sketchBytes.empty());
+    BOOST_CHECK(fb.empty());
+
+    // Cooldown rate-limit blocks immediate rapid inbound polling
     const uint256 fbTx1 = DeterministicWtxid(700);
     const uint256 fbTx2 = DeterministicWtxid(701);
     BOOST_REQUIRE(initTr.AddTxToReconcile(peerOnInit, fbTx1));
     BOOST_REQUIRE(respTr.AddTxToReconcile(peerOnResp, fbTx2));
-    BOOST_CHECK(respTr.RespondToReqRecon(peerOnResp, /*remote_set_size=*/0, erlay::ERLAY_DEFAULT_Q, sketchBytes, fb) == erlay::ReconResult::FLOOD_FALLBACK);
+    BOOST_CHECK(respTr.RespondToReqRecon(peerOnResp, /*remote_set_size=*/1, erlay::ERLAY_DEFAULT_Q, sketchBytes, fb, t0 + 6100000LL) == erlay::ReconResult::RATE_LIMITED);
+    BOOST_CHECK(sketchBytes.empty());
+    BOOST_CHECK(fb.empty());
+
+    BOOST_CHECK(respTr.RespondToReqRecon(peerOnResp, /*remote_set_size=*/0, erlay::ERLAY_DEFAULT_Q, sketchBytes, fb, t0 + 9000000LL) == erlay::ReconResult::FLOOD_FALLBACK);
     BOOST_CHECK_EQUAL(fb.size(), 1U);
     BOOST_CHECK(fb[0] == fbTx2);
     BOOST_CHECK_EQUAL(respTr.GetReconSetSize(peerOnResp), 0U);
@@ -349,8 +368,8 @@ BOOST_AUTO_TEST_CASE(erlay_full_protocol_rounds)
     // (d) Protocol violations & queue cap
     std::vector<uint256> dummyFb;
     std::vector<unsigned char> dummySk;
-    BOOST_CHECK(initTr.RespondToReqRecon(peerOnInit, 1, erlay::ERLAY_DEFAULT_Q, dummySk, dummyFb) == erlay::ReconResult::PROTOCOL_ERROR);
-    BOOST_CHECK(respTr.RespondToReqRecon(peerOnResp, 1, erlay::ERLAY_MAX_Q + 1, dummySk, dummyFb) == erlay::ReconResult::PROTOCOL_ERROR);
+    BOOST_CHECK(initTr.RespondToReqRecon(peerOnInit, 1, erlay::ERLAY_DEFAULT_Q, dummySk, dummyFb, t0 + 12000000LL) == erlay::ReconResult::PROTOCOL_ERROR);
+    BOOST_CHECK(respTr.RespondToReqRecon(peerOnResp, 1, erlay::ERLAY_MAX_Q + 1, dummySk, dummyFb, t0 + 12000000LL) == erlay::ReconResult::PROTOCOL_ERROR);
     std::vector<uint256> dummyAnn;
     std::vector<uint32_t> oversizedAsks(erlay::MAX_ERLAY_RECON_SET_SIZE + 1, 1);
     BOOST_CHECK(respTr.ProcessReconcilDiff(peerOnResp, true, oversizedAsks, dummyAnn) == erlay::ReconResult::PROTOCOL_ERROR);

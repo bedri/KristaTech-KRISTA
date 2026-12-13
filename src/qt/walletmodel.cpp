@@ -1175,7 +1175,7 @@ bool WalletModel::isOutpointOwnedAndSpent(const COutPoint& outpoint, bool& fMine
     fMineOut = false;
     fSpentOut = false;
     if (!wallet) return false;
-    LOCK(wallet->cs_wallet);
+    LOCK2(cs_main, wallet->cs_wallet);
     auto it = wallet->mapWallet.find(outpoint.hash);
     if (it != wallet->mapWallet.end() && outpoint.n < it->second.vout.size()) {
         fMineOut = (wallet->IsMine(it->second.vout[outpoint.n]) & ISMINE_ALL) != 0;

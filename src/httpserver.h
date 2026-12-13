@@ -124,6 +124,9 @@ public:
      * main thread, do not call any other HTTPRequest methods after calling this.
      */
     void WriteReply(int nStatus, const std::string& strReply = "");
+
+    /** Return whether a reply has already been queued for this request. */
+    bool ReplySent() const { return replySent; }
 };
 
 /** Event handler closure.

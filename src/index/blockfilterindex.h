@@ -75,6 +75,9 @@ public:
 
     bool LookupFilter(const CBlockIndex* pindex, BlockFilter& filter_out) const;
     bool LookupFilterHeader(const CBlockIndex* pindex, uint256& header_out) const;
+    bool LookupFilterByHash(const uint256& block_hash, int height, BlockFilter& filter_out) const;
+    bool LookupFilterHeaderByHash(const uint256& block_hash, int height, uint256& header_out) const;
+    bool LookupFilterHashByHash(const uint256& block_hash, int height, uint256& hash_out) const;
     bool LookupFilterRange(int start_height, const CBlockIndex* stop_index, std::vector<BlockFilter>& filters_out) const;
     bool LookupFilterHashRange(int start_height, const CBlockIndex* stop_index, std::vector<uint256>& hashes_out) const;
 

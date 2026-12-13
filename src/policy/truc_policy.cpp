@@ -108,6 +108,21 @@ bool PackageTRUCChecks(const CTransaction& parent,
     const bool parentTruc = (parent.nVersion == TRUC_VERSION);
     const bool childTruc = (child.nVersion == TRUC_VERSION);
     if (!parentTruc && !childTruc) {
+        auto checkNoTrucParent = [&](const CTransaction& tx) -> bool {
+            for (const CTxIn& txin : tx.vin) {
+                auto it = pool.mapTx.find(txin.prevout.hash);
+                if (it != pool.mapTx.end() && !setAllConflicts.count(it) &&
+                    it->GetTx().nVersion == TRUC_VERSION) {
+                    errString = strprintf("TRUC-violation: non-version=3 tx %s cannot spend from version=3 tx %s",
+                                          tx.GetHash().ToString(), it->GetTx().GetHash().ToString());
+                    return false;
+                }
+            }
+            return true;
+        };
+        if (!checkNoTrucParent(parent) || !checkNoTrucParent(child)) {
+            return false;
+        }
         return true;
     }
     if (parentTruc != childTruc) {

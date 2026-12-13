@@ -643,8 +643,32 @@ static const struct {
 
 bool StartREST()
 {
-    for (unsigned int i = 0; i < ARRAYLEN(uri_prefixes); i++)
-        RegisterHTTPHandler(uri_prefixes[i].prefix, false, uri_prefixes[i].handler);
+    for (unsigned int i = 0; i < ARRAYLEN(uri_prefixes); i++) {
+        auto fn = uri_prefixes[i].handler;
+        RegisterHTTPHandler(uri_prefixes[i].prefix, false,
+            [fn](HTTPRequest* req, const std::string& strReq) {
+                try {
+                    fn(req, strReq);
+                } catch (const UniValue& objError) {
+                    const UniValue& msgVal = find_value(objError, "message");
+                    const std::string msg = msgVal.isStr() ? msgVal.get_str() : "Internal REST error";
+                    LogPrintf("REST: RPC exception: %s\n", msg);
+                    if (!req->ReplySent()) {
+                        RESTERR(req, HTTP_INTERNAL_SERVER_ERROR, msg);
+                    }
+                } catch (const std::exception& e) {
+                    LogPrintf("REST: unhandled exception: %s\n", e.what());
+                    if (!req->ReplySent()) {
+                        RESTERR(req, HTTP_INTERNAL_SERVER_ERROR, "Internal server error");
+                    }
+                } catch (...) {
+                    LogPrintf("REST: unhandled unknown exception\n");
+                    if (!req->ReplySent()) {
+                        RESTERR(req, HTTP_INTERNAL_SERVER_ERROR, "Internal server error");
+                    }
+                }
+            });
+    }
     return true;
 }
 

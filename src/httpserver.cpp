@@ -129,18 +129,23 @@ public:
     {
         ThreadCounter count(*this);
         while (running) {
-            WorkItem* i = 0;
+            std::unique_ptr<WorkItem> i;
             {
                 std::unique_lock<std::mutex> lock(cs);
                 while (running && this->queue.empty())
                     cond.wait(lock);
                 if (!running)
                     break;
-                i = this->queue.front();
+                i.reset(this->queue.front());
                 this->queue.pop_front();
             }
-            (*i)();
-            delete i;
+            try {
+                (*i)();
+            } catch (const std::exception& e) {
+                LogPrintf("HTTP: unhandled exception in worker thread: %s\n", e.what());
+            } catch (...) {
+                LogPrintf("HTTP: unhandled unknown exception in worker thread\n");
+            }
         }
     }
     /** Interrupt and exit loops */
