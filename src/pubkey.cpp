@@ -211,6 +211,8 @@ bool CPubKey::RecoverCompact(const uint256& hash, const std::vector<unsigned cha
 {
     if (vchSig.size() != COMPACT_SIGNATURE_SIZE)
         return false;
+    if (vchSig[0] < 27 || vchSig[0] >= 35)
+        return false;
     int recid = (vchSig[0] - 27) & 3;
     bool fComp = ((vchSig[0] - 27) & 4) != 0;
     secp256k1_pubkey pubkey;

@@ -5,6 +5,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include "crypto/rfc6979_hmac_sha256.h"
+#include "support/cleanse.h"
 
 #include <string.h>
 
@@ -26,8 +27,8 @@ RFC6979_HMAC_SHA256::RFC6979_HMAC_SHA256(const unsigned char* key, size_t keylen
 
 RFC6979_HMAC_SHA256::~RFC6979_HMAC_SHA256()
 {
-    memset(V, 0x01, sizeof(V));
-    memset(K, 0x00, sizeof(K));
+    memory_cleanse(V, sizeof(V));
+    memory_cleanse(K, sizeof(K));
 }
 
 void RFC6979_HMAC_SHA256::Generate(unsigned char* output, size_t outputlen)

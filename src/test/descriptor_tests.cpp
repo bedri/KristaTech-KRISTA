@@ -19,8 +19,12 @@
 #include "script/standard.h"
 #include "test/test_kristatech.h"
 #include "utilstrencodings.h"
+#ifdef ENABLE_WALLET
+#include "wallet/wallet.h"
+#endif
 
 #include <boost/test/unit_test.hpp>
+#include <limits>
 
 #include <univalue.h>
 
@@ -572,6 +576,75 @@ BOOST_AUTO_TEST_CASE(hardened_collect_extkeys_and_multipath_redaction)
         }
         BOOST_CHECK(threw);
     }
+}
+
+BOOST_AUTO_TEST_CASE(wave3b_descriptor_range_and_advance_regressions)
+{
+    std::vector<unsigned char> seed(32, 0x51);
+    CExtKey master, acct84;
+    master.SetSeed(seed.data(), seed.size());
+    BOOST_REQUIRE(master.Derive(acct84, 84U | 0x80000000U));
+    const std::string wpkhDesc = AddDescriptorChecksum("wpkh(" + KeyIO::EncodeExtKey(acct84) + "/1/*)");
+    const std::string wpkhPubDesc = AddDescriptorChecksum("wpkh(" + KeyIO::EncodeExtPubKey(acct84.Neuter()) + "/1/*)");
+
+    // 1. deriveaddresses rejects range bounds exceeding INT32_MAX
+    {
+        UniValue params(UniValue::VARR);
+        params.push_back(wpkhPubDesc);
+        UniValue rArr(UniValue::VARR);
+        rArr.push_back(int64_t{3000000000LL});
+        rArr.push_back(int64_t{3000000005LL});
+        params.push_back(rArr);
+        bool threw = false;
+        try {
+            (void)CallDescRPC("deriveaddresses", params);
+        } catch (const UniValue&) {
+            threw = true;
+        }
+        BOOST_CHECK(threw);
+    }
+
+#ifdef ENABLE_WALLET
+    // 2. ImportDescriptorRecord & deferred AdvanceDescriptorNextIndex at [INT32_MAX - 1, INT32_MAX]
+    CWallet w;
+    LOCK(w.cs_wallet);
+    constexpr int32_t kIntMax = std::numeric_limits<int32_t>::max();
+    std::vector<std::string> warnings;
+    std::string err;
+
+    BOOST_CHECK(!w.ImportDescriptorRecord(wpkhDesc, true, -1, 5, 0, 1, true, "", warnings, err));
+    BOOST_CHECK(!w.ImportDescriptorRecord(wpkhDesc, true, 10, 5, 10, 1, true, "", warnings, err));
+
+    BOOST_REQUIRE_MESSAGE(
+        w.ImportDescriptorRecord(wpkhDesc, true, kIntMax - 1, kIntMax, kIntMax - 1, 1, true, "", warnings, err),
+        err);
+    BOOST_REQUIRE_EQUAL(w.mapDescriptors.size(), 1U);
+    const uint256 expectedId = w.mapDescriptors.begin()->first;
+    BOOST_CHECK_EQUAL(w.mapDescriptors.at(expectedId).next_index, kIntMax - 1);
+
+    // Non-advancing fetch keeps next_index unchanged
+    CTxDestination dest1, dest2;
+    uint256 fetchedId;
+    BOOST_REQUIRE_MESSAGE(
+        w.GetNewDescriptorDestination("bech32", /*internal=*/true, dest1, err, "", /*advanceIndex=*/false, &fetchedId),
+        err);
+    BOOST_CHECK(fetchedId == expectedId);
+    BOOST_CHECK_EQUAL(w.mapDescriptors.at(expectedId).next_index, kIntMax - 1);
+
+    // Repeating with advanceIndex=false returns the same destination without skipping indices
+    BOOST_REQUIRE_MESSAGE(
+        w.GetNewDescriptorDestination("bech32", /*internal=*/true, dest2, err, "", /*advanceIndex=*/false, &fetchedId),
+        err);
+    BOOST_CHECK(dest1 == dest2);
+
+    // Committing advances next_index to INT32_MAX cleanly without signed overflow
+    BOOST_REQUIRE(w.AdvanceDescriptorNextIndex(expectedId));
+    BOOST_CHECK_EQUAL(w.mapDescriptors.at(expectedId).next_index, kIntMax);
+
+    // Next fetch fails closed when range hits INT32_MAX
+    CTxDestination destExhausted;
+    BOOST_CHECK(!w.GetNewDescriptorDestination("bech32", /*internal=*/true, destExhausted, err, "", true, &fetchedId));
+#endif
 }
 
 BOOST_AUTO_TEST_SUITE_END()

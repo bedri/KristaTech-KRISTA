@@ -24,7 +24,9 @@
 #include "utilstrencodings.h"
 #ifdef ENABLE_WALLET
 #include "wallet/db.h"
+#include "wallet/sqlite.h"
 #include "wallet/wallet.h"
+#include "wallet/walletmanager.h"
 #include "wallet/test/wallet_test_fixture.h"
 #endif
 
@@ -584,13 +586,26 @@ BOOST_AUTO_TEST_CASE(sp_wallet_rpc_detect_persist_and_spend)
     {
         LOCK(pwalletMain->cs_wallet);
         bool fFoundDerived = false;
+        bool fFoundChange = false;
         for (const CTxOut& out : spendWtx.vout) {
             if (out.scriptPubKey == spendDerivedScript) {
                 BOOST_CHECK(pwalletMain->IsMine(out) == ISMINE_SPENDABLE);
                 fFoundDerived = true;
+            } else {
+                BOOST_CHECK_EQUAL(out.scriptPubKey.size(), 34U);
+                BOOST_CHECK_EQUAL(out.scriptPubKey[0], OP_1);
+                BOOST_CHECK_EQUAL(out.scriptPubKey[1], 32);
+                BOOST_CHECK(pwalletMain->IsMine(out) == ISMINE_SPENDABLE);
+                BOOST_CHECK(pwalletMain->IsChange(out));
+                TaprootSpendInfo chgInfo;
+                const CXOnlyPubKey chgXOnly(&out.scriptPubKey[2], 32);
+                BOOST_REQUIRE(pwalletMain->GetTaprootSpendInfo(chgXOnly, chgInfo));
+                BOOST_CHECK_EQUAL(chgInfo.untweakedOutputKey, true);
+                fFoundChange = true;
             }
         }
         BOOST_CHECK(fFoundDerived);
+        BOOST_CHECK(fFoundChange);
     }
 
     // 5. scansilentpayments on genesis-only chain returns 0 outputs without error
@@ -600,6 +615,84 @@ BOOST_AUTO_TEST_CASE(sp_wallet_rpc_detect_persist_and_spend)
     // Clean up seeded coin in pcoinsTip
     pcoinsTip->SpendCoin(receivedOut);
     pcoinsTip->Flush();
+}
+
+BOOST_AUTO_TEST_CASE(wave3b_silentpayments_wallet_regressions)
+{
+    // 1. Reserved label index 0: rejected externally (default/RPC), allowed internally
+    {
+        LOCK(pwalletMain->cs_wallet);
+        std::string addr, err;
+        silentpayments::SilentPaymentAddress parsed;
+        BOOST_CHECK(!pwalletMain->GetSilentPaymentAddress(true, 0, "reserved", addr, parsed, err));
+        BOOST_CHECK(pwalletMain->GetSilentPaymentAddress(true, 0, "change", addr, parsed, err, /*allowReservedChange=*/true));
+    }
+    {
+        UniValue zeroParams(UniValue::VARR);
+        zeroParams.push_back(0);
+        bool threw = false;
+        try {
+            (void)CallSPRPC("getsilentpaymentaddress", zeroParams);
+        } catch (const UniValue&) {
+            threw = true;
+        }
+        BOOST_CHECK(threw);
+    }
+
+    // 2. EncryptWallet rotates SP keys if no received SP outputs exist, and preserves if any exist
+    boost::system::error_code ecClean;
+    const std::string tag = GetRandHash().GetHex().substr(0, 10);
+    const std::string nameA = "sp_enc_rot_" + tag;
+    const std::string nameB = "sp_enc_keep_" + tag;
+    std::string warn, err;
+    int rpcErr = 0;
+
+    std::shared_ptr<CWallet> wA = g_wallet_manager.CreateWallet(
+        nameA, false, false, SecureString(), false, false, false,
+        WalletDBBackend::SQLITE, warn, err, rpcErr);
+    BOOST_REQUIRE_MESSAGE(wA != nullptr, err);
+    {
+        LOCK(wA->cs_wallet);
+        if (!wA->IsHDEnabled()) {
+            BOOST_REQUIRE(wA->SetupSPKM(true));
+        }
+        BOOST_REQUIRE_MESSAGE(wA->InitSilentPaymentKeys(err), err);
+        const CPubKey origScan = wA->m_sp_meta.scanPubKey;
+        BOOST_REQUIRE(wA->EncryptWallet(SecureString("SpPassA#2026!")));
+        BOOST_CHECK(wA->IsSilentPaymentsEnabled());
+        BOOST_CHECK(wA->m_sp_meta.scanPubKey != origScan);
+    }
+    wA.reset();
+
+    std::shared_ptr<CWallet> wB = g_wallet_manager.CreateWallet(
+        nameB, false, false, SecureString(), false, false, false,
+        WalletDBBackend::SQLITE, warn, err, rpcErr);
+    BOOST_REQUIRE_MESSAGE(wB != nullptr, err);
+    {
+        LOCK(wB->cs_wallet);
+        if (!wB->IsHDEnabled()) {
+            BOOST_REQUIRE(wB->SetupSPKM(true));
+        }
+        BOOST_REQUIRE_MESSAGE(wB->InitSilentPaymentKeys(err), err);
+        const CPubKey origScan = wB->m_sp_meta.scanPubKey;
+
+        CKey spOutKey;
+        spOutKey.MakeNewKey(true);
+        const CPubKey spOutPub = spOutKey.GetPubKey();
+        const CXOnlyPubKey spXOnly(spOutPub.begin() + 1, 32);
+        BOOST_REQUIRE(wB->AddSilentPaymentOutputKey(spOutKey, spXOnly, false, 0));
+
+        BOOST_REQUIRE(wB->EncryptWallet(SecureString("SpPassB#2026!")));
+        BOOST_CHECK(wB->IsSilentPaymentsEnabled());
+        BOOST_CHECK(wB->m_sp_meta.scanPubKey == origScan);
+    }
+    wB.reset();
+
+    g_wallet_manager.UnloadWallet(nameA, warn, err, rpcErr);
+    g_wallet_manager.UnloadWallet(nameB, warn, err, rpcErr);
+    g_sqlitedb.Flush(true);
+    fs::remove_all(GetDataDir() / nameA, ecClean);
+    fs::remove_all(GetDataDir() / nameB, ecClean);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

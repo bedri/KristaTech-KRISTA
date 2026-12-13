@@ -11,6 +11,7 @@
 
 #include "allocators.h"
 #include "serialize.h"
+#include "support/cleanse.h"
 #include "uint256.h"
 #include "pubkey.h"
 
@@ -183,6 +184,17 @@ struct CExtKey {
     bool Derive(CExtKey& out, unsigned int nChild) const;
     CExtPubKey Neuter() const;
     void SetSeed(const unsigned char* seed, unsigned int nSeedLen);
+
+    CExtKey() = default;
+    CExtKey(const CExtKey&) = default;
+    CExtKey& operator=(const CExtKey&) = default;
+    CExtKey(CExtKey&&) = default;
+    CExtKey& operator=(CExtKey&&) = default;
+    ~CExtKey()
+    {
+        memory_cleanse(chaincode.begin(), chaincode.size());
+        memory_cleanse(vchFingerprint, sizeof(vchFingerprint));
+    }
 };
 
 /** Initialize the elliptic curve support. May not be called twice without calling ECC_Stop first. */

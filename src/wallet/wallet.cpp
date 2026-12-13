@@ -40,6 +40,7 @@
 #include <boost/algorithm/string/replace.hpp>
 #include <boost/thread.hpp>
 #include <fstream>
+#include <limits>
 #include <sstream>
 #ifndef WIN32
 #include <sys/stat.h>
@@ -515,12 +516,14 @@ void CWallet::PopulateDescriptorCaches()
         std::string err;
         auto parsed = ParseDescriptor(rec.descriptor, err, false);
         if (!parsed) continue;
-        const int32_t start = parsed->IsRange() ? std::max<int32_t>(0, rec.range_start) : 0;
-        const int32_t end = parsed->IsRange() ? std::min<int32_t>(start + 10000, std::max(rec.range_end, rec.next_index)) : 0;
-        for (int32_t pos = start; pos <= end; ++pos) {
+        constexpr int64_t kMaxInt32 = std::numeric_limits<int32_t>::max();
+        const int64_t start = parsed->IsRange() ? std::max<int64_t>(0, rec.range_start) : 0;
+        const int64_t rawEnd = std::max<int64_t>(rec.range_end, rec.next_index);
+        const int64_t end = parsed->IsRange() ? std::min<int64_t>({kMaxInt32, start + 10000, std::max<int64_t>(start, rawEnd)}) : 0;
+        for (int64_t pos = start; pos <= end; ++pos) {
             std::vector<CScript> scripts;
             FlatSigningProvider provider;
-            if (!parsed->Expand(pos, this, scripts, provider, err)) {
+            if (!parsed->Expand(static_cast<int32_t>(pos), this, scripts, provider, err)) {
                 break;
             }
             for (const auto& pkKv : provider.pubkeys) {
@@ -597,13 +600,15 @@ bool CWallet::ImportDescriptorRecord(const std::string& descStr,
     int32_t effEnd = 0;
     int32_t effNext = 0;
     if (parsed->IsRange()) {
-        if (rangeStart < 0 || rangeEnd < rangeStart || (rangeEnd - rangeStart) > 10000) {
-            errOut = "Invalid descriptor range (must satisfy 0 <= start <= end and span <= 10000)";
+        const int64_t rStart64 = static_cast<int64_t>(rangeStart);
+        const int64_t rEnd64 = static_cast<int64_t>(rangeEnd);
+        if (rStart64 < 0 || rEnd64 < rStart64 || rEnd64 > std::numeric_limits<int32_t>::max() || (rEnd64 - rStart64) > 10000) {
+            errOut = "Invalid descriptor range (must satisfy 0 <= start <= end <= INT32_MAX and span <= 10000)";
             return false;
         }
-        effStart = rangeStart;
-        effEnd = rangeEnd;
-        effNext = std::max(rangeStart, std::min(nextIndex, rangeEnd));
+        effStart = static_cast<int32_t>(rStart64);
+        effEnd = static_cast<int32_t>(rEnd64);
+        effNext = std::max(effStart, std::min(nextIndex, effEnd));
     }
 
     const std::string canonicalPublic = parsed->ToString();
@@ -639,10 +644,10 @@ bool CWallet::ImportDescriptorRecord(const std::string& descStr,
     }
 
     const std::vector<CExtKey> descExtKeys = parsed->GetExtKeys();
-    for (int32_t pos = effStart; pos <= effEnd; ++pos) {
+    for (int64_t pos = effStart; pos <= static_cast<int64_t>(effEnd); ++pos) {
         FlatSigningProvider provider;
         std::vector<CScript> scripts;
-        if (!parsed->Expand(pos, this, scripts, provider, errOut, descExtKeys.empty() ? nullptr : &descExtKeys)) {
+        if (!parsed->Expand(static_cast<int32_t>(pos), this, scripts, provider, errOut, descExtKeys.empty() ? nullptr : &descExtKeys)) {
             return false;
         }
         if (!ApplyProviderAtPos(this, provider, scripts, creationTime, /*allowWatchOnly=*/!hasPrivate, /*writeDb=*/true, errOut)) {
@@ -773,11 +778,55 @@ bool CWallet::SetupDefaultDescriptors(bool deactivateExisting)
     return okAll;
 }
 
+bool CWallet::AdvanceDescriptorNextIndex(const uint256& id)
+{
+    LOCK(cs_wallet);
+    auto it = mapDescriptors.find(id);
+    if (it == mapDescriptors.end()) {
+        return false;
+    }
+    WalletDescriptorRecord& rec = it->second;
+    std::string parseErr;
+    auto parsed = ParseDescriptor(rec.descriptor, parseErr, false);
+    if (!parsed) {
+        return false;
+    }
+    if (!parsed->IsRange()) {
+        return true;
+    }
+    constexpr int64_t kMaxInt32 = std::numeric_limits<int32_t>::max();
+    if (rec.next_index < 0 || rec.next_index >= std::numeric_limits<int32_t>::max()) {
+        return false;
+    }
+    rec.next_index += 1;
+    std::vector<CExtKey> extKeys;
+    (void)GetDescriptorExtKeys(id, extKeys);
+    if (static_cast<int64_t>(rec.next_index) + 5 > rec.range_end &&
+        rec.range_end < kMaxInt32 &&
+        !IsLocked() && !IsPrivateKeysDisabled() && !extKeys.empty()) {
+        const int64_t newEnd64 = std::min<int64_t>(kMaxInt32, static_cast<int64_t>(rec.range_end) + 20);
+        for (int64_t p = static_cast<int64_t>(rec.range_end) + 1; p <= newEnd64; ++p) {
+            FlatSigningProvider topProv;
+            std::vector<CScript> topScripts;
+            std::string topErr;
+            if (!parsed->Expand(static_cast<int32_t>(p), this, topScripts, topProv, topErr, &extKeys)) break;
+            ApplyProviderAtPos(this, topProv, topScripts, GetTime(), false, true, topErr);
+        }
+        rec.range_end = static_cast<int32_t>(newEnd64);
+    }
+    if (fFileBacked) {
+        CWalletDB(strWalletFile).WriteDescriptor(id, rec);
+    }
+    return true;
+}
+
 bool CWallet::GetNewDescriptorDestination(const std::string& addressType,
                                          bool internal,
                                          CTxDestination& destOut,
                                          std::string& errOut,
-                                         const std::string& label)
+                                         const std::string& label,
+                                         bool advanceIndex,
+                                         uint256* matchedIdOut)
 {
     AssertLockHeld(cs_wallet);
     std::string targetFunc;
@@ -809,8 +858,15 @@ bool CWallet::GetNewDescriptorDestination(const std::string& addressType,
         errOut = strprintf("No active %s descriptor found for '%s'", internal ? "internal" : "receive", addressType);
         return false;
     }
+    if (matchedIdOut) {
+        *matchedIdOut = matchedId;
+    }
 
     const int32_t idx = matchedParsed->IsRange() ? matchedRec->next_index : 0;
+    if (matchedParsed->IsRange() && (idx < 0 || idx >= std::numeric_limits<int32_t>::max())) {
+        errOut = "Descriptor index range exhausted";
+        return false;
+    }
     std::vector<CExtKey> extKeys;
     (void)GetDescriptorExtKeys(matchedId, extKeys);
 
@@ -891,22 +947,25 @@ bool CWallet::GetNewDescriptorDestination(const std::string& addressType,
         return false;
     }
 
-    if (matchedParsed->IsRange()) {
+    if (matchedParsed->IsRange() && advanceIndex) {
         matchedRec->next_index = idx + 1;
         // Top up keypool range lookahead if unlocked
-        if (matchedRec->next_index + 5 > matchedRec->range_end && !IsLocked() && !IsPrivateKeysDisabled() && !extKeys.empty()) {
-            const int32_t newEnd = matchedRec->range_end + 20;
-            for (int32_t p = matchedRec->range_end + 1; p <= newEnd; ++p) {
+        constexpr int64_t kMaxInt32 = std::numeric_limits<int32_t>::max();
+        if (static_cast<int64_t>(matchedRec->next_index) + 5 > matchedRec->range_end &&
+            matchedRec->range_end < kMaxInt32 &&
+            !IsLocked() && !IsPrivateKeysDisabled() && !extKeys.empty()) {
+            const int64_t newEnd64 = std::min<int64_t>(kMaxInt32, static_cast<int64_t>(matchedRec->range_end) + 20);
+            for (int64_t p = static_cast<int64_t>(matchedRec->range_end) + 1; p <= newEnd64; ++p) {
                 FlatSigningProvider topProv;
                 std::vector<CScript> topScripts;
                 std::string topErr;
-                if (!matchedParsed->Expand(p, this, topScripts, topProv, topErr, &extKeys)) break;
+                if (!matchedParsed->Expand(static_cast<int32_t>(p), this, topScripts, topProv, topErr, &extKeys)) break;
                 ApplyProviderAtPos(this, topProv, topScripts, GetTime(), false, true, topErr);
             }
-            matchedRec->range_end = newEnd;
+            matchedRec->range_end = static_cast<int32_t>(newEnd64);
         }
     }
-    if (fFileBacked) {
+    if (fFileBacked && advanceIndex) {
         CWalletDB(strWalletFile).WriteDescriptor(matchedId, *matchedRec);
     }
     if (!internal) {
@@ -930,12 +989,14 @@ bool CWallet::FindDescriptorForScript(const CScript& script,
         std::string err;
         auto parsed = ParseDescriptor(rec.descriptor, err, false);
         if (!parsed) continue;
-        const int32_t start = parsed->IsRange() ? std::max<int32_t>(0, rec.range_start) : 0;
-        const int32_t limit = parsed->IsRange() ? std::min<int32_t>(start + maxProbeRange, std::max(rec.range_end, rec.next_index) + 20) : 0;
-        for (int32_t pos = start; pos <= limit; ++pos) {
+        constexpr int64_t kMaxInt32 = std::numeric_limits<int32_t>::max();
+        const int64_t start = parsed->IsRange() ? std::max<int64_t>(0, rec.range_start) : 0;
+        const int64_t rawLimit = std::max<int64_t>(rec.range_end, rec.next_index) + 20;
+        const int64_t limit = parsed->IsRange() ? std::min<int64_t>({kMaxInt32, start + static_cast<int64_t>(maxProbeRange), std::max<int64_t>(start, rawLimit)}) : 0;
+        for (int64_t pos = start; pos <= limit; ++pos) {
             std::vector<CScript> scripts;
             FlatSigningProvider prov;
-            if (!parsed->Expand(pos, this, scripts, prov, err)) break;
+            if (!parsed->Expand(static_cast<int32_t>(pos), this, scripts, prov, err)) break;
             for (const CScript& spk : scripts) {
                 if (spk == script) {
                     if (!parsed->IsRange()) {
@@ -1591,6 +1652,7 @@ bool CWallet::ChangeWalletPassphrase(const SecureString& strOldWalletPassphrase,
 
 void CWallet::SetBestChain(const CBlockLocator& loc)
 {
+    LOCK(cs_wallet);
     CWalletDB walletdb(strWalletFile);
     walletdb.WriteBestBlock(loc);
 }
@@ -2001,6 +2063,29 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
                 if (!SetupDefaultDescriptors(!mapDescriptors.empty())) {
                     fOk = false;
                 }
+            }
+        }
+        if (fOk && IsSilentPaymentsEnabled()) {
+            bool hasSilentOutputs = false;
+            {
+                LOCK(cs_KeyStore);
+                for (const auto& kv : mapTaprootSpendInfo) {
+                    if (kv.second.untweakedOutputKey) {
+                        hasSilentOutputs = true;
+                        break;
+                    }
+                }
+            }
+            if (!hasSilentOutputs) {
+                m_sp_meta.SetNull();
+                mapSPLabels.clear();
+                mapSPLabels[0] = "change";
+                std::string spErr;
+                if (!InitSilentPaymentKeys(spErr)) {
+                    LogPrintf("WARNING: EncryptWallet failed to re-derive BIP-352 Silent Payment keys after encryption: %s\n", spErr);
+                }
+            } else {
+                LogPrintf("WARNING: EncryptWallet rotated wallet keys, but preserved existing BIP-352 Silent Payment metadata because received Silent Payment outputs exist.\n");
             }
         }
         Lock();
@@ -4125,7 +4210,13 @@ bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend,
 
             nFeeRet = 0;
             if (nFeePay > 0) nFeeRet = nFeePay;
+            CTxDestination cachedDescChangeDest = CNoDestination();
+            uint256 cachedDescId;
+            bool hasCachedDescChange = false;
+            bool usedDescChange = false;
             while (true) {
+                usedDescChange = false;
+                bool pickedDescThisPass = false;
                 nChangePosInOut = nChangePosRequest;
                 txNew.vin.clear();
                 txNew.vout.clear();
@@ -4231,13 +4322,18 @@ bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend,
                         }
                         if (IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS)) {
                             reservekey.ReturnKey();
-                            CTxDestination descChangeDest;
-                            std::string descErr;
-                            if (!GetNewDescriptorDestination(changeType, /*internal=*/true, descChangeDest, descErr)) {
-                                strFailReason = descErr;
-                                scriptChange = CScript();
-                            } else {
-                                scriptChange = GetScriptForDestination(descChangeDest);
+                            if (!hasCachedDescChange) {
+                                std::string descErr;
+                                if (!GetNewDescriptorDestination(changeType, /*internal=*/true, cachedDescChangeDest, descErr, /*label=*/"", /*advanceIndex=*/false, &cachedDescId)) {
+                                    strFailReason = descErr;
+                                    scriptChange = CScript();
+                                } else {
+                                    hasCachedDescChange = true;
+                                }
+                            }
+                            if (hasCachedDescChange) {
+                                scriptChange = GetScriptForDestination(cachedDescChangeDest);
+                                pickedDescThisPass = true;
                             }
                         } else {
                             // Reserve a new key pair from key pool. If it fails, provide a dummy
@@ -4277,6 +4373,9 @@ bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend,
                             reservekey.ReturnKey();
                             nChangePosInOut = -1;
                         } else {
+                            if (pickedDescThisPass) {
+                                usedDescChange = true;
+                            }
                             if (nChangePosInOut == -1) {
                                 // Insert change txn at random position:
                                 nChangePosInOut = GetRandInt(txNew.vout.size()+1);
@@ -4436,6 +4535,9 @@ bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend,
             // Give up if change keypool ran out and we failed to find a solution without change:
             if (scriptChange.empty() && nChangePosInOut != -1) {
                 return false;
+            }
+            if (usedDescChange && !cachedDescId.IsNull()) {
+                (void)AdvanceDescriptorNextIndex(cachedDescId);
             }
         }
     }
@@ -5722,12 +5824,12 @@ CWallet* CWallet::CreateWalletFromFile(const std::string walletFile)
             pindexRescan = chainActive.Genesis();
     }
     if (chainActive.Tip() && chainActive.Tip() != pindexRescan) {
-        if (fHavePruned) {
+        if (fHavePruned || fAssumeUtxoLoaded) {
             CBlockIndex* pFirstScan = (GetBoolArg("-rescan", false) || !pindexRescan || pindexRescan == chainActive.Genesis())
                 ? chainActive.Genesis()
                 : chainActive.Next(pindexRescan);
             if (pFirstScan && !(pFirstScan->nStatus & BLOCK_HAVE_DATA)) {
-                UIError(_("Pruned blocks are required for wallet rescan. Please disable pruning and reindex, or create a new wallet."));
+                UIError(_("Historical blocks are missing in pruned or AssumeUTXO mode and are required for wallet rescan."));
                 return nullptr;
             }
         }
@@ -6930,11 +7032,17 @@ bool CWallet::GetSilentPaymentAddress(bool useLabel,
                                       const std::string& labelName,
                                       std::string& addrOut,
                                       silentpayments::SilentPaymentAddress& parsedOut,
-                                      std::string& errOut)
+                                      std::string& errOut,
+                                      bool allowReservedChange)
 {
     errOut.clear();
     addrOut.clear();
     LOCK(cs_wallet);
+
+    if (useLabel && labelIndex == 0 && !allowReservedChange) {
+        errOut = "Silent Payment label index 0 is reserved for internal wallet change";
+        return false;
+    }
 
     if (!IsSilentPaymentsEnabled() && !InitSilentPaymentKeys(errOut)) {
         return false;
@@ -7425,6 +7533,7 @@ bool CWallet::SendSilentPayment(const silentpayments::SilentPaymentAddress& reci
         std::vector<CTxIn> txVin;
         std::vector<std::array<unsigned char, 32>> inputPrivKeys;
         std::set<COutPoint> expectedPinned;
+        std::map<COutPoint, CTxOut> mapSelectedPrevouts;
         txVin.reserve(setCoins.size());
         inputPrivKeys.reserve(setCoins.size());
 
@@ -7432,6 +7541,7 @@ bool CWallet::SendSilentPayment(const silentpayments::SilentPaymentAddress& reci
             const COutPoint op(coin.first->GetHash(), coin.second);
             coinControl.Select(op);
             expectedPinned.insert(op);
+            mapSelectedPrevouts.emplace(op, coin.first->vout[coin.second]);
             txVin.emplace_back(op);
 
             std::array<unsigned char, 32> keyScalar{};
@@ -7445,14 +7555,47 @@ bool CWallet::SendSilentPayment(const silentpayments::SilentPaymentAddress& reci
         }
 
         std::vector<silentpayments::SilentPaymentRecipient> recipients = {{recipientAddr, curSendAmount}};
+        bool hasSpChange = false;
+        if (IsSilentPaymentsEnabled()) {
+            std::string spChangeAddrStr;
+            silentpayments::SilentPaymentAddress selfChangeAddr;
+            std::string spChangeErr;
+            if (!GetSilentPaymentAddress(true, 0, "change", spChangeAddrStr, selfChangeAddr, spChangeErr, /*allowReservedChange=*/true)) {
+                CleanseSilentPaymentKeyList(inputPrivKeys);
+                errOut = spChangeErr.empty() ? "Failed to derive BIP-352 Silent Payment change address" : spChangeErr;
+                return false;
+            }
+            recipients.push_back({selfChangeAddr, 0});
+            hasSpChange = true;
+        }
         std::vector<silentpayments::SilentPaymentDerivedOutput> derivedOutputs;
         std::string spErr;
         const bool okDerived = silentpayments::CreateSilentPaymentOutputs(
             txVin, inputPrivKeys, recipients, derivedOutputs, spErr);
         CleanseSilentPaymentKeyList(inputPrivKeys);
-        if (!okDerived || derivedOutputs.size() != 1) {
+        const size_t expectedOutputs = hasSpChange ? 2 : 1;
+        if (!okDerived || derivedOutputs.size() != expectedOutputs) {
             errOut = spErr.empty() ? "Failed to derive BIP-352 Silent Payment output" : spErr;
             return false;
+        }
+        if (hasSpChange) {
+            coinControl.destChange = WitnessV1Taproot(derivedOutputs[1].outputXOnly);
+        } else if (IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS)) {
+            bool hasInternalTr = false;
+            for (const auto& kv : mapDescriptors) {
+                if (!kv.second.active || !kv.second.internal) continue;
+                std::string descParseErr;
+                auto parsed = ParseDescriptor(kv.second.descriptor, descParseErr, false);
+                if (parsed && parsed->GetDescriptorType() == "tr") {
+                    hasInternalTr = true;
+                    break;
+                }
+            }
+            if (hasInternalTr) {
+                coinControl.strChangeType = "bech32m";
+            }
+        } else {
+            coinControl.strChangeType = "bech32m";
         }
 
         const CTxOut checkOut(curSendAmount, derivedOutputs[0].scriptPubKey);
@@ -7513,6 +7656,24 @@ bool CWallet::SendSilentPayment(const silentpayments::SilentPaymentAddress& reci
             return false;
         }
 
+        if (IsSilentPaymentsEnabled()) {
+            std::vector<CTxOut> committedPrevouts;
+            committedPrevouts.reserve(candidateWtx.vin.size());
+            bool allPrevoutsKnown = true;
+            for (const CTxIn& vin : candidateWtx.vin) {
+                auto itPrev = mapSelectedPrevouts.find(vin.prevout);
+                if (itPrev == mapSelectedPrevouts.end()) {
+                    allPrevoutsKnown = false;
+                    break;
+                }
+                committedPrevouts.push_back(itPrev->second);
+            }
+            if (allPrevoutsKnown &&
+                ScanTransactionSilentPayments(candidateWtx, &committedPrevouts, nullptr, -1)) {
+                MarkDirty();
+            }
+        }
+
         finalDerivedScript = derivedOutputs[0].scriptPubKey;
         finalFee = curFee;
         converged = true;
@@ -7528,4 +7689,30 @@ bool CWallet::SendSilentPayment(const silentpayments::SilentPaymentAddress& reci
     derivedScriptOut = finalDerivedScript;
     nFeeRet = finalFee;
     return true;
+}
+
+void CWallet::LockMasternodeCollaterals()
+{
+    LOCK(cs_wallet);
+    LogPrintf("Locking Masternodes (%s):\n", m_name.empty() ? strWalletFile : m_name);
+    std::set<COutPoint> walletMetaOutpoints;
+    for (const CMasternodeWalletRecord& rec : GetAllMasternodeMeta()) {
+        LogPrintf("  %s:%u (%s)\n", rec.collateralOutpoint.hash.ToString(), rec.collateralOutpoint.n, rec.strAlias);
+        LockCoin(rec.collateralOutpoint);
+        walletMetaOutpoints.insert(rec.collateralOutpoint);
+    }
+    if (deterministicMNManager) {
+        const dip3::CDeterministicMNList dip3List = deterministicMNManager->GetListAtChainTip();
+        for (const auto& kv : dip3List.mapMNs) {
+            const dip3::CDeterministicMN& dmn = kv.second;
+            const CWalletTx* colWtx = GetWalletTx(dmn.collateralOutpoint.hash);
+            const bool hasColOut = (colWtx && dmn.collateralOutpoint.n < colWtx->vout.size() &&
+                                    IsMine(colWtx->vout[dmn.collateralOutpoint.n]) != ISMINE_NO);
+            if (hasColOut) {
+                LockCoin(dmn.collateralOutpoint);
+            } else if (!walletMetaOutpoints.count(dmn.collateralOutpoint)) {
+                UnlockCoin(dmn.collateralOutpoint);
+            }
+        }
+    }
 }

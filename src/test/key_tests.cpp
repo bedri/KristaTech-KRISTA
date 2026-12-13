@@ -7,6 +7,7 @@
 
 #include "key.h"
 
+#include "amount.h"
 #include "base58.h"
 #include "script/script.h"
 #include "uint256.h"
@@ -14,6 +15,7 @@
 #include "utilstrencodings.h"
 #include "test_kristatech.h"
 
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -179,6 +181,62 @@ BOOST_AUTO_TEST_CASE(key_test1)
     BOOST_CHECK(key2C.SignCompact(hashMsg, detsigc));
     BOOST_CHECK(detsig == ParseHex("1b4f304f1b05599f88bc517819f6d43c69503baea5f253c55ea2d791394f7ce0de4f23c0d4c1f4d7a89bf130fed755201d22581911a8a44cf594014794231d325a"));
     BOOST_CHECK(detsigc == ParseHex("1f4f304f1b05599f88bc517819f6d43c69503baea5f253c55ea2d791394f7ce0de4f23c0d4c1f4d7a89bf130fed755201d22581911a8a44cf594014794231d325a"));
+}
+
+BOOST_AUTO_TEST_CASE(wave3b_key_and_fee_regressions)
+{
+    CKey key;
+    std::vector<unsigned char> secretBytes(32, 0x17);
+    key.Set(secretBytes.begin(), secretBytes.end(), true);
+    BOOST_REQUIRE(key.IsValid());
+
+    const uint256 msgHash = Hash(secretBytes.begin(), secretBytes.end());
+
+    // 1. RecoverCompact must reject out-of-range header bytes (< 27 or >= 35)
+    std::vector<unsigned char> csig;
+    BOOST_REQUIRE(key.SignCompact(msgHash, csig));
+    BOOST_REQUIRE_EQUAL(csig.size(), CPubKey::COMPACT_SIGNATURE_SIZE);
+    CPubKey recPub;
+    BOOST_CHECK(recPub.RecoverCompact(msgHash, csig));
+    BOOST_CHECK(recPub == key.GetPubKey());
+    for (unsigned char badHdr : {0, 26, 35, 39, 255}) {
+        std::vector<unsigned char> badSig = csig;
+        badSig[0] = badHdr;
+        CPubKey badRec;
+        BOOST_CHECK(!badRec.RecoverCompact(msgHash, badSig));
+    }
+
+    // 2. CExtKey::Decode handles high-bit hardened child indices and rejects non-zero code[41]
+    CExtKey master, child;
+    master.SetSeed(secretBytes.data(), secretBytes.size());
+    BOOST_REQUIRE(master.Derive(child, 0x80000005U));
+    unsigned char encoded[BIP32_EXTKEY_SIZE];
+    child.Encode(encoded);
+    CExtKey decoded;
+    decoded.Decode(encoded);
+    BOOST_CHECK(decoded == child);
+    BOOST_CHECK_EQUAL(decoded.nChild, 0x80000005U);
+
+    encoded[41] = 0x02;
+    CExtKey badExt;
+    badExt.Decode(encoded);
+    BOOST_CHECK(!badExt.key.IsValid());
+    BOOST_CHECK(badExt.chaincode.IsNull());
+
+    // 3. SignSchnorr with aux32 == nullptr uses fresh randomness per signature
+    std::vector<unsigned char> schnorrA, schnorrB;
+    BOOST_REQUIRE(key.SignSchnorr(msgHash, schnorrA, nullptr));
+    BOOST_REQUIRE(key.SignSchnorr(msgHash, schnorrB, nullptr));
+    const CPubKey pk = key.GetPubKey();
+    const CXOnlyPubKey xonly(pk.begin() + 1, 32);
+    BOOST_CHECK(xonly.VerifySchnorr(msgHash, schnorrA));
+    BOOST_CHECK(xonly.VerifySchnorr(msgHash, schnorrB));
+    BOOST_CHECK(schnorrA != schnorrB);
+
+    // 4. CFeeRate::GetFee saturates cleanly without signed overflow UB
+    const CFeeRate hugeRate(std::numeric_limits<CAmount>::max() / 2);
+    BOOST_CHECK_EQUAL(hugeRate.GetFee(1000000), std::numeric_limits<CAmount>::max());
+    BOOST_CHECK_EQUAL(CFeeRate(1000).GetFee(250), 250);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

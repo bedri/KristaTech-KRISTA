@@ -15,6 +15,7 @@
 #include "init.h"
 #include "protocol.h"
 #include "serialize.h"
+#include "support/cleanse.h"
 #include "sync.h"
 #include "txdb.h"
 #include "util.h"
@@ -1156,66 +1157,68 @@ bool BackupWallet(const CWallet& wallet, const fs::path& strDest, bool fEnableCu
     const int64_t nStartWaitMs = GetTimeMillis();
     while (!ShutdownRequested() && (GetTimeMillis() - nStartWaitMs) < 10000) {
         if (fIsSQLite) {
-            LOCK(g_sqlitedb.cs_db);
-            if (!g_sqlitedb.mapFileUseCount.count(wallet.strWalletFile) || g_sqlitedb.mapFileUseCount[wallet.strWalletFile] == 0) {
-                fs::path pathDest(strDest);
-                if (is_directory(pathDest)) {
-                    if (!exists(pathDest)) create_directory(pathDest);
-                    pathDest /= baseWalletFilename;
-                }
-                std::string strErr;
-                bool defaultPath = g_sqlitedb.Backup(wallet.strWalletFile, pathDest, strErr);
-                NotifyBacked(wallet, defaultPath,
-                             defaultPath ? strprintf("copied %s to %s\n", wallet.strWalletFile, pathDest.string()) : strErr);
-
-                if (defaultPath && !pathCustom.empty()) {
-                    int nThreshold = GetArg("-custombackupthreshold", DEFAULT_CUSTOMBACKUPTHRESHOLD);
-                    if (nThreshold > 0) {
-                        typedef std::multimap<std::time_t, fs::path> folder_set_t;
-                        folder_set_t folderSet;
-                        fs::directory_iterator end_iter;
-                        pathCustom.make_preferred();
-
-                        for (fs::directory_iterator dir_iter(pathCustom); dir_iter != end_iter; ++dir_iter) {
-                            if (fs::is_regular_file(dir_iter->status())) {
-                                if (dir_iter->path().stem().string() == baseWalletFilename) {
-                                    folderSet.insert(folder_set_t::value_type(fs::last_write_time(dir_iter->path()), *dir_iter));
-                                }
-                            }
-                        }
-
-                        for (auto entry : folderSet) {
-                            if (entry.second == pathWithFile) {
-                                pathWithFile += "(1)";
-                            }
-                        }
-
-                        if (static_cast<int>(folderSet.size()) >= nThreshold) {
-                            std::time_t oldestBackup = 0;
-                            for (auto entry : folderSet) {
-                                if (oldestBackup == 0 || entry.first < oldestBackup) {
-                                    oldestBackup = entry.first;
-                                }
-                            }
-                            try {
-                                auto entry = folderSet.find(oldestBackup);
-                                if (entry != folderSet.end()) {
-                                    fs::remove(entry->second);
-                                    LogPrintf("Old backup deleted: %s\n", (*entry).second);
-                                }
-                            } catch (const fs::filesystem_error& error) {
-                                std::string strMessage = strprintf("Failed to delete backup %s\n", error.what());
-                                NotifyBacked(wallet, false, strMessage);
-                            }
-                        }
+            {
+                LOCK(g_sqlitedb.cs_db);
+                if (!g_sqlitedb.mapFileUseCount.count(wallet.strWalletFile) || g_sqlitedb.mapFileUseCount[wallet.strWalletFile] == 0) {
+                    fs::path pathDest(strDest);
+                    if (is_directory(pathDest)) {
+                        if (!exists(pathDest)) create_directory(pathDest);
+                        pathDest /= baseWalletFilename;
                     }
-                    std::string customErr;
-                    bool fCustomOk = g_sqlitedb.Backup(wallet.strWalletFile, pathWithFile, customErr);
-                    NotifyBacked(wallet, fCustomOk,
-                                 fCustomOk ? strprintf("copied %s to %s\n", wallet.strWalletFile, pathWithFile.string()) : customErr);
-                }
+                    std::string strErr;
+                    bool defaultPath = g_sqlitedb.Backup(wallet.strWalletFile, pathDest, strErr);
+                    NotifyBacked(wallet, defaultPath,
+                                 defaultPath ? strprintf("copied %s to %s\n", wallet.strWalletFile, pathDest.string()) : strErr);
 
-                return defaultPath;
+                    if (defaultPath && !pathCustom.empty()) {
+                        int nThreshold = GetArg("-custombackupthreshold", DEFAULT_CUSTOMBACKUPTHRESHOLD);
+                        if (nThreshold > 0) {
+                            typedef std::multimap<std::time_t, fs::path> folder_set_t;
+                            folder_set_t folderSet;
+                            fs::directory_iterator end_iter;
+                            pathCustom.make_preferred();
+
+                            for (fs::directory_iterator dir_iter(pathCustom); dir_iter != end_iter; ++dir_iter) {
+                                if (fs::is_regular_file(dir_iter->status())) {
+                                    if (dir_iter->path().stem().string() == baseWalletFilename) {
+                                        folderSet.insert(folder_set_t::value_type(fs::last_write_time(dir_iter->path()), *dir_iter));
+                                    }
+                                }
+                            }
+
+                            for (auto entry : folderSet) {
+                                if (entry.second == pathWithFile) {
+                                    pathWithFile += "(1)";
+                                }
+                            }
+
+                            if (static_cast<int>(folderSet.size()) >= nThreshold) {
+                                std::time_t oldestBackup = 0;
+                                for (auto entry : folderSet) {
+                                    if (oldestBackup == 0 || entry.first < oldestBackup) {
+                                        oldestBackup = entry.first;
+                                    }
+                                }
+                                try {
+                                    auto entry = folderSet.find(oldestBackup);
+                                    if (entry != folderSet.end()) {
+                                        fs::remove(entry->second);
+                                        LogPrintf("Old backup deleted: %s\n", (*entry).second);
+                                    }
+                                } catch (const fs::filesystem_error& error) {
+                                    std::string strMessage = strprintf("Failed to delete backup %s\n", error.what());
+                                    NotifyBacked(wallet, false, strMessage);
+                                }
+                            }
+                        }
+                        std::string customErr;
+                        bool fCustomOk = g_sqlitedb.Backup(wallet.strWalletFile, pathWithFile, customErr);
+                        NotifyBacked(wallet, fCustomOk,
+                                     fCustomOk ? strprintf("copied %s to %s\n", wallet.strWalletFile, pathWithFile.string()) : customErr);
+                    }
+
+                    return defaultPath;
+                }
             }
             MilliSleep(100);
             continue;
@@ -1460,6 +1463,20 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool fOnlyKeys)
     }
 
     std::vector<CDBEnv::KeyValPair> salvagedData;
+    struct SalvageCleanseGuard {
+        std::vector<CDBEnv::KeyValPair>& rows;
+        ~SalvageCleanseGuard()
+        {
+            for (CDBEnv::KeyValPair& row : rows) {
+                if (!row.first.empty()) {
+                    memory_cleanse(row.first.data(), row.first.size());
+                }
+                if (!row.second.empty()) {
+                    memory_cleanse(row.second.data(), row.second.size());
+                }
+            }
+        }
+    } salvageGuard{salvagedData};
     bool allOK = dbenv.Salvage(newFilename, true, salvagedData);
     if (salvagedData.empty()) {
         LogPrintf("Salvage(aggressive) found no records in %s.\n", newFilename);
@@ -1483,6 +1500,11 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool fOnlyKeys)
     CWalletScanState wss;
 
     DbTxn* ptxn = dbenv.TxnBegin();
+    if (!ptxn) {
+        LogPrintf("CWalletDB::Recover: TxnBegin failed for %s\n", filename);
+        pdbCopy->close(0);
+        return false;
+    }
     for (CDBEnv::KeyValPair& row : salvagedData) {
         if (fOnlyKeys) {
             CDataStream ssKey(row.first, SER_DISK, CLIENT_VERSION);
@@ -1497,13 +1519,15 @@ bool CWalletDB::Recover(CDBEnv& dbenv, std::string filename, bool fOnlyKeys)
                 continue;
             }
         }
-        Dbt datKey(&row.first[0], row.first.size());
-        Dbt datValue(&row.second[0], row.second.size());
+        Dbt datKey(row.first.empty() ? nullptr : &row.first[0], row.first.size());
+        Dbt datValue(row.second.empty() ? nullptr : &row.second[0], row.second.size());
         int ret2 = pdbCopy->put(ptxn, &datKey, &datValue, DB_NOOVERWRITE);
         if (ret2 > 0)
             fSuccess = false;
     }
-    ptxn->commit(0);
+    if (ptxn->commit(0) != 0) {
+        fSuccess = false;
+    }
     pdbCopy->close(0);
 
     return fSuccess;

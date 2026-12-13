@@ -29,28 +29,44 @@
  * 6) Encrypted Part 2 - 16 bytes - 32 chars - strKey[46..77]
  */
 
-void DecryptAES(uint256 encryptedIn, uint256 decryptionKey, uint256& output)
+namespace {
+struct Bip38StringCleanse {
+    std::string& s;
+    ~Bip38StringCleanse()
+    {
+        if (!s.empty()) {
+            memory_cleanse(&s[0], s.size());
+        }
+    }
+};
+} // namespace
+
+void DecryptAES(const uint256& encryptedIn, const uint256& decryptionKey, uint256& output)
 {
     AES256Decrypt dec(decryptionKey.begin());
     dec.Decrypt(output.begin(), encryptedIn.begin());
 }
 
-void ComputePreFactor(std::string strPassphrase, std::string strSalt, uint256& prefactor)
+void ComputePreFactor(const std::string& strPassphrase, const std::string& strSalt, uint256& prefactor)
 {
     //passfactor is the scrypt hash of passphrase and ownersalt (NOTE this needs to handle alt cases too in the future)
     uint64_t s = uint256S(ReverseEndianString(strSalt)).GetCheapHash();
-    scrypt_hash(strPassphrase.c_str(), strPassphrase.size(), BEGIN(s), strSalt.size() / 2, BEGIN(prefactor), 16384, 8, 8, 32);
+    scrypt_hash(strPassphrase.data(), strPassphrase.size(), BEGIN(s), strSalt.size() / 2, BEGIN(prefactor), 16384, 8, 8, 32);
+    memory_cleanse(&s, sizeof(s));
 }
 
-void ComputePassfactor(std::string ownersalt, uint256 prefactor, uint256& passfactor)
+void ComputePassfactor(const std::string& ownersalt, const uint256& prefactor, uint256& passfactor)
 {
     //concat prefactor and ownersalt
-    uint512 temp(ReverseEndianString(HexStr(prefactor) + ownersalt));
+    std::string tempHex = HexStr(prefactor) + ownersalt;
+    Bip38StringCleanse tempHexGuard{tempHex};
+    uint512 temp(ReverseEndianString(tempHex));
     Hash(temp.begin(), 40, passfactor.begin()); //40 bytes is the length of prefactor + salt
     Hash(passfactor.begin(), 32, passfactor.begin());
+    memory_cleanse(temp.begin(), temp.size());
 }
 
-bool ComputePasspoint(uint256 passfactor, CPubKey& passpoint)
+bool ComputePasspoint(const uint256& passfactor, CPubKey& passpoint)
 {
     size_t clen = 65;
     secp256k1_context *ctx = secp256k1_context_create(SECP256K1_CONTEXT_SIGN);
@@ -82,40 +98,45 @@ bool ComputePasspoint(uint256 passfactor, CPubKey& passpoint)
     return true;
 }
 
-void ComputeSeedBPass(CPubKey passpoint, std::string strAddressHash, std::string strOwnerSalt, uint512& seedBPass)
+void ComputeSeedBPass(const CPubKey& passpoint, const std::string& strAddressHash, const std::string& strOwnerSalt, uint512& seedBPass)
 {
     // Derive decryption key for seedb using scrypt with passpoint, addresshash, and ownerentropy
     std::string salt = ReverseEndianString(strAddressHash + strOwnerSalt);
+    Bip38StringCleanse saltGuard{salt};
     uint256 s2(uint256S(salt));
     scrypt_hash(BEGIN(passpoint), HexStr(passpoint).size() / 2, BEGIN(s2), salt.size() / 2, BEGIN(seedBPass), 1024, 1, 1, 64);
+    memory_cleanse(s2.begin(), s2.size());
 }
 
-void ComputeFactorB(uint256 seedB, uint256& factorB)
+void ComputeFactorB(const uint256& seedB, uint256& factorB)
 {
     //factorB - a double sha256 hash of seedb
-    Hash(seedB.begin(), 24, factorB.begin()); //seedB is only 24 bytes
+    Hash(const_cast<unsigned char*>(seedB.begin()), 24, factorB.begin()); //seedB is only 24 bytes
     Hash(factorB.begin(), 32, factorB.begin());
 }
 
-std::string AddressToBip38Hash(std::string address)
+std::string AddressToBip38Hash(const std::string& address)
 {
     uint256 addrCheck;
-    Hash((void*)address.c_str(), address.size(), addrCheck.begin());
+    Hash((void*)address.data(), address.size(), addrCheck.begin());
     Hash(addrCheck.begin(), 32, addrCheck.begin());
 
     return HexStr(addrCheck).substr(0, 8);
 }
 
-std::string BIP38_Encrypt(std::string strAddress, std::string strPassphrase, uint256 privKey, bool fCompressed)
+std::string BIP38_Encrypt(const std::string& strAddress, const std::string& strPassphrase, const uint256& privKey, bool fCompressed)
 {
     std::string strAddressHash = AddressToBip38Hash(strAddress);
 
     uint512 hashed;
     uint64_t salt = uint256S(ReverseEndianString(strAddressHash)).GetCheapHash();
-    scrypt_hash(strPassphrase.c_str(), strPassphrase.size(), BEGIN(salt), strAddressHash.size() / 2, BEGIN(hashed), 16384, 8, 8, 64);
+    scrypt_hash(strPassphrase.data(), strPassphrase.size(), BEGIN(salt), strAddressHash.size() / 2, BEGIN(hashed), 16384, 8, 8, 64);
+    memory_cleanse(&salt, sizeof(salt));
 
-    uint256 derivedHalf1(hashed.ToString().substr(64, 64));
-    uint256 derivedHalf2(hashed.ToString().substr(0, 64));
+    std::string hashedStr = hashed.ToString();
+    Bip38StringCleanse hashedStrGuard{hashedStr};
+    uint256 derivedHalf1(hashedStr.substr(64, 64));
+    uint256 derivedHalf2(hashedStr.substr(0, 64));
 
     //block1 = (pointb[1...16] xor derivedhalf1[0...15])
     uint256 block1 = uint256((privKey << 128) ^ (derivedHalf1 << 128)) >> 128;
@@ -133,6 +154,14 @@ std::string BIP38_Encrypt(std::string strAddress, std::string strPassphrase, uin
     //encrypt part 2
     uint512 encrypted2;
     enc.Encrypt(encrypted2.begin(), block2.begin());
+
+    memory_cleanse(hashed.begin(), hashed.size());
+    memory_cleanse(derivedHalf1.begin(), 32);
+    memory_cleanse(derivedHalf2.begin(), 32);
+    memory_cleanse(block1.begin(), 32);
+    memory_cleanse(block2.begin(), 32);
+    memory_cleanse(p2.begin(), 32);
+    memory_cleanse(dh12.begin(), 32);
 
     std::string strPrefix = "0142";
     strPrefix += (fCompressed ? "E0" : "C0");
@@ -156,15 +185,22 @@ std::string BIP38_Encrypt(std::string strAddress, std::string strPassphrase, uin
     return EncodeBase58(encryptedKey.begin(), encryptedKey.begin() + 43);
 }
 
-bool BIP38_Decrypt(std::string strPassphrase, std::string strEncryptedKey, uint256& privKey, bool& fCompressed)
+bool BIP38_Decrypt(const std::string& strPassphrase, const std::string& strEncryptedKey, uint256& privKey, bool& fCompressed)
 {
     privKey.SetNull();
 
     std::vector<unsigned char> vchDecoded;
-    if (!DecodeBase58Check(strEncryptedKey, vchDecoded) || vchDecoded.size() != 39) {
-        if (!vchDecoded.empty()) {
-            memory_cleanse(vchDecoded.data(), vchDecoded.size());
+    struct DecodedCleanse {
+        std::vector<unsigned char>& v;
+        ~DecodedCleanse()
+        {
+            if (!v.empty()) {
+                memory_cleanse(v.data(), v.size());
+            }
         }
+    } decodedGuard{vchDecoded};
+
+    if (!DecodeBase58Check(strEncryptedKey, vchDecoded) || vchDecoded.size() != 39) {
         return false;
     }
 
@@ -173,15 +209,14 @@ bool BIP38_Decrypt(std::string strPassphrase, std::string strEncryptedKey, uint2
     const uint8_t typeByte = vchDecoded[1];
     const uint8_t flagByte = vchDecoded[2];
     if (prefixByte != 0x01 || (typeByte != 0x42 && typeByte != 0x43)) {
-        memory_cleanse(vchDecoded.data(), vchDecoded.size());
         return false;
     }
     if (typeByte == 0x42 && (flagByte & 0xDF) != 0xC0) {
-        memory_cleanse(vchDecoded.data(), vchDecoded.size());
         return false;
     }
 
-    const std::string strKey = HexStr(vchDecoded);
+    std::string strKey = HexStr(vchDecoded);
+    Bip38StringCleanse strKeyGuard{strKey};
     std::string strAddressHash = strKey.substr(6, 8);
     std::string ownersalt = strKey.substr(14, 16);
     uint256 encryptedPart1(ReverseEndianString(strKey.substr(30, 16)));
@@ -193,10 +228,13 @@ bool BIP38_Decrypt(std::string strPassphrase, std::string strEncryptedKey, uint2
         uint512 hashed;
         encryptedPart1 = uint256(ReverseEndianString(strKey.substr(14, 32)));
         uint64_t salt = uint256S(ReverseEndianString(strAddressHash)).GetCheapHash();
-        scrypt_hash(strPassphrase.c_str(), strPassphrase.size(), BEGIN(salt), strAddressHash.size() / 2, BEGIN(hashed), 16384, 8, 8, 64);
+        scrypt_hash(strPassphrase.data(), strPassphrase.size(), BEGIN(salt), strAddressHash.size() / 2, BEGIN(hashed), 16384, 8, 8, 64);
+        memory_cleanse(&salt, sizeof(salt));
 
-        uint256 derivedHalf1(uint256S(hashed.ToString().substr(64, 64)));
-        uint256 derivedHalf2(uint256S(hashed.ToString().substr(0, 64)));
+        std::string hashedStr = hashed.ToString();
+        Bip38StringCleanse hashedStrGuard{hashedStr};
+        uint256 derivedHalf1(uint256S(hashedStr.substr(64, 64)));
+        uint256 derivedHalf2(uint256S(hashedStr.substr(0, 64)));
 
         uint256 decryptedPart1;
         DecryptAES(encryptedPart1, derivedHalf2, decryptedPart1);
@@ -237,16 +275,17 @@ bool BIP38_Decrypt(std::string strPassphrase, std::string strEncryptedKey, uint2
         if (!ComputePasspoint(passfactor, passpoint)) {
             memory_cleanse(prefactor.begin(), 32);
             memory_cleanse(passfactor.begin(), 32);
-            memory_cleanse(vchDecoded.data(), vchDecoded.size());
             return false;
         }
 
         uint512 seedBPass;
         ComputeSeedBPass(passpoint, strAddressHash, ownersalt, seedBPass);
 
+        std::string seedBPassStr = seedBPass.ToString();
+        Bip38StringCleanse seedBPassStrGuard{seedBPassStr};
         //get derived halfs, being mindful for endian switch
-        uint256 derivedHalf1(uint256S(seedBPass.ToString().substr(64, 64)));
-        uint256 derivedHalf2(uint256S(seedBPass.ToString().substr(0, 64)));
+        uint256 derivedHalf1(uint256S(seedBPassStr.substr(64, 64)));
+        uint256 derivedHalf2(uint256S(seedBPassStr.substr(0, 64)));
 
         /** Decrypt encryptedpart2 using AES256Decrypt to yield the last 8 bytes of seedb and the last 8 bytes of encryptedpart1. **/
         uint256 decryptedPart2;

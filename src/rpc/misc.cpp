@@ -31,6 +31,7 @@
 #include "wallet/walletmanager.h"
 #endif
 
+#include <limits>
 #include <stdint.h>
 
 #include <boost/assign/list_of.hpp>
@@ -885,8 +886,10 @@ UniValue deriveaddresses(const JSONRPCRequest& request)
         } else if (rv.isArray() && rv.size() == 2 && rv[0].isNum() && rv[1].isNum()) {
             rangeBegin = rv[0].get_int64();
             rangeEnd = rv[1].get_int64();
-            if (rangeBegin < 0 || rangeEnd < rangeBegin || (rangeEnd - rangeBegin) > 10000) {
-                throw JSONRPCError(RPC_INVALID_PARAMETER, "Range should be greater or equal than 0 and span <= 10000");
+            if (rangeBegin < 0 || rangeEnd < rangeBegin ||
+                rangeEnd > static_cast<int64_t>(std::numeric_limits<int32_t>::max()) ||
+                (rangeEnd - rangeBegin) > 10000) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "Range should be greater or equal than 0, <= INT32_MAX, and span <= 10000");
             }
         } else {
             throw JSONRPCError(RPC_INVALID_PARAMETER, "Range must be integer or [begin, end] array");

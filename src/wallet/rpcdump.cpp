@@ -147,8 +147,8 @@ UniValue importprivkey(const JSONRPCRequest& request)
     } secretGuard{strSecret};
     const std::string strLabel = (request.params.size() > 1 ? request.params[1].get_str() : "");
     const bool fRescan = (request.params.size() > 2 ? request.params[2].get_bool() : true);
-    if (fRescan && fHavePruned)
-        throw JSONRPCError(RPC_WALLET_ERROR, "Rescan is disabled in pruned mode");
+    if (fRescan && (fHavePruned || fAssumeUtxoLoaded))
+        throw JSONRPCError(RPC_WALLET_ERROR, "Rescan is disabled in pruned or AssumeUTXO mode");
 
     CKey key = DecodeSecret(strSecret);
     if (!strSecret.empty()) memory_cleanse(&strSecret[0], strSecret.size());
@@ -247,8 +247,8 @@ UniValue importaddress(const JSONRPCRequest& request)
     const bool fRescan = (request.params.size() > 2 ? request.params[2].get_bool() : true);
     // Whether to import a p2sh version, too
     const bool fP2SH = (request.params.size() > 3 ? request.params[3].get_bool() : false);
-    if (fRescan && fHavePruned)
-        throw JSONRPCError(RPC_WALLET_ERROR, "Rescan is disabled in pruned mode");
+    if (fRescan && (fHavePruned || fAssumeUtxoLoaded))
+        throw JSONRPCError(RPC_WALLET_ERROR, "Rescan is disabled in pruned or AssumeUTXO mode");
 
     LOCK2(cs_main, pwallet->cs_wallet);
 
@@ -300,8 +300,8 @@ UniValue importpubkey(const JSONRPCRequest& request)
     const std::string strLabel = (request.params.size() > 1 ? request.params[1].get_str() : "");
     // Whether to perform rescan after import
     const bool fRescan = (request.params.size() > 2 ? request.params[2].get_bool() : true);
-    if (fRescan && fHavePruned)
-        throw JSONRPCError(RPC_WALLET_ERROR, "Rescan is disabled in pruned mode");
+    if (fRescan && (fHavePruned || fAssumeUtxoLoaded))
+        throw JSONRPCError(RPC_WALLET_ERROR, "Rescan is disabled in pruned or AssumeUTXO mode");
 
     if (!IsHex(request.params[0].get_str()))
         throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Pubkey must be a hex string");
@@ -356,8 +356,8 @@ UniValue importwallet(const JSONRPCRequest& request)
 
     EnsureWalletIsUnlockedForWallet(pwallet.get());
 
-    if (fHavePruned)
-        throw JSONRPCError(RPC_WALLET_ERROR, "Rescan is disabled in pruned mode");
+    if (fHavePruned || fAssumeUtxoLoaded)
+        throw JSONRPCError(RPC_WALLET_ERROR, "Rescan is disabled in pruned or AssumeUTXO mode");
 
     const fs::path importPath(request.params[0].get_str());
     int64_t nTimeBegin = chainActive.Tip() ? chainActive.Tip()->GetBlockTime() : 0;
@@ -874,8 +874,8 @@ UniValue bip38decrypt(const JSONRPCRequest& request)
 
     EnsureWalletIsUnlockedForWallet(pwallet.get());
 
-    if (fHavePruned)
-        throw JSONRPCError(RPC_WALLET_ERROR, "Rescan is disabled in pruned mode");
+    if (fHavePruned || fAssumeUtxoLoaded)
+        throw JSONRPCError(RPC_WALLET_ERROR, "Rescan is disabled in pruned or AssumeUTXO mode");
 
     /** Collect private key and passphrase **/
     std::string strKey = request.params[0].get_str();

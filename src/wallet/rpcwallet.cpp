@@ -31,6 +31,7 @@
 #include "wallet/walletmanager.h"
 
 #include <cmath>
+#include <limits>
 #include <stdint.h>
 
 #include <boost/assign/list_of.hpp>
@@ -2758,7 +2759,8 @@ UniValue walletpassphrase(const JSONRPCRequest& request)
     strWalletPass.reserve(100);
     // TODO: get rid of this .c_str() by implementing SecureString::operator=(std::string)
     // Alternately, find a way to make request.params[0] mlock()'d to begin with.
-    strWalletPass = request.params[0].get_str().c_str();
+    const std::string& rawWalletPass = request.params[0].get_str();
+    strWalletPass.assign(rawWalletPass.data(), rawWalletPass.size());
 
     bool stakingOnly = false;
     if (request.params.size() == 3)
@@ -2840,11 +2842,13 @@ UniValue walletpassphrasechange(const JSONRPCRequest& request)
     // Alternately, find a way to make request.params[0] mlock()'d to begin with.
     SecureString strOldWalletPass;
     strOldWalletPass.reserve(100);
-    strOldWalletPass = request.params[0].get_str().c_str();
+    const std::string& rawOldPass = request.params[0].get_str();
+    strOldWalletPass.assign(rawOldPass.data(), rawOldPass.size());
 
     SecureString strNewWalletPass;
     strNewWalletPass.reserve(100);
-    strNewWalletPass = request.params[1].get_str().c_str();
+    const std::string& rawNewPass = request.params[1].get_str();
+    strNewWalletPass.assign(rawNewPass.data(), rawNewPass.size());
 
     if (strOldWalletPass.length() < 1 || strNewWalletPass.length() < 1)
         throw std::runtime_error(
@@ -2952,7 +2956,8 @@ UniValue encryptwallet(const JSONRPCRequest& request)
     // Alternately, find a way to make request.params[0] mlock()'d to begin with.
     SecureString strWalletPass;
     strWalletPass.reserve(100);
-    strWalletPass = request.params[0].get_str().c_str();
+    const std::string& rawWalletPass = request.params[0].get_str();
+    strWalletPass.assign(rawWalletPass.data(), rawWalletPass.size());
 
     if (strWalletPass.length() < 1)
         throw std::runtime_error(
@@ -4032,12 +4037,14 @@ static feebumper::BumpFeeOptions ParseBumpFeeOptions(const JSONRPCRequest& reque
 
     if (hasFeeRateSatVb) {
         const double satPerVb = options["fee_rate"].get_real();
-        if (!std::isfinite(satPerVb) || satPerVb <= 0.0) {
-            throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid fee_rate (must be positive sat/vB)");
+        const auto& consensus = Params().GetConsensus();
+        if (!std::isfinite(satPerVb) || satPerVb <= 0.0 ||
+            (satPerVb * 1000.0) > static_cast<double>(consensus.nMaxMoneyOut)) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid fee_rate (must be positive sat/vB within money range)");
         }
         const CAmount satPerKb = static_cast<CAmount>(std::llround(satPerVb * 1000.0));
-        if (satPerKb <= 0) {
-            throw JSONRPCError(RPC_INVALID_PARAMETER, "fee_rate must be at least 1 sat/kB");
+        if (satPerKb <= 0 || !consensus.MoneyRange(satPerKb)) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "fee_rate must be at least 1 sat/kB and within money range");
         }
         opts.feeRate = CFeeRate(satPerKb);
     } else if (hasFeeRateCoinsKb) {
@@ -4629,7 +4636,7 @@ UniValue importdescriptors(const JSONRPCRequest& request)
             } else if (rv.isArray() && rv.size() == 2 && rv[0].isNum() && rv[1].isNum()) {
                 int64_t s64 = rv[0].get_int64();
                 int64_t e64 = rv[1].get_int64();
-                if (s64 < 0 || e64 < s64 || (e64 - s64) > 10000) {
+                if (s64 < 0 || e64 < s64 || e64 > static_cast<int64_t>(std::numeric_limits<int32_t>::max()) || (e64 - s64) > 10000) {
                     badParams = true;
                     paramErr = "Invalid range [start, end]";
                 } else {
@@ -4852,7 +4859,7 @@ UniValue getsilentpaymentaddress(const JSONRPCRequest& request)
             "getsilentpaymentaddress ( label_index \"label_name\" )\n"
             "\nReturn this wallet's static BIP-352 Silent Payment address, optionally derived for a label index.\n"
             "\nArguments:\n"
-            "1. label_index     (numeric, optional) Optional label index (0 reserved for change, >=1 for labeled addresses).\n"
+            "1. label_index     (numeric, optional) Optional label index (>=1 for labeled addresses; 0 is reserved for internal wallet change).\n"
             "2. \"label_name\"  (string, optional) Optional local label name associated with label_index.\n"
             "\nResult:\n"
             "{\n"
@@ -4876,8 +4883,8 @@ UniValue getsilentpaymentaddress(const JSONRPCRequest& request)
     std::string labelName;
     if (request.params.size() > 0 && !request.params[0].isNull()) {
         const int64_t idx64 = request.params[0].get_int64();
-        if (idx64 < 0 || idx64 > 0xFFFFFFFFLL) {
-            throw JSONRPCError(RPC_INVALID_PARAMETER, "label_index must be a uint32 (>= 0)");
+        if (idx64 < 1 || idx64 > 0xFFFFFFFFLL) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "label_index must be a uint32 >= 1 (0 is reserved for internal wallet change)");
         }
         useLabel = true;
         labelIndex = static_cast<uint32_t>(idx64);

@@ -170,14 +170,21 @@ void CBLSSecretKey::Reset() {
     fValid = false;
 }
 
+namespace {
+struct BlsSecretCleanse {
+    blst::SecretKey& sk;
+    ~BlsSecretCleanse() { memory_cleanse(&sk, sizeof(sk)); }
+};
+} // namespace
+
 void CBLSSecretKey::MakeNewKey() {
     unsigned char seed[32];
-    GetRandBytes(seed, 32);
-    
+    GetStrongRandBytes(seed, 32);
+
     blst::SecretKey sk;
+    BlsSecretCleanse cleanseGuard{sk};
     sk.keygen(seed, 32);
     sk.to_bendian(data);
-    memory_cleanse(&sk, sizeof(sk));
     memory_cleanse(seed, sizeof(seed));
     fValid = true;
 }
@@ -216,11 +223,11 @@ CBLSPubKey::CBLSPubKey(const CBLSSecretKey& secretKey) : fValid(false) {
     if (!secretKey.IsValid()) return;
     
     blst::SecretKey sk;
+    BlsSecretCleanse cleanseGuard{sk};
     sk.from_bendian(secretKey.begin());
-    
+
     blst::P1 pk(sk);
     pk.compress(data);
-    memory_cleanse(&sk, sizeof(sk));
     fValid = true;
 }
 
@@ -279,16 +286,16 @@ bool CBLSSignature::SetBuf(const unsigned char* pbegin, size_t size) {
 
 bool CBLSSignature::Sign(const CBLSSecretKey& sk, const uint256& hash, const std::string& dst) {
     if (!sk.IsValid()) return false;
-    
+
     try {
         blst::SecretKey bls_sk;
+        BlsSecretCleanse cleanseGuard{bls_sk};
         bls_sk.from_bendian(sk.begin());
-        
+
         blst::P2 sig;
         sig.hash_to((const unsigned char*)hash.begin(), 32, dst);
         sig.sign_with(bls_sk);
         sig.compress(data);
-        memory_cleanse(&bls_sk, sizeof(bls_sk));
         fValid = true;
         return true;
     } catch (...) {
@@ -327,13 +334,13 @@ bool CBLSSignature::SignPoP(const CBLSSecretKey& sk) {
     if (!pk.IsValid()) return false;
     try {
         blst::SecretKey bls_sk;
+        BlsSecretCleanse cleanseGuard{bls_sk};
         bls_sk.from_bendian(sk.begin());
 
         blst::P2 sig;
         sig.hash_to(pk.begin(), 48, GetBLSDomainTag(BLSDomain::PROTX_POP));
         sig.sign_with(bls_sk);
         sig.compress(data);
-        memory_cleanse(&bls_sk, sizeof(bls_sk));
         fValid = true;
         return true;
     } catch (...) {
@@ -433,12 +440,12 @@ CBLSSecretKey DeriveBLSFromSeed(const unsigned char* seed, size_t seed_size) {
     if (seed == nullptr || seed_size == 0) return blsKey;
     try {
         blst::SecretKey sk;
+        BlsSecretCleanse cleanseGuard{sk};
         sk.keygen(seed, seed_size);
         unsigned char data[32];
         sk.to_bendian(data);
         blsKey.SetBuf(data, 32);
         memory_cleanse(data, sizeof(data));
-        memory_cleanse(&sk, sizeof(sk));
     } catch (...) {
         blsKey.Reset();
     }

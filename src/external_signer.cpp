@@ -5,6 +5,7 @@
 #include "external_signer.h"
 
 #include "chainparams.h"
+#include "support/cleanse.h"
 #include "tinyformat.h"
 #include "utilstrencodings.h"
 
@@ -17,6 +18,7 @@
 #ifndef WIN32
 #include <fcntl.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #ifdef __linux__
 #include <sys/syscall.h>
@@ -61,10 +63,40 @@ bool IsForbiddenUnquotedChar(char ch)
     }
 }
 
+#ifndef WIN32
+struct SigPipeBlockGuard {
+    sigset_t pipeSet;
+    sigset_t oldMask;
+    bool active{false};
+    bool wasMasked{false};
+
+    SigPipeBlockGuard()
+    {
+        sigemptyset(&pipeSet);
+        sigaddset(&pipeSet, SIGPIPE);
+        if (::pthread_sigmask(SIG_BLOCK, &pipeSet, &oldMask) == 0) {
+            active = true;
+            wasMasked = (sigismember(&oldMask, SIGPIPE) == 1);
+        }
+    }
+
+    ~SigPipeBlockGuard()
+    {
+        if (!active) return;
+        if (!wasMasked) {
+            struct timespec zeroTs{};
+            while (::sigtimedwait(&pipeSet, nullptr, &zeroTs) < 0 && errno == EINTR) {}
+        }
+        ::pthread_sigmask(SIG_SETMASK, &oldMask, nullptr);
+    }
+};
+#endif
+
 bool RunCommandParseJSON(const std::string& command,
                          const std::vector<std::string>& extraArgs,
                          UniValue& jsonOut,
-                         std::string& errorOut)
+                         std::string& errorOut,
+                         const std::string* stdinData = nullptr)
 {
     jsonOut.clear();
     errorOut.clear();
@@ -108,13 +140,22 @@ bool RunCommandParseJSON(const std::string& command,
         return true;
     };
 
+    int inPipe[2] = {-1, -1};
     int outPipe[2] = {-1, -1};
     int errPipe[2] = {-1, -1};
+    if (stdinData != nullptr && !makeCloexecPipe(inPipe)) {
+        errorOut = "Failed creating stdin pipe for external signer";
+        return false;
+    }
     if (!makeCloexecPipe(outPipe)) {
+        if (inPipe[0] >= 0) ::close(inPipe[0]);
+        if (inPipe[1] >= 0) ::close(inPipe[1]);
         errorOut = "Failed creating stdout pipe for external signer";
         return false;
     }
     if (!makeCloexecPipe(errPipe)) {
+        if (inPipe[0] >= 0) ::close(inPipe[0]);
+        if (inPipe[1] >= 0) ::close(inPipe[1]);
         ::close(outPipe[0]);
         ::close(outPipe[1]);
         errorOut = "Failed creating stderr pipe for external signer";
@@ -123,6 +164,8 @@ bool RunCommandParseJSON(const std::string& command,
 
     const pid_t pid = ::fork();
     if (pid < 0) {
+        if (inPipe[0] >= 0) ::close(inPipe[0]);
+        if (inPipe[1] >= 0) ::close(inPipe[1]);
         ::close(outPipe[0]);
         ::close(outPipe[1]);
         ::close(errPipe[0]);
@@ -132,29 +175,23 @@ bool RunCommandParseJSON(const std::string& command,
     }
 
     if (pid == 0) {
-        const int devNull = ::open("/dev/null", O_RDONLY);
-        if (devNull >= 0) {
-            if (devNull == STDIN_FILENO) {
-                ::fcntl(STDIN_FILENO, F_SETFD, 0);
-            } else {
-                ::dup2(devNull, STDIN_FILENO);
-            }
-        }
-        if (outPipe[1] == STDOUT_FILENO) {
-            ::fcntl(STDOUT_FILENO, F_SETFD, 0);
-        } else {
-            if (errPipe[1] == STDOUT_FILENO) {
-                const int moved = ::fcntl(errPipe[1], F_DUPFD_CLOEXEC, 3);
+        auto moveAbove2 = [](int& fd) {
+            if (fd >= 0 && fd < 3) {
+                const int moved = ::fcntl(fd, F_DUPFD_CLOEXEC, 3);
                 if (moved < 0) ::_exit(127);
-                errPipe[1] = moved;
+                fd = moved;
             }
-            if (::dup2(outPipe[1], STDOUT_FILENO) < 0) ::_exit(127);
+        };
+        int childIn = (stdinData != nullptr) ? inPipe[0] : ::open("/dev/null", O_RDONLY | O_CLOEXEC);
+        if (stdinData != nullptr && childIn < 0) ::_exit(127);
+        moveAbove2(childIn);
+        moveAbove2(outPipe[1]);
+        moveAbove2(errPipe[1]);
+        if (childIn >= 0) {
+            if (::dup2(childIn, STDIN_FILENO) < 0) ::_exit(127);
         }
-        if (errPipe[1] == STDERR_FILENO) {
-            ::fcntl(STDERR_FILENO, F_SETFD, 0);
-        } else {
-            if (::dup2(errPipe[1], STDERR_FILENO) < 0) ::_exit(127);
-        }
+        if (::dup2(outPipe[1], STDOUT_FILENO) < 0) ::_exit(127);
+        if (::dup2(errPipe[1], STDERR_FILENO) < 0) ::_exit(127);
 #if defined(__linux__) && defined(SYS_close_range)
         if (::syscall(SYS_close_range, 3U, ~0U, 0U) != 0)
 #endif
@@ -167,9 +204,21 @@ bool RunCommandParseJSON(const std::string& command,
         ::_exit(127);
     }
 
+    if (inPipe[0] >= 0) ::close(inPipe[0]);
     ::close(outPipe[1]);
     ::close(errPipe[1]);
 
+    bool inOpen = false;
+    size_t stdinOffset = 0;
+    if (stdinData != nullptr) {
+        if (stdinData->empty()) {
+            ::close(inPipe[1]);
+            inPipe[1] = -1;
+        } else {
+            ::fcntl(inPipe[1], F_SETFL, O_NONBLOCK);
+            inOpen = true;
+        }
+    }
     ::fcntl(outPipe[0], F_SETFL, O_NONBLOCK);
     ::fcntl(errPipe[0], F_SETFL, O_NONBLOCK);
 
@@ -181,67 +230,109 @@ bool RunCommandParseJSON(const std::string& command,
     bool truncated = false;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(SIGNER_TIMEOUT_MS);
 
-    while (outOpen || errOpen) {
-        struct pollfd fds[2];
-        nfds_t nfds = 0;
-        if (outOpen) {
-            fds[nfds].fd = outPipe[0];
-            fds[nfds].events = POLLIN;
-            fds[nfds].revents = 0;
-            ++nfds;
-        }
-        if (errOpen) {
-            fds[nfds].fd = errPipe[0];
-            fds[nfds].events = POLLIN;
-            fds[nfds].revents = 0;
-            ++nfds;
-        }
-        const auto now = std::chrono::steady_clock::now();
-        if (now >= deadline) {
-            timedOut = true;
-            break;
-        }
-        const int64_t remainingMs = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
-        const int sliceMs = static_cast<int>(std::min<int64_t>(500, std::max<int64_t>(1, remainingMs)));
-        const int pr = ::poll(fds, nfds, sliceMs);
-        if (pr < 0) {
-            if (errno == EINTR) continue;
-            break;
-        }
-        if (pr == 0) {
-            continue;
-        }
+    {
+        SigPipeBlockGuard sigPipeGuard;
+        while (outOpen || errOpen || inOpen) {
+            struct pollfd fds[3];
+            nfds_t nfds = 0;
+            if (inOpen) {
+                fds[nfds].fd = inPipe[1];
+                fds[nfds].events = POLLOUT;
+                fds[nfds].revents = 0;
+                ++nfds;
+            }
+            if (outOpen) {
+                fds[nfds].fd = outPipe[0];
+                fds[nfds].events = POLLIN;
+                fds[nfds].revents = 0;
+                ++nfds;
+            }
+            if (errOpen) {
+                fds[nfds].fd = errPipe[0];
+                fds[nfds].events = POLLIN;
+                fds[nfds].revents = 0;
+                ++nfds;
+            }
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= deadline) {
+                timedOut = true;
+                break;
+            }
+            const int64_t remainingMs = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
+            const int sliceMs = static_cast<int>(std::min<int64_t>(500, std::max<int64_t>(1, remainingMs)));
+            const int pr = ::poll(fds, nfds, sliceMs);
+            if (pr < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            if (pr == 0) {
+                continue;
+            }
 
-        char buf[4096];
-        for (nfds_t i = 0; i < nfds; ++i) {
-            if (fds[i].revents & (POLLIN | POLLHUP | POLLERR)) {
-                const bool isOut = (fds[i].fd == outPipe[0]);
-                while (true) {
-                    const ssize_t n = ::read(fds[i].fd, buf, sizeof(buf));
-                    if (n > 0) {
-                        std::string& dst = isOut ? stdoutBuf : stderrBuf;
-                        if (dst.size() + static_cast<size_t>(n) > MAX_SIGNER_OUTPUT_BYTES) {
-                            truncated = true;
+            char buf[4096];
+            for (nfds_t i = 0; i < nfds; ++i) {
+                if (inOpen && fds[i].fd == inPipe[1]) {
+                    if (fds[i].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+                        ::close(inPipe[1]);
+                        inPipe[1] = -1;
+                        inOpen = false;
+                    } else if (fds[i].revents & POLLOUT) {
+                        while (stdinOffset < stdinData->size()) {
+                            const ssize_t w = ::write(inPipe[1], stdinData->data() + stdinOffset, stdinData->size() - stdinOffset);
+                            if (w > 0) {
+                                stdinOffset += static_cast<size_t>(w);
+                            } else if (w < 0 && errno == EINTR) {
+                                continue;
+                            } else if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+                                break;
+                            } else {
+                                ::close(inPipe[1]);
+                                inPipe[1] = -1;
+                                inOpen = false;
+                                break;
+                            }
+                        }
+                        if (inOpen && stdinOffset >= stdinData->size()) {
+                            ::close(inPipe[1]);
+                            inPipe[1] = -1;
+                            inOpen = false;
+                        }
+                    }
+                    continue;
+                }
+                if (fds[i].revents & (POLLIN | POLLHUP | POLLERR)) {
+                    const bool isOut = (fds[i].fd == outPipe[0]);
+                    while (true) {
+                        const ssize_t n = ::read(fds[i].fd, buf, sizeof(buf));
+                        if (n > 0) {
+                            std::string& dst = isOut ? stdoutBuf : stderrBuf;
+                            if (dst.size() + static_cast<size_t>(n) > MAX_SIGNER_OUTPUT_BYTES) {
+                                truncated = true;
+                                break;
+                            }
+                            dst.append(buf, static_cast<size_t>(n));
+                        } else if (n == 0) {
+                            if (isOut) outOpen = false;
+                            else errOpen = false;
+                            break;
+                        } else {
+                            if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+                            if (isOut) outOpen = false;
+                            else errOpen = false;
                             break;
                         }
-                        dst.append(buf, static_cast<size_t>(n));
-                    } else if (n == 0) {
-                        if (isOut) outOpen = false;
-                        else errOpen = false;
-                        break;
-                    } else {
-                        if (errno == EAGAIN || errno == EWOULDBLOCK) break;
-                        if (isOut) outOpen = false;
-                        else errOpen = false;
-                        break;
                     }
+                    if (truncated) break;
                 }
-                if (truncated) break;
             }
+            if (truncated) break;
         }
-        if (truncated) break;
     }
 
+    if (inPipe[1] >= 0) {
+        ::close(inPipe[1]);
+        inPipe[1] = -1;
+    }
     ::close(outPipe[0]);
     ::close(errPipe[0]);
 
@@ -433,13 +524,27 @@ bool ExternalSigner::DisplayAddress(const std::string& descriptor, UniValue& res
 
 bool ExternalSigner::SignTransaction(PartiallySignedTransaction& psbt, std::string& error) const
 {
-    const std::string psbtBase64 = EncodeBase64PSBT(psbt);
+    std::string psbtBase64 = EncodeBase64PSBT(psbt);
+    std::string stdinPayload = psbtBase64 + "\n";
+    if (!psbtBase64.empty()) {
+        memory_cleanse(&psbtBase64[0], psbtBase64.size());
+    }
+    struct StdinPayloadCleanse {
+        std::string& payload;
+        ~StdinPayloadCleanse()
+        {
+            if (!payload.empty()) {
+                memory_cleanse(&payload[0], payload.size());
+            }
+        }
+    } payloadGuard{stdinPayload};
     UniValue res;
     if (!RunCommandParseJSON(
             m_command,
-            {"--fingerprint", m_fingerprint, "--chain", m_chain, "signtx", psbtBase64},
+            {"--fingerprint", m_fingerprint, "--chain", m_chain, "--stdin", "signtx"},
             res,
-            error)) {
+            error,
+            &stdinPayload)) {
         return false;
     }
     if (!res.isObject() || !res.exists("psbt") || !res["psbt"].isStr()) {

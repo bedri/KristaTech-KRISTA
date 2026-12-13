@@ -788,12 +788,23 @@ bool SQLiteDatabase::TxnCommit()
     }
     char* errMsg = nullptr;
     const int rc = sqlite3_exec(m_db, "COMMIT TRANSACTION;", nullptr, nullptr, &errMsg);
-    m_in_txn = false;
     if (rc != SQLITE_OK) {
         LogPrintf("SQLiteDatabase::TxnCommit(%s) failed: %s\n", m_file, errMsg ? errMsg : sqlite3_errmsg(m_db));
-        if (errMsg) sqlite3_free(errMsg);
+        if (errMsg) {
+            sqlite3_free(errMsg);
+            errMsg = nullptr;
+        }
+        if (sqlite3_get_autocommit(m_db) == 0) {
+            const int rbRc = sqlite3_exec(m_db, "ROLLBACK TRANSACTION;", nullptr, nullptr, &errMsg);
+            if (rbRc != SQLITE_OK) {
+                LogPrintf("SQLiteDatabase::TxnCommit(%s) rollback failed: %s\n", m_file, errMsg ? errMsg : sqlite3_errmsg(m_db));
+            }
+            if (errMsg) sqlite3_free(errMsg);
+        }
+        m_in_txn = (sqlite3_get_autocommit(m_db) == 0);
         return false;
     }
+    m_in_txn = (sqlite3_get_autocommit(m_db) == 0);
     return true;
 }
 
@@ -805,7 +816,7 @@ bool SQLiteDatabase::TxnAbort()
     }
     char* errMsg = nullptr;
     const int rc = sqlite3_exec(m_db, "ROLLBACK TRANSACTION;", nullptr, nullptr, &errMsg);
-    m_in_txn = false;
+    m_in_txn = (sqlite3_get_autocommit(m_db) == 0);
     if (rc != SQLITE_OK) {
         LogPrintf("SQLiteDatabase::TxnAbort(%s) failed: %s\n", m_file, errMsg ? errMsg : sqlite3_errmsg(m_db));
         if (errMsg) sqlite3_free(errMsg);

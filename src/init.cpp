@@ -2176,28 +2176,14 @@ bool AppInit2()
     }
 
 #ifdef ENABLE_WALLET
-    if (GetBoolArg("-mnconflock", DEFAULT_MNCONFLOCK) && pwalletMain) {
-        LOCK(pwalletMain->cs_wallet);
-        LogPrintf("Locking Masternodes:\n");
-        std::set<COutPoint> walletMetaOutpoints;
-        for (const CMasternodeWalletRecord& rec : pwalletMain->GetAllMasternodeMeta()) {
-            LogPrintf("  %s:%u (%s)\n", rec.collateralOutpoint.hash.ToString(), rec.collateralOutpoint.n, rec.strAlias);
-            pwalletMain->LockCoin(rec.collateralOutpoint);
-            walletMetaOutpoints.insert(rec.collateralOutpoint);
-        }
-        if (deterministicMNManager) {
-            const dip3::CDeterministicMNList dip3List = deterministicMNManager->GetListAtChainTip();
-            for (const auto& kv : dip3List.mapMNs) {
-                const dip3::CDeterministicMN& dmn = kv.second;
-                const CWalletTx* colWtx = pwalletMain->GetWalletTx(dmn.collateralOutpoint.hash);
-                const bool hasColOut = (colWtx && dmn.collateralOutpoint.n < colWtx->vout.size() &&
-                                        pwalletMain->IsMine(colWtx->vout[dmn.collateralOutpoint.n]) != ISMINE_NO);
-                if (hasColOut) {
-                    pwalletMain->LockCoin(dmn.collateralOutpoint);
-                } else if (!walletMetaOutpoints.count(dmn.collateralOutpoint)) {
-                    pwalletMain->UnlockCoin(dmn.collateralOutpoint);
-                }
+    if (GetBoolArg("-mnconflock", DEFAULT_MNCONFLOCK)) {
+        for (const auto& pw : g_wallet_manager.GetWallets()) {
+            if (pw) {
+                pw->LockMasternodeCollaterals();
             }
+        }
+        if (pwalletMain && !g_wallet_manager.HasPointer(pwalletMain)) {
+            pwalletMain->LockMasternodeCollaterals();
         }
     }
 #endif

@@ -10,6 +10,8 @@
 
 #include "tinyformat.h"
 
+#include <limits>
+
 const std::string CURRENCY_UNIT = "KRISTA";
 
 CFeeRate::CFeeRate(const CAmount& nFeePaid, size_t nSize)
@@ -22,7 +24,15 @@ CFeeRate::CFeeRate(const CAmount& nFeePaid, size_t nSize)
 
 CAmount CFeeRate::GetFee(size_t nSize) const
 {
-    CAmount nFee = nSatoshisPerK * nSize / 1000;
+    const __int128 raw = (static_cast<__int128>(nSatoshisPerK) * static_cast<__int128>(nSize)) / 1000;
+    CAmount nFee = 0;
+    if (raw > static_cast<__int128>(std::numeric_limits<CAmount>::max())) {
+        nFee = std::numeric_limits<CAmount>::max();
+    } else if (raw < static_cast<__int128>(std::numeric_limits<CAmount>::min())) {
+        nFee = std::numeric_limits<CAmount>::min();
+    } else {
+        nFee = static_cast<CAmount>(raw);
+    }
 
     if (nFee == 0 && nSatoshisPerK > 0)
         nFee = nSatoshisPerK;

@@ -446,7 +446,8 @@ public:
                                  const std::string& labelName,
                                  std::string& addrOut,
                                  silentpayments::SilentPaymentAddress& parsedOut,
-                                 std::string& errOut);
+                                 std::string& errOut,
+                                 bool allowReservedChange = false);
     void LoadSilentPaymentMeta(const SilentPaymentWalletMeta& meta);
     void LoadSilentPaymentLabel(uint32_t labelIndex, const std::string& labelName);
     void LoadSilentPaymentOutputKey(const CXOnlyPubKey& outputXOnly, const CKeyID& keyID);
@@ -509,8 +510,12 @@ public:
                                      bool internal,
                                      CTxDestination& destOut,
                                      std::string& errOut,
-                                     const std::string& label = "");
+                                     const std::string& label = "",
+                                     bool advanceIndex = true,
+                                     uint256* matchedIdOut = nullptr);
+    bool AdvanceDescriptorNextIndex(const uint256& id);
     void PopulateDescriptorCaches();
+    void LockMasternodeCollaterals();
     bool FindDescriptorForScript(const CScript& script,
                                  std::string& concreteDescOut,
                                  std::string& fingerprintOut,

@@ -35,7 +35,9 @@
 #include "wallet/walletmanager.h"
 
 #include <fstream>
+#include <limits>
 #include <set>
+#include <sqlite3.h>
 #include <stdint.h>
 #include <univalue.h>
 #include <utility>
@@ -2101,6 +2103,10 @@ BOOST_AUTO_TEST_CASE(wallet_external_signer_hwi_end_to_end)
            << "    else:\n"
            << "        print(json.dumps({'address': cfg['display_map'][desc]}))\n"
            << "elif cmd == 'signtx':\n"
+           << "    assert '--stdin' in args, 'missing --stdin'\n"
+           << "    assert not any(a.startswith('cHNid') for a in args), 'psbt passed in argv'\n"
+           << "    psbt_in = sys.stdin.read().strip()\n"
+           << "    assert psbt_in.startswith('cHNid'), 'missing psbt on stdin'\n"
            << "    if cfg.get('force_mutate_tx'):\n"
            << "        print(json.dumps({'psbt': cfg['mutated_psbt']}))\n"
            << "    else:\n"
@@ -2572,6 +2578,10 @@ BOOST_AUTO_TEST_CASE(external_signer_walletprocesspsbt_isolation_and_guards)
            << "elif cmd == 'getdescriptors':\n"
            << "    print(json.dumps({'receive': cfg['receive'], 'internal': cfg['internal']}))\n"
            << "elif cmd == 'signtx':\n"
+           << "    assert '--stdin' in args, 'missing --stdin'\n"
+           << "    assert not any(a.startswith('cHNid') for a in args), 'psbt passed in argv'\n"
+           << "    psbt_in = sys.stdin.read().strip()\n"
+           << "    assert psbt_in.startswith('cHNid'), 'missing psbt on stdin'\n"
            << "    print(json.dumps({'psbt': cfg['signed_psbt']}))\n"
            << "else:\n"
            << "    sys.exit(2)\n";
@@ -2984,6 +2994,118 @@ BOOST_AUTO_TEST_CASE(encrypted_bls_and_descriptor_tamper_and_legacy_upgrade)
     g_sqlitedb.Flush(true);
     g_sqlitedb.Reset();
     fs::remove_all(wPath.parent_path(), ecClean);
+}
+
+BOOST_AUTO_TEST_CASE(wave3b_wallet_security_regressions)
+{
+    const fs::path tmpDir = GetDataDir() / ("wave3b_wallet_reg_" + GetRandHash().GetHex().substr(0, 12));
+    fs::create_directories(tmpDir);
+    boost::system::error_code ecClean;
+
+#ifndef WIN32
+    // 1. HasSymlinkInSubpath must detect dangling symlinks pointing to nonexistent targets
+    {
+        const fs::path missingTarget = tmpDir / "nonexistent_target.dat";
+        const fs::path danglingLink = tmpDir / "dangling_wallet.dat";
+        fs::create_symlink(missingTarget, danglingLink);
+        std::string symErr;
+        BOOST_CHECK(WalletManager::HasSymlinkInSubpath(danglingLink, tmpDir, symErr));
+        BOOST_CHECK(symErr.find("symlink") != std::string::npos);
+
+        const std::string linkWalletName = "dangling_reg_" + GetRandHash().GetHex().substr(0, 8);
+        const fs::path linkInData = GetDataDir() / linkWalletName;
+        fs::create_symlink(missingTarget, linkInData);
+        std::string loadWarn, loadErr;
+        int rpcErr = 0;
+        BOOST_CHECK(g_wallet_manager.LoadWallet(linkWalletName, loadWarn, loadErr, rpcErr) == nullptr);
+        fs::remove(linkInData, ecClean);
+    }
+#endif
+
+    // 2. SQLiteDatabase::TxnCommit / TxnAbort syncs InTxn() with sqlite3_get_autocommit on failure
+    {
+        const fs::path dbPath = tmpDir / "sqlite_txn_state.dat";
+        SQLiteDatabase db;
+        std::string dbErr;
+        BOOST_REQUIRE_MESSAGE(db.Open(dbPath.string(), /*fCreate=*/true, /*fReadOnly=*/false, /*fMock=*/false, dbErr), dbErr);
+        BOOST_CHECK(!db.InTxn());
+        BOOST_CHECK_NE(sqlite3_get_autocommit(db.RawHandle()), 0);
+
+        BOOST_REQUIRE(db.TxnBegin());
+        BOOST_CHECK(db.InTxn());
+        BOOST_CHECK_EQUAL(sqlite3_get_autocommit(db.RawHandle()), 0);
+        BOOST_REQUIRE(db.TxnAbort());
+        BOOST_CHECK(!db.InTxn());
+        BOOST_CHECK_NE(sqlite3_get_autocommit(db.RawHandle()), 0);
+
+        // Trigger a COMMIT-time SQLITE_CONSTRAINT failure using deferred foreign keys
+        char* sqlErr = nullptr;
+        BOOST_REQUIRE_EQUAL(sqlite3_exec(db.RawHandle(),
+            "PRAGMA foreign_keys = ON;"
+            "CREATE TABLE fk_parent(id INTEGER PRIMARY KEY);"
+            "CREATE TABLE fk_child(pid INTEGER REFERENCES fk_parent(id) DEFERRABLE INITIALLY DEFERRED);",
+            nullptr, nullptr, &sqlErr), SQLITE_OK);
+        if (sqlErr) sqlite3_free(sqlErr);
+
+        BOOST_REQUIRE(db.TxnBegin());
+        BOOST_CHECK(db.InTxn());
+        BOOST_REQUIRE_EQUAL(sqlite3_exec(db.RawHandle(), "INSERT INTO fk_child VALUES(42);", nullptr, nullptr, &sqlErr), SQLITE_OK);
+        if (sqlErr) sqlite3_free(sqlErr);
+
+        BOOST_CHECK(!db.TxnCommit());
+        BOOST_CHECK(!db.InTxn());
+        BOOST_CHECK_NE(sqlite3_get_autocommit(db.RawHandle()), 0);
+        db.Close();
+    }
+
+    // 3. WalletManager::LoadWallet honors -mnconflock via LockMasternodeCollaterals
+    {
+        const std::string mnWalletName = "mnconflock_w3b_" + GetRandHash().GetHex().substr(0, 8);
+        std::string err, warn;
+        int rpcErr = 0;
+        std::shared_ptr<CWallet> pW = g_wallet_manager.CreateWallet(
+            mnWalletName, false, false, SecureString(), false, false, false,
+            WalletDBBackend::SQLITE, warn, err, rpcErr);
+        BOOST_REQUIRE_MESSAGE(pW != nullptr, err);
+
+        const COutPoint colOut(GetRandHash(), 1);
+        CMasternodeWalletRecord mnRec;
+        mnRec.collateralOutpoint = colOut;
+        mnRec.strAlias = "mn-w3b";
+        mnRec.nCreateTime = GetTime();
+        {
+            LOCK(pW->cs_wallet);
+            BOOST_REQUIRE(pW->AddOrUpdateMasternodeMeta(mnRec));
+            pW->UnlockCoin(colOut);
+            BOOST_CHECK(!pW->IsLockedCoin(colOut.hash, colOut.n));
+        }
+
+        const fs::path wFilePath = GetDataDir() / mnWalletName;
+        pW.reset();
+        BOOST_REQUIRE_MESSAGE(g_wallet_manager.UnloadWallet(mnWalletName, warn, err, rpcErr), err);
+
+        std::shared_ptr<CWallet> pReloaded = g_wallet_manager.LoadWallet(mnWalletName, warn, err, rpcErr);
+        BOOST_REQUIRE_MESSAGE(pReloaded != nullptr, err);
+        {
+            LOCK(pReloaded->cs_wallet);
+            BOOST_CHECK(pReloaded->IsLockedCoin(colOut.hash, colOut.n));
+        }
+
+        pReloaded.reset();
+        g_wallet_manager.UnloadWallet(mnWalletName, warn, err, rpcErr);
+        bitdb.Flush(true);
+        bitdb.Reset();
+        g_sqlitedb.Flush(true);
+        g_sqlitedb.Reset();
+        fs::remove_all(wFilePath, ecClean);
+    }
+
+    g_wallet_manager.UnloadAllWallets();
+    bitdb.Flush(true);
+    bitdb.Reset();
+    g_sqlitedb.Flush(true);
+    g_sqlitedb.Reset();
+    fs::remove_all(tmpDir, ecClean);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

@@ -39,7 +39,7 @@ bool VerifyBIP322ToSignTx(const CTransaction& toSign, const CScript& scriptPubKe
     return VerifyScript(toSign.vin[0].scriptSig,
                         scriptPubKey,
                         &toSign.vin[0].scriptWitness,
-                        STANDARD_SCRIPT_VERIFY_FLAGS,
+                        STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_SIGPUSHONLY,
                         checker,
                         &serrorOut);
 }

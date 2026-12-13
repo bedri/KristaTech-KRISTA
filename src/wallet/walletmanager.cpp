@@ -302,7 +302,9 @@ bool WalletManager::HasSymlinkInSubpath(const fs::path& path, const fs::path& st
     fs::path cur = path.lexically_normal();
     fs::path stop = stopAt.lexically_normal();
     while (!cur.empty()) {
-        if (fs::exists(cur) && fs::is_symlink(cur)) {
+        boost::system::error_code ec;
+        const fs::file_status st = fs::symlink_status(cur, ec);
+        if (!ec && fs::is_symlink(st)) {
             errOut = strprintf("Refusing symlink component %s", cur.string());
             return true;
         }
@@ -852,6 +854,9 @@ std::shared_ptr<CWallet> WalletManager::LoadWallet(
     pRaw->SetName(name);
     std::shared_ptr<CWallet> pwallet(pRaw);
     AddWallet(pwallet);
+    if (GetBoolArg("-mnconflock", true)) {
+        pwallet->LockMasternodeCollaterals();
+    }
     return pwallet;
 }
 

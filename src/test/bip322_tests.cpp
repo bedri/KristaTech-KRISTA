@@ -10,11 +10,14 @@
 #include "pubkey.h"
 #include "rpc/protocol.h"
 #include "rpc/server.h"
+#include "script/script_error.h"
 #include "script/standard.h"
+#include "streams.h"
 #include "test/test_kristatech.h"
 #include "util.h"
 #include "util/bip322.h"
 #include "utilstrencodings.h"
+#include "version.h"
 
 #include <boost/test/unit_test.hpp>
 
@@ -263,6 +266,40 @@ BOOST_AUTO_TEST_CASE(bip322_musig2_taproot_sharedmn_end_to_end)
     verifyTampered.push_back(proofB64);
     verifyTampered.push_back(message + " (tampered)");
     BOOST_CHECK_EQUAL(CallBIP322RPC("verifymessage", verifyTampered).get_bool(), false);
+}
+
+BOOST_AUTO_TEST_CASE(bip322_rejects_non_pushonly_scriptsig)
+{
+    ECCVerifyHandle verifyHandle;
+    CKey key;
+    key.MakeNewKey(true);
+    CBasicKeyStore keystore;
+    BOOST_REQUIRE(keystore.AddKeyPubKey(key, key.GetPubKey()));
+
+    const CScript p2pkhSpk = GetScriptForDestination(key.GetPubKey().GetID());
+    const std::string msg = "BIP-322 pushonly guard regression";
+    std::string validSigB64, err;
+    BOOST_REQUIRE_MESSAGE(SignMessageBIP322(keystore, p2pkhSpk, msg, BIP322Mode::FULL, validSigB64, err), err);
+    BOOST_REQUIRE(VerifyMessageBIP322(p2pkhSpk, validSigB64, msg, &err));
+
+    const std::vector<unsigned char> raw = DecodeBase64(validSigB64.c_str());
+    CDataStream ssIn(reinterpret_cast<const char*>(raw.data()),
+                     reinterpret_cast<const char*>(raw.data() + raw.size()),
+                     SER_NETWORK, PROTOCOL_VERSION);
+    CMutableTransaction mtx;
+    ssIn >> mtx;
+    BOOST_REQUIRE_EQUAL(mtx.vin.size(), 1U);
+
+    // Prepend an opcode (OP_1 OP_1ADD OP_DROP leaves stack unchanged if evaluated, but violates SIGPUSHONLY)
+    mtx.vin[0].scriptSig = (CScript() << OP_1 << OP_1ADD << OP_DROP) + mtx.vin[0].scriptSig;
+
+    CDataStream ssOut(SER_NETWORK, PROTOCOL_VERSION);
+    ssOut << CTransaction(mtx);
+    const std::string nonPushSigB64 = EncodeBase64(reinterpret_cast<const unsigned char*>(&ssOut[0]), ssOut.size());
+
+    std::string failErr;
+    BOOST_CHECK(!VerifyMessageBIP322(p2pkhSpk, nonPushSigB64, msg, &failErr));
+    BOOST_CHECK_EQUAL(failErr, ScriptErrorString(SCRIPT_ERR_SIG_PUSHONLY));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

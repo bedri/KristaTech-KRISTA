@@ -266,9 +266,14 @@ CDB::CDB(const std::string& strFilename, const char* pszMode, bool fFlushOnClose
             throw std::runtime_error("CDB : Failed to open database environment.");
 
         strFile = strFilename;
-        if (fCreate && !bitdb.IsMock()) {
+        if (!bitdb.IsMock()) {
             const fs::path absPath = ResolveWalletDBPath(strFile);
-            if (!absPath.parent_path().empty() && !fs::exists(absPath.parent_path())) {
+            boost::system::error_code symEc;
+            const fs::file_status symSt = fs::symlink_status(absPath, symEc);
+            if (!symEc && fs::is_symlink(symSt)) {
+                throw std::runtime_error(strprintf("CDB : Refusing symlink database file %s", strFile));
+            }
+            if (fCreate && !absPath.parent_path().empty() && !fs::exists(absPath.parent_path())) {
                 boost::system::error_code ec;
                 fs::create_directories(absPath.parent_path(), ec);
             }

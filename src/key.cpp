@@ -182,10 +182,10 @@ bool CKey::SetPrivKey(const CPrivKey& privkey, bool fCompressedIn)
 
 uint256 CKey::GetPrivKey_256()
 {
-    void* key = keydata.data();
-    uint256* key_256 = (uint256*)key;
-
-    return *key_256;
+    assert(fValid);
+    uint256 out;
+    std::memcpy(out.begin(), keydata.data(), 32);
+    return out;
 }
 
 CPrivKey CKey::GetPrivKey() const
@@ -240,8 +240,15 @@ bool CKey::SignSchnorr(const uint256& hash, std::vector<unsigned char>& vchSig, 
         memory_cleanse(&keypair, sizeof(keypair));
         return false;
     }
+    unsigned char freshAux[32];
+    const unsigned char* effAux = aux32;
+    if (effAux == nullptr) {
+        GetStrongRandBytes(freshAux, sizeof(freshAux));
+        effAux = freshAux;
+    }
     vchSig.resize(64);
-    const int ret = secp256k1_schnorrsig_sign32(secp256k1_context_sign, vchSig.data(), hash.begin(), &keypair, aux32);
+    const int ret = secp256k1_schnorrsig_sign32(secp256k1_context_sign, vchSig.data(), hash.begin(), &keypair, effAux);
+    memory_cleanse(freshAux, sizeof(freshAux));
     memory_cleanse(&keypair, sizeof(keypair));
     if (ret != 1) {
         vchSig.clear();
@@ -292,8 +299,15 @@ bool CKey::SignTaprootKeyPath(const uint256& hash, std::vector<unsigned char>& v
     }
     memory_cleanse(tweak, sizeof(tweak));
 
+    unsigned char freshAux[32];
+    const unsigned char* effAux = aux32;
+    if (effAux == nullptr) {
+        GetStrongRandBytes(freshAux, sizeof(freshAux));
+        effAux = freshAux;
+    }
     vchSig.resize(64);
-    const int ret = secp256k1_schnorrsig_sign32(secp256k1_context_sign, vchSig.data(), hash.begin(), &keypair, aux32);
+    const int ret = secp256k1_schnorrsig_sign32(secp256k1_context_sign, vchSig.data(), hash.begin(), &keypair, effAux);
+    memory_cleanse(freshAux, sizeof(freshAux));
     memory_cleanse(&keypair, sizeof(keypair));
     if (ret != 1) {
         vchSig.clear();
@@ -418,7 +432,15 @@ void CExtKey::Decode(const unsigned char code[BIP32_EXTKEY_SIZE])
 {
     nDepth = code[0];
     memcpy(vchFingerprint, code + 1, 4);
-    nChild = (code[5] << 24) | (code[6] << 16) | (code[7] << 8) | code[8];
+    nChild = (static_cast<uint32_t>(code[5]) << 24) |
+             (static_cast<uint32_t>(code[6]) << 16) |
+             (static_cast<uint32_t>(code[7]) << 8) |
+             static_cast<uint32_t>(code[8]);
+    if (code[41] != 0) {
+        key = CKey();
+        memory_cleanse(chaincode.begin(), chaincode.size());
+        return;
+    }
     memcpy(chaincode.begin(), code + 9, 32);
     key.Set(code + 42, code + BIP32_EXTKEY_SIZE, true);
 }

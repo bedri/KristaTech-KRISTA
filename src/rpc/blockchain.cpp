@@ -2195,7 +2195,9 @@ UniValue scantxoutset(const JSONRPCRequest& request)
                 } else if (rv.isArray() && rv.size() == 2 && rv[0].isNum() && rv[1].isNum()) {
                     rangeBegin = rv[0].get_int64();
                     rangeEnd = rv[1].get_int64();
-                    if (rangeBegin < 0 || rangeEnd < rangeBegin || (rangeEnd - rangeBegin) > static_cast<int64_t>(MAX_SCAN_SCRIPTS)) {
+                    if (rangeBegin < 0 || rangeEnd < rangeBegin ||
+                        rangeEnd > static_cast<int64_t>(std::numeric_limits<int32_t>::max()) ||
+                        (rangeEnd - rangeBegin) > static_cast<int64_t>(MAX_SCAN_SCRIPTS)) {
                         throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid range [begin, end]");
                     }
                 } else {
