@@ -319,6 +319,16 @@ BOOST_AUTO_TEST_CASE(blockfilter_index_sync_lookup_rewind_and_rpcs)
     BOOST_CHECK(g_blockfilter_index->RewindTo(genesis));
     BOOST_CHECK_EQUAL(g_blockfilter_index->GetBestBlockHeight(), 0);
     BOOST_CHECK(!g_blockfilter_index->LookupFilter(pindex1, genesis_filter));
+
+    // RewindTo missing target header in DB must fail closed without advancing/clearing state
+    BOOST_REQUIRE(g_blockfilter_index->WriteBlock(blk1, pindex1, &empty_undo));
+    CBlockIndex unindexed;
+    unindexed.nHeight = 0;
+    const uint256 unindexedHash = uint256S("0xdeadbeef");
+    unindexed.phashBlock = &unindexedHash;
+    BOOST_CHECK(!g_blockfilter_index->RewindTo(&unindexed));
+    BOOST_CHECK_EQUAL(g_blockfilter_index->GetBestBlockHeight(), 1);
+    BOOST_CHECK(g_blockfilter_index->RewindTo(genesis));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

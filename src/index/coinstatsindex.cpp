@@ -350,7 +350,26 @@ bool CoinStatsIndex::WriteBlock(const CBlock& block, const CBlockIndex* pindex, 
         return error("%s: non-contiguous block write at height %d", __func__, pindex->nHeight);
     }
 
+    const MuHash3072 saved_muhash = m_muhash;
+    const uint64_t saved_txouts = m_txouts;
+    const uint64_t saved_bogo_size = m_bogo_size;
+    const CAmount saved_total_amount = m_total_amount;
+    const CAmount saved_total_subsidy = m_total_subsidy;
+    const CAmount saved_total_unspendable_amount = m_total_unspendable_amount;
+    const CBlockIndex* saved_best_block_index = m_best_block_index;
+
+    auto rollbackInMemoryState = [&]() {
+        m_muhash = saved_muhash;
+        m_txouts = saved_txouts;
+        m_bogo_size = saved_bogo_size;
+        m_total_amount = saved_total_amount;
+        m_total_subsidy = saved_total_subsidy;
+        m_total_unspendable_amount = saved_total_unspendable_amount;
+        m_best_block_index = saved_best_block_index;
+    };
+
     if (!ApplyBlockStatsDelta(block, pindex->nHeight, *undo_ptr, /*fConnect=*/true)) {
+        rollbackInMemoryState();
         return false;
     }
 
@@ -365,6 +384,7 @@ bool CoinStatsIndex::WriteBlock(const CBlock& block, const CBlockIndex* pindex, 
     batch.Write(DB_BEST_BLOCK, chainActive.GetLocator(pindex));
     batch.Write(DB_MUHASH_STATE, state);
     if (!m_db->WriteBatch(batch, /*fSync=*/false)) {
+        rollbackInMemoryState();
         return error("%s: failed writing coinstats entry at height %d", __func__, pindex->nHeight);
     }
 
@@ -396,20 +416,39 @@ bool CoinStatsIndex::UndoBlock(const CBlock& block, const CBlockIndex* pindex, c
                      pindex->GetBlockHash().ToString());
     }
 
+    const MuHash3072 saved_muhash = m_muhash;
+    const uint64_t saved_txouts = m_txouts;
+    const uint64_t saved_bogo_size = m_bogo_size;
+    const CAmount saved_total_amount = m_total_amount;
+    const CAmount saved_total_subsidy = m_total_subsidy;
+    const CAmount saved_total_unspendable_amount = m_total_unspendable_amount;
+    const CBlockIndex* saved_best_block_index = m_best_block_index;
+
+    auto rollbackInMemoryState = [&]() {
+        m_muhash = saved_muhash;
+        m_txouts = saved_txouts;
+        m_bogo_size = saved_bogo_size;
+        m_total_amount = saved_total_amount;
+        m_total_subsidy = saved_total_subsidy;
+        m_total_unspendable_amount = saved_total_unspendable_amount;
+        m_best_block_index = saved_best_block_index;
+    };
+
     if (!ApplyBlockStatsDelta(block, pindex->nHeight, *undo_ptr, /*fConnect=*/false)) {
+        rollbackInMemoryState();
         return false;
     }
 
-    m_best_block_index = pindex->pprev;
+    const CBlockIndex* next_best = pindex->pprev;
 
     CDBBatch batch;
     batch.Erase(std::make_pair(DB_BLOCK_STATS, pindex->GetBlockHash()));
-    if (m_best_block_index) {
+    if (next_best) {
         RunningCoinStatsState state;
-        state.best_block_hash = m_best_block_index->GetBlockHash();
+        state.best_block_hash = next_best->GetBlockHash();
         state.muhash = m_muhash;
         state.entry = SnapshotCurrentEntry();
-        batch.Write(DB_BEST_BLOCK, chainActive.GetLocator(m_best_block_index));
+        batch.Write(DB_BEST_BLOCK, chainActive.GetLocator(next_best));
         batch.Write(DB_MUHASH_STATE, state);
     } else {
         batch.Erase(DB_BEST_BLOCK);
@@ -417,9 +456,11 @@ bool CoinStatsIndex::UndoBlock(const CBlock& block, const CBlockIndex* pindex, c
     }
 
     if (!m_db->WriteBatch(batch, /*fSync=*/true)) {
+        rollbackInMemoryState();
         return error("%s: failed rewinding coinstats index at height %d", __func__, pindex->nHeight);
     }
 
+    m_best_block_index = next_best;
     return true;
 }
 

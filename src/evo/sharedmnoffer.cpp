@@ -294,10 +294,10 @@ void CSharedMNOfferManager::EraseLocked(const uint256& id)
 }
 
 OfferAddResult CSharedMNOfferManager::AddOffer(const CSharedMNOffer& offer, OfferSource source, const CCoinsViewCache& view,
-                                               int nTipHeight, int64_t nNow, std::string& strErr)
+                                               int nTipHeight, int64_t nNow, std::string& strErr, bool fAlreadyCheckedContextFree)
 {
     bool fTransient = false;
-    if (!CheckOfferContextFree(offer, nNow, strErr, &fTransient)) {
+    if (!fAlreadyCheckedContextFree && !CheckOfferContextFree(offer, nNow, strErr, &fTransient)) {
         return fTransient ? OfferAddResult::TRANSIENT : OfferAddResult::INVALID;
     }
     if (!CheckOfferContextual(offer, view, nTipHeight, strErr, &fTransient)) {
@@ -320,6 +320,11 @@ OfferAddResult CSharedMNOfferManager::AddOffer(const CSharedMNOffer& offer, Offe
         if (offer.nCreatedTime <= itPrev->second.offer.nCreatedTime) {
             strErr = "a newer or equal offer already exists for this coordinator or proof-of-funds UTXO";
             return OfferAddResult::STALE;
+        }
+        if (source == OfferSource::P2P &&
+            (offer.nCreatedTime - itPrev->second.offer.nCreatedTime) < OFFER_MIN_P2P_REPLACE_INTERVAL_SECS) {
+            strErr = "Shared MN P2P offer replacement too frequent";
+            return OfferAddResult::TRANSIENT;
         }
         vReplace.push_back(*pPrev);
     }

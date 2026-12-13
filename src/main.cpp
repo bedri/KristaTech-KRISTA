@@ -2083,7 +2083,11 @@ bool LoadMempool(CTxMemPool& pool, const fs::path& loadPath)
         }
     }
 
-    const int64_t nExpiryTimeout = std::max<int64_t>(0, GetArg("-mempoolexpiry", DEFAULT_MEMPOOL_EXPIRY)) * 60 * 60;
+    static constexpr int64_t MAX_MEMPOOL_EXPIRY_HOURS = 365LL * 24LL * 100LL;
+    const int64_t nExpiryHours = std::min<int64_t>(
+        MAX_MEMPOOL_EXPIRY_HOURS,
+        std::max<int64_t>(0, GetArg("-mempoolexpiry", DEFAULT_MEMPOOL_EXPIRY)));
+    const int64_t nExpiryTimeout = nExpiryHours * 60LL * 60LL;
     const int64_t now = GetTime();
 
     struct PendingEntry {
@@ -2099,7 +2103,7 @@ bool LoadMempool(CTxMemPool& pool, const fs::path& loadPath)
     int64_t nAlreadyThere = 0;
 
     for (MempoolDumpEntry& item : rawEntries) {
-        if (item.nTime + nExpiryTimeout <= now) {
+        if (item.nTime < 0 || (now > nExpiryTimeout && item.nTime <= now - nExpiryTimeout)) {
             ++nExpired;
             continue;
         }
@@ -3340,10 +3344,10 @@ static bool CanComputeV2StakeModifier(const CBlockIndex* pindex)
     return pindex->pprev->GeneratedStakeModifier() && !pindex->pprev->GetStakeModifierV2().IsNull();
 }
 
-bool ShouldVerifyScripts(const CBlockIndex* pindex, const Consensus::Params& /*consensus*/)
+bool ShouldVerifyScripts(const CBlockIndex* pindex, const Consensus::Params& consensus)
 {
     AssertLockHeld(cs_main);
-    if (fVerifyingBlocks || hashAssumeValid.IsNull() || !pindex || pindex->nHeight == 0) {
+    if (fVerifyingBlocks || hashAssumeValid.IsNull() || nMinimumChainWork == 0 || !pindex || pindex->nHeight == 0) {
         return true;
     }
 
@@ -3366,7 +3370,11 @@ bool ShouldVerifyScripts(const CBlockIndex* pindex, const Consensus::Params& /*c
         pindexBestHeader->nChainWork < pindexAssumeValid->nChainWork) {
         return true;
     }
-    if (pindexBestHeader->GetBlockTime() - pindex->GetBlockTime() <= 60 * 60 * 24 * 14) {
+    static constexpr int64_t ASSUMEVALID_MIN_CHAINWORK_TIME_SECS = 60 * 60 * 24 * 14;
+    if (GetBlockProofEquivalentTime(*pindexBestHeader, *pindex, *pindexBestHeader, consensus) <= ASSUMEVALID_MIN_CHAINWORK_TIME_SECS) {
+        return true;
+    }
+    if (pindexBestHeader->GetBlockTime() - pindex->GetBlockTime() <= ASSUMEVALID_MIN_CHAINWORK_TIME_SECS) {
         return true;
     }
 
@@ -5785,19 +5793,16 @@ bool AcceptBlockHeader(const CBlock& block, CValidationState& state, CBlockIndex
             return state.DoS(0, error("%s : prev block %s not found", __func__, block.hashPrevBlock.GetHex()), 0, "bad-prevblk");
         pindexPrev = (*mi).second;
         if (pindexPrev->nStatus & BLOCK_FAILED_MASK) {
-            //If this "invalid" block is an exact match from the checkpoints, then reconsider it
-            if (pindex && Checkpoints::CheckBlock(pindex->nHeight - 1, block.hashPrevBlock, true)) {
+            // If this "invalid" block is an exact match from the checkpoints, reconsider it without calling ActivateBestChain under cs_main.
+            if (Checkpoints::CheckBlock(pindexPrev->nHeight, block.hashPrevBlock, true)) {
                 LogPrintf("%s : Reconsidering block %s height %d\n", __func__, pindexPrev->GetBlockHash().GetHex(), pindexPrev->nHeight);
                 CValidationState statePrev;
                 ReconsiderBlock(statePrev, pindexPrev);
-                if (statePrev.IsValid()) {
-                    ActivateBestChain(statePrev);
-                    return true;
-                }
             }
-
-            return state.DoS(100, error("%s : prev block height=%d hash=%s is invalid, unable to add block %s", __func__, pindexPrev->nHeight, block.hashPrevBlock.GetHex(), block.GetHash().GetHex()),
-                             REJECT_INVALID, "bad-prevblk");
+            if (pindexPrev->nStatus & BLOCK_FAILED_MASK) {
+                return state.DoS(100, error("%s : prev block height=%d hash=%s is invalid, unable to add block %s", __func__, pindexPrev->nHeight, block.hashPrevBlock.GetHex(), block.GetHash().GetHex()),
+                                 REJECT_INVALID, "bad-prevblk");
+            }
         }
 
     }
@@ -5831,18 +5836,16 @@ bool AcceptBlock(const CBlock& block, CValidationState& state, CBlockIndex** ppi
             return state.DoS(0, error("%s : prev block %s not found", __func__, block.hashPrevBlock.GetHex()), 0, "bad-prevblk");
         pindexPrev = (*mi).second;
         if (pindexPrev->nStatus & BLOCK_FAILED_MASK) {
-            //If this "invalid" block is an exact match from the checkpoints, then reconsider it
+            // If this "invalid" block is an exact match from the checkpoints, reconsider it without calling ActivateBestChain under cs_main.
             if (Checkpoints::CheckBlock(pindexPrev->nHeight, block.hashPrevBlock, true)) {
                 LogPrintf("%s : Reconsidering block %s height %d\n", __func__, pindexPrev->GetBlockHash().GetHex(), pindexPrev->nHeight);
                 CValidationState statePrev;
                 ReconsiderBlock(statePrev, pindexPrev);
-                if (statePrev.IsValid()) {
-                    ActivateBestChain(statePrev);
-                    return true;
-                }
             }
-            return state.DoS(100, error("%s : prev block %s is invalid, unable to add block %s", __func__, block.hashPrevBlock.GetHex(), block.GetHash().GetHex()),
-                             REJECT_INVALID, "bad-prevblk");
+            if (pindexPrev->nStatus & BLOCK_FAILED_MASK) {
+                return state.DoS(100, error("%s : prev block %s is invalid, unable to add block %s", __func__, block.hashPrevBlock.GetHex(), block.GetHash().GetHex()),
+                                 REJECT_INVALID, "bad-prevblk");
+            }
         }
     }
 
@@ -5872,7 +5875,8 @@ bool AcceptBlock(const CBlock& block, CValidationState& state, CBlockIndex** ppi
     if (!AcceptBlockHeader(block, state, &pindex))
         return false;
 
-    if (pindex->nStatus & BLOCK_HAVE_DATA) {
+    if ((pindex->nStatus & BLOCK_HAVE_DATA) ||
+        (dbp == nullptr && (fHavePruned || fAssumeUtxoLoaded) && chainActive.Contains(pindex))) {
         // TODO: deal better with duplicate blocks.
         // return state.DoS(20, error("AcceptBlock() : already have block %d %s", pindex->nHeight, pindex->GetBlockHash().ToString()), REJECT_DUPLICATE, "duplicate");
         LogPrintf("AcceptBlock() : already have block %d %s\n", pindex->nHeight, pindex->GetBlockHash().ToString());

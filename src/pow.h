@@ -17,6 +17,10 @@ class CBlockIndex;
 class uint256;
 class arith_uint256;
 
+namespace Consensus {
+struct Params;
+}
+
 // Define difficulty retarget algorithms
 enum DiffMode {
     DIFF_DEFAULT = 0, // Default to invalid 0
@@ -30,5 +34,8 @@ unsigned int GetNextWorkRequired(const CBlockIndex* pindexLast, const CBlockHead
 /** Check whether a block hash satisfies the proof-of-work requirement specified by nBits */
 bool CheckProofOfWork(uint256 hash, unsigned int nBits);
 uint256 GetBlockProof(const CBlockIndex& block);
+
+/** Return the time it would take to redo the work difference between from and to, assuming current chain tip rate. */
+int64_t GetBlockProofEquivalentTime(const CBlockIndex& to, const CBlockIndex& from, const CBlockIndex& tip, const Consensus::Params& params);
 
 #endif // BITCOIN_POW_H

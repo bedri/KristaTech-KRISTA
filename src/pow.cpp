@@ -17,6 +17,7 @@
 #include "uint256.h"
 #include "util.h"
 
+#include <limits>
 #include <math.h>
 
 
@@ -128,4 +129,35 @@ uint256 GetBlockProof(const CBlockIndex& block)
     // as bnTarget+1, it is equal to ((2**256 - bnTarget - 1) / (bnTarget+1)) + 1,
     // or ~bnTarget / (nTarget+1) + 1.
     return (~bnTarget / (bnTarget + 1)) + 1;
+}
+
+int64_t GetBlockProofEquivalentTime(const CBlockIndex& to, const CBlockIndex& from, const CBlockIndex& tip, const Consensus::Params& params)
+{
+    if (params.nTargetSpacing <= 0) {
+        return 0;
+    }
+    const arith_uint256 tipProof = UintToArith256(GetBlockProof(tip));
+    if (tipProof == 0) {
+        return 0;
+    }
+    const arith_uint256 toWork = UintToArith256(to.nChainWork);
+    const arith_uint256 fromWork = UintToArith256(from.nChainWork);
+    arith_uint256 r;
+    int sign = 1;
+    if (toWork > fromWork) {
+        r = toWork - fromWork;
+    } else {
+        r = fromWork - toWork;
+        sign = -1;
+    }
+    const arith_uint256 maxArith = ~arith_uint256(0);
+    const uint64_t spacing = static_cast<uint64_t>(params.nTargetSpacing);
+    if (r > maxArith / spacing) {
+        return (sign > 0) ? std::numeric_limits<int64_t>::max() : std::numeric_limits<int64_t>::min();
+    }
+    r = (r * spacing) / tipProof;
+    if (r.bits() > 63) {
+        return (sign > 0) ? std::numeric_limits<int64_t>::max() : std::numeric_limits<int64_t>::min();
+    }
+    return sign * static_cast<int64_t>(r.GetLow64());
 }

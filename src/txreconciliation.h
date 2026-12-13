@@ -31,6 +31,10 @@ static constexpr size_t ERLAY_FLOOD_OUTBOUND_TARGET = 8;
 /** Reconciliation cadence for outbound initiator peers (microseconds). */
 static constexpr int64_t ERLAY_RECON_INTERVAL_US = 2 * 1000000LL;
 
+/** Randomized per-peer trickle delays before newly relayed wtxids enter reconciliation sets. */
+static constexpr int ERLAY_INBOUND_TRICKLE_AVG_SECS = 5;
+static constexpr int ERLAY_OUTBOUND_TRICKLE_AVG_SECS = 2;
+
 /** In-flight reconciliation round expiry timeout (microseconds). */
 static constexpr int64_t ERLAY_ROUND_TIMEOUT_US = 30 * 1000000LL;
 
@@ -81,7 +85,7 @@ private:
         bool registered{false};
         bool we_initiate{false};
 
-        std::set<uint256> recon_set;
+        std::map<uint256, int64_t> recon_set;
         RoundState round_state{RoundState::IDLE};
         int64_t next_recon_time_us{0};
         int64_t round_start_time_us{0};
@@ -106,7 +110,7 @@ public:
     bool IsPeerRegistered(NodeId peer_id) const;
 
     /** Queue a wtxid for reconciliation with peer_id; returns false if caller must flood normally. */
-    bool AddTxToReconcile(NodeId peer_id, const uint256& wtxid);
+    bool AddTxToReconcile(NodeId peer_id, const uint256& wtxid, int64_t eligible_time_us = 0);
     void RemoveTxFromReconcile(NodeId peer_id, const uint256& wtxid);
     size_t GetReconSetSize(NodeId peer_id) const;
 
@@ -114,7 +118,7 @@ public:
     bool MaybeBeginReconciliation(NodeId peer_id, int64_t now_us, uint16_t& set_size_out, uint16_t& q_out);
 
     /** Deterministic initiation helper bypassing interval timers (primarily for unit tests). */
-    bool BeginReconciliationNow(NodeId peer_id, uint16_t& set_size_out, uint16_t& q_out, uint16_t q_override = ERLAY_DEFAULT_Q);
+    bool BeginReconciliationNow(NodeId peer_id, uint16_t& set_size_out, uint16_t& q_out, uint16_t q_override = ERLAY_DEFAULT_Q, int64_t now_us = -1);
 
     ReconResult RespondToReqRecon(
         NodeId peer_id,

@@ -385,4 +385,51 @@ BOOST_AUTO_TEST_CASE(erlay_full_protocol_rounds)
     BOOST_CHECK(!respTr.IsPeerRegistered(peerOnResp));
 }
 
+BOOST_AUTO_TEST_CASE(erlay_trickle_delay_prevents_early_disclosure)
+{
+    erlay::TxReconciliationTracker initTr;
+    erlay::TxReconciliationTracker respTr;
+    const NodeId peerOnInit = 201;
+    const NodeId peerOnResp = 202;
+
+    const uint64_t saltInit = initTr.PreRegisterPeer(peerOnInit);
+    const uint64_t saltResp = respTr.PreRegisterPeer(peerOnResp);
+    BOOST_REQUIRE(initTr.RegisterPeer(peerOnInit, /*is_peer_inbound=*/false, 1, saltResp));
+    BOOST_REQUIRE(respTr.RegisterPeer(peerOnResp, /*is_peer_inbound=*/true, 1, saltInit));
+
+    const int64_t t0 = 2000000000000LL;
+    const uint256 trickledTx = DeterministicWtxid(901);
+    const int64_t tEligible = t0 + 5000000LL;
+    BOOST_REQUIRE(initTr.AddTxToReconcile(peerOnInit, trickledTx, tEligible));
+    BOOST_REQUIRE(respTr.AddTxToReconcile(peerOnResp, trickledTx, tEligible));
+
+    // Before trickle timer expires, outbound initiator must not advertise and inbound responder must not leak
+    uint16_t setSize = 0;
+    uint16_t q = 0;
+    BOOST_CHECK(!initTr.MaybeBeginReconciliation(peerOnInit, t0 + 2000000LL, setSize, q));
+
+    std::vector<unsigned char> sketchBytes;
+    std::vector<uint256> fb;
+    BOOST_CHECK(respTr.RespondToReqRecon(peerOnResp, /*remote_set_size=*/1, erlay::ERLAY_DEFAULT_Q, sketchBytes, fb, t0 + 2000000LL) == erlay::ReconResult::FLOOD_FALLBACK);
+    BOOST_CHECK(sketchBytes.empty());
+    BOOST_CHECK(fb.empty());
+    BOOST_CHECK_EQUAL(respTr.GetReconSetSize(peerOnResp), 1U);
+
+    // Once eligible_time_us and inbound cooldown elapse, both sides reconcile normally
+    BOOST_REQUIRE(initTr.MaybeBeginReconciliation(peerOnInit, tEligible, setSize, q));
+    BOOST_CHECK_EQUAL(setSize, 1U);
+    BOOST_REQUIRE(respTr.RespondToReqRecon(peerOnResp, setSize, q, sketchBytes, fb, tEligible) == erlay::ReconResult::OK);
+
+    std::vector<uint256> missingForRemote;
+    std::vector<uint32_t> askShortIds;
+    BOOST_REQUIRE(initTr.ProcessSketch(peerOnInit, sketchBytes, missingForRemote, askShortIds, fb) == erlay::ReconResult::OK);
+    BOOST_CHECK(missingForRemote.empty());
+    BOOST_CHECK(askShortIds.empty());
+
+    std::vector<uint256> toAnnounce;
+    BOOST_REQUIRE(respTr.ProcessReconcilDiff(peerOnResp, true, askShortIds, toAnnounce) == erlay::ReconResult::OK);
+    BOOST_CHECK_EQUAL(initTr.GetReconSetSize(peerOnInit), 0U);
+    BOOST_CHECK_EQUAL(respTr.GetReconSetSize(peerOnResp), 0U);
+}
+
 BOOST_AUTO_TEST_SUITE_END()

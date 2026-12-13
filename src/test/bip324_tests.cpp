@@ -233,4 +233,65 @@ BOOST_AUTO_TEST_CASE(bip324_uninitialized_decrypt_length_guard)
     BOOST_CHECK_EQUAL(uninitCipher.DecryptLength(lenBytes), 0U);
 }
 
+BOOST_AUTO_TEST_CASE(bip324_max_pre_handshake_packet_accepted_and_oversized_rejected)
+{
+    const auto& magic = Params().MessageStart();
+    CAddress addr(LookupNumeric("127.0.0.1", 27999), NODE_NETWORK);
+
+    auto startVersionPacketState = [&](CNode& respNode, BIP324Cipher& initCipher) {
+        respNode.fV2AutoDetect = true;
+        BOOST_REQUIRE(initCipher.GenerateKey(&magic));
+        const auto& initPub = initCipher.GetOurPubKey();
+        bool complete = false;
+        BOOST_REQUIRE(respNode.ReceiveMsgBytes(reinterpret_cast<const char*>(initPub.data()), static_cast<unsigned int>(initPub.size()), complete));
+        BOOST_REQUIRE(respNode.fV2Transport);
+        BOOST_REQUIRE(respNode.v2Cipher != nullptr);
+        BOOST_REQUIRE(initCipher.Initialize(respNode.v2Cipher->GetOurPubKey().data(), true, magic));
+
+        std::vector<uint8_t> verPkt;
+        BOOST_REQUIRE(initCipher.Encrypt({}, {}, false, verPkt));
+        const auto& term = initCipher.GetSendGarbageTerminator();
+        std::vector<uint8_t> handshakeBytes;
+        handshakeBytes.insert(handshakeBytes.end(), term.begin(), term.end());
+        handshakeBytes.insert(handshakeBytes.end(), verPkt.begin(), verPkt.end());
+        BOOST_REQUIRE(respNode.ReceiveMsgBytes(reinterpret_cast<const char*>(handshakeBytes.data()), static_cast<unsigned int>(handshakeBytes.size()), complete));
+        BOOST_REQUIRE(!respNode.fDisconnect);
+    };
+
+    // Valid max-size (65536-byte plaintext, 65556-byte wire) pre-handshake packet must fit in pre-handshake buffer
+    {
+        CNode respNode(503, NODE_NETWORK, 0, INVALID_SOCKET, addr, 0, 0, "", true);
+        BIP324Cipher initCipher;
+        startVersionPacketState(respNode, initCipher);
+
+        std::vector<uint8_t> maxPlain(65536, 0x33);
+        const uint8_t pingHdr[13] = {0x00, 'p', 'i', 'n', 'g', 0, 0, 0, 0, 0, 0, 0, 0};
+        std::memcpy(maxPlain.data(), pingHdr, sizeof(pingHdr));
+        std::vector<uint8_t> maxEnc;
+        BOOST_REQUIRE(initCipher.Encrypt(maxPlain, {}, false, maxEnc));
+        BOOST_CHECK_GT(maxEnc.size(), 65536U);
+
+        bool complete = false;
+        BOOST_CHECK(respNode.ReceiveMsgBytes(reinterpret_cast<const char*>(maxEnc.data()), static_cast<unsigned int>(maxEnc.size()), complete));
+        BOOST_CHECK(!respNode.fDisconnect);
+        BOOST_CHECK(complete);
+    }
+
+    // 65537-byte pre-handshake packet exceeds MAX_PRE_HANDSHAKE_MSG_BYTES and must disconnect
+    {
+        CNode respNode(504, NODE_NETWORK, 0, INVALID_SOCKET, addr, 0, 0, "", true);
+        BIP324Cipher initCipher;
+        startVersionPacketState(respNode, initCipher);
+
+        std::vector<uint8_t> overPlain(65537, 0x44);
+        const uint8_t pingHdr[13] = {0x00, 'p', 'i', 'n', 'g', 0, 0, 0, 0, 0, 0, 0, 0};
+        std::memcpy(overPlain.data(), pingHdr, sizeof(pingHdr));
+        std::vector<uint8_t> overEnc;
+        BOOST_REQUIRE(initCipher.Encrypt(overPlain, {}, false, overEnc));
+
+        bool complete = false;
+        BOOST_CHECK(!respNode.ReceiveMsgBytes(reinterpret_cast<const char*>(overEnc.data()), static_cast<unsigned int>(overEnc.size()), complete));
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()

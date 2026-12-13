@@ -157,6 +157,7 @@ public:
     /** Return the max number of confirms we're tracking (periods * scale). */
     unsigned int GetMaxConfirms() const { return static_cast<unsigned int>(confAvg.size()) * scale; }
     unsigned int GetScale() const { return scale; }
+    const std::vector<double>& GetBuckets() const { return buckets; }
 
     /** Write state of estimation data to a file*/
     void Write(CAutoFile& fileout) const;

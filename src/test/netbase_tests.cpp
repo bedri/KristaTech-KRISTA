@@ -6,13 +6,19 @@
 // Distributed under the MIT/X11 software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include "addrdb.h"
+#include "addrman.h"
+#include "chainparams.h"
+#include "fs.h"
 #include "net.h"    // validateMasternodeIP
 #include "netbase.h"
 #include "protocol.h"
 #include "streams.h"
+#include "util.h"
 #include "version.h"
 #include "test/test_kristatech.h"
 
+#include <cstring>
 #include <string>
 
 #include <boost/assign/list_of.hpp>
@@ -271,7 +277,7 @@ BOOST_AUTO_TEST_CASE(subnet_test)
 
 BOOST_AUTO_TEST_CASE(validate_test)
 {
-    std::list<std::string> validIPv4 = {"11.12.13.14", "50.168.168.150", "72.31.250.250", "192.168.1.1"};
+    std::list<std::string> validIPv4 = {"11.12.13.14", "50.168.168.150", "72.31.250.250"};
     std::list<std::string> validIPv6 = {"1111:2222:3333:4444:5555:6666::8888", "2001:0002:6c::430", "2002:cb0a:3cdd:1::1"};
     std::list<std::string> validTor = {"5wyqrzbvrdsumnok.onion", "FD87:D87E:EB43:edb1:8e4:3588:e546:35ca"};
 
@@ -282,7 +288,7 @@ BOOST_AUTO_TEST_CASE(validate_test)
     for (const std::string& ipStr : validTor)
         BOOST_CHECK_MESSAGE(validateMasternodeIP(ipStr), ipStr);
 
-    std::list<std::string> invalidIPv4 = {"11.12.13.14.15", "11.12.13.330", "30.168.1.255.1", "255.255.255.255"};
+    std::list<std::string> invalidIPv4 = {"11.12.13.14.15", "11.12.13.330", "30.168.1.255.1", "255.255.255.255", "10.0.0.1", "172.16.0.1", "192.168.1.1"};
     std::list<std::string> invalidIPv6 = {"1111:2222:3333:4444:5555:6666:7777:8888:9999", "2002:cb0a:3cdd::1::1", "1111:2222:3333:::5555:6666:7777:8888"};
     std::list<std::string> invalidTor = {"5wyqrzbvrdsumnok.noonion"};
 
@@ -292,13 +298,18 @@ BOOST_AUTO_TEST_CASE(validate_test)
         BOOST_CHECK_MESSAGE(!validateMasternodeIP(ipStr), ipStr);
     for (const std::string& ipStr : invalidTor)
         BOOST_CHECK_MESSAGE(!validateMasternodeIP(ipStr), ipStr);
+
+    BOOST_CHECK(!ResolveIP("10.0.0.1").IsRoutable());
+    BOOST_CHECK(!ResolveIP("172.16.0.1").IsRoutable());
+    BOOST_CHECK(!ResolveIP("192.168.1.1").IsRoutable());
+    BOOST_CHECK(ResolveIP("172.15.0.1").IsRoutable());
 }
 
 BOOST_AUTO_TEST_CASE(netbase_getgroup)
 {
     BOOST_CHECK(ResolveIP("127.0.0.1").GetGroup() == boost::assign::list_of(0)); // Local -> !Routable()
     BOOST_CHECK(ResolveIP("257.0.0.1").GetGroup() == boost::assign::list_of(0)); // !Valid -> !Routable()
-    BOOST_CHECK(ResolveIP("10.0.0.1").GetGroup() == boost::assign::list_of((unsigned char)NET_IPV4)(10)(0)); // RFC1918 -> Routable()
+    BOOST_CHECK(ResolveIP("10.0.0.1").GetGroup() == boost::assign::list_of(0)); // RFC1918 -> !Routable()
     BOOST_CHECK(ResolveIP("169.254.1.1").GetGroup() == boost::assign::list_of(0)); // RFC3927 -> !Routable()
     BOOST_CHECK(ResolveIP("1.2.3.4").GetGroup() == boost::assign::list_of((unsigned char)NET_IPV4)(1)(2)); // IPv4
     BOOST_CHECK(ResolveIP("::FFFF:0:102:304").GetGroup() == boost::assign::list_of((unsigned char)NET_IPV4)(1)(2)); // RFC6145
@@ -425,6 +436,139 @@ BOOST_AUTO_TEST_CASE(bip155_addrv2_and_overlay_networks)
         ssMapped >> parsed;
         BOOST_CHECK(!parsed.IsValid());
     }
+}
+
+BOOST_AUTO_TEST_CASE(bandb_addrv2_legacy_fallback_and_truncated_files)
+{
+    struct DatadirGuard {
+        fs::path tempDir;
+        bool hadDatadir{false};
+        std::string prevDatadir;
+        DatadirGuard()
+        {
+            hadDatadir = mapArgs.count("-datadir") > 0;
+            if (hadDatadir) {
+                prevDatadir = mapArgs["-datadir"];
+            }
+            tempDir = GetTempPath() / strprintf("test_bandb_%lu_%u", (unsigned long)GetTime(), (unsigned)InsecureRandRange(100000));
+            fs::create_directories(tempDir);
+            mapArgs["-datadir"] = tempDir.string();
+            ClearDatadirCache();
+        }
+        ~DatadirGuard()
+        {
+            if (hadDatadir) {
+                mapArgs["-datadir"] = prevDatadir;
+            } else {
+                mapArgs.erase("-datadir");
+            }
+            ClearDatadirCache();
+            boost::system::error_code ec;
+            fs::remove_all(tempDir, ec);
+        }
+    } guard;
+
+    const fs::path banPath = GetDataDir() / "banlist.dat";
+    const fs::path peersPath = GetDataDir() / "peers.dat";
+
+    // 1. Tor v3, I2P, CJDNS, IPv4, and IPv6 bans must survive CBanDB Write/Read roundtrip
+    banmap_t toSave;
+    CNetAddr torV3, i2pAddr, cjdnsAddr;
+    BOOST_REQUIRE(torV3.SetSpecial("aebagbafaydqqcikbmga2dqpcaireeyuculbogazdinryhi6d4qcmeqd.onion"));
+    const uint8_t i2pRaw[32] = {
+        0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,
+        0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x01,
+        0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09,
+        0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x12
+    };
+    i2pAddr.SetRaw(NET_I2P, i2pRaw);
+    BOOST_REQUIRE(i2pAddr.IsValid());
+    const uint8_t cjdnsRaw[16] = {0xfc, 0x12, 0x34, 0x56, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01};
+    cjdnsAddr.SetRaw(NET_CJDNS, cjdnsRaw);
+    BOOST_REQUIRE(cjdnsAddr.IsValid());
+
+    CBanEntry entry(1700000000);
+    entry.nBanUntil = 1700086400;
+    entry.banReason = BanReasonNodeMisbehaving;
+
+    toSave.emplace(CSubNet(torV3), entry);
+    toSave.emplace(CSubNet(i2pAddr), entry);
+    toSave.emplace(CSubNet(cjdnsAddr), entry);
+    toSave.emplace(ResolveSubNet("8.8.8.0/24"), entry);
+    toSave.emplace(ResolveSubNet("2001:db8::/32"), entry);
+
+    {
+        CBanDB db;
+        BOOST_REQUIRE(db.Write(toSave));
+    }
+    {
+        CBanDB db;
+        banmap_t loaded;
+        BOOST_REQUIRE(db.Read(loaded));
+        BOOST_CHECK_EQUAL(loaded.size(), toSave.size());
+        BOOST_CHECK(loaded.count(CSubNet(torV3)) == 1);
+        BOOST_CHECK(loaded.count(CSubNet(i2pAddr)) == 1);
+        BOOST_CHECK(loaded.count(CSubNet(cjdnsAddr)) == 1);
+        BOOST_CHECK(loaded.count(ResolveSubNet("8.8.8.0/24")) == 1);
+        BOOST_CHECK(loaded.count(ResolveSubNet("2001:db8::/32")) == 1);
+    }
+
+    // 2. Legacy v1 banlist.dat (without BNV2 magic / ADDRV2_FORMAT) must still load
+    {
+        banmap_t legacyBans;
+        legacyBans.emplace(ResolveSubNet("8.8.4.4"), entry);
+        legacyBans.emplace(ResolveSubNet("2001:db8:1::/48"), entry);
+        CDataStream ssLegacy(SER_DISK, CLIENT_VERSION);
+        ssLegacy << FLATDATA(Params().MessageStart());
+        ssLegacy << legacyBans;
+        const uint256 csum = Hash(ssLegacy.begin(), ssLegacy.end());
+        ssLegacy << csum;
+
+        FILE* f = fsbridge::fopen(banPath, "wb");
+        BOOST_REQUIRE(f != nullptr);
+        const std::string bytes = ssLegacy.str();
+        BOOST_REQUIRE_EQUAL(fwrite(bytes.data(), 1, bytes.size(), f), bytes.size());
+        fclose(f);
+
+        CBanDB db;
+        banmap_t loadedLegacy;
+        BOOST_REQUIRE(db.Read(loadedLegacy));
+        BOOST_CHECK_EQUAL(loadedLegacy.size(), 2U);
+        BOOST_CHECK(loadedLegacy.count(ResolveSubNet("8.8.4.4")) == 1);
+        BOOST_CHECK(loadedLegacy.count(ResolveSubNet("2001:db8:1::/48")) == 1);
+    }
+
+    // 3. Truncated (< 32-byte) peers.dat and banlist.dat must return false cleanly without std::bad_alloc
+    for (size_t truncLen : {size_t(0), size_t(1), size_t(15), size_t(31)}) {
+        const std::vector<unsigned char> junk(truncLen, 0xAB);
+        {
+            FILE* f = fsbridge::fopen(peersPath, "wb");
+            BOOST_REQUIRE(f != nullptr);
+            if (truncLen > 0) {
+                BOOST_REQUIRE_EQUAL(fwrite(junk.data(), 1, truncLen, f), truncLen);
+            }
+            fclose(f);
+            CAddrDB addrDb;
+            CAddrMan am;
+            BOOST_CHECK(!addrDb.Read(am));
+            BOOST_CHECK_EQUAL(am.size(), 0U);
+        }
+        {
+            FILE* f = fsbridge::fopen(banPath, "wb");
+            BOOST_REQUIRE(f != nullptr);
+            if (truncLen > 0) {
+                BOOST_REQUIRE_EQUAL(fwrite(junk.data(), 1, truncLen, f), truncLen);
+            }
+            fclose(f);
+            CBanDB banDb;
+            banmap_t loaded;
+            BOOST_CHECK(!banDb.Read(loaded));
+            BOOST_CHECK(loaded.empty());
+        }
+    }
+
+    fs::remove(banPath);
+    fs::remove(peersPath);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

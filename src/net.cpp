@@ -815,8 +815,10 @@ bool CNode::ReceiveMsgBytes(const char* pch, unsigned int nBytes, bool& complete
     // BIP324 v2 auto-detect / handshake / decryption path
     std::vector<char> fallbackV1;
     if (fV2AutoDetect || fV2Transport) {
+        static constexpr size_t BIP324_HANDSHAKE_OVERHEAD =
+            BIP324Cipher::EXPANSION + BIP324Cipher::ELLSWIFT_PUBKEY_LEN + 4095U + BIP324Cipher::GARBAGE_TERMINATOR_LEN;
         const size_t nV2Cap = fPreHandshake
-            ? MAX_PRE_HANDSHAKE_MSG_BYTES
+            ? (MAX_PRE_HANDSHAKE_MSG_BYTES + BIP324_HANDSHAKE_OVERHEAD)
             : (static_cast<size_t>(MAX_PROTOCOL_MESSAGE_LENGTH) + BIP324Cipher::EXPANSION + 65536U);
         if (nBytes > nV2Cap || v2RecvBuf.size() > nV2Cap - nBytes) {
             LogPrint(BCLog::NET, "BIP324 receive buffer overflow peer=%d, disconnecting\n", id);

@@ -18,6 +18,11 @@
 #include "tinyformat.h"
 #include "util.h"
 
+namespace {
+static constexpr uint64_t MAX_ADDRDB_FILE_SIZE = 64ULL * 1024ULL * 1024ULL;
+static constexpr unsigned char BANLIST_V2_MAGIC[4] = {'B', 'N', 'V', '2'};
+} // namespace
+
 CBanDB::CBanDB()
 {
     pathBanlist = GetDataDir() / "banlist.dat";
@@ -30,9 +35,10 @@ bool CBanDB::Write(const banmap_t& banSet)
     GetRandBytes((unsigned char*)&randv, sizeof(randv));
     std::string tmpfn = strprintf("banlist.dat.%04x", randv);
 
-    // serialize banlist, checksum data up to that point, then append csum
-    CDataStream ssBanlist(SER_DISK, CLIENT_VERSION);
+    // Serialize banlist with ADDRV2_FORMAT so Tor v3 / I2P / CJDNS subnets persist across restarts.
+    CDataStream ssBanlist(SER_DISK, CLIENT_VERSION | ADDRV2_FORMAT);
     ssBanlist << FLATDATA(Params().MessageStart());
+    ssBanlist << FLATDATA(BANLIST_V2_MAGIC);
     ssBanlist << banSet;
     uint256 hash = Hash(ssBanlist.begin(), ssBanlist.end());
     ssBanlist << hash;
@@ -69,19 +75,19 @@ bool CBanDB::Read(banmap_t& banSet)
     if (filein.IsNull())
         return error("%s: Failed to open file %s", __func__, pathBanlist.string());
 
-    // use file size to size memory buffer
-    uint64_t fileSize = fs::file_size(pathBanlist);
-    uint64_t dataSize = 0;
-    // Don't try to resize to a negative number if file is small
-    if (fileSize >= sizeof(uint256))
-        dataSize = fileSize - sizeof(uint256);
-    std::vector<unsigned char> vchData;
-    vchData.resize(dataSize);
+    // Guard file size before subtracting sizeof(uint256) or resizing memory buffers
+    boost::system::error_code ec;
+    const uint64_t fileSize = fs::file_size(pathBanlist, ec);
+    if (ec || fileSize < sizeof(uint256) || fileSize > MAX_ADDRDB_FILE_SIZE)
+        return error("%s: Invalid file size (%llu) for %s", __func__, (unsigned long long)fileSize, pathBanlist.string());
+    const uint64_t dataSize = fileSize - sizeof(uint256);
+    std::vector<unsigned char> vchData(dataSize);
     uint256 hashIn;
 
     // read data and checksum from file
     try {
-        filein.read((char *)&vchData[0], dataSize);
+        if (dataSize > 0)
+            filein.read(reinterpret_cast<char*>(vchData.data()), dataSize);
         filein >> hashIn;
     }
     catch (const std::exception& e) {
@@ -105,7 +111,25 @@ bool CBanDB::Read(banmap_t& banSet)
         if (memcmp(pchMsgTmp, Params().MessageStart(), sizeof(pchMsgTmp)))
             return error("%s: Invalid network magic number", __func__);
 
-        // de-serialize address data into one CAddrMan object
+        // Prefer v2 (ADDRV2_FORMAT) when BANLIST_V2_MAGIC follows MessageStart; fallback to legacy v1 otherwise.
+        if (vchData.size() >= sizeof(pchMsgTmp) + sizeof(BANLIST_V2_MAGIC) &&
+            std::memcmp(vchData.data() + sizeof(pchMsgTmp), BANLIST_V2_MAGIC, sizeof(BANLIST_V2_MAGIC)) == 0) {
+            try {
+                const char* pV2Begin = reinterpret_cast<const char*>(vchData.data() + sizeof(pchMsgTmp) + sizeof(BANLIST_V2_MAGIC));
+                const char* pV2End = reinterpret_cast<const char*>(vchData.data() + vchData.size());
+                CDataStream ssV2(pV2Begin, pV2End, SER_DISK, CLIENT_VERSION | ADDRV2_FORMAT);
+                banmap_t v2BanSet;
+                ssV2 >> v2BanSet;
+                if (ssV2.empty()) {
+                    banSet = std::move(v2BanSet);
+                    return true;
+                }
+            } catch (const std::exception&) {
+                // Fall back to legacy v1 parsing in case legacy data collided with BANLIST_V2_MAGIC.
+            }
+        }
+
+        // Legacy v1 banlist deserialization (backward compatibility)
         ssBanlist >> banSet;
     }
     catch (const std::exception& e) {
@@ -166,19 +190,19 @@ bool CAddrDB::Read(CAddrMan& addr)
     if (filein.IsNull())
         return error("%s : Failed to open file %s", __func__, pathAddr.string());
 
-    // use file size to size memory buffer
-    uint64_t fileSize = fs::file_size(pathAddr);
-    uint64_t dataSize = fileSize - sizeof(uint256);
-    // Don't try to resize to a negative number if file is small
-    if (fileSize >= sizeof(uint256))
-        dataSize = fileSize - sizeof(uint256);
-    std::vector<unsigned char> vchData;
-    vchData.resize(dataSize);
+    // Guard file size before subtracting sizeof(uint256) or resizing memory buffers
+    boost::system::error_code ec;
+    const uint64_t fileSize = fs::file_size(pathAddr, ec);
+    if (ec || fileSize < sizeof(uint256) || fileSize > MAX_ADDRDB_FILE_SIZE)
+        return error("%s : Invalid file size (%llu) for %s", __func__, (unsigned long long)fileSize, pathAddr.string());
+    const uint64_t dataSize = fileSize - sizeof(uint256);
+    std::vector<unsigned char> vchData(dataSize);
     uint256 hashIn;
 
     // read data and checksum from file
     try {
-        filein.read((char*)&vchData[0], dataSize);
+        if (dataSize > 0)
+            filein.read(reinterpret_cast<char*>(vchData.data()), dataSize);
         filein >> hashIn;
     } catch (const std::exception& e) {
         return error("%s : Deserialize or I/O error - %s", __func__, e.what());

@@ -114,7 +114,7 @@ bool TxReconciliationTracker::IsPeerRegistered(NodeId peer_id) const
     return (it != m_peers.end() && it->second.registered);
 }
 
-bool TxReconciliationTracker::AddTxToReconcile(NodeId peer_id, const uint256& wtxid)
+bool TxReconciliationTracker::AddTxToReconcile(NodeId peer_id, const uint256& wtxid, int64_t eligible_time_us)
 {
     LOCK(m_cs);
     auto it = m_peers.find(peer_id);
@@ -129,7 +129,7 @@ bool TxReconciliationTracker::AddTxToReconcile(NodeId peer_id, const uint256& wt
         // Short ID 0 is reserved/invalid in GF(2^32) PinSketch -> fall back to standard INV.
         return false;
     }
-    st.recon_set.insert(wtxid);
+    st.recon_set.emplace(wtxid, eligible_time_us);
     return true;
 }
 
@@ -178,7 +178,15 @@ bool TxReconciliationTracker::MaybeBeginReconciliation(NodeId peer_id, int64_t n
         return false;
     }
 
-    st.round_snapshot.assign(st.recon_set.begin(), st.recon_set.end());
+    st.round_snapshot.clear();
+    for (const auto& kv : st.recon_set) {
+        if (kv.second <= 0 || kv.second <= now_us) {
+            st.round_snapshot.push_back(kv.first);
+        }
+    }
+    if (st.round_snapshot.empty()) {
+        return false;
+    }
     st.round_state = RoundState::AWAITING_SKETCH;
     st.round_start_time_us = now_us;
     st.next_recon_time_us = now_us + ERLAY_RECON_INTERVAL_US;
@@ -191,7 +199,7 @@ bool TxReconciliationTracker::MaybeBeginReconciliation(NodeId peer_id, int64_t n
     return true;
 }
 
-bool TxReconciliationTracker::BeginReconciliationNow(NodeId peer_id, uint16_t& set_size_out, uint16_t& q_out, uint16_t q_override)
+bool TxReconciliationTracker::BeginReconciliationNow(NodeId peer_id, uint16_t& set_size_out, uint16_t& q_out, uint16_t q_override, int64_t now_us)
 {
     LOCK(m_cs);
     auto it = m_peers.find(peer_id);
@@ -203,9 +211,18 @@ bool TxReconciliationTracker::BeginReconciliationNow(NodeId peer_id, uint16_t& s
         return false;
     }
 
-    st.round_snapshot.assign(st.recon_set.begin(), st.recon_set.end());
+    const int64_t effective_now = (now_us >= 0) ? now_us : GetTimeMicros();
+    st.round_snapshot.clear();
+    for (const auto& kv : st.recon_set) {
+        if (kv.second <= 0 || kv.second <= effective_now) {
+            st.round_snapshot.push_back(kv.first);
+        }
+    }
+    if (st.round_snapshot.empty()) {
+        return false;
+    }
     st.round_state = RoundState::AWAITING_SKETCH;
-    st.round_start_time_us = GetTimeMicros();
+    st.round_start_time_us = effective_now;
     st.last_capacity = 0;
     st.extended_once = false;
     ++st.round_id;
@@ -257,7 +274,12 @@ ReconResult TxReconciliationTracker::RespondToReqRecon(
             return ReconResult::RATE_LIMITED;
         }
 
-        st.round_snapshot.assign(st.recon_set.begin(), st.recon_set.end());
+        st.round_snapshot.clear();
+        for (const auto& kv : st.recon_set) {
+            if (kv.second <= 0 || kv.second <= effective_now) {
+                st.round_snapshot.push_back(kv.first);
+            }
+        }
         const size_t localSize = st.round_snapshot.size();
         const size_t remoteSize = static_cast<size_t>(remote_set_size);
 

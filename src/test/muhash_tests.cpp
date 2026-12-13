@@ -12,6 +12,7 @@
 #include "crypto/sha256.h"
 #include "index/coinstatsindex.h"
 #include "main.h"
+#include "pow.h"
 #include "primitives/block.h"
 #include "primitives/transaction.h"
 #include "script/script.h"
@@ -398,6 +399,28 @@ BOOST_AUTO_TEST_CASE(coinstatsindex_blocks_and_reorg_parity)
     BOOST_CHECK_EQUAL(stats2After.txouts, stats2.txouts);
     BOOST_CHECK_EQUAL(stats2After.total_amount, stats2.total_amount);
 
+    // Failed WriteBlock mid-block (after coinbase mutates m_muhash, tx1 fails undo count check)
+    // must cleanly roll back all in-memory MuHash/counter mutations
+    {
+        CBlock badBlock = block3;
+        badBlock.vtx[1] = spend2; // 1 input tx
+        CBlockUndo badUndo = undo3;
+        badUndo.vtxundo.resize(1);
+        badUndo.vtxundo[0].vprevout.clear(); // mismatched undo count triggers mid-block failure
+        BOOST_CHECK(!idx.WriteBlock(badBlock, pindex3, &badUndo));
+        BOOST_CHECK_EQUAL(idx.GetBestBlockHeight(), 2);
+        // Re-applying valid block 3 afterwards must yield identical stats3
+        pcoinsTip->SetBestBlock(pindex3->GetBlockHash());
+        BOOST_REQUIRE(idx.WriteBlock(block3, pindex3, &undo3));
+        CoinStatsEntry stats3Retry;
+        BOOST_REQUIRE(idx.LookupStats(pindex3, stats3Retry));
+        BOOST_CHECK(stats3Retry.muhash == stats3.muhash);
+        BOOST_CHECK_EQUAL(stats3Retry.txouts, stats3.txouts);
+        BOOST_CHECK_EQUAL(stats3Retry.total_amount, stats3.total_amount);
+        BOOST_REQUIRE(idx.UndoBlock(block3, pindex3, &undo3));
+        pcoinsTip->SetBestBlock(pindex2->GetBlockHash());
+    }
+
     chainActive.SetTip(nullptr);
     for (CBlockIndex* p : ownedIdx) {
         delete p;
@@ -425,12 +448,24 @@ BOOST_AUTO_TEST_CASE(assumevalid_should_verify_scripts_conditions)
     }
 
     const int64_t tBase = 1700000000;
-    b0.pprev = nullptr; b0.nHeight = 0; b0.nTime = tBase; b0.nChainWork = ArithToUint256(arith_uint256(100));
-    b1.pprev = &b0;     b1.nHeight = 1; b1.nTime = tBase + 60; b1.nChainWork = ArithToUint256(arith_uint256(200));
-    b2.pprev = &b1;     b2.nHeight = 2; b2.nTime = tBase + 120; b2.nChainWork = ArithToUint256(arith_uint256(300));
-    b3.pprev = &b2;     b3.nHeight = 3; b3.nTime = tBase + 60 * 60 * 24 * 15; b3.nChainWork = ArithToUint256(arith_uint256(400));
-    b4.pprev = &b3;     b4.nHeight = 4; b4.nTime = tBase + 60 * 60 * 24 * 16; b4.nChainWork = ArithToUint256(arith_uint256(500));
-    bFork.pprev = &b2;  bFork.nHeight = 3; bFork.nTime = tBase + 180; bFork.nChainWork = ArithToUint256(arith_uint256(450));
+    const Consensus::Params& consensus = Params().GetConsensus();
+    const uint32_t compactBits = 0x1e0ffff0U;
+    CBlockIndex workProbe;
+    workProbe.nBits = compactBits;
+    const arith_uint256 stepWork = UintToArith256(GetBlockProof(workProbe));
+    BOOST_REQUIRE(stepWork > 0);
+    const int64_t spacing = std::max<int64_t>(1, consensus.nTargetSpacing);
+    const uint64_t blocksOver14Days = (60ULL * 60ULL * 24ULL * 15ULL) / static_cast<uint64_t>(spacing) + 10ULL;
+
+    for (int i = 0; i < 6; ++i) {
+        nodes[i]->nBits = compactBits;
+    }
+    b0.pprev = nullptr; b0.nHeight = 0; b0.nTime = tBase; b0.nChainWork = ArithToUint256(stepWork * 1);
+    b1.pprev = &b0;     b1.nHeight = 1; b1.nTime = tBase + 60; b1.nChainWork = ArithToUint256(stepWork * 2);
+    b2.pprev = &b1;     b2.nHeight = 2; b2.nTime = tBase + 120; b2.nChainWork = ArithToUint256(stepWork * 3);
+    b3.pprev = &b2;     b3.nHeight = 3; b3.nTime = tBase + 60 * 60 * 24 * 15; b3.nChainWork = ArithToUint256(stepWork * blocksOver14Days);
+    b4.pprev = &b3;     b4.nHeight = 4; b4.nTime = tBase + 60 * 60 * 24 * 16; b4.nChainWork = ArithToUint256(stepWork * (blocksOver14Days + 100ULL));
+    bFork.pprev = &b2;  bFork.nHeight = 3; bFork.nTime = tBase + 180; bFork.nChainWork = ArithToUint256(stepWork * (blocksOver14Days + 50ULL));
     for (int i = 1; i < 6; ++i) {
         nodes[i]->BuildSkip();
     }
@@ -450,18 +485,23 @@ BOOST_AUTO_TEST_CASE(assumevalid_should_verify_scripts_conditions)
         cleanup.keys.push_back(hashes[i]);
     }
 
-    const Consensus::Params& consensus = Params().GetConsensus();
     fVerifyingBlocks = false;
     pindexBestHeader = &b4;
     hashAssumeValid = h3;
-    nMinimumChainWork = arith_uint256(450);
+    const arith_uint256 validMinWork = stepWork * (blocksOver14Days + 50ULL);
+    nMinimumChainWork = validMinWork;
 
-    // All 6 conditions satisfied for b1 (> 14 days old, ancestor of b3, b4 descendant of b3, work >= 450)
+    // All conditions satisfied for b1 (> 14 days work & time, ancestor of b3, b4 descendant of b3, work >= min)
     BOOST_CHECK(!ShouldVerifyScripts(&b1, consensus));
-    // b2 is also > 14 days older than b4 (16d - 120s > 14d)
+    // b2 also has > 14 days equivalent work & timestamp distance vs b4
     BOOST_CHECK(!ShouldVerifyScripts(&b2, consensus));
     // Genesis height 0 always returns true
     BOOST_CHECK(ShouldVerifyScripts(&b0, consensus));
+
+    // Condition 0: nMinimumChainWork == 0 disables assumevalid bypass -> true
+    nMinimumChainWork = 0;
+    BOOST_CHECK(ShouldVerifyScripts(&b1, consensus));
+    nMinimumChainWork = validMinWork;
 
     // Condition 1: hashAssumeValid disabled -> true
     hashAssumeValid.SetNull();
@@ -486,12 +526,26 @@ BOOST_AUTO_TEST_CASE(assumevalid_should_verify_scripts_conditions)
     b4.nStatus &= ~BLOCK_FAILED_VALID;
 
     // Condition 5: nMinimumChainWork above best header work -> true
-    nMinimumChainWork = arith_uint256(501);
+    nMinimumChainWork = UintToArith256(b4.nChainWork) + 1;
     BOOST_CHECK(ShouldVerifyScripts(&b1, consensus));
-    nMinimumChainWork = arith_uint256(450);
+    nMinimumChainWork = validMinWork;
 
-    // Condition 6: block within 14-day window of best header time -> true (b3 is only 1 day old vs b4)
+    // Condition 6a: block within 14-day equivalent-work/time window of best header -> true
     BOOST_CHECK(ShouldVerifyScripts(&b3, consensus));
+
+    // Condition 6b: forged +16d timestamp without >= 14d equivalent proof-of-work -> true
+    b3.nChainWork = ArithToUint256(stepWork * 10);
+    b4.nChainWork = ArithToUint256(stepWork * 11);
+    nMinimumChainWork = stepWork * 5;
+    BOOST_CHECK(ShouldVerifyScripts(&b1, consensus));
+
+    // Condition 6c: zero nBits (GetBlockProof == 0) fails closed -> true
+    b3.nChainWork = ArithToUint256(stepWork * blocksOver14Days);
+    b4.nChainWork = ArithToUint256(stepWork * (blocksOver14Days + 100ULL));
+    nMinimumChainWork = validMinWork;
+    b4.nBits = 0;
+    BOOST_CHECK(ShouldVerifyScripts(&b1, consensus));
+    b4.nBits = compactBits;
 }
 
 BOOST_AUTO_TEST_SUITE_END()

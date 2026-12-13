@@ -30,6 +30,7 @@ static constexpr int64_t MAX_OFFER_CLOCK_SKEW_SECS = 10 * 60;
 static constexpr size_t MAX_OFFER_CONTACT_LEN = 64;
 static constexpr size_t MAX_OFFERS_IN_POOL = 256;
 static constexpr int OFFER_MIN_FUNDS_CONFS = 15;
+static constexpr int64_t OFFER_MIN_P2P_REPLACE_INTERVAL_SECS = 600;
 static constexpr uint32_t DEFAULT_OFFER_CSV_LOCK = 8640; // ~3 days on 30s blocks
 static constexpr const char* OFFER_PACKAGE_PREFIX = "KTSMOFFER1:";
 
@@ -176,7 +177,7 @@ private:
 
 public:
     OfferAddResult AddOffer(const CSharedMNOffer& offer, OfferSource source, const CCoinsViewCache& view,
-                            int nTipHeight, int64_t nNow, std::string& strErr);
+                            int nTipHeight, int64_t nNow, std::string& strErr, bool fAlreadyCheckedContextFree = false);
     /** Drop expired offers and offers whose proof-of-funds is no longer valid. Returns number removed. */
     size_t RemoveStale(const CCoinsViewCache& view, int nTipHeight, int64_t nNow);
     bool GetOffer(const uint256& id, COfferEntry& entryOut) const;

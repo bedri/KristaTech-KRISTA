@@ -11,6 +11,8 @@
 
 #include "test/test_kristatech.h"
 
+#include <limits>
+
 #include <boost/test/unit_test.hpp>
 
 BOOST_FIXTURE_TEST_SUITE(policyestimator_tests, BasicTestingSetup)
@@ -300,6 +302,86 @@ BOOST_AUTO_TEST_CASE(ThreeHorizonEstimatorAndPersistence)
         mpoolLegacy.ReadFeeEstimates(filein);
     }
     BOOST_CHECK_GT(mpoolLegacy.estimateSmartFee(12, nullptr, true).GetFeePerK(), 0);
+
+    // Legacy v1 file with custom non-default bucket count (e.g. from older -minrelaytxfee) must
+    // align short/long horizon buckets so removeTx never indexes out-of-bounds
+    {
+        std::vector<double> customBuckets = {5000.0, 10000.0, 20000.0, INF_FEERATE};
+        TxConfirmStats customFee;
+        customFee.Initialize(customBuckets, MAX_BLOCK_CONFIRMS, DEFAULT_DECAY, 1);
+        const fs::path v1CustomPath = tempDir / "fee_estimates_v1_custom.dat";
+        {
+            CAutoFile fileout(fsbridge::fopen(v1CustomPath, "wb"), SER_DISK, CLIENT_VERSION);
+            BOOST_REQUIRE(!fileout.IsNull());
+            fileout << 1000000 << CLIENT_VERSION << 10;
+            customFee.Write(fileout);
+        }
+        CTxMemPool mpoolCustomV1(CFeeRate(1000));
+        {
+            CAutoFile filein(fsbridge::fopen(v1CustomPath, "rb"), SER_DISK, CLIENT_VERSION);
+            BOOST_REQUIRE(!filein.IsNull());
+            BOOST_CHECK(mpoolCustomV1.ReadFeeEstimates(filein));
+        }
+        // Removing an entry mapped to any valid bucket must stay in-bounds across all horizons
+        mpoolCustomV1.addUnchecked(tx.GetHash(), entry.Fee(50000).Time(GetTime()).Priority(0).Height(10).FromTx(tx, &mpoolCustomV1));
+        std::list<CTransaction> dummy;
+        mpoolCustomV1.remove(tx, dummy, false);
+    }
+
+    // Out-of-range removeTx bucketIndex must safely no-op without OOB memory access
+    {
+        std::vector<double> b = {1000.0, 2000.0, INF_FEERATE};
+        TxConfirmStats stats;
+        stats.Initialize(b, 4, DEFAULT_DECAY, 1);
+        stats.removeTx(1, 2, 9999);
+        stats.removeTx(1, 10, 9999);
+    }
+
+    // Corrupt NaN decay must be rejected
+    {
+        const fs::path nanPath = tempDir / "fee_estimates_nan.dat";
+        std::vector<double> b = {1000.0, 2000.0, INF_FEERATE};
+        TxConfirmStats validStats;
+        validStats.Initialize(b, 4, DEFAULT_DECAY, 1);
+        {
+            CAutoFile fileout(fsbridge::fopen(nanPath, "wb"), SER_DISK, CLIENT_VERSION);
+            BOOST_REQUIRE(!fileout.IsNull());
+            fileout << 1000000 << CLIENT_VERSION << 1;
+            fileout << std::numeric_limits<double>::quiet_NaN();
+            fileout << b;
+            fileout << std::vector<double>(3, 0.0);
+            fileout << std::vector<double>(3, 0.0);
+            fileout << std::vector<std::vector<double>>(4, std::vector<double>(3, 0.0));
+        }
+        CTxMemPool mpoolNan(CFeeRate(1000));
+        CAutoFile filein(fsbridge::fopen(nanPath, "rb"), SER_DISK, CLIENT_VERSION);
+        BOOST_REQUIRE(!filein.IsNull());
+        BOOST_CHECK(!mpoolNan.ReadFeeEstimates(filein));
+    }
+
+    // Mismatched v2 horizon buckets must fail cleanly without leaving partial state
+    {
+        const fs::path mismatchPath = tempDir / "fee_estimates_mismatch.dat";
+        std::vector<double> b1 = {1000.0, 2000.0, 4000.0, INF_FEERATE};
+        std::vector<double> b2 = {1000.0, 4000.0, INF_FEERATE};
+        TxConfirmStats med, shrt, lng;
+        med.Initialize(b1, MAX_BLOCK_CONFIRMS, DEFAULT_DECAY, 1);
+        shrt.Initialize(b2, SHORT_BLOCK_PERIODS, SHORT_DECAY, SHORT_SCALE);
+        lng.Initialize(b1, LONG_BLOCK_PERIODS, LONG_DECAY, LONG_SCALE);
+        {
+            CAutoFile fileout(fsbridge::fopen(mismatchPath, "wb"), SER_DISK, CLIENT_VERSION);
+            BOOST_REQUIRE(!fileout.IsNull());
+            fileout << 1000000 << CLIENT_VERSION << 5;
+            med.Write(fileout);
+            fileout << static_cast<uint32_t>(0x4B544632U);
+            shrt.Write(fileout);
+            lng.Write(fileout);
+        }
+        CTxMemPool mpoolMismatch(CFeeRate(1000));
+        CAutoFile filein(fsbridge::fopen(mismatchPath, "rb"), SER_DISK, CLIENT_VERSION);
+        BOOST_REQUIRE(!filein.IsNull());
+        BOOST_CHECK(!mpoolMismatch.ReadFeeEstimates(filein));
+    }
 
     fs::remove_all(tempDir);
 }

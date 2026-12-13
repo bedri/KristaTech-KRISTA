@@ -286,4 +286,31 @@ BOOST_AUTO_TEST_CASE(offer_transient_vs_invalid_classification)
     }
 }
 
+BOOST_AUTO_TEST_CASE(offer_p2p_replacement_cooldown_and_prechecked_flag)
+{
+    CSharedMNOfferManager mgr;
+    std::string err;
+    const CKey key = NewKey();
+    const COutPoint funds = AddFunds(key, 2000 * COIN);
+
+    const CSharedMNOffer initial = MakeOffer(key, funds, NOW - OFFER_MIN_P2P_REPLACE_INTERVAL_SECS);
+    BOOST_REQUIRE(mgr.AddOffer(initial, OfferSource::P2P, view, TIP_HEIGHT, NOW, err, /*fAlreadyCheckedContextFree=*/true) == OfferAddResult::ADDED);
+
+    // P2P replacement within < OFFER_MIN_P2P_REPLACE_INTERVAL_SECS must be rejected as TRANSIENT
+    const CSharedMNOffer tooSoon = MakeOffer(key, funds, NOW - OFFER_MIN_P2P_REPLACE_INTERVAL_SECS + 60, {4000, 3000, 3000}, 1);
+    BOOST_CHECK(mgr.AddOffer(tooSoon, OfferSource::P2P, view, TIP_HEIGHT, NOW, err, /*fAlreadyCheckedContextFree=*/true) == OfferAddResult::TRANSIENT);
+    BOOST_CHECK(mgr.HaveOffer(initial.GetId()));
+    BOOST_CHECK(!mgr.HaveOffer(tooSoon.GetId()));
+
+    // P2P replacement once cooldown elapses succeeds cleanly with fAlreadyCheckedContextFree=true
+    const CSharedMNOffer allowed = MakeOffer(key, funds, NOW, {4000, 3000, 3000}, 1);
+    BOOST_CHECK(mgr.AddOffer(allowed, OfferSource::P2P, view, TIP_HEIGHT, NOW, err, /*fAlreadyCheckedContextFree=*/true) == OfferAddResult::REPLACED);
+    BOOST_CHECK(!mgr.HaveOffer(initial.GetId()));
+    BOOST_CHECK(mgr.HaveOffer(allowed.GetId()));
+
+    // Local wallet updates are exempt from the P2P replacement cooldown
+    const CSharedMNOffer localUpdate = MakeOffer(key, funds, NOW + 10, {3000, 3500, 3500}, 2);
+    BOOST_CHECK(mgr.AddOffer(localUpdate, OfferSource::LOCAL, view, TIP_HEIGHT, NOW + 10, err) == OfferAddResult::REPLACED);
+}
+
 BOOST_AUTO_TEST_SUITE_END()

@@ -284,7 +284,9 @@ bool BlockFilterIndex::RewindTo(const CBlockIndex* pindex_target)
     uint256 target_header;
     if (pindex_target) {
         uint256 unused_hash;
-        ReadHashAndHeaderFromDB(pindex_target->GetBlockHash(), unused_hash, target_header);
+        if (!ReadHashAndHeaderFromDB(pindex_target->GetBlockHash(), unused_hash, target_header)) {
+            return error("%s: missing filter header for target height %d", __func__, pindex_target->nHeight);
+        }
         batch.Write(DB_BEST_BLOCK, chainActive.GetLocator(pindex_target));
     } else {
         batch.Erase(DB_BEST_BLOCK);

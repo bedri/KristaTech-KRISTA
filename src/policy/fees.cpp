@@ -14,6 +14,8 @@
 #include "txmempool.h"
 #include "util.h"
 
+#include <cmath>
+
 void TxConfirmStats::Initialize(std::vector<double>& defaultBuckets,
                                 unsigned int maxPeriods, double _decay, unsigned int _scale)
 {
@@ -204,18 +206,33 @@ void TxConfirmStats::Read(CAutoFile& filein, unsigned int _scale)
     size_t numBuckets;
 
     filein >> fileDecay;
-    if (fileDecay <= 0 || fileDecay >= 1)
-        throw std::runtime_error("Corrupt estimates file. Decay must be between 0 and 1 (non-inclusive)");
+    if (!std::isfinite(fileDecay) || fileDecay <= 0.0 || fileDecay >= 1.0)
+        throw std::runtime_error("Corrupt estimates file. Decay must be finite and between 0 and 1 (non-inclusive)");
     filein >> fileBuckets;
     numBuckets = fileBuckets.size();
     if (numBuckets <= 1 || numBuckets > 1000)
         throw std::runtime_error("Corrupt estimates file. Must have between 2 and 1000 feerate buckets");
+    for (size_t i = 0; i < numBuckets; ++i) {
+        if (!std::isfinite(fileBuckets[i]) || fileBuckets[i] < 0.0 || (i > 0 && fileBuckets[i] <= fileBuckets[i - 1])) {
+            throw std::runtime_error("Corrupt estimates file. Feerate buckets must be finite, non-negative, and strictly increasing");
+        }
+    }
     filein >> fileAvg;
     if (fileAvg.size() != numBuckets)
         throw std::runtime_error("Corrupt estimates file. Mismatch in feerate average bucket count");
+    for (double v : fileAvg) {
+        if (!std::isfinite(v) || v < 0.0) {
+            throw std::runtime_error("Corrupt estimates file. Invalid feerate average value");
+        }
+    }
     filein >> fileTxCtAvg;
     if (fileTxCtAvg.size() != numBuckets)
         throw std::runtime_error("Corrupt estimates file. Mismatch in tx count bucket count");
+    for (double v : fileTxCtAvg) {
+        if (!std::isfinite(v) || v < 0.0) {
+            throw std::runtime_error("Corrupt estimates file. Invalid tx count average value");
+        }
+    }
     filein >> fileConfAvg;
     maxConfirms = fileConfAvg.size();
     if (maxConfirms <= 0 || maxConfirms > 6 * 24 * 7) // one week
@@ -223,6 +240,11 @@ void TxConfirmStats::Read(CAutoFile& filein, unsigned int _scale)
     for (unsigned int i = 0; i < maxConfirms; i++) {
         if (fileConfAvg[i].size() != numBuckets)
             throw std::runtime_error("Corrupt estimates file. Mismatch in feerate conf average bucket count");
+        for (double v : fileConfAvg[i]) {
+            if (!std::isfinite(v) || v < 0.0) {
+                throw std::runtime_error("Corrupt estimates file. Invalid conf average value");
+            }
+        }
     }
     // Now that we've processed the entire feerate estimate data file and not
     // thrown any errors, we can copy it to our data structures
@@ -267,6 +289,10 @@ unsigned int TxConfirmStats::NewTx(unsigned int nBlockHeight, double val)
 
 void TxConfirmStats::removeTx(unsigned int entryHeight, unsigned int nBestSeenHeight, unsigned int bucketindex)
 {
+    if (unconfTxs.empty() || bucketindex >= oldUnconfTxs.size() || bucketindex >= unconfTxs[0].size()) {
+        LogPrint(BCLog::ESTIMATEFEE, "Blockpolicy error, out-of-range bucketIndex=%u for removeTx\n", bucketindex);
+        return;
+    }
     int blocksAgo = static_cast<int>(nBestSeenHeight / scale) - static_cast<int>(entryHeight / scale);
     if (nBestSeenHeight == 0)  // the BlockPolicyEstimator hasn't seen any blocks yet
         blocksAgo = 0;
@@ -604,18 +630,45 @@ void CBlockPolicyEstimator::Write(CAutoFile& fileout)
 
 void CBlockPolicyEstimator::Read(CAutoFile& filein, int nFileVersion)
 {
-    int nFileBestSeenHeight;
+    int nFileBestSeenHeight = 0;
     filein >> nFileBestSeenHeight;
-    feeStats.Read(filein, 1);
-    nBestSeenHeight = nFileBestSeenHeight;
+
+    TxConfirmStats tmpFee;
+    tmpFee.Read(filein, 1);
+
+    TxConfirmStats tmpShort;
+    TxConfirmStats tmpLong;
+    bool loadedV2 = false;
+    bool sawMarker = false;
     try {
         uint32_t marker = 0;
         filein >> marker;
-        if (marker == FEE_ESTIMATES_V2_MARKER) {
-            shortStats.Read(filein, SHORT_SCALE);
-            longStats.Read(filein, LONG_SCALE);
+        sawMarker = true;
+        if (marker != FEE_ESTIMATES_V2_MARKER) {
+            throw std::runtime_error("Corrupt estimates file. Invalid horizon marker");
         }
-    } catch (const std::exception&) {
+        tmpShort.Read(filein, SHORT_SCALE);
+        tmpLong.Read(filein, LONG_SCALE);
+        loadedV2 = true;
+    } catch (const std::ios_base::failure&) {
+        if (sawMarker) {
+            throw;
+        }
         // Legacy v1 fee_estimates.dat files only serialize the medium horizon (feeStats).
     }
+
+    if (loadedV2) {
+        if (tmpShort.GetBuckets() != tmpFee.GetBuckets() || tmpLong.GetBuckets() != tmpFee.GetBuckets()) {
+            throw std::runtime_error("Corrupt estimates file. Bucket mismatch across estimation horizons");
+        }
+    } else {
+        std::vector<double> fallbackBuckets = tmpFee.GetBuckets();
+        tmpShort.Initialize(fallbackBuckets, SHORT_BLOCK_PERIODS, SHORT_DECAY, SHORT_SCALE);
+        tmpLong.Initialize(fallbackBuckets, LONG_BLOCK_PERIODS, LONG_DECAY, LONG_SCALE);
+    }
+
+    nBestSeenHeight = nFileBestSeenHeight;
+    feeStats = std::move(tmpFee);
+    shortStats = std::move(tmpShort);
+    longStats = std::move(tmpLong);
 }

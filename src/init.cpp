@@ -1331,6 +1331,10 @@ bool AppInit2()
         nMinimumChainWork = 0;
     }
 
+    if (!hashAssumeValid.IsNull() && nMinimumChainWork == 0) {
+        LogPrintf("AppInit2: WARNING: -assumevalid is set without a non-zero -minimumchainwork; script verification will remain enabled\n");
+    }
+
     ClearTrustedAssumeutxo();
     if (mapMultiArgs.count("-assumeutxo")) {
         for (const std::string& arg : mapMultiArgs["-assumeutxo"]) {

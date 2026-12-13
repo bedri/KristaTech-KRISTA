@@ -511,6 +511,7 @@ public:
     //! Return the number of (unique) addresses in all tables.
     size_t size() const
     {
+        LOCK(cs);
         return vRandom.size();
     }
 

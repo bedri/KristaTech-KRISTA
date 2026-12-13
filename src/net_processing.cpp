@@ -218,6 +218,8 @@ static std::map<NodeId, PeerTokenBucketEntry> mapPeerGetBlocksRate GUARDED_BY(cs
 static std::map<NodeId, PeerRateLimitEntry> mapPeerCmpctBlockRate GUARDED_BY(cs_p2p_rate);
 static std::map<NodeId, PeerRateLimitEntry> mapPeerGetBlockTxnRate GUARDED_BY(cs_p2p_rate);
 static std::map<NodeId, PeerRateLimitEntry> mapPeerShmnOfferRate GUARDED_BY(cs_p2p_rate);
+static std::map<NodeId, PeerRateLimitEntry> mapPeerShmnOfferTransientRate GUARDED_BY(cs_p2p_rate);
+static constexpr int SHMN_OFFER_MAX_TRANSIENT_PER_WINDOW = 8;
 
 // Must be invoked with NO locks held. Automatically assembles vQuorumSig and submits a cached
 // PROPOSEBLOCK via ProcessNewBlock once >= threshold quorum shares arrive (preserving a short
@@ -372,12 +374,15 @@ static bool PeerKnowsHashLocked(const std::map<NodeId, std::deque<uint256>>& tab
     return std::find(it->second.begin(), it->second.end(), hash) != it->second.end();
 }
 
+static constexpr int64_t HEADERS_PRESYNC_IDLE_TIMEOUT_SECS = 60;
+
 struct HeadersSyncState {
     std::vector<CBlockHeader> vHeadersBuffer;
     arith_uint256 nBaseWork;
     arith_uint256 nAccumulatedWork;
     uint256 hashLast;
     size_t nPresyncBytes{0};
+    int64_t nLastUpdateTime{0};
     int nLastHeight{0};
     uint32_t nBaseBits{0};
     uint32_t nLastBits{0};
@@ -391,6 +396,19 @@ static void EraseHeadersSyncStateLocked(NodeId id) EXCLUSIVE_LOCKS_REQUIRED(cs_m
     if (it != mapHeadersSyncState.end()) {
         nTotalPresyncBytes -= std::min(nTotalPresyncBytes, it->second.nPresyncBytes);
         mapHeadersSyncState.erase(it);
+    }
+}
+
+static void EvictIdleHeadersSyncStatesLocked(int64_t nNow, NodeId skipPeer) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+{
+    for (auto it = mapHeadersSyncState.begin(); it != mapHeadersSyncState.end(); ) {
+        if (it->first != skipPeer && it->second.nLastUpdateTime > 0 &&
+            (nNow - it->second.nLastUpdateTime) > HEADERS_PRESYNC_IDLE_TIMEOUT_SECS) {
+            nTotalPresyncBytes -= std::min(nTotalPresyncBytes, it->second.nPresyncBytes);
+            it = mapHeadersSyncState.erase(it);
+        } else {
+            ++it;
+        }
     }
 }
 
@@ -702,6 +720,7 @@ void FinalizeNode(NodeId nodeid, bool& fUpdateConnectionTime)
         mapPeerCmpctBlockRate.erase(nodeid);
         mapPeerGetBlockTxnRate.erase(nodeid);
         mapPeerShmnOfferRate.erase(nodeid);
+        mapPeerShmnOfferTransientRate.erase(nodeid);
     }
     for (auto itSrc = mapBlockSource.begin(); itSrc != mapBlockSource.end(); ) {
         if (itSrc->second == nodeid) {
@@ -1052,7 +1071,8 @@ bool static AlreadyHave(const CInv& inv) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
     case MSG_BLOCK: {
         auto mi = mapBlockIndex.find(inv.hash);
         return mi != mapBlockIndex.end() && mi->second &&
-               (mi->second->nStatus & (BLOCK_HAVE_DATA | BLOCK_FAILED_MASK));
+               ((mi->second->nStatus & (BLOCK_HAVE_DATA | BLOCK_FAILED_MASK)) ||
+                ((fHavePruned || fAssumeUtxoLoaded) && chainActive.Contains(mi->second)));
     }
 
     case MSG_SHMN_OFFER:
@@ -1079,6 +1099,7 @@ static void RelayTransaction(const CTransaction& tx, CConnman& connman)
 {
     const uint256& txid = tx.GetHash();
     const uint256& wtxid = tx.GetWitnessHash();
+    const int64_t nNowMicros = GetTimeMicros();
     size_t floodedOutboundErlay = 0;
     connman.ForEachNode([&](CNode* pnode)
     {
@@ -1098,7 +1119,10 @@ static void RelayTransaction(const CTransaction& tx, CConnman& connman)
             pnode->PushTxInventory(txid, wtxid);
             return;
         }
-        if (!g_txreconciliation.AddTxToReconcile(pnode->GetId(), wtxid)) {
+        const int64_t nEligibleUs = PoissonNextSend(
+            nNowMicros,
+            pnode->fInbound ? erlay::ERLAY_INBOUND_TRICKLE_AVG_SECS : erlay::ERLAY_OUTBOUND_TRICKLE_AVG_SECS);
+        if (!g_txreconciliation.AddTxToReconcile(pnode->GetId(), wtxid, nEligibleUs)) {
             pnode->PushTxInventory(txid, wtxid);
         }
     });
@@ -1342,6 +1366,8 @@ bool ProcessHeadersMessage(CNode* pfrom, CDataStream& vRecv, CConnman& connman)
         // HeadersSyncState low-work pre-sync protection: avoid polluting mapBlockIndex
         // with large low-work header chains before cumulative work reaches threshold.
         {
+            const int64_t nPresyncNow = GetTime();
+            EvictIdleHeadersSyncStatesLocked(nPresyncNow, pfrom->GetId());
             auto itSync = mapHeadersSyncState.find(pfrom->GetId());
             if (!headers.empty()) {
                 const arith_uint256 nThresholdWork = chainActive.Tip() ? (UintToArith256(chainActive.Tip()->nChainWork) / 2) : arith_uint256(0);
@@ -1360,6 +1386,7 @@ bool ProcessHeadersMessage(CNode* pfrom, CDataStream& vRecv, CConnman& connman)
                         syncState.nBaseWork = UintToArith256(pindexPrevFirst->nChainWork);
                         syncState.nAccumulatedWork = arith_uint256(0);
                         syncState.nPresyncBytes = 0;
+                        syncState.nLastUpdateTime = nPresyncNow;
                         syncState.nLastHeight = pindexPrevFirst->nHeight;
                         syncState.nBaseBits = pindexPrevFirst->nBits;
                         syncState.nLastBits = pindexPrevFirst->nBits;
@@ -1383,11 +1410,19 @@ bool ProcessHeadersMessage(CNode* pfrom, CDataStream& vRecv, CConnman& connman)
                             return error("headers presync buffer exceeded without sufficient work");
                         }
                         const size_t hdrBytes = ::GetSerializeSize(hdr, SER_NETWORK, PROTOCOL_VERSION);
-                        if (syncState.nPresyncBytes + hdrBytes > MAX_PRESYNC_BYTES ||
-                            nTotalPresyncBytes + hdrBytes > MAX_GLOBAL_PRESYNC_BYTES) {
+                        if (syncState.nPresyncBytes + hdrBytes > MAX_PRESYNC_BYTES) {
                             Misbehaving(pfrom->GetId(), 20);
                             EraseHeadersSyncStateLocked(pfrom->GetId());
                             return error("headers presync byte cap exceeded");
+                        }
+                        if (nTotalPresyncBytes + hdrBytes > MAX_GLOBAL_PRESYNC_BYTES) {
+                            EvictIdleHeadersSyncStatesLocked(GetTime(), pfrom->GetId());
+                        }
+                        if (nTotalPresyncBytes + hdrBytes > MAX_GLOBAL_PRESYNC_BYTES) {
+                            LogPrint(BCLog::NET, "Global headers presync byte cap reached (%u bytes), dropping presync buffer for peer=%d without penalty\n",
+                                     static_cast<unsigned int>(nTotalPresyncBytes), pfrom->GetId());
+                            EraseHeadersSyncStateLocked(pfrom->GetId());
+                            return true;
                         }
                         const int nHdrHeight = syncState.nLastHeight + 1;
                         arith_uint256 bnTarget;
@@ -1411,6 +1446,7 @@ bool ProcessHeadersMessage(CNode* pfrom, CDataStream& vRecv, CConnman& connman)
                             }
                         }
                         syncState.nPresyncBytes += hdrBytes;
+                        syncState.nLastUpdateTime = nPresyncNow;
                         nTotalPresyncBytes += hdrBytes;
                         syncState.vHeadersBuffer.push_back(hdr);
                         syncState.hashLast = hdr.GetHash();
@@ -2653,7 +2689,8 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             } else {
                 auto miBlock = mapBlockIndex.find(hashBlock);
                 fHaveBlock = (miBlock != mapBlockIndex.end() && miBlock->second &&
-                              (miBlock->second->nStatus & (BLOCK_HAVE_DATA | BLOCK_FAILED_MASK)));
+                              ((miBlock->second->nStatus & (BLOCK_HAVE_DATA | BLOCK_FAILED_MASK)) ||
+                               ((fHavePruned || fAssumeUtxoLoaded) && chainActive.Contains(miBlock->second))));
             }
         }
 
@@ -4518,11 +4555,23 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
                 return true;
             }
             addRes = sharedmn::g_sharedMNOffers.AddOffer(offer, sharedmn::OfferSource::P2P, *pcoinsTip,
-                                                         std::max(0, chainActive.Height()), nNow, strErr);
+                                                         std::max(0, chainActive.Height()), nNow, strErr,
+                                                         /*fAlreadyCheckedContextFree=*/true);
         }
         if (addRes == sharedmn::OfferAddResult::TRANSIENT) {
             LogPrintf("ProcessMessage: shmnoffer: Transient check failed for offer %s from peer=%d: %s\n",
                       offerId.ToString(), pfrom->GetId(), strErr);
+            if (!pfrom->fWhitelisted) {
+                bool fPenalize = false;
+                {
+                    LOCK(cs_p2p_rate);
+                    fPenalize = !CheckSlidingRateLimitLocked(mapPeerShmnOfferTransientRate, pfrom->GetId(), GetTime(), 60, SHMN_OFFER_MAX_TRANSIENT_PER_WINDOW);
+                }
+                if (fPenalize) {
+                    LOCK(cs_main);
+                    Misbehaving(pfrom->GetId(), 10);
+                }
+            }
             return true;
         }
         if (addRes == sharedmn::OfferAddResult::INVALID) {

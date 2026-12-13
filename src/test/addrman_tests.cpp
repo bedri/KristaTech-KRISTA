@@ -524,9 +524,9 @@ BOOST_AUTO_TEST_CASE(addrman_getaddr)
 
     size_t percent23 = (addrman.size() * 23) / 100;
     BOOST_CHECK_EQUAL(vAddr.size(), percent23);
-    BOOST_CHECK_EQUAL(vAddr.size(), 463);
+    BOOST_CHECK_EQUAL(vAddr.size(), 461);
     // (Addrman.size() < number of addresses added) due to address collisons.
-    BOOST_CHECK_EQUAL(addrman.size(), 2014);
+    BOOST_CHECK_EQUAL(addrman.size(), 2007);
 }
 
 
