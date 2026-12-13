@@ -1147,6 +1147,12 @@ void SQLiteEnv::ReleaseDb(const std::string& strFile)
 void SQLiteEnv::CloseDb(const std::string& strFile)
 {
     LOCK(cs_db);
+    auto itUse = mapFileUseCount.find(strFile);
+    if (itUse != mapFileUseCount.end() && itUse->second > 0) {
+        LogPrintf("SQLiteEnv::CloseDb: refusing to close busy database %s (refcount=%d)\n",
+                  strFile, itUse->second);
+        return;
+    }
     auto it = mapDb.find(strFile);
     if (it != mapDb.end()) {
         if (it->second) {
@@ -1155,7 +1161,6 @@ void SQLiteEnv::CloseDb(const std::string& strFile)
         }
         mapDb.erase(it);
     }
-    auto itUse = mapFileUseCount.find(strFile);
     if (itUse != mapFileUseCount.end() && itUse->second == 0) {
         mapFileUseCount.erase(itUse);
     }

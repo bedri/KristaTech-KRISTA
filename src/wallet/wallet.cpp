@@ -580,6 +580,19 @@ bool CWallet::ImportDescriptorRecord(const std::string& descStr,
     }
 
     const std::string canonicalPublic = parsed->ToString();
+    if (canonicalPublic.find("/*h") != std::string::npos ||
+        canonicalPublic.find("/*'") != std::string::npos) {
+        errOut = "Hardened wildcard descriptors (*h / *') are not supported for wallet import";
+        return false;
+    }
+    {
+        std::string rtErr;
+        auto rtParsed = ParseDescriptor(canonicalPublic, rtErr, /*requireChecksum=*/true);
+        if (!rtParsed) {
+            errOut = strprintf("Canonical descriptor round-trip validation failed: %s", rtErr);
+            return false;
+        }
+    }
     const uint256 id = ComputeDescriptorId(canonicalPublic);
 
     // For active descriptors matching same type & internal flag, deactivate earlier ones cleanly
@@ -690,26 +703,47 @@ bool CWallet::SetupDefaultDescriptors(bool deactivateExisting)
         {86, "tr(", ")"},
     };
 
+    auto cleanseExtKey = [](CExtKey& k) {
+        memory_cleanse(k.chaincode.begin(), k.chaincode.size());
+    };
+    bool okAll = true;
     for (const auto& spec : specs) {
         CExtKey pKey, cKey, acctKey;
         if (!masterKey.Derive(pKey, spec.purpose | BIP32_HARDENED_KEY_LIMIT) ||
             !pKey.Derive(cKey, BIP32_HDCHAIN | BIP32_HARDENED_KEY_LIMIT) ||
             !cKey.Derive(acctKey, 0 | BIP32_HARDENED_KEY_LIMIT)) {
-            return false;
+            cleanseExtKey(pKey);
+            cleanseExtKey(cKey);
+            cleanseExtKey(acctKey);
+            okAll = false;
+            break;
         }
+        cleanseExtKey(pKey);
+        cleanseExtKey(cKey);
         const std::string originStr = strprintf("[%s/%uh/%uh/0h]", masterFp, spec.purpose, BIP32_HDCHAIN);
-        const std::string xprvStr = KeyIO::EncodeExtKey(acctKey);
+        std::string xprvStr = KeyIO::EncodeExtKey(acctKey);
+        cleanseExtKey(acctKey);
         for (int chainIdx = 0; chainIdx <= 1; ++chainIdx) {
-            const std::string expr = strprintf("%s%s%s/%d/*%s", spec.prefix, originStr, xprvStr, chainIdx, spec.suffix);
+            std::string expr = strprintf("%s%s%s/%d/*%s", spec.prefix, originStr, xprvStr, chainIdx, spec.suffix);
             std::vector<std::string> warnings;
             std::string err;
-            if (!ImportDescriptorRecord(expr, /*active=*/true, 0, 19, 0, now, /*internal=*/(chainIdx == 1), "", warnings, err)) {
-                LogPrintf("CWallet::SetupDefaultDescriptors: failed %s: %s\n", expr, err);
-                return false;
+            const bool imported = ImportDescriptorRecord(expr, /*active=*/true, 0, 19, 0, now, /*internal=*/(chainIdx == 1), "", warnings, err);
+            if (!expr.empty()) {
+                memory_cleanse(&expr[0], expr.size());
+            }
+            if (!imported) {
+                LogPrintf("CWallet::SetupDefaultDescriptors: failed purpose=%u internal=%d: %s\n", spec.purpose, chainIdx, err);
+                okAll = false;
+                break;
             }
         }
+        if (!xprvStr.empty()) {
+            memory_cleanse(&xprvStr[0], xprvStr.size());
+        }
+        if (!okAll) break;
     }
-    return true;
+    cleanseExtKey(masterKey);
+    return okAll;
 }
 
 bool CWallet::GetNewDescriptorDestination(const std::string& addressType,
@@ -760,15 +794,47 @@ bool CWallet::GetNewDescriptorDestination(const std::string& addressType,
         return false;
     }
 
-    // If unlocked & private keys exist for this index, ensure they are stored in DB/keystore
-    if (!IsLocked() && !IsPrivateKeysDisabled()) {
-        std::string applyErr;
-        if (!ApplyProviderAtPos(this, provider, scripts, GetTime(), /*allowWatchOnly=*/false, /*writeDb=*/true, applyErr)) {
-            errOut = applyErr;
-            return false;
+    // If unlocked & private keys exist for this index, ensure they are stored in DB/keystore.
+    // Fail closed if a private-key-enabled wallet is locked past its pre-generated lookahead or yielded no keys.
+    if (!IsPrivateKeysDisabled()) {
+        if (!IsLocked()) {
+            if (provider.keys.empty()) {
+                errOut = "Unlocked descriptor wallet did not produce private keys for new destination";
+                return false;
+            }
+            std::string applyErr;
+            if (!ApplyProviderAtPos(this, provider, scripts, GetTime(), /*allowWatchOnly=*/false, /*writeDb=*/true, applyErr)) {
+                errOut = applyErr;
+                return false;
+            }
+        } else {
+            if (provider.pubkeys.empty()) {
+                errOut = "Wallet is locked and descriptor produced no pre-generated keys";
+                return false;
+            }
+            for (const auto& pkKv : provider.pubkeys) {
+                if (!HaveKey(pkKv.first)) {
+                    errOut = "Descriptor keypool exhausted while wallet is locked; unlock wallet to generate new keys";
+                    return false;
+                }
+                auto& meta = mapKeyMetadata[pkKv.first];
+                if (meta.nCreateTime == 0) meta.nCreateTime = GetTime();
+                auto itO = provider.origins.find(pkKv.first);
+                if (itO != provider.origins.end()) meta.key_origin = itO->second;
+            }
+            for (const auto& sKv : provider.scripts) {
+                if (!HaveCScript(sKv.first)) LoadCScript(sKv.second);
+            }
+            for (const auto& wKv : provider.witness_scripts) {
+                CScript dummy;
+                if (!GetWitnessScript(wKv.first, dummy)) LoadCScript(wKv.second);
+            }
+            for (const auto& tKv : provider.taproot_spend_info) {
+                AddTaprootSpendInfo(tKv.first, tKv.second);
+            }
         }
     } else {
-        // Watch-only / external signer / locked lookahead: ensure watch key, Taproot spend info, and redeemScript are active
+        // Watch-only / external signer wallet: private keys are intentionally disabled.
         for (const auto& pkKv : provider.pubkeys) {
             auto& meta = mapKeyMetadata[pkKv.first];
             if (meta.nCreateTime == 0) meta.nCreateTime = GetTime();
@@ -788,10 +854,8 @@ bool CWallet::GetNewDescriptorDestination(const std::string& addressType,
         for (const auto& tKv : provider.taproot_spend_info) {
             AddTaprootSpendInfo(tKv.first, tKv.second);
         }
-        if (IsPrivateKeysDisabled()) {
-            for (const CScript& spk : scripts) {
-                if (!HaveWatchOnly(spk)) AddWatchOnly(spk);
-            }
+        for (const CScript& spk : scripts) {
+            if (!HaveWatchOnly(spk)) AddWatchOnly(spk);
         }
     }
 
@@ -7296,6 +7360,7 @@ bool CWallet::SendSilentPayment(const silentpayments::SilentPaymentAddress& reci
         }
 
         candidateWtx = CWalletTx(this);
+        candidateWtx.mapValue["silent_payment"] = "1";
         if (!strComment.empty()) {
             candidateWtx.mapValue["comment"] = strComment;
         }

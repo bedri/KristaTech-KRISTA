@@ -11,12 +11,16 @@
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
+#include <chrono>
 #include <cstring>
 
 #ifndef WIN32
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#endif
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -77,13 +81,40 @@ bool RunCommandParseJSON(const std::string& command,
     std::vector<std::string> argv = std::move(baseArgv);
     argv.insert(argv.end(), extraArgs.begin(), extraArgs.end());
 
+    // Pre-build execvp argv and FD upper bound before fork() so child stays strictly async-signal-safe.
+    std::vector<char*> cargv;
+    cargv.reserve(argv.size() + 1);
+    for (std::string& s : argv) {
+        cargv.push_back(&s[0]);
+    }
+    cargv.push_back(nullptr);
+
+    long closeLimit = ::sysconf(_SC_OPEN_MAX);
+    if (closeLimit < 0 || closeLimit > 65536) {
+        closeLimit = 65536;
+    }
+
+    auto makeCloexecPipe = [](int p[2]) -> bool {
+#ifdef __linux__
+        if (::pipe2(p, O_CLOEXEC) == 0) {
+            return true;
+        }
+#endif
+        if (::pipe(p) != 0) {
+            return false;
+        }
+        ::fcntl(p[0], F_SETFD, FD_CLOEXEC);
+        ::fcntl(p[1], F_SETFD, FD_CLOEXEC);
+        return true;
+    };
+
     int outPipe[2] = {-1, -1};
     int errPipe[2] = {-1, -1};
-    if (::pipe(outPipe) != 0) {
+    if (!makeCloexecPipe(outPipe)) {
         errorOut = "Failed creating stdout pipe for external signer";
         return false;
     }
-    if (::pipe(errPipe) != 0) {
+    if (!makeCloexecPipe(errPipe)) {
         ::close(outPipe[0]);
         ::close(outPipe[1]);
         errorOut = "Failed creating stderr pipe for external signer";
@@ -103,22 +134,35 @@ bool RunCommandParseJSON(const std::string& command,
     if (pid == 0) {
         const int devNull = ::open("/dev/null", O_RDONLY);
         if (devNull >= 0) {
-            ::dup2(devNull, STDIN_FILENO);
-            if (devNull > STDERR_FILENO) ::close(devNull);
+            if (devNull == STDIN_FILENO) {
+                ::fcntl(STDIN_FILENO, F_SETFD, 0);
+            } else {
+                ::dup2(devNull, STDIN_FILENO);
+            }
         }
-        ::dup2(outPipe[1], STDOUT_FILENO);
-        ::dup2(errPipe[1], STDERR_FILENO);
-        ::close(outPipe[0]);
-        ::close(outPipe[1]);
-        ::close(errPipe[0]);
-        ::close(errPipe[1]);
-
-        std::vector<char*> cargv;
-        cargv.reserve(argv.size() + 1);
-        for (const std::string& s : argv) {
-            cargv.push_back(const_cast<char*>(s.c_str()));
+        if (outPipe[1] == STDOUT_FILENO) {
+            ::fcntl(STDOUT_FILENO, F_SETFD, 0);
+        } else {
+            if (errPipe[1] == STDOUT_FILENO) {
+                const int moved = ::fcntl(errPipe[1], F_DUPFD_CLOEXEC, 3);
+                if (moved < 0) ::_exit(127);
+                errPipe[1] = moved;
+            }
+            if (::dup2(outPipe[1], STDOUT_FILENO) < 0) ::_exit(127);
         }
-        cargv.push_back(nullptr);
+        if (errPipe[1] == STDERR_FILENO) {
+            ::fcntl(STDERR_FILENO, F_SETFD, 0);
+        } else {
+            if (::dup2(errPipe[1], STDERR_FILENO) < 0) ::_exit(127);
+        }
+#if defined(__linux__) && defined(SYS_close_range)
+        if (::syscall(SYS_close_range, 3U, ~0U, 0U) != 0)
+#endif
+        {
+            for (long fd = 3; fd < closeLimit; ++fd) {
+                ::close(static_cast<int>(fd));
+            }
+        }
         ::execvp(cargv[0], cargv.data());
         ::_exit(127);
     }
@@ -135,7 +179,7 @@ bool RunCommandParseJSON(const std::string& command,
     bool errOpen = true;
     bool timedOut = false;
     bool truncated = false;
-    int elapsedMs = 0;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(SIGNER_TIMEOUT_MS);
 
     while (outOpen || errOpen) {
         struct pollfd fds[2];
@@ -152,18 +196,19 @@ bool RunCommandParseJSON(const std::string& command,
             fds[nfds].revents = 0;
             ++nfds;
         }
-        const int sliceMs = std::min(500, SIGNER_TIMEOUT_MS - elapsedMs);
-        if (sliceMs <= 0) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) {
             timedOut = true;
             break;
         }
+        const int64_t remainingMs = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
+        const int sliceMs = static_cast<int>(std::min<int64_t>(500, std::max<int64_t>(1, remainingMs)));
         const int pr = ::poll(fds, nfds, sliceMs);
         if (pr < 0) {
             if (errno == EINTR) continue;
             break;
         }
         if (pr == 0) {
-            elapsedMs += sliceMs;
             continue;
         }
 

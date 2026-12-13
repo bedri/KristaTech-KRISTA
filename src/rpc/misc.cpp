@@ -28,6 +28,7 @@
 #ifdef ENABLE_WALLET
 #include "wallet/wallet.h"
 #include "wallet/walletdb.h"
+#include "wallet/walletmanager.h"
 #endif
 
 #include <stdint.h>
@@ -83,7 +84,8 @@ UniValue getinfo(const JSONRPCRequest& request)
             HelpExampleCli("getinfo", "") + HelpExampleRpc("getinfo", ""));
 
 #ifdef ENABLE_WALLET
-    LOCK2(cs_main, pwalletMain ? &pwalletMain->cs_wallet : NULL);
+    std::shared_ptr<CWallet> pwallet = g_wallet_manager.GetPrimaryWallet();
+    LOCK2(cs_main, pwallet ? &pwallet->cs_wallet : NULL);
 #else
     LOCK(cs_main);
 #endif
@@ -128,10 +130,10 @@ UniValue getinfo(const JSONRPCRequest& request)
     obj.push_back(Pair("protocolversion", PROTOCOL_VERSION));
     obj.push_back(Pair("services", services));
 #ifdef ENABLE_WALLET
-    if (pwalletMain) {
-        obj.push_back(Pair("walletversion", pwalletMain->GetVersion()));
-        obj.push_back(Pair("balance", ValueFromAmount(pwalletMain->GetAvailableBalance())));
-        obj.push_back(Pair("staking status", (pwalletMain->pStakerStatus && pwalletMain->pStakerStatus->IsActive() ?
+    if (pwallet) {
+        obj.push_back(Pair("walletversion", pwallet->GetVersion()));
+        obj.push_back(Pair("balance", ValueFromAmount(pwallet->GetAvailableBalance())));
+        obj.push_back(Pair("staking status", (pwallet->pStakerStatus && pwallet->pStakerStatus->IsActive() ?
                                                 "Staking Active" :
                                                 "Staking Not Active")));
     }
@@ -153,13 +155,13 @@ UniValue getinfo(const JSONRPCRequest& request)
     obj.push_back(Pair("moneysupply",ValueFromAmount(nMoneySupply)));
 
 #ifdef ENABLE_WALLET
-    if (pwalletMain) {
-        obj.push_back(Pair("keypoololdest", pwalletMain->GetOldestKeyPoolTime()));
-        size_t kpExternalSize = pwalletMain->KeypoolCountExternalKeys();
+    if (pwallet) {
+        obj.push_back(Pair("keypoololdest", pwallet->GetOldestKeyPoolTime()));
+        size_t kpExternalSize = pwallet->KeypoolCountExternalKeys();
         obj.push_back(Pair("keypoolsize", (int64_t)kpExternalSize));
     }
-    if (pwalletMain && pwalletMain->IsCrypted())
-        obj.push_back(Pair("unlocked_until", nWalletUnlockTime));
+    if (pwallet && pwallet->IsCrypted())
+        obj.push_back(Pair("unlocked_until", pwallet->m_nWalletUnlockTime > 0 ? pwallet->m_nWalletUnlockTime : nWalletUnlockTime));
     obj.push_back(Pair("paytxfee", ValueFromAmount(payTxFee.GetFeePerK())));
 #endif
     obj.push_back(Pair("relayfee", ValueFromAmount(::minRelayTxFee.GetFeePerK())));
@@ -225,9 +227,10 @@ class DescribeAddressVisitor : public boost::static_visitor<UniValue>
 {
 private:
     isminetype mine;
+    CWallet* pwallet;
 
 public:
-    explicit DescribeAddressVisitor(isminetype mineIn) : mine(mineIn) {}
+    explicit DescribeAddressVisitor(isminetype mineIn, CWallet* pwalletIn = nullptr) : mine(mineIn), pwallet(pwalletIn) {}
 
     UniValue operator()(const CNoDestination &dest) const { return UniValue(UniValue::VOBJ); }
 
@@ -236,8 +239,10 @@ public:
         obj.push_back(Pair("isscript", false));
         obj.push_back(Pair("iswitness", false));
 #ifdef ENABLE_WALLET
+        std::shared_ptr<CWallet> heldWallet = pwallet ? std::shared_ptr<CWallet>() : g_wallet_manager.GetPrimaryWallet();
+        CWallet* pw = pwallet ? pwallet : heldWallet.get();
         CPubKey vchPubKey;
-        if (bool(mine & ISMINE_ALL) && pwalletMain && pwalletMain->GetPubKey(keyID, vchPubKey)) {
+        if (bool(mine & ISMINE_ALL) && pw && pw->GetPubKey(keyID, vchPubKey)) {
             obj.push_back(Pair("pubkey", HexStr(vchPubKey)));
             obj.push_back(Pair("iscompressed", vchPubKey.IsCompressed()));
             if (vchPubKey.IsCompressed()) {
@@ -254,8 +259,10 @@ public:
         obj.push_back(Pair("isscript", true));
         obj.push_back(Pair("iswitness", false));
 #ifdef ENABLE_WALLET
+        std::shared_ptr<CWallet> heldWallet = pwallet ? std::shared_ptr<CWallet>() : g_wallet_manager.GetPrimaryWallet();
+        CWallet* pw = pwallet ? pwallet : heldWallet.get();
         CScript subscript;
-        if (pwalletMain && pwalletMain->GetCScript(scriptID, subscript)) {
+        if (pw && pw->GetCScript(scriptID, subscript)) {
             std::vector<CTxDestination> addresses;
             txnouttype whichType;
             int nRequired;
@@ -286,8 +293,10 @@ public:
         obj.push_back(Pair("witness_version", 0));
         obj.push_back(Pair("witness_program", HexStr(id.begin(), id.end())));
 #ifdef ENABLE_WALLET
+        std::shared_ptr<CWallet> heldWallet = pwallet ? std::shared_ptr<CWallet>() : g_wallet_manager.GetPrimaryWallet();
+        CWallet* pw = pwallet ? pwallet : heldWallet.get();
         CPubKey vchPubKey;
-        if (bool(mine & ISMINE_ALL) && pwalletMain && pwalletMain->GetPubKey(CKeyID(id), vchPubKey)) {
+        if (bool(mine & ISMINE_ALL) && pw && pw->GetPubKey(CKeyID(id), vchPubKey)) {
             obj.push_back(Pair("pubkey", HexStr(vchPubKey)));
             obj.push_back(Pair("iscompressed", vchPubKey.IsCompressed()));
         }
@@ -302,8 +311,10 @@ public:
         obj.push_back(Pair("witness_version", 0));
         obj.push_back(Pair("witness_program", HexStr(id.begin(), id.end())));
 #ifdef ENABLE_WALLET
+        std::shared_ptr<CWallet> heldWallet = pwallet ? std::shared_ptr<CWallet>() : g_wallet_manager.GetPrimaryWallet();
+        CWallet* pw = pwallet ? pwallet : heldWallet.get();
         CScript subscript;
-        if (pwalletMain && pwalletMain->GetWitnessScript(uint256(id), subscript)) {
+        if (pw && pw->GetWitnessScript(uint256(id), subscript)) {
             std::vector<CTxDestination> addresses;
             txnouttype whichType;
             int nRequired;
@@ -341,9 +352,9 @@ public:
     }
 };
 
-UniValue DescribeAddress(const CTxDestination& dest, unsigned int mine)
+UniValue DescribeAddress(const CTxDestination& dest, unsigned int mine, CWallet* pwalletIn)
 {
-    return boost::apply_visitor(DescribeAddressVisitor(static_cast<isminetype>(mine)), dest);
+    return boost::apply_visitor(DescribeAddressVisitor(static_cast<isminetype>(mine), pwalletIn), dest);
 }
 
 class DescribePaymentAddressVisitor : public boost::static_visitor<UniValue>
@@ -360,15 +371,18 @@ public:
 
         isminetype mine = ISMINE_NO;
 #ifdef ENABLE_WALLET
-        mine = pwalletMain ? IsMine(*pwalletMain, dest) : ISMINE_NO;
+        std::shared_ptr<CWallet> pwallet = g_wallet_manager.GetPrimaryWallet();
+        mine = pwallet ? IsMine(*pwallet, dest) : ISMINE_NO;
         ret.push_back(Pair("ismine", bool(mine & (ISMINE_SPENDABLE_ALL))));
         ret.push_back(Pair("iswatchonly", bool(mine & ISMINE_WATCH_ONLY)));
-#endif
+        UniValue detail = boost::apply_visitor(DescribeAddressVisitor(mine, pwallet.get()), dest);
+#else
         UniValue detail = boost::apply_visitor(DescribeAddressVisitor(mine), dest);
+#endif
         ret.pushKVs(detail);
 #ifdef ENABLE_WALLET
-        if (pwalletMain && pwalletMain->mapAddressBook.count(dest))
-            ret.push_back(Pair("account", pwalletMain->mapAddressBook[dest].name));
+        if (pwallet && pwallet->mapAddressBook.count(dest))
+            ret.push_back(Pair("account", pwallet->mapAddressBook[dest].name));
 #endif
         return ret;
     }
@@ -406,7 +420,8 @@ UniValue validateaddress(const JSONRPCRequest& request)
             HelpExampleCli("validateaddress", "\"1PSSGeFHDnKNxiEyFrD1wcEaHr9hrQDDWc\""));
 
 #ifdef ENABLE_WALLET
-    LOCK2(cs_main, pwalletMain ? &pwalletMain->cs_wallet : nullptr);
+    std::shared_ptr<CWallet> pwallet = g_wallet_manager.GetPrimaryWallet();
+    LOCK2(cs_main, pwallet ? &pwallet->cs_wallet : nullptr);
 #else
     LOCK(cs_main);
 #endif
@@ -424,15 +439,17 @@ UniValue validateaddress(const JSONRPCRequest& request)
 
         isminetype mine = ISMINE_NO;
 #ifdef ENABLE_WALLET
-        mine = pwalletMain ? IsMine(*pwalletMain, dest) : ISMINE_NO;
+        mine = pwallet ? IsMine(*pwallet, dest) : ISMINE_NO;
         ret.push_back(Pair("ismine", bool(mine & (ISMINE_SPENDABLE_ALL))));
         ret.push_back(Pair("iswatchonly", bool(mine & ISMINE_WATCH_ONLY)));
-#endif
+        UniValue detail = boost::apply_visitor(DescribeAddressVisitor(mine, pwallet.get()), dest);
+#else
         UniValue detail = boost::apply_visitor(DescribeAddressVisitor(mine), dest);
+#endif
         ret.pushKVs(detail);
 #ifdef ENABLE_WALLET
-        if (pwalletMain && pwalletMain->mapAddressBook.count(dest))
-            ret.push_back(Pair("account", pwalletMain->mapAddressBook[dest].name));
+        if (pwallet && pwallet->mapAddressBook.count(dest))
+            ret.push_back(Pair("account", pwallet->mapAddressBook[dest].name));
 #endif
     }
     return ret;
@@ -456,6 +473,10 @@ CScript _createmultisig_redeemScript(const UniValue& params, bool fSegWit)
                 keys.size(), nRequired));
     if (keys.size() > 16)
         throw std::runtime_error("Number of addresses involved in the multisignature address creation > 16\nReduce the number");
+#ifdef ENABLE_WALLET
+    std::shared_ptr<CWallet> pwallet = g_wallet_manager.GetPrimaryWallet();
+    LOCK(pwallet ? &pwallet->cs_wallet : nullptr);
+#endif
     std::vector<CPubKey> pubkeys;
     pubkeys.resize(keys.size());
     for (unsigned int i = 0; i < keys.size(); i++) {
@@ -463,7 +484,7 @@ CScript _createmultisig_redeemScript(const UniValue& params, bool fSegWit)
 #ifdef ENABLE_WALLET
         // Case 1: KRISTA address and we have full public key:
         CTxDestination dest = DecodeDestination(ks);
-        if (pwalletMain && IsValidDestination(dest)) {
+        if (pwallet && IsValidDestination(dest)) {
             CKeyID keyID;
             if (const CKeyID* k = boost::get<CKeyID>(&dest)) {
                 keyID = *k;
@@ -474,7 +495,7 @@ CScript _createmultisig_redeemScript(const UniValue& params, bool fSegWit)
                         strprintf("%s does not refer to a key", ks));
             }
             CPubKey vchPubKey;
-            if (!pwalletMain->GetPubKey(keyID, vchPubKey))
+            if (!pwallet->GetPubKey(keyID, vchPubKey))
                 throw std::runtime_error(
                     strprintf("no full public key for address %s", ks));
             if (!vchPubKey.IsFullyValid())
@@ -803,9 +824,14 @@ UniValue getdescriptorinfo(const JSONRPCRequest& request)
     std::string canonicalDesc;
     if (parsed.size() == 1) {
         canonicalDesc = parsed[0]->ToString();
-    } else {
+    } else if (!hasPrivateKeys) {
         // Check if input itself used multipath; preserve checksummed normalized form
         canonicalDesc = AddDescriptorChecksum(stripped);
+    } else {
+        std::string mpErr;
+        if (!GetCanonicalPublicMultipathDescriptor(parsed, canonicalDesc, mpErr)) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, mpErr);
+        }
     }
 
     UniValue ret(UniValue::VOBJ);
@@ -1063,22 +1089,23 @@ UniValue getstakingstatus(const JSONRPCRequest& request)
             HelpExampleCli("getstakingstatus", "") + HelpExampleRpc("getstakingstatus", ""));
 
 
-    if (!pwalletMain)
+    std::shared_ptr<CWallet> pwallet = g_wallet_manager.GetPrimaryWallet();
+    if (!pwallet)
         throw JSONRPCError(RPC_IN_WARMUP, "Try again after active chain is loaded");
     {
-        LOCK2(cs_main, &pwalletMain->cs_wallet);
+        LOCK2(cs_main, &pwallet->cs_wallet);
         UniValue obj(UniValue::VOBJ);
-        CStakerStatus* ss = pwalletMain->pStakerStatus;
+        CStakerStatus* ss = pwallet->pStakerStatus;
         obj.push_back(Pair("staking_status", ss ? ss->IsActive() : false));
         obj.push_back(Pair("staking_enabled", GetBoolArg("-staking", DEFAULT_STAKING)));
         obj.push_back(Pair("haveconnections", (g_connman && g_connman->GetNodeCount(CConnman::CONNECTIONS_ALL) > 0)));
         obj.push_back(Pair("mnsync", !masternodeSync.NotCompleted()));
-        obj.push_back(Pair("walletunlocked", !pwalletMain->IsLocked()));
+        obj.push_back(Pair("walletunlocked", !pwallet->IsLocked()));
         std::vector<COutput> vCoins;
-        pwalletMain->StakeableCoins(&vCoins);
+        pwallet->StakeableCoins(&vCoins);
         obj.push_back(Pair("stakeablecoins", (int)vCoins.size()));
-        obj.push_back(Pair("stakingbalance", ValueFromAmount(pwalletMain->GetStakingBalance())));
-        obj.push_back(Pair("stakesplitthreshold", ValueFromAmount(pwalletMain->nStakeSplitThreshold)));
+        obj.push_back(Pair("stakingbalance", ValueFromAmount(pwallet->GetStakingBalance())));
+        obj.push_back(Pair("stakesplitthreshold", ValueFromAmount(pwallet->nStakeSplitThreshold)));
         if (ss) {
             obj.push_back(Pair("lastattempt_age", (int)(GetTime() - ss->GetLastTime())));
             obj.push_back(Pair("lastattempt_depth", (chainActive.Height() - ss->GetLastHeight())));

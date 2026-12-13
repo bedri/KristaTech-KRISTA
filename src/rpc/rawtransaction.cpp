@@ -31,6 +31,7 @@
 #include "utilmoneystr.h"
 #ifdef ENABLE_WALLET
 #include "wallet/wallet.h"
+#include "wallet/walletmanager.h"
 #endif
 
 #include <stdint.h>
@@ -686,7 +687,8 @@ UniValue fundrawtransaction(const JSONRPCRequest& request)
             + HelpExampleCli("sendrawtransaction", "\"signedtransactionhex\"")
             );
 
-    if (!pwalletMain)
+    std::shared_ptr<CWallet> pwallet = g_wallet_manager.GetPrimaryWallet();
+    if (!pwallet)
         throw std::runtime_error("wallet not initialized");
 
     RPCTypeCheck(request.params, boost::assign::list_of(UniValue::VSTR));
@@ -747,7 +749,7 @@ UniValue fundrawtransaction(const JSONRPCRequest& request)
     CMutableTransaction tx(origTx);
     CAmount nFeeOut;
     std::string strFailReason;
-    if(!pwalletMain->FundTransaction(tx, nFeeOut, overrideEstimatedFeerate, feeRate, changePosition, strFailReason, includeWatching, lockUnspents, changeAddress, changeType))
+    if(!pwallet->FundTransaction(tx, nFeeOut, overrideEstimatedFeerate, feeRate, changePosition, strFailReason, includeWatching, lockUnspents, changeAddress, changeType))
         throw JSONRPCError(RPC_INTERNAL_ERROR, strFailReason);
 
     UniValue result(UniValue::VOBJ);
@@ -850,7 +852,8 @@ UniValue signrawtransaction(const JSONRPCRequest& request)
             HelpExampleCli("signrawtransaction", "\"myhex\"") + HelpExampleRpc("signrawtransaction", "\"myhex\""));
 
 #ifdef ENABLE_WALLET
-    LOCK2(cs_main, pwalletMain ? &pwalletMain->cs_wallet : NULL);
+    std::shared_ptr<CWallet> pwallet = g_wallet_manager.GetPrimaryWallet();
+    LOCK2(cs_main, pwallet ? &pwallet->cs_wallet : NULL);
 #else
     LOCK(cs_main);
 #endif
@@ -930,8 +933,8 @@ UniValue signrawtransaction(const JSONRPCRequest& request)
         }
     }
 #ifdef ENABLE_WALLET
-    else if (pwalletMain)
-        EnsureWalletIsUnlocked();
+    else if (pwallet && (pwallet->IsLocked() || pwallet->fWalletUnlockStaking))
+        throw JSONRPCError(RPC_WALLET_UNLOCK_NEEDED, "Error: Please enter the wallet passphrase with walletpassphrase first.");
 #endif
 
     // Add previous txouts given in the RPC call:
@@ -1014,8 +1017,8 @@ UniValue signrawtransaction(const JSONRPCRequest& request)
 #ifdef ENABLE_WALLET
     std::unique_ptr<CMergedKeyStore> mergedKeystore;
     const CKeyStore* pKeystore = &tempKeystore;
-    if (!fGivenKeys && pwalletMain) {
-        mergedKeystore.reset(new CMergedKeyStore(tempKeystore, *pwalletMain));
+    if (!fGivenKeys && pwallet) {
+        mergedKeystore.reset(new CMergedKeyStore(tempKeystore, *pwallet));
         pKeystore = mergedKeystore.get();
     }
     const CKeyStore& keystore = *pKeystore;

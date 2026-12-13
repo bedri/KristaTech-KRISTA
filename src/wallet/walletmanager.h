@@ -12,6 +12,7 @@
 #include "wallet/sqlite.h"
 
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -28,6 +29,7 @@ private:
     mutable RecursiveMutex cs_wallets;
     mutable RecursiveMutex cs_migrate;
     std::vector<std::shared_ptr<CWallet>> m_wallets;
+    std::set<std::string> m_migrating_dbkeys;
 
     void RefreshPrimaryPointerLocked();
 
@@ -57,9 +59,11 @@ public:
     bool RemoveWallet(const std::shared_ptr<CWallet>& wallet);
     std::shared_ptr<CWallet> GetWallet(const std::string& name) const;
     std::shared_ptr<CWallet> GetWalletByPtr(const CWallet* ptr) const;
+    std::shared_ptr<CWallet> GetPrimaryWallet() const;
     std::vector<std::shared_ptr<CWallet>> GetWallets() const;
     bool HasWallet(const std::string& name) const;
     bool HasPointer(const CWallet* ptr) const;
+    bool IsWalletMigrating(const std::string& dbKey) const;
     size_t GetWalletCount() const;
 
     std::vector<std::string> ListWallets() const;

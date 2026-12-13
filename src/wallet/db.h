@@ -55,6 +55,11 @@ public:
 
     void MakeMock();
     bool IsMock() { return fMockDb; }
+    bool IsInitialized() const
+    {
+        LOCK(cs_db);
+        return fDbEnvInit;
+    }
 
     /**
      * Verify that database file strFile is OK. If it is not,

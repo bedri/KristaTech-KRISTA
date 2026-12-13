@@ -58,6 +58,7 @@
 
 #ifdef ENABLE_WALLET
 #include "wallet/wallet.h"
+#include "wallet/walletmanager.h"
 #endif
 
 #include "masternode-sync.h"
@@ -3722,7 +3723,8 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
         };
         std::vector<QuorumSigner> vSigners;
 #ifdef ENABLE_WALLET
-        CWallet* pSigningWallet = pwalletMain;
+        std::shared_ptr<CWallet> pSigningWalletHolder = g_wallet_manager.GetPrimaryWallet();
+        CWallet* pSigningWallet = pSigningWalletHolder.get();
 #else
         CWallet* pSigningWallet = nullptr;
 #endif

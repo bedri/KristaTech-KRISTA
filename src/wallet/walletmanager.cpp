@@ -453,6 +453,24 @@ std::shared_ptr<CWallet> WalletManager::GetWalletByPtr(const CWallet* ptr) const
     return nullptr;
 }
 
+std::shared_ptr<CWallet> WalletManager::GetPrimaryWallet() const
+{
+    LOCK(cs_wallets);
+    if (pwalletMain) {
+        for (const auto& w : m_wallets) {
+            if (w && w.get() == pwalletMain) {
+                return w;
+            }
+        }
+        // Fallback for unit-test harnesses referencing raw pwalletMain outside WalletManager
+        return std::shared_ptr<CWallet>(std::shared_ptr<CWallet>(), pwalletMain);
+    }
+    if (!m_wallets.empty()) {
+        return m_wallets.front();
+    }
+    return nullptr;
+}
+
 std::vector<std::shared_ptr<CWallet>> WalletManager::GetWallets() const
 {
     LOCK(cs_wallets);
@@ -467,6 +485,12 @@ bool WalletManager::HasWallet(const std::string& name) const
 bool WalletManager::HasPointer(const CWallet* ptr) const
 {
     return GetWalletByPtr(ptr) != nullptr;
+}
+
+bool WalletManager::IsWalletMigrating(const std::string& dbKey) const
+{
+    LOCK(cs_wallets);
+    return m_migrating_dbkeys.count(dbKey) > 0;
 }
 
 size_t WalletManager::GetWalletCount() const
@@ -619,6 +643,27 @@ std::shared_ptr<CWallet> WalletManager::CreateWallet(
         return nullptr;
     }
 
+    UniValue extDescObj;
+    if (externalSigner && !blank) {
+        const std::string signerCmd = GetArg("-signer", "");
+        if (signerCmd.empty()) {
+            errOut = "External signer command (-signer) is required when creating a non-blank external signer wallet";
+            return nullptr;
+        }
+        std::vector<ExternalSigner> signers;
+        std::string signerErr;
+        if (!ExternalSigner::Enumerate(signerCmd, signers, ExternalSigner::NetworkChainName(), signerErr) || signers.size() != 1) {
+            errOut = signerErr.empty()
+                ? strprintf("Expected 1 connected external signer, found %u", static_cast<unsigned>(signers.size()))
+                : signerErr;
+            return nullptr;
+        }
+        if (!signers[0].GetDescriptors(0, extDescObj, signerErr) || !extDescObj.isObject()) {
+            errOut = signerErr.empty() ? "External signer returned invalid descriptors" : signerErr;
+            return nullptr;
+        }
+    }
+
     fs::path parentDir = absPath.parent_path();
     const bool fCreatedParent = !parentDir.empty() && !fs::exists(parentDir);
     if (fCreatedParent) {
@@ -638,18 +683,32 @@ std::shared_ptr<CWallet> WalletManager::CreateWallet(
     std::shared_ptr<CWallet> pwallet = std::make_shared<CWallet>(dbKey);
     pwallet->SetName(name);
 
-    bool fFirstRun = true;
-    DBErrors nLoadRet = pwallet->LoadWallet(fFirstRun);
-    if (nLoadRet != DB_LOAD_OK) {
-        g_sqlitedb.CloseDb(dbKey);
+    auto cleanupFailedCreate = [&]() {
+        pwallet.reset();
+        if (effectiveBackend == WalletDBBackend::BDB) {
+            LOCK(bitdb.cs_db);
+            bitdb.CloseDb(dbKey);
+            bitdb.CheckpointLSN(dbKey);
+            bitdb.mapFileUseCount.erase(dbKey);
+        } else {
+            LOCK(g_sqlitedb.cs_db);
+            g_sqlitedb.CloseDb(dbKey);
+        }
         g_sqlitedb.ClearBackendRegistration(dbKey);
         boost::system::error_code ec;
         fs::remove(absPath, ec);
         if (fCreatedParent) fs::remove(parentDir, ec);
+    };
+
+    bool fFirstRun = true;
+    DBErrors nLoadRet = pwallet->LoadWallet(fFirstRun);
+    if (nLoadRet != DB_LOAD_OK) {
+        cleanupFailedCreate();
         errOut = strprintf("Failed to initialize wallet database %s", absPath.string());
         return nullptr;
     }
 
+    bool setupOk = true;
     {
         LOCK2(cs_main, pwallet->cs_wallet);
         pwallet->SetMinVersion(FEATURE_PRE_SPLIT_KEYPOOL);
@@ -666,63 +725,20 @@ std::shared_ptr<CWallet> WalletManager::CreateWallet(
             if (descriptors) {
                 if (!pwallet->SetupSPKM(false) || (passphrase.empty() && !pwallet->SetupDefaultDescriptors())) {
                     errOut = "Unable to generate initial descriptor wallet seed and default descriptors";
-                    g_sqlitedb.CloseDb(dbKey);
-                    g_sqlitedb.ClearBackendRegistration(dbKey);
-                    boost::system::error_code ec;
-                    fs::remove(absPath, ec);
-                    if (fCreatedParent) fs::remove(parentDir, ec);
-                    return nullptr;
+                    setupOk = false;
                 }
             } else {
                 if (!pwallet->SetupSPKM(true) || !pwallet->TopUpKeyPool()) {
                     errOut = "Unable to generate initial HD seed and keypool";
-                    g_sqlitedb.CloseDb(dbKey);
-                    g_sqlitedb.ClearBackendRegistration(dbKey);
-                    boost::system::error_code ec;
-                    fs::remove(absPath, ec);
-                    if (fCreatedParent) fs::remove(parentDir, ec);
-                    return nullptr;
+                    setupOk = false;
                 }
             }
         }
-        if (externalSigner && !blank) {
-            const std::string signerCmd = GetArg("-signer", "");
-            if (signerCmd.empty()) {
-                errOut = "External signer command (-signer) is required when creating a non-blank external signer wallet";
-                g_sqlitedb.CloseDb(dbKey);
-                g_sqlitedb.ClearBackendRegistration(dbKey);
-                boost::system::error_code ec;
-                fs::remove(absPath, ec);
-                if (fCreatedParent) fs::remove(parentDir, ec);
-                return nullptr;
-            }
-            std::vector<ExternalSigner> signers;
-            std::string signerErr;
-            if (!ExternalSigner::Enumerate(signerCmd, signers, ExternalSigner::NetworkChainName(), signerErr) || signers.size() != 1) {
-                errOut = signerErr.empty()
-                    ? strprintf("Expected 1 connected external signer, found %u", static_cast<unsigned>(signers.size()))
-                    : signerErr;
-                g_sqlitedb.CloseDb(dbKey);
-                g_sqlitedb.ClearBackendRegistration(dbKey);
-                boost::system::error_code ec;
-                fs::remove(absPath, ec);
-                if (fCreatedParent) fs::remove(parentDir, ec);
-                return nullptr;
-            }
-            UniValue descObj;
-            if (!signers[0].GetDescriptors(0, descObj, signerErr) || !descObj.isObject()) {
-                errOut = signerErr.empty() ? "External signer returned invalid descriptors" : signerErr;
-                g_sqlitedb.CloseDb(dbKey);
-                g_sqlitedb.ClearBackendRegistration(dbKey);
-                boost::system::error_code ec;
-                fs::remove(absPath, ec);
-                if (fCreatedParent) fs::remove(parentDir, ec);
-                return nullptr;
-            }
+        if (setupOk && externalSigner && !blank) {
             const uint64_t now = static_cast<uint64_t>(GetTime());
             auto importSide = [&](const char* field, bool isInternal) -> bool {
-                if (!descObj.exists(field) || !descObj[field].isArray()) return true;
-                const UniValue& arr = descObj[field];
+                if (!extDescObj.exists(field) || !extDescObj[field].isArray()) return true;
+                const UniValue& arr = extDescObj[field];
                 for (size_t i = 0; i < arr.size(); ++i) {
                     if (!arr[i].isStr()) continue;
                     std::vector<std::string> warnings;
@@ -735,25 +751,22 @@ std::shared_ptr<CWallet> WalletManager::CreateWallet(
                 return true;
             };
             if (!importSide("receive", false) || !importSide("internal", true)) {
-                g_sqlitedb.CloseDb(dbKey);
-                g_sqlitedb.ClearBackendRegistration(dbKey);
-                boost::system::error_code ec;
-                fs::remove(absPath, ec);
-                if (fCreatedParent) fs::remove(parentDir, ec);
-                return nullptr;
+                setupOk = false;
             }
         }
-        pwallet->SetBestChain(chainActive.GetLocator());
+        if (setupOk) {
+            pwallet->SetBestChain(chainActive.GetLocator());
+        }
+    }
+    if (!setupOk) {
+        cleanupFailedCreate();
+        return nullptr;
     }
 
     if (!passphrase.empty()) {
         if (!pwallet->EncryptWallet(passphrase)) {
             errOut = "Failed to encrypt newly created wallet";
-            g_sqlitedb.CloseDb(dbKey);
-            g_sqlitedb.ClearBackendRegistration(dbKey);
-            boost::system::error_code ec;
-            fs::remove(absPath, ec);
-            if (fCreatedParent) fs::remove(parentDir, ec);
+            cleanupFailedCreate();
             return nullptr;
         }
     }
@@ -860,15 +873,34 @@ bool WalletManager::UnloadWallet(
     }
 
     const std::string dbKey = pwallet->strWalletFile;
-    const bool fWasSQLite = g_sqlitedb.IsSQLiteWallet(dbKey);
-
-    RPCCancelLater("lockwallet:" + name);
-    if (pwallet.get() == pwalletMain) {
-        RPCCancelLater("lockwallet");
+    if (IsWalletMigrating(dbKey)) {
+        rpcErrCodeOut = RPC_WALLET_ERROR;
+        errOut = strprintf("Wallet '%s' is currently being migrated and cannot be unloaded", name);
+        return false;
     }
+    const bool fWasSQLite = g_sqlitedb.IsSQLiteWallet(dbKey);
+    const bool fWasPrimary = (pwallet.get() == pwalletMain);
 
     UnregisterValidationInterface(pwallet.get());
     RemoveWallet(pwallet);
+
+    // Wait up to 10s for any concurrent RPC or background thread holding shared_ptr<CWallet>
+    const int64_t nWaitPtrStartMs = GetTimeMillis();
+    while (!ShutdownRequested() && pwallet.use_count() > 1 && (GetTimeMillis() - nWaitPtrStartMs) < 10000) {
+        MilliSleep(50);
+    }
+    if (pwallet.use_count() > 1) {
+        AddWallet(pwallet);
+        RegisterValidationInterface(pwallet.get());
+        rpcErrCodeOut = RPC_WALLET_ERROR;
+        errOut = strprintf("Wallet '%s' is currently busy and cannot be unloaded", name);
+        return false;
+    }
+
+    RPCCancelLater("lockwallet:" + name);
+    if (fWasPrimary) {
+        RPCCancelLater("lockwallet");
+    }
 
     // Hold wallet lock briefly to ensure no concurrent operations before releasing DB handle
     {
@@ -876,14 +908,37 @@ bool WalletManager::UnloadWallet(
     }
     pwallet.reset();
 
-    if (fWasSQLite) {
-        LOCK(g_sqlitedb.cs_db);
-        g_sqlitedb.CloseDb(dbKey);
-    } else {
-        LOCK(bitdb.cs_db);
-        bitdb.CloseDb(dbKey);
-        bitdb.CheckpointLSN(dbKey);
-        bitdb.mapFileUseCount.erase(dbKey);
+    bool fClosed = false;
+    const int64_t nWaitDbStartMs = GetTimeMillis();
+    while (!fClosed) {
+        if (fWasSQLite) {
+            LOCK(g_sqlitedb.cs_db);
+            auto itUse = g_sqlitedb.mapFileUseCount.find(dbKey);
+            if (itUse == g_sqlitedb.mapFileUseCount.end() || itUse->second == 0) {
+                g_sqlitedb.CloseDb(dbKey);
+                fClosed = true;
+                break;
+            }
+        } else {
+            LOCK(bitdb.cs_db);
+            auto itUse = bitdb.mapFileUseCount.find(dbKey);
+            if (itUse == bitdb.mapFileUseCount.end() || itUse->second == 0) {
+                bitdb.CloseDb(dbKey);
+                bitdb.CheckpointLSN(dbKey);
+                bitdb.mapFileUseCount.erase(dbKey);
+                fClosed = true;
+                break;
+            }
+        }
+        if (ShutdownRequested() || (GetTimeMillis() - nWaitDbStartMs) >= 10000) {
+            break;
+        }
+        MilliSleep(50);
+    }
+
+    if (!fClosed) {
+        errOut = strprintf("Timed out waiting for database handles on '%s' to close", name);
+        return false;
     }
 
     return true;
@@ -917,11 +972,13 @@ bool WalletManager::MigrateWallet(
             return false;
         }
         pLoadedShared = GetWallet(name);
-        if (pLoadedShared) {
-            pLoaded = pLoadedShared.get();
-        } else if (pwalletMain && pwalletMain->GetName() == name) {
-            pLoaded = pwalletMain;
+        if (!pLoadedShared) {
+            std::shared_ptr<CWallet> pPrimary = GetPrimaryWallet();
+            if (pPrimary && pPrimary->GetName() == name) {
+                pLoadedShared = pPrimary;
+            }
         }
+        pLoaded = pLoadedShared.get();
     } else {
         std::vector<std::shared_ptr<CWallet>> loaded = GetWallets();
         if (loaded.size() > 1) {
@@ -931,10 +988,11 @@ bool WalletManager::MigrateWallet(
         }
         if (loaded.size() == 1) {
             pLoadedShared = loaded[0];
-            pLoaded = pLoadedShared.get();
-        } else if (pwalletMain) {
-            pLoaded = pwalletMain;
         } else {
+            pLoadedShared = GetPrimaryWallet();
+        }
+        pLoaded = pLoadedShared.get();
+        if (!pLoaded) {
             rpcErrCodeOut = RPC_WALLET_NOT_FOUND;
             errOut = "No wallet loaded in the system";
             return false;
@@ -969,9 +1027,36 @@ bool WalletManager::MigrateWallet(
         return false;
     }
 
+    {
+        LOCK(cs_wallets);
+        if (!m_migrating_dbkeys.insert(dbKey).second) {
+            errOut = "Wallet migration is already in progress for this wallet";
+            return false;
+        }
+    }
+
+    // Declare migratingGuard before relockGuard so reverse destruction re-locks before restoring validation/RPC access
+    struct MigratingGuard {
+        WalletManager* mgr{nullptr};
+        std::string dbKey;
+        CWallet* w{nullptr};
+        bool active{false};
+        bool restoreValidation{false};
+        ~MigratingGuard() {
+            if (restoreValidation && w) {
+                RegisterValidationInterface(w);
+            }
+            if (active && mgr) {
+                LOCK(mgr->cs_wallets);
+                mgr->m_migrating_dbkeys.erase(dbKey);
+            }
+        }
+    } migratingGuard{this, dbKey, nullptr, true, false};
+
     // 2. Snapshot pre-migration state & validate passphrase BEFORE touching disk
     bool preWasCrypted = false;
     bool preWasLocked = false;
+    bool unlockedForMigration = false;
     CAmount preBalance = 0;
     size_t preTxCount = 0;
     std::set<CKeyID> preKeyIDs;
@@ -979,6 +1064,17 @@ bool WalletManager::MigrateWallet(
     size_t preCryptedBlsKeyCount = 0;
     size_t preMnMetaCount = 0;
     size_t preAddressBookCount = 0;
+
+    struct RelockGuard {
+        CWallet* w{nullptr};
+        bool active{false};
+        ~RelockGuard() {
+            if (active && w) {
+                LOCK(w->cs_wallet);
+                w->Lock();
+            }
+        }
+    } relockGuard;
 
     if (pLoaded) {
         LOCK2(cs_main, pLoaded->cs_wallet);
@@ -991,6 +1087,11 @@ bool WalletManager::MigrateWallet(
                     rpcErrCodeOut = RPC_WALLET_PASSPHRASE_INCORRECT;
                     errOut = "The wallet passphrase entered was incorrect";
                     return false;
+                }
+                unlockedForMigration = true;
+                if (preWasLocked) {
+                    relockGuard.w = pLoaded;
+                    relockGuard.active = true;
                 }
             } else if (pLoaded->IsLocked() || pLoaded->fWalletUnlockStaking) {
                 rpcErrCodeOut = RPC_WALLET_UNLOCK_NEEDED;
@@ -1007,151 +1108,175 @@ bool WalletManager::MigrateWallet(
         preMnMetaCount = pLoaded->mapMasternodeMeta.size();
         preAddressBookCount = pLoaded->mapAddressBook.size();
     }
+    (void)unlockedForMigration;
 
-    // 3. Flush and close BDB handles cleanly (wait up to 10s for zero active handles)
-    bool fBdbQuiescent = false;
-    const int64_t nStartWaitMs = GetTimeMillis();
-    while (!ShutdownRequested() && (GetTimeMillis() - nStartWaitMs) < 10000) {
-        {
-            LOCK(bitdb.cs_db);
-            if (!bitdb.mapFileUseCount.count(dbKey) || bitdb.mapFileUseCount[dbKey] == 0) {
-                bitdb.CloseDb(dbKey);
-                bitdb.CheckpointLSN(dbKey);
-                bitdb.mapFileUseCount.erase(dbKey);
-                fBdbQuiescent = true;
-                break;
-            }
-        }
-        MilliSleep(100);
-    }
-    if (!fBdbQuiescent) {
-        errOut = "Timed out waiting for BerkeleyDB handles to close cleanly before migration";
-        return false;
+    // Detach ValidationInterface callbacks while BDB is closed/swapped, preserving pwalletMain & m_wallets
+    if (pLoaded) {
+        UnregisterValidationInterface(pLoaded);
+        migratingGuard.w = pLoaded;
+        migratingGuard.restoreValidation = true;
+    } else if (!bitdb.IsMock() && !bitdb.IsInitialized()) {
+        // Ensure BerkeleyDB WAL recovery replays pending logs before checkpointing an unloaded wallet
+        (void)bitdb.Open(GetDataDir());
     }
 
-    // 4. Create 0600 timestamped .legacy.bak before mutating anything
-    const int64_t ts = GetTime();
-    fs::path backupPath = absPath;
-    backupPath += strprintf(".%lld.legacy.bak", static_cast<long long>(ts));
-    if (fs::exists(backupPath)) {
-        backupPath += strprintf(".%lld", static_cast<long long>(GetTimeMillis()));
-    }
-    if (!CopyFileSecure0600(absPath, backupPath, errOut)) {
-        return false;
-    }
-
-    // 5. Read all (key, value) records from BDB backup and compute deterministic SHA-256
-    std::vector<RawKV> bdbRows;
-    RawKVListCleanseGuard bdbCleanseGuard{bdbRows};
-    if (!ReadAllBDBRecordsStandalone(backupPath, bdbRows, errOut)) {
-        return false;
-    }
-    const uint256 preDigest = ComputeRecordsDigest(bdbRows);
-
-    // 6. Write all records into temp SQLite3 database in a single ACID transaction
-    fs::path tmpPath = absPath;
-    tmpPath += strprintf(".%lld.sqlite.tmp", static_cast<long long>(GetTimeMillis()));
-    if (fs::is_symlink(tmpPath) || fs::exists(tmpPath)) {
-        errOut = strprintf("Temporary migration path already exists or is a symlink: %s", tmpPath.string());
-        return false;
-    }
+    fs::path backupPath;
+    uint256 preDigest;
+    size_t migratedCount = 0;
 
     {
-        SQLiteDatabase tmpDb;
-        if (!tmpDb.Open(tmpPath.string(), true, false, false, errOut)) {
-            boost::system::error_code ec;
-            fs::remove(tmpPath, ec);
+        // Hold pLoaded->cs_wallet across BDB flush, copy, SQLite conversion, and swap, then release before Step 8 LOCK2(cs_main, ...)
+        DebugLock<decltype(pLoaded->cs_wallet)> walletMigrationLock(
+            pLoaded ? &pLoaded->cs_wallet : nullptr, "pLoaded->cs_wallet", __FILE__, __LINE__);
+
+        // 3. Flush and close BDB handles cleanly (wait up to 10s for zero active handles)
+        bool fBdbQuiescent = false;
+        const int64_t nStartWaitMs = GetTimeMillis();
+        while (!ShutdownRequested() && (GetTimeMillis() - nStartWaitMs) < 10000) {
+            {
+                LOCK(bitdb.cs_db);
+                if (!bitdb.mapFileUseCount.count(dbKey) || bitdb.mapFileUseCount[dbKey] == 0) {
+                    bitdb.CloseDb(dbKey);
+                    bitdb.CheckpointLSN(dbKey);
+                    bitdb.mapFileUseCount.erase(dbKey);
+                    fBdbQuiescent = true;
+                    break;
+                }
+            }
+            MilliSleep(100);
+        }
+        if (!fBdbQuiescent) {
+            errOut = "Timed out waiting for BerkeleyDB handles to close cleanly before migration";
             return false;
         }
-        if (!tmpDb.TxnBegin()) {
-            tmpDb.Close();
-            boost::system::error_code ec;
-            fs::remove(tmpPath, ec);
-            errOut = "Failed starting SQLite migration transaction";
+
+        // 4. Create 0600 timestamped .legacy.bak before mutating anything
+        const int64_t ts = GetTime();
+        backupPath = absPath;
+        backupPath += strprintf(".%lld.legacy.bak", static_cast<long long>(ts));
+        if (fs::exists(backupPath)) {
+            backupPath += strprintf(".%lld", static_cast<long long>(GetTimeMillis()));
+        }
+        if (!CopyFileSecure0600(absPath, backupPath, errOut)) {
             return false;
         }
-        for (const auto& kv : bdbRows) {
-            if (!tmpDb.WriteRaw(kv.first.data(), kv.first.size(),
-                                kv.second.data(), kv.second.size(), false)) {
+
+        // 5. Read all (key, value) records from BDB backup and compute deterministic SHA-256
+        std::vector<RawKV> bdbRows;
+        RawKVListCleanseGuard bdbCleanseGuard{bdbRows};
+        if (!ReadAllBDBRecordsStandalone(backupPath, bdbRows, errOut)) {
+            return false;
+        }
+        preDigest = ComputeRecordsDigest(bdbRows);
+        migratedCount = bdbRows.size();
+
+        // 6. Write all records into temp SQLite3 database in a single ACID transaction
+        fs::path tmpPath = absPath;
+        tmpPath += strprintf(".%lld.sqlite.tmp", static_cast<long long>(GetTimeMillis()));
+        if (fs::is_symlink(tmpPath) || fs::exists(tmpPath)) {
+            errOut = strprintf("Temporary migration path already exists or is a symlink: %s", tmpPath.string());
+            return false;
+        }
+
+        {
+            SQLiteDatabase tmpDb;
+            if (!tmpDb.Open(tmpPath.string(), true, false, false, errOut)) {
+                boost::system::error_code ec;
+                fs::remove(tmpPath, ec);
+                return false;
+            }
+            if (!tmpDb.TxnBegin()) {
+                tmpDb.Close();
+                boost::system::error_code ec;
+                fs::remove(tmpPath, ec);
+                errOut = "Failed starting SQLite migration transaction";
+                return false;
+            }
+            for (const auto& kv : bdbRows) {
+                if (!tmpDb.WriteRaw(kv.first.data(), kv.first.size(),
+                                    kv.second.data(), kv.second.size(), false)) {
+                    tmpDb.TxnAbort();
+                    tmpDb.Close();
+                    boost::system::error_code ec;
+                    fs::remove(tmpPath, ec);
+                    errOut = "Failed writing record into SQLite database during migration";
+                    return false;
+                }
+            }
+            if (!tmpDb.TxnCommit()) {
                 tmpDb.TxnAbort();
                 tmpDb.Close();
                 boost::system::error_code ec;
                 fs::remove(tmpPath, ec);
-                errOut = "Failed writing record into SQLite database during migration";
+                errOut = "Failed committing SQLite migration transaction";
                 return false;
             }
-        }
-        if (!tmpDb.TxnCommit()) {
-            tmpDb.TxnAbort();
+
+            std::string integrityDetails;
+            if (!tmpDb.IntegrityCheck(integrityDetails)) {
+                tmpDb.Close();
+                boost::system::error_code ec;
+                fs::remove(tmpPath, ec);
+                errOut = strprintf("SQLite integrity_check failed: %s", integrityDetails);
+                return false;
+            }
+
+            // Byte-for-byte SHA-256 readback verification from SQLite temp DB
+            std::vector<RawKV> sqliteRows;
+            RawKVListCleanseGuard sqliteCleanseGuard{sqliteRows};
+            if (!tmpDb.ReadAllOrdered(sqliteRows, errOut)) {
+                tmpDb.Close();
+                boost::system::error_code ec;
+                fs::remove(tmpPath, ec);
+                return false;
+            }
+            const uint256 postDigest = ComputeRecordsDigest(sqliteRows);
+            if (sqliteRows.size() != bdbRows.size() || postDigest != preDigest) {
+                tmpDb.Close();
+                boost::system::error_code ec;
+                fs::remove(tmpPath, ec);
+                errOut = strprintf("Post-migration digest mismatch (bdb_count=%u sqlite_count=%u)",
+                                   static_cast<unsigned int>(bdbRows.size()),
+                                   static_cast<unsigned int>(sqliteRows.size()));
+                return false;
+            }
             tmpDb.Close();
+        }
+
+        if (!FsyncFile(tmpPath, errOut)) {
             boost::system::error_code ec;
             fs::remove(tmpPath, ec);
-            errOut = "Failed committing SQLite migration transaction";
             return false;
         }
 
-        std::string integrityDetails;
-        if (!tmpDb.IntegrityCheck(integrityDetails)) {
-            tmpDb.Close();
-            boost::system::error_code ec;
-            fs::remove(tmpPath, ec);
-            errOut = strprintf("SQLite integrity_check failed: %s", integrityDetails);
-            return false;
-        }
-
-        // Byte-for-byte SHA-256 readback verification from SQLite temp DB
-        std::vector<RawKV> sqliteRows;
-        RawKVListCleanseGuard sqliteCleanseGuard{sqliteRows};
-        if (!tmpDb.ReadAllOrdered(sqliteRows, errOut)) {
-            tmpDb.Close();
-            boost::system::error_code ec;
-            fs::remove(tmpPath, ec);
-            return false;
-        }
-        const uint256 postDigest = ComputeRecordsDigest(sqliteRows);
-        if (sqliteRows.size() != bdbRows.size() || postDigest != preDigest) {
-            tmpDb.Close();
-            boost::system::error_code ec;
-            fs::remove(tmpPath, ec);
-            errOut = strprintf("Post-migration digest mismatch (bdb_count=%u sqlite_count=%u)",
-                               static_cast<unsigned int>(bdbRows.size()),
-                               static_cast<unsigned int>(sqliteRows.size()));
-            return false;
-        }
-        tmpDb.Close();
-    }
-
-    if (!FsyncFile(tmpPath, errOut)) {
-        boost::system::error_code ec;
-        fs::remove(tmpPath, ec);
-        return false;
-    }
-
-    // 7. Atomically swap SQLite file into active wallet path & switch backend registry
+        // 7. Atomically swap SQLite file into active wallet path & switch backend registry
 #ifndef WIN32
-    if (::rename(tmpPath.string().c_str(), absPath.string().c_str()) != 0) {
-        errOut = strprintf("Atomic rename %s -> %s failed: %s",
-                           tmpPath.string(), absPath.string(), std::strerror(errno));
-        boost::system::error_code ec;
-        fs::remove(tmpPath, ec);
-        return false;
-    }
-    SyncParentDirectory(absPath);
+        if (::rename(tmpPath.string().c_str(), absPath.string().c_str()) != 0) {
+            errOut = strprintf("Atomic rename %s -> %s failed: %s",
+                               tmpPath.string(), absPath.string(), std::strerror(errno));
+            boost::system::error_code ec;
+            fs::remove(tmpPath, ec);
+            return false;
+        }
+        SyncParentDirectory(absPath);
 #else
-    try {
-        fs::rename(tmpPath, absPath);
-    } catch (const std::exception& e) {
-        errOut = e.what();
-        boost::system::error_code ec;
-        fs::remove(tmpPath, ec);
-        return false;
-    }
+        try {
+            fs::rename(tmpPath, absPath);
+        } catch (const std::exception& e) {
+            errOut = e.what();
+            boost::system::error_code ec;
+            fs::remove(tmpPath, ec);
+            return false;
+        }
 #endif
 
-    g_sqlitedb.RegisterBackend(dbKey, WalletDBBackend::SQLITE);
+        g_sqlitedb.RegisterBackend(dbKey, WalletDBBackend::SQLITE);
+    }
 
     // 8. Post-swap verification load into a clean CWallet instance (with automatic rollback on failure)
     auto rollbackFromBackup = [&](const std::string& reason) {
+        DebugLock<decltype(pLoaded->cs_wallet)> loadedRollbackLock(
+            pLoaded ? &pLoaded->cs_wallet : nullptr, "pLoaded->cs_wallet", __FILE__, __LINE__);
         {
             LOCK(g_sqlitedb.cs_db);
             g_sqlitedb.CloseDb(dbKey);
@@ -1258,17 +1383,12 @@ bool WalletManager::MigrateWallet(
         g_sqlitedb.Flush(false);
     }
 
-    if (pLoaded && preWasLocked) {
-        LOCK(pLoaded->cs_wallet);
-        pLoaded->Lock();
-    }
-
     CWalletDB::IncrementUpdateCounter();
 
     resultOut.pushKV("wallet_name", resolvedName);
     resultOut.pushKV("backup_path", backupPath.string());
     resultOut.pushKV("format", "sqlite");
-    resultOut.pushKV("records_migrated", static_cast<uint64_t>(bdbRows.size()));
+    resultOut.pushKV("records_migrated", static_cast<uint64_t>(migratedCount));
     resultOut.pushKV("sha256_verified", true);
     resultOut.pushKV("records_sha256", preDigest.GetHex());
     resultOut.pushKV("integrity_check", "ok");

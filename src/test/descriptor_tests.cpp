@@ -490,4 +490,88 @@ BOOST_AUTO_TEST_CASE(descriptor_rpcs_getdescriptorinfo_deriveaddresses_and_scant
     BOOST_REQUIRE(pcoinsTip->Flush());
 }
 
+BOOST_AUTO_TEST_CASE(hardened_collect_extkeys_and_multipath_redaction)
+{
+    std::vector<unsigned char> seed(32, 0x42);
+    CExtKey master;
+    master.SetSeed(seed.data(), seed.size());
+    const std::string xprvRoot = KeyIO::EncodeExtKey(master);
+
+    CExtKey p84, c0, acct0;
+    BOOST_REQUIRE(master.Derive(p84, 84 | 0x80000000U));
+    BOOST_REQUIRE(p84.Derive(c0, 0 | 0x80000000U));
+    BOOST_REQUIRE(c0.Derive(acct0, 0 | 0x80000000U));
+    const std::string acctXpub = KeyIO::EncodeExtPubKey(acct0.Neuter());
+
+    // 1. CollectExtKeys derives past hardened prefix so returned CExtKey matches neutered ToString()
+    {
+        const std::string privDescStr = "wpkh(" + xprvRoot + "/84h/0h/0h/0/*)";
+        std::string err;
+        auto parsed = ParseDescriptor(privDescStr, err, false);
+        BOOST_REQUIRE_MESSAGE(parsed != nullptr, err);
+        BOOST_CHECK(parsed->HasPrivateKeys());
+
+        const std::vector<CExtKey> extKeys = parsed->GetExtKeys();
+        BOOST_REQUIRE_EQUAL(extKeys.size(), 1U);
+        BOOST_CHECK_EQUAL(KeyIO::EncodeExtPubKey(extKeys[0].Neuter()), acctXpub);
+
+        const std::string canonPub = parsed->ToString();
+        BOOST_CHECK(canonPub.find(acctXpub) != std::string::npos);
+        BOOST_CHECK(canonPub.find("xprv") == std::string::npos);
+        BOOST_CHECK(canonPub.find("tprv") == std::string::npos);
+
+        auto neutered = ParseDescriptor(canonPub, err, true);
+        BOOST_REQUIRE_MESSAGE(neutered != nullptr, err);
+        BOOST_CHECK(!neutered->HasPrivateKeys());
+
+        FlatSigningProvider provDirect, provNeutered;
+        std::vector<CScript> spkDirect, spkNeutered;
+        BOOST_REQUIRE(parsed->Expand(0, nullptr, spkDirect, provDirect, err));
+        BOOST_REQUIRE(neutered->Expand(0, nullptr, spkNeutered, provNeutered, err, &extKeys));
+        BOOST_REQUIRE_EQUAL(spkDirect.size(), 1U);
+        BOOST_REQUIRE_EQUAL(spkNeutered.size(), 1U);
+        BOOST_CHECK(spkDirect[0] == spkNeutered[0]);
+        BOOST_CHECK_EQUAL(provNeutered.keys.size(), 1U);
+        BOOST_CHECK(provDirect.keys == provNeutered.keys);
+    }
+
+    // 2. getdescriptorinfo redacts private multipath descriptors to canonical public multipath form
+    {
+        const std::string privMp = "wpkh(" + xprvRoot + "/84h/0h/0h/<0;1>/*)";
+        UniValue params(UniValue::VARR);
+        params.push_back(privMp);
+        const UniValue res = CallDescRPC("getdescriptorinfo", params);
+        BOOST_CHECK_EQUAL(find_value(res, "hasprivatekeys").get_bool(), true);
+        BOOST_CHECK_EQUAL(find_value(res, "isrange").get_bool(), true);
+        const std::string canonDesc = find_value(res, "descriptor").get_str();
+        BOOST_CHECK(canonDesc.find("xprv") == std::string::npos);
+        BOOST_CHECK(canonDesc.find("tprv") == std::string::npos);
+        BOOST_CHECK(canonDesc.find(acctXpub) != std::string::npos);
+        BOOST_CHECK(canonDesc.find("<0;1>") != std::string::npos);
+
+        std::vector<std::unique_ptr<Descriptor>> rt;
+        std::string rtErr;
+        BOOST_REQUIRE_MESSAGE(ParseDescriptors(canonDesc, rt, rtErr, true), rtErr);
+        BOOST_REQUIRE_EQUAL(rt.size(), 2U);
+        BOOST_CHECK(!rt[0]->HasPrivateKeys());
+        BOOST_CHECK(!rt[1]->HasPrivateKeys());
+    }
+
+    // 3. Hardened private multipath (<0h;1h>) cannot leak xprv in getdescriptorinfo result or error
+    {
+        const std::string badMp = "wpkh(" + xprvRoot + "/84h/0h/<0h;1h>/0/*)";
+        UniValue params(UniValue::VARR);
+        params.push_back(badMp);
+        bool threw = false;
+        try {
+            (void)CallDescRPC("getdescriptorinfo", params);
+        } catch (const UniValue& errObj) {
+            threw = true;
+            const std::string errTxt = errObj.write();
+            BOOST_CHECK(errTxt.find(xprvRoot) == std::string::npos);
+        }
+        BOOST_CHECK(threw);
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()

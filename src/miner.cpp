@@ -45,6 +45,7 @@
 #ifdef ENABLE_WALLET
 #include "coincontrol.h"
 #include "wallet/wallet.h"
+#include "wallet/walletmanager.h"
 #endif
 #include "validationinterface.h"
 #include "masternode-payments.h"
@@ -209,11 +210,12 @@ bool HasCoordinatorKey(const CPubKey& coordinatorPubKey, CWallet* pwallet, CKey&
         return coordKeyOut.IsValid();
     }
 #ifdef ENABLE_WALLET
-    // 2. Try pwalletMain (global wallet, used in PoW/gen=1 mode)
-    if (pwalletMain && pwalletMain != pwallet) {
-        LOCK(pwalletMain->cs_wallet);
-        if (pwalletMain->GetKey(coordinatorPubKey.GetID(), coordKeyOut) ||
-            pwalletMain->GetKey(GetCompressedKeyID(coordinatorPubKey), coordKeyOut)) {
+    // 2. Try primary wallet (global wallet, used in PoW/gen=1 mode)
+    std::shared_ptr<CWallet> primaryWallet = g_wallet_manager.GetPrimaryWallet();
+    if (primaryWallet && primaryWallet.get() != pwallet) {
+        LOCK(primaryWallet->cs_wallet);
+        if (primaryWallet->GetKey(coordinatorPubKey.GetID(), coordKeyOut) ||
+            primaryWallet->GetKey(GetCompressedKeyID(coordinatorPubKey), coordKeyOut)) {
             return coordKeyOut.IsValid();
         }
     }
@@ -3202,7 +3204,7 @@ static bool SleepAsyncCoordMs(int64_t nTotalMs, const uint256& watchTip = uint25
 {
     int64_t nRemaining = nTotalMs;
     while (nRemaining > 0) {
-        if (ShutdownRequested() || fGenerateBitcoins || fStopAsyncCoord.load(std::memory_order_acquire) || !pwalletMain) {
+        if (ShutdownRequested() || fGenerateBitcoins || fStopAsyncCoord.load(std::memory_order_acquire) || !g_wallet_manager.GetPrimaryWallet()) {
             return false;
         }
         if (!watchTip.IsNull()) {
@@ -3219,12 +3221,13 @@ static bool SleepAsyncCoordMs(int64_t nTotalMs, const uint256& watchTip = uint25
         MilliSleep(nStep);
         nRemaining -= nStep;
     }
-    return !ShutdownRequested() && !fGenerateBitcoins && !fStopAsyncCoord.load(std::memory_order_acquire) && pwalletMain != nullptr;
+    return !ShutdownRequested() && !fGenerateBitcoins && !fStopAsyncCoord.load(std::memory_order_acquire) && g_wallet_manager.GetPrimaryWallet() != nullptr;
 }
 
 void TryAssembleCoordinatorBlockAsync(const uint256& tipHash)
 {
-    if (fGenerateBitcoins || ShutdownRequested() || !pwalletMain || tipHash.IsNull()) {
+    std::shared_ptr<CWallet> pCoordCheckWallet = g_wallet_manager.GetPrimaryWallet();
+    if (fGenerateBitcoins || ShutdownRequested() || !pCoordCheckWallet || tipHash.IsNull()) {
         return;
     }
 
@@ -3252,10 +3255,10 @@ void TryAssembleCoordinatorBlockAsync(const uint256& tipHash)
     CKey testKey;
     CBLSSecretKey testBlsKey;
     bool fTestOpOnly = false;
-    bool fOwnsAnyCoordinatorCandidate = ResolveLocalSigningKey(expectedCoordinator, pwalletMain, nNextHeight, testKey, testBlsKey, fTestOpOnly, pindexPrev);
+    bool fOwnsAnyCoordinatorCandidate = ResolveLocalSigningKey(expectedCoordinator, pCoordCheckWallet.get(), nNextHeight, testKey, testBlsKey, fTestOpOnly, pindexPrev);
     if (!fOwnsAnyCoordinatorCandidate) {
         for (const auto& k : GetAdamFallbackCoordinatorCandidates(nNextHeight, expectedCoordinator, vExpectedMiners, pindexPrev)) {
-            if (ResolveLocalSigningKey(k, pwalletMain, nNextHeight, testKey, testBlsKey, fTestOpOnly, pindexPrev)) {
+            if (ResolveLocalSigningKey(k, pCoordCheckWallet.get(), nNextHeight, testKey, testBlsKey, fTestOpOnly, pindexPrev)) {
                 fOwnsAnyCoordinatorCandidate = true;
                 break;
             }
@@ -3264,9 +3267,10 @@ void TryAssembleCoordinatorBlockAsync(const uint256& tipHash)
     if (!fOwnsAnyCoordinatorCandidate) {
         return;
     }
+    pCoordCheckWallet.reset();
 
     std::lock_guard<std::mutex> lock(cs_async_coord_thread);
-    if (fGenerateBitcoins || ShutdownRequested() || !pwalletMain) {
+    if (fGenerateBitcoins || ShutdownRequested() || !g_wallet_manager.GetPrimaryWallet()) {
         return;
     }
     hashAsyncCoordTargetTip = tipHash;
@@ -3288,14 +3292,14 @@ void TryAssembleCoordinatorBlockAsync(const uint256& tipHash)
             uint256 currentTipHash;
             {
                 std::lock_guard<std::mutex> lock(cs_async_coord_thread);
-                if (ShutdownRequested() || fGenerateBitcoins || fStopAsyncCoord.load(std::memory_order_acquire) || !pwalletMain) {
+                if (ShutdownRequested() || fGenerateBitcoins || fStopAsyncCoord.load(std::memory_order_acquire) || !g_wallet_manager.GetPrimaryWallet()) {
                     fAsyncCoordRunning.store(false);
                     return;
                 }
                 currentTipHash = hashAsyncCoordTargetTip;
             }
 
-            while (!ShutdownRequested() && !fGenerateBitcoins && !fStopAsyncCoord.load(std::memory_order_acquire) && pwalletMain) {
+            while (!ShutdownRequested() && !fGenerateBitcoins && !fStopAsyncCoord.load(std::memory_order_acquire)) {
                 {
                     std::lock_guard<std::mutex> lock(cs_async_coord_thread);
                     if (hashAsyncCoordTargetTip != currentTipHash) {
@@ -3368,11 +3372,16 @@ void TryAssembleCoordinatorBlockAsync(const uint256& tipHash)
                     continue;
                 }
 
+                std::shared_ptr<CWallet> pCoordWallet = g_wallet_manager.GetPrimaryWallet();
+                if (!pCoordWallet) {
+                    break;
+                }
+
                 const bool fFallbackWindow = !Params().IsRegTestNet() && (timeElapsed >= ADAM_FALLBACK_COORDINATOR_TIMEOUT_SECS);
                 CKey coordKey;
                 CBLSSecretKey coordBlsKey;
                 bool fCoordOpOnly = false;
-                bool isCoordinator = ResolveLocalSigningKey(expectedCoordinator, pwalletMain, nNextHeight, coordKey, coordBlsKey, fCoordOpOnly, pindexPrev);
+                bool isCoordinator = ResolveLocalSigningKey(expectedCoordinator, pCoordWallet.get(), nNextHeight, coordKey, coordBlsKey, fCoordOpOnly, pindexPrev);
                 if ((fFallbackWindow || !isCoordinator) && timeElapsed >= ADAM_FALLBACK_COORDINATOR_TIMEOUT_SECS) {
                     const auto verifiedSols = BuildVerifiedSolutionsMap(vResolvedMiners, vResolvedSols);
                     CPubKey fallbackCoordinator;
@@ -3382,13 +3391,14 @@ void TryAssembleCoordinatorBlockAsync(const uint256& tipHash)
                         ? vExpectedMiners : vResolvedMiners;
                     const std::vector<CPubKey> vFbCands = GetAdamFallbackCoordinatorCandidates(
                         nNextHeight, expectedCoordinator, vFbPool, pindexPrev);
-                    if (TrySelectFallbackSlotCoordinator(adamSeed, nNextHeight, timeElapsed, vFbCands, verifiedSols, pindexPrev, pwalletMain, fallbackCoordinator, ownsFallback, rotationIndex)) {
+                    if (TrySelectFallbackSlotCoordinator(adamSeed, nNextHeight, timeElapsed, vFbCands, verifiedSols, pindexPrev, pCoordWallet.get(), fallbackCoordinator, ownsFallback, rotationIndex)) {
                         expectedCoordinator = fallbackCoordinator;
                         isCoordinator = ownsFallback;
                     }
                 }
 
                 if (!isCoordinator) {
+                    pCoordWallet.reset();
                     if (!SleepAsyncCoordMs(500, currentTipHash)) {
                         break;
                     }
@@ -3397,23 +3407,23 @@ void TryAssembleCoordinatorBlockAsync(const uint256& tipHash)
                 if (IsParentBlockProducedOrInFlight(currentTipHash, expectedCoordinator)) {
                     break;
                 }
-                if (ShutdownRequested() || fGenerateBitcoins || fStopAsyncCoord.load(std::memory_order_acquire) || !pwalletMain) {
+                if (ShutdownRequested() || fGenerateBitcoins || fStopAsyncCoord.load(std::memory_order_acquire)) {
                     break;
                 }
 
-                Optional<CReserveKey> opReservekey{CReserveKey(pwalletMain)};
-                std::unique_ptr<CBlockTemplate> pblocktemplate(CreateNewBlockWithKey(*opReservekey, pwalletMain));
+                Optional<CReserveKey> opReservekey{CReserveKey(pCoordWallet.get())};
+                std::unique_ptr<CBlockTemplate> pblocktemplate(CreateNewBlockWithKey(*opReservekey, pCoordWallet.get()));
                 if (pblocktemplate && !pblocktemplate->block.vAdamCoordinatorSig.empty()) {
                     LogPrintf("TryAssembleCoordinatorBlockAsync: Assembled coordinator block %s in -gen=0 mode\n",
                         pblocktemplate->block.GetHash().ToString());
-                    ProcessBlockFound(&pblocktemplate->block, *pwalletMain, opReservekey);
+                    ProcessBlockFound(&pblocktemplate->block, *pCoordWallet, opReservekey);
                 }
                 break;
             }
 
             {
                 std::lock_guard<std::mutex> lock(cs_async_coord_thread);
-                if (!ShutdownRequested() && !fGenerateBitcoins && !fStopAsyncCoord.load(std::memory_order_acquire) && pwalletMain &&
+                if (!ShutdownRequested() && !fGenerateBitcoins && !fStopAsyncCoord.load(std::memory_order_acquire) && g_wallet_manager.GetPrimaryWallet() &&
                     hashAsyncCoordTargetTip != currentTipHash) {
                     continue;
                 }
@@ -3479,9 +3489,9 @@ void ThreadStakeMinter()
 {
     boost::this_thread::interruption_point();
     LogPrintf("ThreadStakeMinter started\n");
-    CWallet* pwallet = pwalletMain;
+    std::shared_ptr<CWallet> pwallet = g_wallet_manager.GetPrimaryWallet();
     try {
-        BitcoinMiner(pwallet, true);
+        BitcoinMiner(pwallet.get(), true);
         boost::this_thread::interruption_point();
     } catch (const boost::thread_interrupted&) {
         LogPrintf("ThreadStakeMinter interrupted\n");

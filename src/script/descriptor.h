@@ -125,4 +125,12 @@ std::string InferDescriptor(const CScript& script,
                             const CKeyStore& keystore,
                             const std::map<CKeyID, KeyOriginInfo>* keyOrigins = nullptr);
 
+/**
+ * Reconstruct a canonical public multipath descriptor (with checksum) from expanded branches
+ * without leaking any private keys (xprv/WIF). Fails if branches cannot be safely folded.
+ */
+bool GetCanonicalPublicMultipathDescriptor(const std::vector<std::unique_ptr<Descriptor>>& parsed,
+                                           std::string& out,
+                                           std::string& error);
+
 #endif // KRISTATECH_SCRIPT_DESCRIPTOR_H

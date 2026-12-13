@@ -368,6 +368,12 @@ void CDBEnv::CloseDb(const std::string& strFile)
 {
     {
         LOCK(cs_db);
+        auto itUse = mapFileUseCount.find(strFile);
+        if (itUse != mapFileUseCount.end() && itUse->second > 0) {
+            LogPrintf("CDBEnv::CloseDb: refusing to close busy database %s (refcount=%d)\n",
+                      strFile, itUse->second);
+            return;
+        }
         if (mapDb[strFile] != NULL) {
             // Close the database handle
             Db* pdb = mapDb[strFile];

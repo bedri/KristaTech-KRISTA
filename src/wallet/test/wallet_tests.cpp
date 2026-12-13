@@ -1662,8 +1662,8 @@ BOOST_AUTO_TEST_CASE(migratewallet_bdb_to_sqlite_unencrypted_and_encrypted)
 #endif
 
     // Unload and reload encrypted SQLite wallet; verify decryption & metadata roundtrip
-    BOOST_REQUIRE_MESSAGE(g_wallet_manager.UnloadWallet(encName, warn, err, rpcErr), err);
     pEnc.reset();
+    BOOST_REQUIRE_MESSAGE(g_wallet_manager.UnloadWallet(encName, warn, err, rpcErr), err);
     std::shared_ptr<CWallet> pReloaded = g_wallet_manager.LoadWallet(encName, warn, err, rpcErr);
     BOOST_REQUIRE_MESSAGE(pReloaded != nullptr, err);
     BOOST_CHECK_EQUAL(pReloaded->GetDBFormatName(), "sqlite");
@@ -2273,6 +2273,521 @@ BOOST_AUTO_TEST_CASE(wallet_external_signer_hwi_end_to_end)
     g_sqlitedb.Flush(true);
     g_sqlitedb.Reset();
     fs::remove_all(WalletManager::GetWalletDir() / "wallets" / extName, ecClean);
+}
+
+BOOST_AUTO_TEST_CASE(descriptor_hardened_lookahead_and_locked_failclosed)
+{
+    boost::system::error_code ecClean;
+    const std::string wName = "desc_hardened_unit";
+    const std::string uri = "/wallet/" + wName;
+    fs::remove_all(WalletManager::GetWalletDir() / "wallets" / wName, ecClean);
+
+    std::string err, warn;
+    int rpcErr = 0;
+    std::shared_ptr<CWallet> pw = g_wallet_manager.CreateWallet(
+        wName, /*disablePrivateKeys=*/false, /*blank=*/true, SecureString(),
+        /*avoidReuse=*/false, /*descriptors=*/true, /*externalSigner=*/false,
+        WalletDBBackend::SQLITE, warn, err, rpcErr);
+    BOOST_REQUIRE_MESSAGE(pw != nullptr, err);
+
+    std::vector<unsigned char> seed(32, 0x33);
+    CExtKey master;
+    master.SetSeed(seed.data(), seed.size());
+    const std::string xprvRoot = KeyIO::EncodeExtKey(master);
+
+    // 1. Hardened wildcard (*h / *') must be rejected cleanly on importdescriptors
+    {
+        UniValue reqArr(UniValue::VARR);
+        UniValue item(UniValue::VOBJ);
+        item.pushKV("desc", AddDescriptorChecksum("wpkh(" + xprvRoot + "/84h/0h/0h/0/*h)"));
+        item.pushKV("timestamp", "now");
+        item.pushKV("active", true);
+        UniValue range(UniValue::VARR);
+        range.push_back(0);
+        range.push_back(2);
+        item.pushKV("range", range);
+        reqArr.push_back(item);
+        UniValue p(UniValue::VARR);
+        p.push_back(reqArr);
+        const UniValue res = CallWalletTestRPC("importdescriptors", p, uri);
+        BOOST_REQUIRE_EQUAL(res.size(), 1U);
+        BOOST_CHECK_EQUAL(find_value(res[0], "success").get_bool(), false);
+    }
+
+    // 2. Hardened-prefix descriptor derives past range_end while unlocked with HaveKey() == true
+    {
+        UniValue reqArr(UniValue::VARR);
+        UniValue item(UniValue::VOBJ);
+        item.pushKV("desc", AddDescriptorChecksum("wpkh(" + xprvRoot + "/84h/0h/0h/0/*)"));
+        item.pushKV("timestamp", "now");
+        item.pushKV("active", true);
+        UniValue range(UniValue::VARR);
+        range.push_back(0);
+        range.push_back(2);
+        item.pushKV("range", range);
+        reqArr.push_back(item);
+        UniValue p(UniValue::VARR);
+        p.push_back(reqArr);
+        const UniValue res = CallWalletTestRPC("importdescriptors", p, uri);
+        BOOST_REQUIRE_EQUAL(res.size(), 1U);
+        BOOST_CHECK_EQUAL(find_value(res[0], "success").get_bool(), true);
+
+        LOCK(pw->cs_wallet);
+        for (int i = 0; i < 4; ++i) {
+            CTxDestination d;
+            std::string dErr;
+            BOOST_REQUIRE_MESSAGE(pw->GetNewDescriptorDestination("bech32", false, d, dErr), dErr);
+            const auto* wit = boost::get<WitnessV0KeyHash>(&d);
+            BOOST_REQUIRE(wit != nullptr);
+            BOOST_CHECK(pw->HaveKey(CKeyID(*wit)));
+            BOOST_CHECK_EQUAL(IsMine(*pw, d), ISMINE_SPENDABLE);
+        }
+    }
+
+    // 3. Re-import small range [0, 1], encrypt & lock, and verify fail-closed past pre-generated keys
+    {
+        std::vector<unsigned char> seed2(32, 0x34);
+        CExtKey master2;
+        master2.SetSeed(seed2.data(), seed2.size());
+        const std::string xprv2 = KeyIO::EncodeExtKey(master2);
+
+        UniValue reqArr(UniValue::VARR);
+        UniValue item(UniValue::VOBJ);
+        item.pushKV("desc", AddDescriptorChecksum("wpkh(" + xprv2 + "/84h/0h/0h/0/*)"));
+        item.pushKV("timestamp", "now");
+        item.pushKV("active", true);
+        UniValue range(UniValue::VARR);
+        range.push_back(0);
+        range.push_back(1);
+        item.pushKV("range", range);
+        reqArr.push_back(item);
+        UniValue p(UniValue::VARR);
+        p.push_back(reqArr);
+        const UniValue res = CallWalletTestRPC("importdescriptors", p, uri);
+        BOOST_REQUIRE_EQUAL(find_value(res[0], "success").get_bool(), true);
+
+        BOOST_REQUIRE(pw->EncryptWallet(SecureString("LockFailClosed#26")));
+        LOCK(pw->cs_wallet);
+        BOOST_REQUIRE(pw->IsCrypted() && pw->IsLocked());
+
+        // Pre-generated lookahead [0, 1] succeeds while locked without adding watch-only
+        for (int i = 0; i < 2; ++i) {
+            CTxDestination d;
+            std::string dErr;
+            BOOST_REQUIRE_MESSAGE(pw->GetNewDescriptorDestination("bech32", false, d, dErr), dErr);
+            BOOST_CHECK(!pw->HaveWatchOnly(GetScriptForDestination(d)));
+        }
+
+        // Index 2 (> range_end=1) while locked must fail closed
+        CTxDestination exhaustedDest;
+        std::string failErr;
+        BOOST_CHECK(!pw->GetNewDescriptorDestination("bech32", false, exhaustedDest, failErr));
+        BOOST_CHECK(!failErr.empty());
+    }
+
+    pw.reset();
+    g_wallet_manager.UnloadAllWallets();
+    bitdb.Flush(true);
+    bitdb.Reset();
+    g_sqlitedb.Flush(true);
+    g_sqlitedb.Reset();
+    fs::remove_all(WalletManager::GetWalletDir() / "wallets" / wName, ecClean);
+}
+
+BOOST_AUTO_TEST_CASE(wallet_lifecycle_close_db_refcount_and_primary_wallet)
+{
+    BOOST_CHECK_EQUAL(g_wallet_manager.GetPrimaryWallet().get(), pwalletMain);
+
+    const std::string dbKey = "refcount_guard_unit.dat";
+    const fs::path dbPath = GetDataDir() / dbKey;
+    fs::remove(dbPath);
+    g_sqlitedb.CloseDb(dbKey);
+    g_sqlitedb.RegisterBackend(dbKey, WalletDBBackend::SQLITE);
+
+    SQLiteDatabase* pDb = nullptr;
+    std::string err;
+    BOOST_REQUIRE_MESSAGE(g_sqlitedb.OpenDb(dbKey, true, false, pDb, err), err);
+    BOOST_REQUIRE(pDb != nullptr);
+
+    // CloseDb must refuse to close or delete handle while refcount > 0
+    g_sqlitedb.CloseDb(dbKey);
+    {
+        LOCK(g_sqlitedb.cs_db);
+        BOOST_CHECK_GT(g_sqlitedb.mapFileUseCount[dbKey], 0);
+        BOOST_CHECK(g_sqlitedb.mapDb.count(dbKey) == 1 && g_sqlitedb.mapDb[dbKey] != nullptr);
+    }
+
+    g_sqlitedb.ReleaseDb(dbKey);
+    g_sqlitedb.CloseDb(dbKey);
+    {
+        LOCK(g_sqlitedb.cs_db);
+        BOOST_CHECK(g_sqlitedb.mapDb.count(dbKey) == 0);
+    }
+    g_sqlitedb.ClearBackendRegistration(dbKey);
+    fs::remove(dbPath);
+}
+
+BOOST_AUTO_TEST_CASE(feebumper_rejects_silent_payment_and_tracks_descriptor_change)
+{
+    mempool.clear();
+    boost::system::error_code ecClean;
+    const std::string wName = "feebump_desc_unit";
+    fs::remove_all(WalletManager::GetWalletDir() / "wallets" / wName, ecClean);
+
+    // 1. Reject fee-bumping Silent Payment tagged transaction
+    {
+        CWallet& wallet = *pwalletMain;
+        LOCK2(cs_main, wallet.cs_wallet);
+        wallet.SetMinVersion(FEATURE_PRE_SPLIT_KEYPOOL);
+        wallet.SetupSPKM(false);
+
+        CTxDestination spFund, spRecv;
+        BOOST_REQUIRE(wallet.getNewAddress(spFund, "sp_fund").result);
+        BOOST_REQUIRE(wallet.getNewAddress(spRecv, "sp_recv").result);
+        CWalletTx& wtxFund = ReceiveBalanceWith({CTxOut(20 * COIN, GetScriptForDestination(spFund))}, wallet);
+        SimpleFakeMine(wtxFund, chainActive.Tip());
+
+        CWalletTx wtxSp(&wallet);
+        CReserveKey rk(&wallet);
+        CAmount fee = 0;
+        int changePos = -1;
+        std::string fail;
+        std::vector<CRecipient> vecSend = {{GetScriptForDestination(spRecv), 5 * COIN, false}};
+        BOOST_REQUIRE(wallet.CreateTransaction(vecSend, wtxSp, rk, fee, changePos, fail));
+        wtxSp.mapValue["silent_payment"] = "1";
+        BOOST_REQUIRE_EQUAL(wallet.CommitTransaction(wtxSp, rk, nullptr).status, CWallet::CommitStatus::OK);
+
+        feebumper::BumpFeeOptions opts;
+        opts.feeRate = CFeeRate(30000);
+        std::vector<std::string> errors;
+        CAmount oldFee = 0, newFee = 0;
+        CMutableTransaction mtxOut;
+        BOOST_CHECK(feebumper::CreateRateBumpTransaction(wallet, wtxSp.GetHash(), opts, errors, oldFee, newFee, mtxOut) ==
+                    feebumper::Result::INVALID_REQUEST);
+        mempool.clear();
+    }
+
+    // 2. Descriptor wallet fee bump without existing change allocates change from internal descriptor
+    std::string err, warn;
+    int rpcErr = 0;
+    std::shared_ptr<CWallet> pw = g_wallet_manager.CreateWallet(
+        wName, false, false, SecureString(), false, /*descriptors=*/true, false,
+        WalletDBBackend::SQLITE, warn, err, rpcErr);
+    BOOST_REQUIRE_MESSAGE(pw != nullptr, err);
+    {
+        LOCK2(cs_main, pw->cs_wallet);
+        CTxDestination d1, d2, dOut;
+        std::string dErr;
+        BOOST_REQUIRE_MESSAGE(pw->GetNewDescriptorDestination("bech32", false, d1, dErr), dErr);
+        BOOST_REQUIRE_MESSAGE(pw->GetNewDescriptorDestination("bech32", false, d2, dErr), dErr);
+        BOOST_REQUIRE_MESSAGE(pw->GetNewDescriptorDestination("bech32", false, dOut, dErr), dErr);
+
+        CWalletTx& f1 = ReceiveBalanceWith({CTxOut(10 * COIN, GetScriptForDestination(d1))}, *pw);
+        SimpleFakeMine(f1, chainActive.Tip());
+        CWalletTx& f2 = ReceiveBalanceWith({CTxOut(10 * COIN, GetScriptForDestination(d2))}, *pw);
+        SimpleFakeMine(f2, chainActive.Tip());
+
+        // Send nearly full coin f1 (minus 2500 sat) so sub-dust remainder goes to fee and origTx has 1 output
+        CCoinControl cc;
+        cc.Select(COutPoint(f1.GetHash(), 0));
+        CWalletTx wtxOrig(pw.get());
+        CReserveKey rk(pw.get());
+        CAmount origFee = 0;
+        int changePos = -1;
+        std::string fail;
+        std::vector<CRecipient> vecSend = {{GetScriptForDestination(dOut), 10 * COIN - 2500, false}};
+        BOOST_REQUIRE_MESSAGE(pw->CreateTransaction(vecSend, wtxOrig, rk, origFee, changePos, fail, &cc), fail);
+        BOOST_REQUIRE_EQUAL(wtxOrig.vout.size(), 1U);
+        BOOST_REQUIRE_EQUAL(pw->CommitTransaction(wtxOrig, rk, nullptr).status, CWallet::CommitStatus::OK);
+
+        feebumper::BumpFeeOptions opts;
+        opts.feeRate = CFeeRate(60000);
+        opts.replaceable = true;
+        std::vector<std::string> errors;
+        CAmount repOldFee = 0, newFee = 0;
+        CMutableTransaction mtxBumped;
+        feebumper::Result res = feebumper::CreateRateBumpTransaction(*pw, wtxOrig.GetHash(), opts, errors, repOldFee, newFee, mtxBumped);
+        BOOST_REQUIRE_MESSAGE(res == feebumper::Result::OK, (errors.empty() ? std::string("bump failed") : errors.front()));
+        BOOST_REQUIRE_EQUAL(mtxBumped.vout.size(), 2U);
+
+        const CScript& changeSpk = mtxBumped.vout[1].scriptPubKey;
+        BOOST_CHECK_EQUAL(IsMine(*pw, changeSpk), ISMINE_SPENDABLE);
+        std::string foundDesc, foundFp;
+        BOOST_CHECK(pw->FindDescriptorForScript(changeSpk, foundDesc, foundFp));
+    }
+
+    mempool.clear();
+    pw.reset();
+    g_wallet_manager.UnloadAllWallets();
+    bitdb.Flush(true);
+    bitdb.Reset();
+    g_sqlitedb.Flush(true);
+    g_sqlitedb.Reset();
+    fs::remove_all(WalletManager::GetWalletDir() / "wallets" / wName, ecClean);
+}
+
+BOOST_AUTO_TEST_CASE(external_signer_walletprocesspsbt_isolation_and_guards)
+{
+    SignerArgResetGuard argGuard;
+    boost::system::error_code ecClean;
+    const std::string extName = "ext_psbt_iso_unit";
+    const std::string extUri = "/wallet/" + extName;
+    fs::remove_all(WalletManager::GetWalletDir() / "wallets" / extName, ecClean);
+
+    const fs::path tmpDir = GetDataDir() / ("ext_psbt_iso_" + GetRandHash().ToString().substr(0, 8));
+    fs::create_directories(tmpDir);
+    struct DirCleanup {
+        fs::path p;
+        ~DirCleanup() {
+            boost::system::error_code ec;
+            fs::remove_all(p, ec);
+        }
+    } dirCleanup{tmpDir};
+
+    std::vector<unsigned char> seed(32, 0x6B);
+    CExtKey master;
+    master.SetSeed(seed.data(), seed.size());
+    const CKeyID rootId = master.Neuter().pubkey.GetID();
+    const std::string fp = HexStr(rootId.begin(), rootId.begin() + 4);
+
+    CExtKey acct84, acct86;
+    BOOST_REQUIRE(master.Derive(acct84, 84 | 0x80000000U));
+    BOOST_REQUIRE(master.Derive(acct86, 86 | 0x80000000U));
+    const std::string xpub84 = KeyIO::EncodeExtPubKey(acct84.Neuter());
+    const std::string xpub86 = KeyIO::EncodeExtPubKey(acct86.Neuter());
+
+    const fs::path scriptPath = tmpDir / "mock_hwi.py";
+    const fs::path cfgPath = tmpDir / "mock_cfg.json";
+    {
+        std::ofstream py(scriptPath.string());
+        py << "#!/usr/bin/env python3\n"
+           << "import json, sys\n"
+           << "with open(" << UniValue(cfgPath.string()).write() << ", 'r') as f:\n"
+           << "    cfg = json.load(f)\n"
+           << "args = sys.argv[1:]\n"
+           << "cmd = next((a for a in args if a in ('enumerate','getdescriptors','signtx')), None)\n"
+           << "if cmd == 'enumerate':\n"
+           << "    print(json.dumps([{'fingerprint': cfg['fp'], 'type': 'trezor', 'model': 't', 'label': 'Mock'}]))\n"
+           << "elif cmd == 'getdescriptors':\n"
+           << "    print(json.dumps({'receive': cfg['receive'], 'internal': cfg['internal']}))\n"
+           << "elif cmd == 'signtx':\n"
+           << "    print(json.dumps({'psbt': cfg['signed_psbt']}))\n"
+           << "else:\n"
+           << "    sys.exit(2)\n";
+    }
+#ifndef WIN32
+    BOOST_REQUIRE_EQUAL(::chmod(scriptPath.string().c_str(), 0755), 0);
+#endif
+    auto writeCfg = [&](const UniValue& c) {
+        std::ofstream out(cfgPath.string());
+        out << c.write(2);
+    };
+
+    UniValue cfg(UniValue::VOBJ);
+    cfg.pushKV("fp", fp);
+    UniValue recArr(UniValue::VARR), intArr(UniValue::VARR);
+    recArr.push_back(AddDescriptorChecksum("wpkh([" + fp + "/84h]" + xpub84 + "/0/*)"));
+    recArr.push_back(AddDescriptorChecksum("tr([" + fp + "/86h]" + xpub86 + "/0/*)"));
+    intArr.push_back(AddDescriptorChecksum("wpkh([" + fp + "/84h]" + xpub84 + "/1/*)"));
+    intArr.push_back(AddDescriptorChecksum("tr([" + fp + "/86h]" + xpub86 + "/1/*)"));
+    cfg.pushKV("receive", recArr);
+    cfg.pushKV("internal", intArr);
+    cfg.pushKV("signed_psbt", "");
+    writeCfg(cfg);
+
+    mapArgs["-signer"] = scriptPath.string();
+    UniValue cwParams(UniValue::VARR);
+    cwParams.push_back(extName);
+    cwParams.push_back(true);         // disable_private_keys
+    cwParams.push_back(false);        // blank
+    cwParams.push_back(NullUniValue); // passphrase
+    cwParams.push_back(false);        // avoid_reuse
+    cwParams.push_back(true);         // descriptors
+    cwParams.push_back(true);         // external_signer
+    CallWalletTestRPC("createwallet", cwParams);
+
+    std::shared_ptr<CWallet> pExt = g_wallet_manager.GetWallet(extName);
+    BOOST_REQUIRE(pExt != nullptr);
+
+    UniValue gaTr(UniValue::VARR);
+    gaTr.push_back("");
+    gaTr.push_back("bech32m");
+    const std::string trAddr = CallWalletTestRPC("getnewaddress", gaTr, extUri).get_str();
+    const CScript trSpk = GetScriptForDestination(DecodeDestination(trAddr));
+
+    UniValue gaWp(UniValue::VARR);
+    gaWp.push_back("");
+    gaWp.push_back("bech32");
+    const std::string wpAddr = CallWalletTestRPC("getnewaddress", gaWp, extUri).get_str();
+    const CScript wpSpk = GetScriptForDestination(DecodeDestination(wpAddr));
+
+    CExtKey chain0, child0;
+    BOOST_REQUIRE(acct86.Derive(chain0, 0));
+    BOOST_REQUIRE(chain0.Derive(child0, 0));
+    CBasicKeyStore hwStore;
+    BOOST_REQUIRE(hwStore.AddKey(child0.key));
+
+    // Build 2-input Taproot PSBT
+    CMutableTransaction mtx;
+    mtx.nVersion = 2;
+    mtx.vin.emplace_back(COutPoint(GetRandHash(), 0));
+    mtx.vin.emplace_back(COutPoint(GetRandHash(), 1));
+    mtx.vout.emplace_back(18 * COIN, trSpk);
+    PartiallySignedTransaction basePsbt(mtx);
+    basePsbt.inputs[0].witness_utxo = CTxOut(10 * COIN, trSpk);
+    basePsbt.inputs[1].witness_utxo = CTxOut(10 * COIN, trSpk);
+
+    {
+        UniValue ppMeta(UniValue::VARR);
+        ppMeta.push_back(EncodeBase64PSBT(basePsbt));
+        ppMeta.push_back(false);
+        std::string err;
+        BOOST_REQUIRE(DecodeBase64PSBT(basePsbt, find_value(CallWalletTestRPC("walletprocesspsbt", ppMeta, extUri), "psbt").get_str(), err));
+    }
+
+    // 1. Rogue signer signing unselected input 1 must be rejected
+    PartiallySignedTransaction bothSigned = basePsbt;
+    BOOST_REQUIRE(SignPSBTInput(hwStore, bothSigned, 0));
+    BOOST_REQUIRE(SignPSBTInput(hwStore, bothSigned, 1));
+    cfg.pushKV("signed_psbt", EncodeBase64PSBT(bothSigned));
+    writeCfg(cfg);
+
+    UniValue signOnly0(UniValue::VARR);
+    signOnly0.push_back(EncodeBase64PSBT(basePsbt));
+    signOnly0.push_back(true);
+    signOnly0.push_back("ALL");
+    signOnly0.push_back(true);
+    UniValue only0Arr(UniValue::VARR);
+    only0Arr.push_back(0);
+    signOnly0.push_back(only0Arr);
+    BOOST_CHECK_THROW(CallWalletTestRPCRaw("walletprocesspsbt", signOnly0, extUri), UniValue);
+
+    // 2. Clean signer signing only input 0 finalizes input 0 and leaves input 1 unfinalized (complete=false)
+    PartiallySignedTransaction only0Signed = basePsbt;
+    BOOST_REQUIRE(SignPSBTInput(hwStore, only0Signed, 0));
+    cfg.pushKV("signed_psbt", EncodeBase64PSBT(only0Signed));
+    writeCfg(cfg);
+
+    const UniValue res0 = CallWalletTestRPC("walletprocesspsbt", signOnly0, extUri);
+    BOOST_CHECK_EQUAL(find_value(res0, "complete").get_bool(), false);
+    PartiallySignedTransaction decodedRes0;
+    std::string decErr;
+    BOOST_REQUIRE(DecodeBase64PSBT(decodedRes0, find_value(res0, "psbt").get_str(), decErr));
+    BOOST_CHECK(!decodedRes0.inputs[0].final_script_witness.IsNull());
+    BOOST_CHECK(decodedRes0.inputs[1].final_script_witness.IsNull());
+
+    // 3. Locked UTXO in sign_inputs must fail
+    {
+        LOCK(pExt->cs_wallet);
+        pExt->LockCoin(mtx.vin[0].prevout);
+    }
+    BOOST_CHECK_THROW(CallWalletTestRPCRaw("walletprocesspsbt", signOnly0, extUri), UniValue);
+    {
+        LOCK(pExt->cs_wallet);
+        pExt->UnlockCoin(mtx.vin[0].prevout);
+    }
+
+    // 4. Conflicting sighash_type on input must fail
+    PartiallySignedTransaction conflictPsbt = basePsbt;
+    conflictPsbt.inputs[0].sighash_type = SIGHASH_ALL;
+    conflictPsbt.inputs[0].has_sighash_type = true;
+    UniValue ppConflict(UniValue::VARR);
+    ppConflict.push_back(EncodeBase64PSBT(conflictPsbt));
+    ppConflict.push_back(true);
+    ppConflict.push_back("SINGLE");
+    ppConflict.push_back(true);
+    ppConflict.push_back(only0Arr);
+    BOOST_CHECK_THROW(CallWalletTestRPCRaw("walletprocesspsbt", ppConflict, extUri), UniValue);
+
+    // 5. SegWit v0 input missing non_witness_utxo must be rejected for external signing
+    CMutableTransaction mtxWp;
+    mtxWp.nVersion = 2;
+    mtxWp.vin.emplace_back(COutPoint(GetRandHash(), 0));
+    mtxWp.vout.emplace_back(9 * COIN, wpSpk);
+    PartiallySignedTransaction wpPsbt(mtxWp);
+    wpPsbt.inputs[0].witness_utxo = CTxOut(10 * COIN, wpSpk);
+    UniValue ppWp(UniValue::VARR);
+    ppWp.push_back(EncodeBase64PSBT(wpPsbt));
+    ppWp.push_back(true);
+    BOOST_CHECK_THROW(CallWalletTestRPCRaw("walletprocesspsbt", ppWp, extUri), UniValue);
+
+    pExt.reset();
+    g_wallet_manager.UnloadAllWallets();
+    bitdb.Flush(true);
+    bitdb.Reset();
+    g_sqlitedb.Flush(true);
+    g_sqlitedb.Reset();
+    fs::remove_all(WalletManager::GetWalletDir() / "wallets" / extName, ecClean);
+}
+
+BOOST_AUTO_TEST_CASE(migratewallet_preserves_locked_state_on_failure)
+{
+    boost::system::error_code ecClean;
+    const std::string wName = "mig_lock_guard_unit";
+    const fs::path wPath = WalletManager::GetWalletDir() / "wallets" / wName / "wallet.dat";
+    fs::remove_all(wPath.parent_path(), ecClean);
+
+    std::string err, warn;
+    int rpcErr = 0;
+    const SecureString pass("MigGuard#2026!");
+    std::shared_ptr<CWallet> pEnc = g_wallet_manager.CreateWallet(
+        wName, false, false, SecureString(), false, false, false,
+        WalletDBBackend::BDB, warn, err, rpcErr);
+    BOOST_REQUIRE_MESSAGE(pEnc != nullptr, err);
+    BOOST_REQUIRE(pEnc->EncryptWallet(pass));
+    BOOST_REQUIRE(pEnc->IsCrypted() && pEnc->IsLocked());
+
+    // Trigger mid-flight failure after Step 2 unlocks pEnc (e.g. unwritable wallet dir blocking Step 4 backup creation),
+    // and verify RelockGuard re-locks before MigratingGuard releases migration lock.
+    bitdb.Flush(false);
+    {
+        struct ChmodRestoreGuard {
+            fs::path dir;
+            bool active{false};
+            ~ChmodRestoreGuard() {
+#ifndef WIN32
+                if (active) ::chmod(dir.string().c_str(), 0700);
+#endif
+            }
+        } chmodGuard{wPath.parent_path(), false};
+        struct BusyDbGuard {
+            std::string dbKey;
+            bool active{false};
+            ~BusyDbGuard() {
+                if (active) {
+                    LOCK(bitdb.cs_db);
+                    auto it = bitdb.mapFileUseCount.find(dbKey);
+                    if (it != bitdb.mapFileUseCount.end() && it->second > 0) --it->second;
+                }
+            }
+        } busyDbGuard{pEnc->strWalletFile, false};
+
+#ifndef WIN32
+        if (::geteuid() != 0) {
+            BOOST_REQUIRE_EQUAL(::chmod(wPath.parent_path().string().c_str(), 0500), 0);
+            chmodGuard.active = true;
+        } else
+#endif
+        {
+            LOCK(bitdb.cs_db);
+            bitdb.mapFileUseCount[pEnc->strWalletFile]++;
+            busyDbGuard.active = true;
+        }
+
+        UniValue res;
+        BOOST_CHECK(!g_wallet_manager.MigrateWallet(wName, pass, res, err, rpcErr));
+        BOOST_CHECK(pEnc->IsLocked());
+        BOOST_CHECK(!g_wallet_manager.IsWalletMigrating(pEnc->strWalletFile));
+        BOOST_CHECK(g_wallet_manager.GetWallet(wName) != nullptr);
+    }
+
+    pEnc.reset();
+    g_wallet_manager.UnloadAllWallets();
+    bitdb.Flush(true);
+    bitdb.Reset();
+    g_sqlitedb.Flush(true);
+    g_sqlitedb.Reset();
+    fs::remove_all(wPath.parent_path(), ecClean);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

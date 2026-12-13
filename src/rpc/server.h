@@ -301,7 +301,8 @@ extern UniValue getinfo(const JSONRPCRequest& request); // in rpc/misc.cpp
 extern UniValue logging(const JSONRPCRequest& request);
 extern UniValue mnsync(const JSONRPCRequest& request);
 extern UniValue validateaddress(const JSONRPCRequest& request);
-extern UniValue DescribeAddress(const CTxDestination& dest, unsigned int mine);
+class CWallet;
+extern UniValue DescribeAddress(const CTxDestination& dest, unsigned int mine, CWallet* pwalletIn = nullptr);
 extern UniValue createmultisig(const JSONRPCRequest& request);
 extern UniValue decodesilentpaymentaddress(const JSONRPCRequest& request);
 extern UniValue verifymessage(const JSONRPCRequest& request);

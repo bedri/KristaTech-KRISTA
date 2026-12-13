@@ -89,6 +89,11 @@ Result CreateRateBumpTransaction(CWallet& wallet,
         errors.push_back("Transaction type cannot be fee-bumped");
         return Result::INVALID_REQUEST;
     }
+    auto itSp = wtx.mapValue.find("silent_payment");
+    if (itSp != wtx.mapValue.end() && itSp->second == "1") {
+        errors.push_back("Silent Payment transactions cannot be fee-bumped (outputs are input-dependent)");
+        return Result::INVALID_REQUEST;
+    }
 
     {
         std::vector<unsigned char> payload;
@@ -242,6 +247,8 @@ Result CreateRateBumpTransaction(CWallet& wallet,
     CAmount delta = desiredFee - oldFee;
     const CAmount existingChange = (changeIndex >= 0) ? cand.vout[changeIndex].nValue : 0;
 
+    CReserveKey changeReserve(&wallet);
+    bool reservedNewChangeKey = false;
     if (changeIndex >= 0 && existingChange >= delta) {
         const CAmount remChange = existingChange - delta;
         CTxOut checkChange(remChange, cand.vout[changeIndex].scriptPubKey);
@@ -250,6 +257,10 @@ Result CreateRateBumpTransaction(CWallet& wallet,
             newFee = desiredFee;
         } else {
             // Dust remainder is absorbed into the fee by dropping the change output.
+            if (cand.vout.size() <= 1) {
+                errors.push_back("Cannot drop the only output as dust when fee-bumping");
+                return Result::WALLET_ERROR;
+            }
             cand.vout.erase(cand.vout.begin() + changeIndex);
             newFee = desiredFee + remChange;
             estVSize = EstimateSignedVSize(wallet, cand, spentOuts);
@@ -277,10 +288,19 @@ Result CreateRateBumpTransaction(CWallet& wallet,
         });
 
         CScript changeScript;
-        CReserveKey changeReserve(&wallet);
-        bool reservedNewChangeKey = false;
         if (changeIndex >= 0) {
             changeScript = cand.vout[changeIndex].scriptPubKey;
+        } else if (wallet.IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS)) {
+            CTxDestination descChangeDest;
+            std::string descErr;
+            const std::string changeType = GetArg("-changetype", GetArg("-addresstype", "legacy"));
+            if (!wallet.GetNewDescriptorDestination(changeType, /*internal=*/true, descChangeDest, descErr)) {
+                errors.push_back(descErr.empty() ? "Unable to allocate descriptor change destination" : descErr);
+                return Result::WALLET_ERROR;
+            }
+            changeScript = GetScriptForDestination(descChangeDest);
+            changeIndex = static_cast<int>(cand.vout.size());
+            cand.vout.emplace_back(0, changeScript);
         } else {
             CPubKey pkChange;
             if (!changeReserve.GetReservedKey(pkChange, true)) {
@@ -314,11 +334,13 @@ Result CreateRateBumpTransaction(CWallet& wallet,
                 if (!checkChange.IsDust(::minRelayTxFee)) {
                     cand.vout[changeIndex].nValue = remChange;
                     newFee = desiredFee;
-                    if (reservedNewChangeKey) {
-                        changeReserve.KeepKey();
-                    }
                 } else {
+                    if (cand.vout.size() <= 1) {
+                        errors.push_back("Cannot drop the only output as dust when fee-bumping");
+                        return Result::WALLET_ERROR;
+                    }
                     cand.vout.erase(cand.vout.begin() + changeIndex);
+                    reservedNewChangeKey = false;
                     newFee = desiredFee + remChange;
                     estVSize = EstimateSignedVSize(wallet, cand, spentOuts);
                 }
@@ -362,6 +384,9 @@ Result CreateRateBumpTransaction(CWallet& wallet,
     for (CTxIn& txin : cand.vin) {
         txin.scriptSig.clear();
         txin.scriptWitness.SetNull();
+    }
+    if (reservedNewChangeKey) {
+        changeReserve.KeepKey();
     }
     mtx = std::move(cand);
     return Result::OK;

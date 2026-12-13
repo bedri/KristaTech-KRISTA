@@ -12,6 +12,7 @@
 #include "policy/policy.h"
 #include "script/interpreter.h"
 #include "script/standard.h"
+#include "support/cleanse.h"
 #include "tinyformat.h"
 #include "utilstrencodings.h"
 
@@ -626,7 +627,34 @@ public:
 
     void CollectExtKeys(std::vector<CExtKey>& out) const override
     {
-        if (m_hasExtKey) out.push_back(m_extkey);
+        if (!m_hasExtKey) return;
+        size_t lastHardenedPlusOne = 0;
+        for (size_t i = 0; i < m_path.size(); ++i) {
+            if (m_path[i] & HARDENED_FLAG) {
+                lastHardenedPlusOne = i + 1;
+            }
+        }
+        if (lastHardenedPlusOne > 0 && !m_wildcardHardened) {
+            CExtKey cur = m_extkey;
+            bool ok = true;
+            for (size_t i = 0; i < lastHardenedPlusOne; ++i) {
+                CExtKey next;
+                if (!cur.Derive(next, m_path[i])) {
+                    ok = false;
+                    memory_cleanse(next.chaincode.begin(), next.chaincode.size());
+                    break;
+                }
+                cur = next;
+                memory_cleanse(next.chaincode.begin(), next.chaincode.size());
+            }
+            if (ok) {
+                out.push_back(cur);
+                memory_cleanse(cur.chaincode.begin(), cur.chaincode.size());
+                return;
+            }
+            memory_cleanse(cur.chaincode.begin(), cur.chaincode.size());
+        }
+        out.push_back(m_extkey);
     }
     void CollectOrigins(std::vector<KeyOriginInfo>& out) const override
     {
@@ -2396,4 +2424,133 @@ std::string InferDescriptor(const CScript& script,
                             const std::map<CKeyID, KeyOriginInfo>* keyOrigins)
 {
     return AddDescriptorChecksum(InferScriptBody(script, keystore, keyOrigins));
+}
+
+namespace {
+std::vector<std::string> TokenizeDescriptorExpr(const std::string& expr)
+{
+    std::vector<std::string> tokens;
+    std::string cur;
+    auto isDelim = [](char c) {
+        return c == '(' || c == ')' || c == ',' || c == '/' || c == '{' || c == '}';
+    };
+    for (char c : expr) {
+        if (isDelim(c)) {
+            if (!cur.empty()) {
+                tokens.push_back(std::move(cur));
+                cur.clear();
+            }
+            tokens.emplace_back(1, c);
+        } else {
+            cur.push_back(c);
+        }
+    }
+    if (!cur.empty()) {
+        tokens.push_back(std::move(cur));
+    }
+    return tokens;
+}
+} // namespace
+
+bool GetCanonicalPublicMultipathDescriptor(const std::vector<std::unique_ptr<Descriptor>>& parsed,
+                                           std::string& out,
+                                           std::string& error)
+{
+    out.clear();
+    error.clear();
+    if (parsed.size() < 2) {
+        error = "Multipath reconstruction requires at least 2 descriptor branches";
+        return false;
+    }
+
+    std::vector<std::vector<std::string>> branchTokens;
+    branchTokens.reserve(parsed.size());
+    for (const auto& desc : parsed) {
+        if (!desc) {
+            error = "Null descriptor branch";
+            return false;
+        }
+        branchTokens.push_back(TokenizeDescriptorExpr(desc->ToStringNoChecksum()));
+    }
+
+    const size_t tokCount = branchTokens[0].size();
+    for (size_t b = 1; b < branchTokens.size(); ++b) {
+        if (branchTokens[b].size() != tokCount) {
+            error = "Cannot represent multipath descriptor as a canonical public multipath expression (branch structure mismatch)";
+            return false;
+        }
+    }
+
+    std::string combined;
+    bool inOriginBrackets = false;
+    size_t numTuples = 0;
+    for (size_t t = 0; t < tokCount; ++t) {
+        const std::string& first = branchTokens[0][t];
+        bool allEqual = true;
+        for (size_t b = 1; b < branchTokens.size(); ++b) {
+            if (branchTokens[b][t] != first) {
+                allEqual = false;
+                break;
+            }
+        }
+
+        if (allEqual) {
+            for (char c : first) {
+                if (c == '[') inOriginBrackets = true;
+                else if (c == ']') inOriginBrackets = false;
+            }
+            combined += first;
+            continue;
+        }
+
+        if (inOriginBrackets || t == 0 || branchTokens[0][t - 1] != "/") {
+            error = "Cannot represent multipath descriptor with differing hardened or non-path keys as a canonical public multipath expression";
+            return false;
+        }
+
+        if (++numTuples > MAX_MULTIPATH_TUPLES) {
+            error = "Too many multipath tuples in canonical public descriptor";
+            return false;
+        }
+
+        std::string tuple = "<";
+        for (size_t b = 0; b < branchTokens.size(); ++b) {
+            const std::string& tok = branchTokens[b][t];
+            if (tok.empty()) {
+                error = "Empty path token in multipath branch";
+                return false;
+            }
+            std::vector<uint32_t> path;
+            bool isW = false, isH = false;
+            std::string pathErr;
+            if (!ParseDerivationPath("/" + tok, path, isW, isH, pathErr) ||
+                isW || isH || path.size() != 1 || (path[0] & HARDENED_FLAG) != 0) {
+                error = "Cannot fold non-unhardened path token into canonical public multipath expression";
+                return false;
+            }
+            if (b > 0) tuple += ";";
+            tuple += tok;
+        }
+        tuple += ">";
+        combined += tuple;
+    }
+
+    std::vector<std::unique_ptr<Descriptor>> roundTrip;
+    if (!ParseDescriptors(combined, roundTrip, error, /*requireChecksum=*/false)) {
+        error = "Reconstructed canonical public multipath descriptor failed validation";
+        return false;
+    }
+    if (roundTrip.size() != parsed.size()) {
+        error = "Reconstructed canonical public multipath branch count mismatch";
+        return false;
+    }
+    for (const auto& d : roundTrip) {
+        if (!d || d->HasPrivateKeys()) {
+            error = "Canonical public multipath descriptor unexpectedly contained private keys";
+            return false;
+        }
+    }
+
+    out = AddDescriptorChecksum(combined);
+    return !out.empty();
 }
