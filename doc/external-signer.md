@@ -34,3 +34,7 @@ KristaTech Core supports communicating with hardware wallets and external PSBT s
 
 5. **Sign and finalize PSBTs:**
    Use `walletprocesspsbt` (or `createpsbt` / `utxoupdatepsbt`), pass through your external signer tool (`hwi signtx`), and broadcast with `finalizepsbt` + `sendrawtransaction`.
+
+## Security & Protocol Notes
+
+- During `signtx`, KristaTech Core invokes `<cmd> --stdin signtx` and pipes the PSBT payload over `stdin` rather than passing raw transaction/PSBT bytes in process command-line arguments (preventing `/proc/<pid>/cmdline` disclosure), with `SIGPIPE` blocking during child I/O.

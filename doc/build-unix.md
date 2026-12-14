@@ -227,6 +227,12 @@ Hardening enables the following features:
 
     The STK RW- means that the stack is readable and writeable but not executable.
 
+* **Wave 3C Hardening & ELF Verification**: Default `--enable-hardening` applies `-Wstack-protector`, `-fstack-protector-all`, `-fstack-clash-protection`, `-fcf-protection=full` (x86_64 Intel CET), `-fno-strict-overflow`, and `-D_FORTIFY_SOURCE=2` across the core daemon/Qt targets as well as `univalue`, `secp256k1`, `crypto`, and `zmq`. Verify PIE, Full RELRO, NX, and stack-protector invariants on built binaries with:
+  ```bash
+  make -C src check-security
+  ```
+  Pass `--enable-fuzz` to `./configure` to compile the LibFuzzer-compatible `src/test/fuzz_kristatech` harness.
+
 Disable-wallet mode
 --------------------
 **Note:** This functionality is not yet completely implemented, and compilation using the below option will currently fail.
