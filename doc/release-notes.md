@@ -1,6 +1,6 @@
-# Release Notes - Unreleased (`develop`, post-`v2.4.1.0`, `PROTOCOL_VERSION = 71012`: Modernization Roadmap — Dalga 1–3, Faz 1–5.3B & Security Audit Hardening Waves 1–3)
+# Release Notes - `v2.5.0.0` (`PROTOCOL_VERSION = 71012`, `MIN_PEER_PROTO_VERSION = 71012`: Modernization Roadmap — Dalga 1–3, Faz 1–5.3B & Security Audit Hardening Waves 1–3)
 
-All updates below live on `develop` above tag `v2.4.1.0` (`PROTOCOL_VERSION = 71012`, `MIN_PEER_PROTO_VERSION = 71012`). **Dalga 1–2**, **Faz 1–5.3B**, and **Security Waves 1–3** are **non-consensus** (preserving Genesis, `pszTimestamp`, `pchMessageStart`, and `strTreasuryPubKey`), with `b1a5c2584` aligning `CheckProofOfStake` pre-disk script flags and `7db263a8e` adding automatic unindexed `rewarddb` crash recovery; **Dalga 3** activates height-gated at `nAdamQuorumResilienceHeight = 16600` on Mainnet (`1` on Testnet/Regtest).
+All updates below ship in `v2.5.0.0` above tag `v2.4.1.0` (`PROTOCOL_VERSION = 71012`, `MIN_PEER_PROTO_VERSION = 71012`). **Dalga 1–2**, **Faz 1–5.3B**, and **Security Waves 1–3** are **non-consensus** (preserving Genesis, `pszTimestamp`, `pchMessageStart`, and `strTreasuryPubKey`), with `b1a5c2584` aligning `CheckProofOfStake` pre-disk script flags and `7db263a8e` adding automatic unindexed `rewarddb` crash recovery; **Dalga 3** activates height-gated at `nAdamQuorumResilienceHeight = 16600` on Mainnet (`1` on Testnet/Regtest).
 
 - **Dalga 1 & Dalga 2 — Non-Consensus Stability, P2P, Mempool, SharedMN, PSBT & Qt6 Hardening (`a07ea3e6c`, `f7f24ad4d`):**
   - P2P, mempool, liveness, auxiliary-DB, Shared Masternode (`CSharedMNOffer`), PSBT, wallet, RPC, and Qt6 hardening fixes without altering consensus rules.

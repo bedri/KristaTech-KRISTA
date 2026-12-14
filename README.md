@@ -123,7 +123,7 @@ To formally document and track consensus changes, upgrade rules, and cryptograph
 
 ---
 
-### Modern Core Stack & Hardening (`v2.4.1.0+` / `develop`, `PROTOCOL_VERSION = 71012`)
+### `v2.5.0.0` Modern Core Stack & Security Hardening (`PROTOCOL_VERSION = 71012`, `MIN_PEER_PROTO_VERSION = 71012`)
 
 * **Protocol & Liveness Upgrades (`71012`)**: Height-gated ADAM emergency stall liveness (`nAdamEmergencyLivenessHeight = 12165` Mainnet; `1` Testnet/Regtest) and LLMQ mid-epoch turnover fallback + PoSe-banned MN exclusion (`nAdamQuorumResilienceHeight = 16600` Mainnet; `1` Testnet/Regtest).
 * **Zero-OpenSSL Crypto & Security Hardening**: Completely removed OpenSSL linking (`ZERO_OPENSSL_SYMBOLS`), added modern OS + hardware CSPRNG, P2P eclipse defense (`-asmap` ASN bucketing, anchor connections), persistent mempool (`-persistmempool` / `savemempool`), **Security Waves 1–3** hardening (stack/CFI compiler flags across `univalue`/`secp256k1`/`crypto`/`zmq`, `make -C src check-security`, atomic `0600` `.cookie` + HTTP `Host`/CSRF guards, Qt6 full PSBT audit & D-Bus escaping, automatic unindexed crash-ahead `rewarddb` startup unwind), and a 21-target LibFuzzer suite (`test/fuzz_kristatech`).
