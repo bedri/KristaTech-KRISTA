@@ -1915,29 +1915,54 @@ bool AppInit2()
                         if (tip && tip->nHeight > 0 && rewardledger::IsRewardLedgerActive(tip->nHeight) && rewardLedgerManager) {
                             const uint256 rewardTipHash = rewardLedgerManager->GetTipBlockHash();
                             if (rewardTipHash != tip->GetBlockHash()) {
-                                auto itRewardTip = mapBlockIndex.find(rewardTipHash);
-                                CBlockIndex* pRewardTip = (itRewardTip != mapBlockIndex.end()) ? itRewardTip->second : nullptr;
-                                if (pRewardTip && pRewardTip->nHeight > tip->nHeight &&
-                                    pRewardTip->GetAncestor(tip->nHeight) == tip) {
-                                    int nRewound = 0;
-                                    CBlockIndex* pCur = pRewardTip;
-                                    while (pCur && pCur->nHeight > tip->nHeight) {
+                                LogPrintf("AppInit2: rewarddb tip height %d (%s) differs from chainstate tip height %d (%s); attempting automatic recovery...\n",
+                                    rewardLedgerManager->GetTipHeight(), rewardTipHash.ToString(),
+                                    tip->nHeight, tip->GetBlockHash().ToString());
+                                int nRewound = 0;
+                                int nUnindexedRewound = 0;
+                                while (true) {
+                                    const uint256 curHash = rewardLedgerManager->GetTipBlockHash();
+                                    if (curHash.IsNull() || curHash == tip->GetBlockHash()) {
+                                        break;
+                                    }
+                                    auto itCur = mapBlockIndex.find(curHash);
+                                    CBlockIndex* pCur = (itCur != mapBlockIndex.end()) ? itCur->second : nullptr;
+                                    if (!pCur) {
+                                        if (!rewardLedgerManager->UndoBlock(curHash, uint256(), /*fMemoryOnly=*/false)) {
+                                            LogPrintf("AppInit2: Failed to unwind unindexed rewarddb tip height %d (%s)\n",
+                                                rewardLedgerManager->GetTipHeight(), curHash.ToString());
+                                            break;
+                                        }
+                                        if (rewardLedgerManager->GetTipBlockHash() == curHash) {
+                                            break;
+                                        }
+                                        ++nRewound;
+                                        ++nUnindexedRewound;
+                                        continue;
+                                    }
+                                    if (pCur->nHeight > tip->nHeight && pCur->GetAncestor(tip->nHeight) == tip) {
                                         const uint256 expectedPrev = (pCur->pprev && pCur->pprev->phashBlock &&
                                                                       rewardledger::IsRewardLedgerActive(pCur->nHeight - 1))
                                             ? pCur->pprev->GetBlockHash()
                                             : uint256();
-                                        if (!rewardLedgerManager->UndoBlock(pCur->GetBlockHash(), expectedPrev, /*fMemoryOnly=*/false)) {
+                                        if (!rewardLedgerManager->UndoBlock(curHash, expectedPrev, /*fMemoryOnly=*/false)) {
                                             LogPrintf("AppInit2: Failed to unwind rewarddb at height %d (%s)\n",
-                                                pCur->nHeight, pCur->GetBlockHash().ToString());
+                                                pCur->nHeight, curHash.ToString());
+                                            break;
+                                        }
+                                        if (rewardLedgerManager->GetTipBlockHash() == curHash) {
                                             break;
                                         }
                                         ++nRewound;
-                                        pCur = pCur->pprev;
+                                        continue;
                                     }
-                                    if (nRewound > 0) {
-                                        LogPrintf("AppInit2: Rewound rewarddb %d block(s) to match chainstate tip height %d (%s)\n",
-                                            nRewound, tip->nHeight, tip->GetBlockHash().ToString());
-                                    }
+                                    break;
+                                }
+                                if (nRewound > 0) {
+                                    LogPrintf("AppInit2: Rewound rewarddb %d block(s) (%d unindexed) to height %d (%s)\n",
+                                        nRewound, nUnindexedRewound,
+                                        rewardLedgerManager->GetTipHeight(),
+                                        rewardLedgerManager->GetTipBlockHash().ToString());
                                 }
                                 if (rewardLedgerManager->GetTipBlockHash() != tip->GetBlockHash() &&
                                     !ReplayAuxDatabasesForward(tip, /*fReplayEvo=*/false, /*fReplayReward=*/true)) {

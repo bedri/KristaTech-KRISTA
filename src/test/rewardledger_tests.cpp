@@ -2258,6 +2258,53 @@ BOOST_AUTO_TEST_CASE(reward_ledger_backfill_exact_simulation_test)
         BOOST_REQUIRE(rewardLedgerManager->GetFlushBreakdown(fl.blkHash, fl.script, gotFl));
         BOOST_CHECK(gotFl == fl.bd);
     }
+
+    // Simulate crash-ahead unindexed blocks committed to rewarddb beyond chainActive.Tip()/mapBlockIndex,
+    // and verify ReplayAuxDatabasesForward unwinds them back to the exact chainstate tip state.
+    const uint256 snapTipHash = rewardLedgerManager->GetTipBlockHash();
+    const int snapTipHeight = rewardLedgerManager->GetTipHeight();
+    const CAmount snapTotalAccrued = rewardLedgerManager->GetTotalAccrued();
+    std::map<CScript, rewardledger::CAccruedRewardEntry> snapEntries;
+    rewardLedgerManager->ForEachEntry([&](const CScript& s, const rewardledger::CAccruedRewardEntry& e) {
+        snapEntries.emplace(s, e);
+    });
+    BOOST_REQUIRE(snapTipHash == pPrev->GetBlockHash());
+    BOOST_REQUIRE_EQUAL(snapTipHeight, pPrev->nHeight);
+
+    const CScript crashScript = MakeKeyScript(901);
+    const uint256 unindexed1 = MakeSyntheticHash(901, snapTipHeight + 1);
+    const uint256 unindexed2 = MakeSyntheticHash(901, snapTipHeight + 2);
+    const uint256 unindexed3 = MakeSyntheticHash(901, snapTipHeight + 3);
+    CommitLedgerStep(*rewardLedgerManager, unindexed1, snapTipHash, snapTipHeight + 1,
+                     {{crashScript, 15000000LL}}, rewardledger::CRewardFlushSelection());
+    CommitLedgerStep(*rewardLedgerManager, unindexed2, unindexed1, snapTipHeight + 2,
+                     {{crashScript, 25000000LL}}, rewardledger::CRewardFlushSelection());
+    CommitLedgerStep(*rewardLedgerManager, unindexed3, unindexed2, snapTipHeight + 3,
+                     {{crashScript, 35000000LL}}, rewardledger::CRewardFlushSelection());
+    BOOST_REQUIRE_EQUAL(mapBlockIndex.count(unindexed3), 0U);
+    BOOST_REQUIRE(rewardLedgerManager->GetTipBlockHash() == unindexed3);
+
+    BOOST_REQUIRE(ReplayAuxDatabasesForward(pPrev, /*fReplayEvo=*/false, /*fReplayReward=*/true));
+    BOOST_CHECK(rewardLedgerManager->GetTipBlockHash() == snapTipHash);
+    BOOST_CHECK_EQUAL(rewardLedgerManager->GetTipHeight(), snapTipHeight);
+    BOOST_CHECK_EQUAL(rewardLedgerManager->GetTotalAccrued(), snapTotalAccrued);
+    std::map<CScript, rewardledger::CAccruedRewardEntry> recoveredEntries;
+    rewardLedgerManager->ForEachEntry([&](const CScript& s, const rewardledger::CAccruedRewardEntry& e) {
+        recoveredEntries.emplace(s, e);
+    });
+    BOOST_CHECK(recoveredEntries == snapEntries);
+
+    // Negative fail-closed check: if an intermediate unindexed block lacks its 'U' undo record,
+    // ReplayAuxDatabasesForward unwinds the newer tip cleanly and returns false without looping.
+    const uint256 unindexedA = MakeSyntheticHash(902, snapTipHeight + 1);
+    const uint256 unindexedB = MakeSyntheticHash(902, snapTipHeight + 2);
+    CommitLedgerStep(*rewardLedgerManager, unindexedA, snapTipHash, snapTipHeight + 1,
+                     {{crashScript, 11000000LL}}, rewardledger::CRewardFlushSelection());
+    CommitLedgerStep(*rewardLedgerManager, unindexedB, unindexedA, snapTipHeight + 2,
+                     {{crashScript, 12000000LL}}, rewardledger::CRewardFlushSelection());
+    BOOST_REQUIRE(rewardLedgerManager->PruneUndos({unindexedA}));
+    BOOST_CHECK(!ReplayAuxDatabasesForward(pPrev, /*fReplayEvo=*/false, /*fReplayReward=*/true));
+    BOOST_CHECK(rewardLedgerManager->GetTipBlockHash() == unindexedA);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

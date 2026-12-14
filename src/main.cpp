@@ -7008,6 +7008,8 @@ bool ReplayAuxDatabasesForward(CBlockIndex* pindexTip, bool fReplayEvo, bool fRe
     }
 
     if (fReplayReward && rewardLedgerManager && rewardledger::IsRewardLedgerActive(pindexTip->nHeight)) {
+        int nUnwound = 0;
+        int nUnindexedUnwound = 0;
         while (true) {
             const uint256 rewardTipHash = rewardLedgerManager->GetTipBlockHash();
             if (rewardTipHash.IsNull()) {
@@ -7015,7 +7017,17 @@ bool ReplayAuxDatabasesForward(CBlockIndex* pindexTip, bool fReplayEvo, bool fRe
             }
             auto itRewardTip = mapBlockIndex.find(rewardTipHash);
             if (itRewardTip == mapBlockIndex.end() || !itRewardTip->second) {
-                return false;
+                if (!rewardLedgerManager->UndoBlock(rewardTipHash, /*expectedPrevHash=*/uint256(), /*fMemoryOnly=*/false)) {
+                    LogPrintf("ReplayAuxDatabasesForward: Failed to unwind unindexed rewarddb tip %s\n",
+                              rewardTipHash.ToString());
+                    return false;
+                }
+                if (rewardLedgerManager->GetTipBlockHash() == rewardTipHash) {
+                    return false;
+                }
+                ++nUnwound;
+                ++nUnindexedUnwound;
+                continue;
             }
             CBlockIndex* pRewardTip = itRewardTip->second;
             const bool fOnActive = (pRewardTip->nHeight <= pindexTip->nHeight &&
@@ -7030,8 +7042,20 @@ bool ReplayAuxDatabasesForward(CBlockIndex* pindexTip, bool fReplayEvo, bool fRe
                 ? pRewardTip->pprev->GetBlockHash()
                 : uint256();
             if (!rewardLedgerManager->UndoBlock(pRewardTip->GetBlockHash(), expectedPrev, /*fMemoryOnly=*/false)) {
+                LogPrintf("ReplayAuxDatabasesForward: Failed to unwind indexed rewarddb tip at height %d (%s)\n",
+                          pRewardTip->nHeight, pRewardTip->GetBlockHash().ToString());
                 return false;
             }
+            if (rewardLedgerManager->GetTipBlockHash() == rewardTipHash) {
+                return false;
+            }
+            ++nUnwound;
+        }
+        if (nUnwound > 0) {
+            LogPrintf("ReplayAuxDatabasesForward: Unwound %d rewarddb block(s) (%d unindexed) to height %d (%s)\n",
+                      nUnwound, nUnindexedUnwound,
+                      rewardLedgerManager->GetTipHeight(),
+                      rewardLedgerManager->GetTipBlockHash().ToString());
         }
     }
 
