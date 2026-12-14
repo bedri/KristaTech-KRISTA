@@ -155,6 +155,9 @@ void WalletTxToJSON(const CWalletTx& wtx, UniValue& entry)
         }
     } else {
         entry.push_back(Pair("trusted", wtx.IsTrusted()));
+        if (confirms == 0) {
+            entry.push_back(Pair("abandoned", wtx.isAbandoned()));
+        }
     }
     uint256 hash = wtx.GetHash();
     entry.push_back(Pair("txid", hash.GetHex()));
@@ -2094,22 +2097,30 @@ void ListTransactions(CWallet* pwallet, const CWalletTx& wtx, const std::string&
 
     // Sent
     if ((!listSent.empty() || nFee != 0) && (fAllAccounts || strAccount == strSentAccount)) {
-        for (const COutputEntry& s : listSent) {
+        auto appendSendEntry = [&](const COutputEntry* s) {
             UniValue entry(UniValue::VOBJ);
-            if (involvesWatchonly || (::IsMine(*pwallet, s.destination) & ISMINE_WATCH_ONLY))
+            if (involvesWatchonly || (s && (::IsMine(*pwallet, s->destination) & ISMINE_WATCH_ONLY)))
                 entry.push_back(Pair("involvesWatchonly", true));
             if (IsDeprecatedRPCEnabled("accounts")) entry.push_back(Pair("account", strSentAccount));
-            MaybePushAddress(entry, s.destination);
+            if (s) MaybePushAddress(entry, s->destination);
             entry.push_back(Pair("category", "send"));
-            entry.push_back(Pair("amount", ValueFromAmount(-s.amount)));
-            if (pwallet->mapAddressBook.count(s.destination)) {
-                entry.push_back(Pair("label", pwallet->mapAddressBook[s.destination].name));
+            entry.push_back(Pair("amount", ValueFromAmount(s ? -s->amount : 0)));
+            if (s && pwallet->mapAddressBook.count(s->destination)) {
+                entry.push_back(Pair("label", pwallet->mapAddressBook[s->destination].name));
             }
-            entry.push_back(Pair("vout", s.vout));
+            if (s) entry.push_back(Pair("vout", s->vout));
             entry.push_back(Pair("fee", ValueFromAmount(-nFee)));
             if (fLong)
                 WalletTxToJSON(wtx, entry);
             ret.push_back(entry);
+        };
+
+        if (listSent.empty()) {
+            appendSendEntry(nullptr);
+        } else {
+            for (const COutputEntry& s : listSent) {
+                appendSendEntry(&s);
+            }
         }
     }
 

@@ -584,6 +584,8 @@ public:
     int ScanForWalletTransactions(CBlockIndex* pindexStart, bool fUpdate = false, bool fromStartup = false);
     void ReacceptWalletTransactions(bool fFirstLoad = false);
     void ResendWalletTransactions(CConnman* connman);
+    //! Abandon unconfirmed non-mempool pure self-send Coin-Lock registrations whose lockTime expired under consensus.
+    int SweepExpiredCoinLockRegistrations(int nNextHeight);
 
     CAmount loopTxsBalance(std::function<void(const uint256&, const CWalletTx&, CAmount&)>method) const;
     CAmount GetAvailableBalance() const;

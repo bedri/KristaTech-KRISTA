@@ -3153,7 +3153,53 @@ bool CWallet::Verify()
     return true;
 }
 
+int CWallet::SweepExpiredCoinLockRegistrations(int nNextHeight)
+{
+    LOCK2(cs_main, cs_wallet);
+    int nCoinLockPeriod = 2880;
+    if ((Params().NetworkID() == CBaseChainParams::TESTNET || Params().NetworkID() == CBaseChainParams::REGTEST) &&
+        IsModelDActive(nNextHeight)) {
+        nCoinLockPeriod = 100;
+    }
 
+    std::vector<uint256> vAbandon;
+    for (const auto& item : mapWallet) {
+        const CWalletTx& wtx = item.second;
+        if (IsZeroCoinPoWTransaction(wtx) || wtx.IsCoinBase() || wtx.IsCoinStake() ||
+            wtx.GetDepthInMainChain() != 0 || wtx.isAbandoned() || wtx.InMempool() ||
+            !wtx.IsFromMe(ISMINE_SPENDABLE)) {
+            continue;
+        }
+
+        bool hasExpiredCoinLock = false;
+        bool allOutputsMine = !wtx.vout.empty();
+        for (const CTxOut& txout : wtx.vout) {
+            if (!(IsMine(txout) & ISMINE_SPENDABLE)) {
+                allOutputsMine = false;
+                break;
+            }
+            CPubKey regPubKey;
+            int64_t nRegLockTime = 0;
+            CKeyID regKeyId;
+            if (MatchCoinLockRegistration(txout.scriptPubKey, regPubKey, nRegLockTime, regKeyId) &&
+                nRegLockTime < LOCKTIME_THRESHOLD &&
+                nRegLockTime < nNextHeight + nCoinLockPeriod) {
+                hasExpiredCoinLock = true;
+            }
+        }
+
+        if (hasExpiredCoinLock && allOutputsMine) {
+            vAbandon.push_back(wtx.GetHash());
+        }
+    }
+
+    for (const uint256& txid : vAbandon) {
+        LogPrintf("SweepExpiredCoinLockRegistrations: Abandoning expired unconfirmed self-send Coin-Lock registration %s (nextHeight=%d, minPeriod=%d)\n",
+                  txid.ToString(), nNextHeight, nCoinLockPeriod);
+        AbandonTransaction(txid);
+    }
+    return static_cast<int>(vAbandon.size());
+}
 
 void CWallet::ResendWalletTransactions(CConnman* connman)
 {
@@ -3234,6 +3280,7 @@ void CWallet::ResendWalletTransactions(CConnman* connman)
                             pwtx->RelayWalletTransaction(connman);
                         }
                     }
+                    SweepExpiredCoinLockRegistrations(nNextHeight);
                 }
             }
         }

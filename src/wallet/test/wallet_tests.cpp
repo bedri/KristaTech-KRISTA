@@ -60,6 +60,8 @@
 
 typedef std::set<std::pair<const CWalletTx*,unsigned int> > CoinSet;
 
+extern void ListTransactions(CWallet* pwallet, const CWalletTx& wtx, const std::string& strAccount, int nMinDepth, bool fLong, UniValue& ret, const isminefilter& filter);
+
 BOOST_FIXTURE_TEST_SUITE(wallet_tests, WalletTestingSetup)
 
 static std::vector<COutput> vCoins;
@@ -3106,6 +3108,132 @@ BOOST_AUTO_TEST_CASE(wave3b_wallet_security_regressions)
     g_sqlitedb.Flush(true);
     g_sqlitedb.Reset();
     fs::remove_all(tmpDir, ecClean);
+}
+
+static CScript MakeCoinLockScript(const CPubKey& pubKey, int64_t lockHeight)
+{
+    return CScript() << std::vector<unsigned char>(pubKey.begin(), pubKey.end())
+                     << OP_DROP
+                     << CScriptNum(lockHeight) << OP_CHECKLOCKTIMEVERIFY << OP_DROP
+                     << OP_DUP << OP_HASH160 << ToByteVector(pubKey.GetID()) << OP_EQUALVERIFY << OP_CHECKSIG;
+}
+
+BOOST_AUTO_TEST_CASE(listtransactions_self_send_fee_and_abandoned)
+{
+    CWallet& wallet = *pwalletMain;
+    LOCK2(cs_main, wallet.cs_wallet);
+    wallet.SetMinVersion(FEATURE_PRE_SPLIT_KEYPOOL);
+    wallet.SetupSPKM(false);
+
+    // Internal key NOT added to mapAddressBook so IsChange(txout) evaluates to true
+    CKey kInternal;
+    kInternal.MakeNewKey(true);
+    const CPubKey pkInternal = kInternal.GetPubKey();
+    BOOST_REQUIRE(wallet.AddKeyPubKey(kInternal, pkInternal));
+    const CScript p2pkhInternal = GetScriptForDestination(pkInternal.GetID());
+    BOOST_CHECK(wallet.IsChange(CTxOut(1 * COIN, p2pkhInternal)));
+
+    // Fund two separate 300 KRISTA outputs
+    CWalletTx& wtxFund = ReceiveBalanceWith({CTxOut(300 * COIN, p2pkhInternal), CTxOut(300 * COIN, p2pkhInternal)}, wallet);
+    SimpleFakeMine(wtxFund, chainActive.Tip());
+
+    // 1. Unconfirmed pure self-send Coin-Lock + change with 1 KRISTA fee (listSent.empty())
+    const CScript coinLockScript = MakeCoinLockScript(pkInternal, 5000);
+    CWalletTx& wtxSelf = BuildAndLoadTxToWallet(
+        {CTxIn(COutPoint(wtxFund.GetHash(), 0))},
+        {CTxOut(250 * COIN, coinLockScript), CTxOut(49 * COIN, p2pkhInternal)},
+        wallet);
+
+    UniValue ret(UniValue::VARR);
+    ListTransactions(&wallet, wtxSelf, "*", 0, true, ret, ISMINE_SPENDABLE);
+    BOOST_REQUIRE_EQUAL(ret.size(), 1U);
+    BOOST_CHECK_EQUAL(ret[0]["category"].get_str(), "send");
+    BOOST_CHECK_EQUAL(ret[0]["amount"].get_real(), 0.0);
+    BOOST_CHECK_EQUAL(ret[0]["fee"].get_real(), -1.0);
+    BOOST_CHECK_EQUAL(ret[0]["fee"].getValStr(), "-1.00000000");
+    BOOST_REQUIRE(ret[0].exists("abandoned"));
+    BOOST_CHECK_EQUAL(ret[0]["abandoned"].get_bool(), false);
+
+    // Abandoning the tx must expose abandoned=true on ListTransactions
+    BOOST_REQUIRE(wallet.AbandonTransaction(wtxSelf.GetHash()));
+    ret = UniValue(UniValue::VARR);
+    ListTransactions(&wallet, wtxSelf, "*", 0, true, ret, ISMINE_SPENDABLE);
+    BOOST_REQUIRE_EQUAL(ret.size(), 1U);
+    BOOST_REQUIRE(ret[0].exists("abandoned"));
+    BOOST_CHECK_EQUAL(ret[0]["abandoned"].get_bool(), true);
+
+    // 2. Zero-fee pure self-send emits no entry when listSent.empty() && nFee == 0
+    CWalletTx& wtxZeroFee = BuildAndLoadTxToWallet(
+        {CTxIn(COutPoint(wtxFund.GetHash(), 1))},
+        {CTxOut(250 * COIN, coinLockScript), CTxOut(50 * COIN, p2pkhInternal)},
+        wallet);
+
+    ret = UniValue(UniValue::VARR);
+    ListTransactions(&wallet, wtxZeroFee, "*", 0, true, ret, ISMINE_SPENDABLE);
+    BOOST_CHECK_EQUAL(ret.size(), 0U);
+}
+
+BOOST_AUTO_TEST_CASE(sweep_expired_coinlock_registrations)
+{
+    CWallet& wallet = *pwalletMain;
+    LOCK2(cs_main, wallet.cs_wallet);
+    wallet.SetMinVersion(FEATURE_PRE_SPLIT_KEYPOOL);
+    wallet.SetupSPKM(false);
+
+    CKey kMine, kExternal;
+    kMine.MakeNewKey(true);
+    kExternal.MakeNewKey(true);
+    const CPubKey pkMine = kMine.GetPubKey();
+    BOOST_REQUIRE(wallet.AddKeyPubKey(kMine, pkMine));
+    const CScript scriptMine = GetScriptForDestination(pkMine.GetID());
+    const CScript scriptExternal = GetScriptForDestination(kExternal.GetPubKey().GetID());
+
+    // Fund three independent confirmed UTXOs (distinct vouts on one confirmed tx)
+    CWalletTx& wtxFund = ReceiveBalanceWith({
+        CTxOut(300 * COIN, scriptMine),
+        CTxOut(300 * COIN, scriptMine),
+        CTxOut(300 * COIN, scriptMine),
+    }, wallet);
+    SimpleFakeMine(wtxFund, chainActive.Tip());
+
+    const int nNextHeight = 5000;
+    const int nCoinLockPeriod = ((Params().NetworkID() == CBaseChainParams::TESTNET ||
+                                  Params().NetworkID() == CBaseChainParams::REGTEST) &&
+                                 IsModelDActive(nNextHeight))
+                                    ? 100
+                                    : 2880;
+    const int64_t expectedMinLock = static_cast<int64_t>(nNextHeight) + nCoinLockPeriod;
+
+    // a. Expired self-send Coin-Lock (not in mempool, all outputs mine) -> must be auto-abandoned
+    CWalletTx& wtxExpiredSelf = BuildAndLoadTxToWallet(
+        {CTxIn(COutPoint(wtxFund.GetHash(), 0))},
+        {CTxOut(250 * COIN, MakeCoinLockScript(pkMine, expectedMinLock - 1)), CTxOut(49 * COIN, scriptMine)},
+        wallet);
+    BOOST_CHECK(wallet.IsSpent(wtxFund.GetHash(), 0));
+
+    // b. Valid future self-send Coin-Lock -> must NOT be abandoned
+    CWalletTx& wtxValidSelf = BuildAndLoadTxToWallet(
+        {CTxIn(COutPoint(wtxFund.GetHash(), 1))},
+        {CTxOut(250 * COIN, MakeCoinLockScript(pkMine, expectedMinLock + 10)), CTxOut(49 * COIN, scriptMine)},
+        wallet);
+
+    // c. Expired Coin-Lock with an external output -> must NOT be abandoned
+    CWalletTx& wtxExpiredExternal = BuildAndLoadTxToWallet(
+        {CTxIn(COutPoint(wtxFund.GetHash(), 2))},
+        {CTxOut(250 * COIN, MakeCoinLockScript(pkMine, expectedMinLock - 1)), CTxOut(49 * COIN, scriptExternal)},
+        wallet);
+
+    const int swept = wallet.SweepExpiredCoinLockRegistrations(nNextHeight);
+    BOOST_CHECK_EQUAL(swept, 1);
+
+    BOOST_CHECK(wtxExpiredSelf.isAbandoned());
+    BOOST_CHECK(!wallet.IsSpent(wtxFund.GetHash(), 0));
+
+    BOOST_CHECK(!wtxValidSelf.isAbandoned());
+    BOOST_CHECK(wallet.IsSpent(wtxFund.GetHash(), 1));
+
+    BOOST_CHECK(!wtxExpiredExternal.isAbandoned());
+    BOOST_CHECK(wallet.IsSpent(wtxFund.GetHash(), 2));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
