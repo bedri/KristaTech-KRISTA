@@ -39,7 +39,7 @@ jobs:
             curl \
             ca-certificates \
             ccache \
-            libssl-dev \
+            libsqlite3-dev \
             libevent-dev \
             libboost-system-dev \
             libboost-filesystem-dev \
@@ -122,6 +122,7 @@ jobs:
             kristatech-tx \
             qt/kristatech-qt \
             test/test_kristatech \
+            test/fuzz_kristatech \
             qt/test/test_kristatech-qt
           ccache -s
 
@@ -132,3 +133,17 @@ jobs:
       - name: Run Qt GUI unit tests
         run: |
           QT_QPA_PLATFORM=minimal ./src/qt/test/test_kristatech-qt
+
+      - name: Verify binary security hardening and zero OpenSSL linkage
+        run: |
+          make -C src check-security
+          for bin in src/kristatechd src/kristatech-cli src/kristatech-tx; do
+            if ldd "$bin" | grep -iE 'libssl|libcrypto'; then
+              echo "ERROR: unexpected OpenSSL linkage in $bin"
+              exit 1
+            fi
+          done
+
+      - name: Run deterministic fuzz smoke suite
+        run: |
+          ./src/test/fuzz_kristatech --runs=500 --seed=20261214
