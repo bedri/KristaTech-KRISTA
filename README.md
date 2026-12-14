@@ -123,6 +123,10 @@ To formally document and track consensus changes, upgrade rules, and cryptograph
 
 ---
 
+### `v2.6.0.0` Qt6 Modernization GUI & Wallet Core Reliability (`PROTOCOL_VERSION = 71012`, `MIN_PEER_PROTO_VERSION = 71012`)
+
+* **Qt6 Modernization GUI & Wallet Core Reliability (`v2.6.0.0`)**: Added full Qt6 GUI support for **BIP-352 Silent Payments** (Receive / Derive / Scan / Send `ktsp1q...`), one-click in-place **BDB $\rightarrow$ SQLite3** `migratewallet` migration, **Block Pruning** (`-prune >= 550 MiB` & manual `Prune Blocks Now`), **AssumeUTXO v2** Snapshot Dump / Verify / Load, and **Output Descriptors** (strictly public-only) + **HWI External Signer** (`-signer`) detection & on-device address verification, alongside RPC `"abandoned"` / self-send fee visibility and safe cleanup of expired unconfirmed Coin-Lock registrations (`SweepExpiredCoinLockRegistrations`).
+
 ### `v2.5.0.0` Modern Core Stack & Security Hardening (`PROTOCOL_VERSION = 71012`, `MIN_PEER_PROTO_VERSION = 71012`)
 
 * **Protocol & Liveness Upgrades (`71012`)**: Height-gated ADAM emergency stall liveness (`nAdamEmergencyLivenessHeight = 12165` Mainnet; `1` Testnet/Regtest) and LLMQ mid-epoch turnover fallback + PoSe-banned MN exclusion (`nAdamQuorumResilienceHeight = 16600` Mainnet; `1` Testnet/Regtest).

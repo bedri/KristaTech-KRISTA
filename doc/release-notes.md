@@ -1,3 +1,23 @@
+# Release Notes - `v2.6.0.0` (`PROTOCOL_VERSION = 71012`, `MIN_PEER_PROTO_VERSION = 71012`: Qt6 Modernization GUI & Wallet Core Reliability)
+
+All updates below ship in `v2.6.0.0` above `v2.5.0.0` (`PROTOCOL_VERSION = 71012`, `MIN_PEER_PROTO_VERSION = 71012`). All changes are strictly **non-consensus** and backward-compatible with `v2.5.0.0` nodes (preserving Genesis, `pszTimestamp`, `pchMessageStart`, and `strTreasuryPubKey`).
+
+- **Wallet Core & RPC (`96feddaf9`):**
+  - Emits explicit `"abandoned": wtx.isAbandoned()` metadata in `WalletTxToJSON` when `confirms == 0`.
+  - Emits fee-only `"send"` entries (`amount: 0`, `fee: -nFee`) in `ListTransactions` when `listSent.empty() && nFee != 0` so internal self-sends (including `TX_ADAM_COINLOCK` registration fees) remain visible and accurately accounted.
+  - Adds `CWallet::SweepExpiredCoinLockRegistrations` invoked from `ResendWalletTransactions` to safely auto-abandon consensus-expired unconfirmed pure self-send `TX_ADAM_COINLOCK` registrations.
+- **Qt6 GUI Wave 2A — BIP-352 Silent Payments & In-Place SQLite3 Migration (`8acd26f79`):**
+  - Adds **Standard Address / Silent Payment (BIP-352)** mode switching in `ReceiveWidget` with label-index derivation (`ktsp1q...`), live QR/copy actions, and historical/range blockchain scanning (`scansilentpayments`).
+  - Adds `ktsp1q...` validation, Indigo `Silent Payment (BIP-352)` recipient badge, Taproot dust validation, and single-recipient BIP-352 send flow in `SendMultiRow` / `SendWidget`.
+  - Adds live storage backend detection (`BerkeleyDB` vs `SQLite3`) and one-click in-place **Migrate to SQLite3** (`migratewallet`, `0600` `.legacy.bak`, SHA-256 parity & `PRAGMA integrity_check`, no restart required) in `SettingsWalletRepairWidget`.
+- **Qt6 GUI Wave 2B — Block Pruning, AssumeUTXO Snapshots, Output Descriptors & HWI External Signer (`abb4c4950`):**
+  - Adds **Blockchain Storage & Pruning** (`-prune`, minimum `550 MiB`) settings card in `SettingsMainOptionsWidget` (`OptionsModel::Prune`, `OptionsModel::PruneSize`) and live **Storage & Pruning** telemetry on `SettingsInformationWidget`.
+  - Adds **Blockchain Pruning & AssumeUTXO Snapshots** controls in `SettingsWalletRepairWidget`: manual `Prune Blocks Now` (`pruneblockchain`), `Dump UTXO Snapshot` (`dumptxoutset`), and `Verify / Load Snapshot` (`verifytxoutset` pre-audit + confirmation before `loadtxoutset`).
+  - Adds **Descriptors & Hardware Signer (HWI)** management card in `SettingsWalletOptionsWidget` (`-signer` path with `ExternalSigner::ParseCommandArgv` validation, `Detect Signers`, strictly public-only `Public Descriptors...` viewer without private key export, live-validated `Import Descriptor...`, and on-device `Verify Address on Device` with mismatch guard).
+- **Verification Summary (`v2.6.0.0`):** `29` Qt6 GUI test slots (`URITests` 15 + `SharedMNSessionTests` 14) + Boost `wallet_tests`, `assumeutxo_tests`, `prune_tests`, `descriptor_tests`, `silentpayments_tests`, and `silentpayments_wallet_tests` suites (`48` test cases).
+
+---
+
 # Release Notes - `v2.5.0.0` (`PROTOCOL_VERSION = 71012`, `MIN_PEER_PROTO_VERSION = 71012`: Modernization Roadmap — Dalga 1–3, Faz 1–5.3B & Security Audit Hardening Waves 1–3)
 
 All updates below ship in `v2.5.0.0` above tag `v2.4.1.0` (`PROTOCOL_VERSION = 71012`, `MIN_PEER_PROTO_VERSION = 71012`). **Dalga 1–2**, **Faz 1–5.3B**, and **Security Waves 1–3** are **non-consensus** (preserving Genesis, `pszTimestamp`, `pchMessageStart`, and `strTreasuryPubKey`), with `b1a5c2584` aligning `CheckProofOfStake` pre-disk script flags and `7db263a8e` adding automatic unindexed `rewarddb` crash recovery; **Dalga 3** activates height-gated at `nAdamQuorumResilienceHeight = 16600` on Mainnet (`1` on Testnet/Regtest).
