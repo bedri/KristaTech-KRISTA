@@ -1,6 +1,6 @@
 # KristaTech (KRISTA) Tokenomics Study & Design Proposal
 
-**Protocol Specification:** KristaTech Core `v2.4.0.0` (`PROTOCOL_VERSION = 71011`, `MIN_PEER_PROTO_VERSION = 71010`, `SHMN_OFFER_PROTO_VERSION = 71011`)  
+**Protocol Specification:** KristaTech Core `v2.5.0.0` (`PROTOCOL_VERSION = 71012`, `MIN_PEER_PROTO_VERSION = 71012`, `SHMN_OFFER_PROTO_VERSION = 71011`)  
 **Authoritative KTIPs:** [KTIP-0006](./ktips/KTIP-0006_Model_D.md), [KTIP-0014](./ktips/KTIP-0014_Deterministic_Masternodes.md), [KTIP-0015](./ktips/KTIP-0015_Reward_Ledger.md), [KTIP-0016](./ktips/KTIP-0016_Role_Separation_Simplification.md)
 
 This study represents a comprehensive **Tokenomics (Token Economy)** specification prepared to maximize the financial sustainability, security incentives, and market reputation of the KristaTech (KRISTA) blockchain.
@@ -29,11 +29,11 @@ In the original (dummy) setup, with a 30-second block time, approximately **1,05
 | :--- | :---: | :---: | :---: | :---: |
 | **Bitcoin (BTC)** | PoW | 21,000,000 BTC | 50% reduction every 4 years (Halving) | None |
 | **Dash (DASH)** | PoW/Masternode | ~18,900.000 DASH | 7.14% reduction every year (Decay) | 47.5% MN / 47.5% Miner / 5% Treasury |
-| **KRISTATECH (KRISTA)** | PoW/PoS Hybrid (ADAM/Model D `v2.4.0.0`) | 210,000,000 KRISTA | 2.15% reduction every ~90 days (Decay) | Option A Model D (`UPGRADE_MODELD`, KTIP-0016 `45/35/20`): `45%` steady state MN Infra for `M >= 25` (`10%` Passive MN + `35%` Signer-Only LLMQ scaling as `35% * max(1, M) / 25` when `M < 25` shifting unused share 1:1 to ADAM) / `35%` 10-Seat ADAM Miners (`5` Coin-Lock [`17.5%`] + `5` Free Entry [`17.5%`], `3.50%` each) / `20%` Producer (PoW `20%`; PoS `17%` Staker + `3%` Coordinator) |
+| **KRISTATECH (KRISTA)** | PoW/PoS Hybrid (ADAM/Model D `v2.5.0.0`) | 210,000,000 KRISTA | 2.15% reduction every ~90 days (Decay) | Option A Model D (`UPGRADE_MODELD`, KTIP-0016 `45/35/20`): `45%` steady state MN Infra for `M >= 25` (`10%` Passive MN + `35%` Signer-Only LLMQ scaling as `35% * max(1, M) / 25` when `M < 25` shifting unused share 1:1 to ADAM) / `35%` 10-Seat ADAM Miners (`5` Coin-Lock [`17.5%`] + `5` Free Entry [`17.5%`], `3.50%` each) / `20%` Producer (PoW `20%`; PoS `17%` Staker + `3%` Coordinator) |
 
 ---
 
-## 3. KristaTech (`v2.4.0.0`) Tokenomics & Model D Specification
+## 3. KristaTech (`v2.5.0.0`) Tokenomics & Model D Specification
 
 In order for KRISTA to protect both finality infrastructure (Masternodes) and active block security (PoW/PoS & ADAM cooperative mining) at the maximum level, and to remain a **reputable digital asset**, the protocol enforces the following architecture:
 
@@ -73,8 +73,8 @@ After deducting the fixed **`7%`** stateless `240`-block epoch Base Developer Tr
 ### 3.4. Flat Masternode Collateral
 To balance network security, deterministic finality participation, and hosting ROI, the masternode collateral is locked to a flat **4,200 KRISTA** starting from block 1 under KTDIP3 (`protx`, BLS12-381). This enables rapid bootstrapping of the `5 -> 9 -> 11 -> 15` active masternodes required for BFT LLMQ quorums (`20+` nodes scaling smoothly) since the circulating supply easily supports the collateral requirement.
 
-### 3.5. Consolidated `Consensus::UpgradeIndex` Layout (`v2.4.0.0`)
-In `v2.4.0.0` (`PROTOCOL_VERSION = 71011`, `MIN_PEER_PROTO_VERSION = 71010`), consensus upgrades remain consolidated into **3 canonical enum entries** in [src/consensus/params.h](../src/consensus/params.h):
+### 3.5. Consolidated `Consensus::UpgradeIndex` Layout (`v2.5.0.0`)
+In `v2.5.0.0` (`PROTOCOL_VERSION = 71012`, `MIN_PEER_PROTO_VERSION = 71012`), consensus upgrades remain consolidated into **3 canonical enum entries** in [src/consensus/params.h](../src/consensus/params.h):
 
 | `UpgradeIndex` | Name | Activation Height (Mainnet / Testnet / Regtest) | Scope |
 | :--- | :--- | :---: | :--- |
@@ -133,7 +133,7 @@ Supply Saturation Projection Graph:
 
 ## 6. Code-Level Changes
 
-The finalized `v2.4.0.0` (`PROTOCOL_VERSION = 71011`, `MIN_PEER_PROTO_VERSION = 71010`) consensus implementation is as follows:
+The finalized `v2.5.0.0` (`PROTOCOL_VERSION = 71012`, `MIN_PEER_PROTO_VERSION = 71012`) consensus implementation is as follows:
 
 1. **Setting the Maximum Supply Limit, Consolidated Upgrades & `rewarddb` Parameters:**
    In [src/chainparams.cpp](../src/chainparams.cpp) and [src/consensus/params.h](../src/consensus/params.h):
@@ -224,7 +224,7 @@ The finalized `v2.4.0.0` (`PROTOCOL_VERSION = 71011`, `MIN_PEER_PROTO_VERSION = 
 
 ## 7. Developer Treasury Split, Protocol Burn & KTIP-0015 `rewarddb` Settlement
 
-To secure long-term ecosystem funding without bloating the UTXO set, KristaTech (`v2.4.0.0`) enforces the following settlement architecture from `BASE_NETWORK` (`nHeight >= 1` for UTXO Hygiene & `rewarddb`; `nHeight >= 2` for emission; `nTreasuryGovernanceStartHeight = 200`):
+To secure long-term ecosystem funding without bloating the UTXO set, KristaTech (`v2.5.0.0`) enforces the following settlement architecture from `BASE_NETWORK` (`nHeight >= 1` for UTXO Hygiene & `rewarddb`; `nHeight >= 2` for emission; `nTreasuryGovernanceStartHeight = 200`):
 
 * **Stateless Epoch Base Developer Treasury (`7%`):**
   - **Deduction & Payout Cadence:** `7%` of `GetBlockValue(nHeight)` (`1.19000000 KRISTA`/block in Period 0) is withheld from every block starting at height `2` (`GetBlockBaseTreasurySplit`) and settled cleanly once every **`240`-block epoch** (`nTreasuryPayoutInterval = 240` on Mainnet, `20` Testnet, `10` Regtest; `285.60 KRISTA`/epoch in Period 0) via `GetEpochBaseTreasuryPayout` to the Developer Fund Address (`KTeRC2Kj8hXcuzRohxPp2LtYFRJm2BceRoP`; `strTreasuryPubKey` unchanged). Blocks `0` and `1` (zero premine) are exempt.

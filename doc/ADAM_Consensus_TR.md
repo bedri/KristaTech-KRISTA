@@ -1,8 +1,8 @@
-# ADAM (A Decentralized Approach Model) İşbirlikçi Konsensüsü (`v2.4.0.0` / `PROTOCOL_VERSION = 71011`)
+# ADAM (A Decentralized Approach Model) İşbirlikçi Konsensüsü (`v2.5.0.0` / `PROTOCOL_VERSION = 71012`)
 
 ## 1. Giriş ve Arka Plan
 
-**ADAM (A Decentralized Approach Model)** konsensüs mekanizması; blok zincirini madencilik merkezileşmesine, bencil madenciliğe (selfish mining), blok grinding işlemlerine ve blok liderlerine yönelik hedefli Denial-of-Service (DoS) saldırılarına karşı güçlendirmek için tasarlanmış işbirlikçi bir hibrit konsensüs modelidir (`v2.4.0.0`, `PROTOCOL_VERSION = 71011`, `MIN_PEER_PROTO_VERSION = 71010`, `SHMN_OFFER_PROTO_VERSION = 71011`).
+**ADAM (A Decentralized Approach Model)** konsensüs mekanizması; blok zincirini madencilik merkezileşmesine, bencil madenciliğe (selfish mining), blok grinding işlemlerine ve blok liderlerine yönelik hedefli Denial-of-Service (DoS) saldırılarına karşı güçlendirmek için tasarlanmış işbirlikçi bir hibrit konsensüs modelidir (`v2.5.0.0`, `PROTOCOL_VERSION = 71012`, `MIN_PEER_PROTO_VERSION = 71012`, `SHMN_OFFER_PROTO_VERSION = 71011`).
 
 Geleneksel Proof-of-Work (PoW) ve Proof-of-Stake (PoS) protokolleri belirgin güvenlik açıklarına sahiptir:
 * PoW modelinde, devasa işlem (hashing) gücüne sahip madenciler blok üretimine hakim olur ve bu durum konsensüsü merkezileştiren havuzların oluşmasına yol açar.
@@ -18,7 +18,7 @@ ADAM, blok üretim sürecini katı **3 katmanlı rol ayrımına (`0 -> 250 -> 4.
 
 ## 2. Konsensüs Mimarisi, Yükseltmeler ve Parametreler
 
-ADAM konsensüsü ve hibrit PoS/LLMQ mimarisi, blok yüksekliğine bağlı deterministik yükseltmelerle yönetilir. Temel parametreler `src/consensus/params.h` ve `src/consensus/upgrades.cpp` dosyalarında tanımlanmış, ağ bazında ise `src/chainparams.cpp` dosyasında yapılandırılmıştır. `v2.4.0.0` (`71011`) sürümünde genesis bloğu hash'i (`00000d7b4d97465272fa0873f3dd993ff58078430b1a2e944474c5c18565b86a`), `pszTimestamp`, `pchMessageStart` ve `strTreasuryPubKey` kesinlikle değiştirilmez (**sıfır zincir sıfırlama**).
+ADAM konsensüsü ve hibrit PoS/LLMQ mimarisi, blok yüksekliğine bağlı deterministik yükseltmelerle yönetilir. Temel parametreler `src/consensus/params.h` ve `src/consensus/upgrades.cpp` dosyalarında tanımlanmış, ağ bazında ise `src/chainparams.cpp` dosyasında yapılandırılmıştır. `v2.5.0.0` (`71012`) sürümünde genesis bloğu hash'i (`00000d7b4d97465272fa0873f3dd993ff58078430b1a2e944474c5c18565b86a`), `pszTimestamp`, `pchMessageStart` ve `strTreasuryPubKey` kesinlikle değiştirilmez (**sıfır zincir sıfırlama**).
 
 ### A. Temel Ağ Bootstrap Dönemi (`BASE_NETWORK`, Blok 1–199, Versiyon 3)
 `BASE_NETWORK` (`ALWAYS_ACTIVE = 0`) kapsamında Blok `1`'den (`nHeight >= 1`) itibaren kalıcı temel kurallar doğrudan etkindir; `1..199` aralığında bloklar klasik tek-imzalı PoW (`nVersion = 3`, `17,00 KRISTA` brüt / `15,81 KRISTA` net ödül, `%7` temel hazine kesintisi) ile üretilerek ilk dağıtımın gerçekleşmesi sağlanır:
@@ -38,7 +38,7 @@ ADAM konsensüsü ve hibrit PoS/LLMQ mimarisi, blok yüksekliğine bağlı deter
 * **Tarihsel Not (Versiyon 11 Fallback Mode)**: Önceki sürümlerde (`v1.x–v2.2`) ayrı `UPGRADE_ADAM` / `UPGRADE_POMBL` kapılarıyla yönetilen Versiyon 11 Fallback Mode ve `nAdamDifficultyShiftV1 = 10`, `v2.3.1.0` ile kaldırılarak doğrudan Blok `200` `UPGRADE_MODELD` (Versiyon `12`) geçişi altında konsolide edilmiştir.
 
 ### C. Konsolide `3` Girdili `Consensus::UpgradeIndex` ve Ağ Parametreleri
-`src/consensus/params.h` ve `src/consensus/upgrades.cpp` içindeki yükseltme tablosu **`3` temiz enum girdisiyle** çalışır (`v2.4.0.0`, `71011`):
+`src/consensus/params.h` ve `src/consensus/upgrades.cpp` içindeki yükseltme tablosu **`3` temiz enum girdisiyle** çalışır (`v2.5.0.0`, `71012`):
 1. **`Consensus::BASE_NETWORK` (`"Base"`, `ALWAYS_ACTIVE = 0`)**: Temel ağ ve Blok `1`'den itibaren kalıcı tüm protokol kuralları (`SegWit/Taproot`, `OP_CTV`, KTIP-0013 `v3` + `shmnoffer`, `UTXO Hijyeni`, `Uyarlanabilir Kayıt PoW`, `KTDIP3`, `KTIP-0015 rewarddb`).
 2. **`Consensus::UPGRADE_MODELD` (`"ModelD"`, Blok `200`)**: Birleşik Blok-`200` Hibrit Geçiş Epoku (`PoS/PoL v12`, `BIP65` CLTV, `TimeProtocolV2`, P2PKH blok imzaları, `Stake Min Depth v2`, `10` koltuklu ADAM/PoMBL, PoBLS koordinatör devri, KTIP-0016 `45/35/20` ekonomisi; Mainnet `202+` / Testnet & Regtest `201+` otomatik `"KTLQ"` makbuzları).
 3. **`Consensus::UPGRADE_TESTDUMMY` (`"Test_dummy"`, `NO_ACTIVATION_HEIGHT = -1`)**: Standart test ve yükseltme çerçevesi yer tutucusu.
@@ -347,7 +347,7 @@ Ebeveyn bloğun zaman damgasından itibaren geçen ilk **45 saniye** boyunca (`n
 
 ---
 
-## 10. Konsensüs Kesinliği, Çatal Çözümü (Fork Resolution) ve Protokol Evrimi (`v1.4.5.9 – v2.4.0.0`)
+## 10. Konsensüs Kesinliği, Çatal Çözümü (Fork Resolution) ve Protokol Evrimi (`v1.4.5.9 – v2.5.0.0`)
 
 ### A. Deterministik Eşit İş (Equal-Work) Çatal Çözücü (`CBlockIndexWorkComparator`)
 30 saniyelik işbirlikçi PoW/PoS hibrit zincirinde, ağ bölünmeleri veya eşzamanlı geri çekilme rotasyonları aynı yükseklikte ve eşit kümülatif zincir işine (`nChainWork`) sahip rakip bloklar üretebilir. `src/chain.h` içindeki `CBlockIndexWorkComparator`, `pa->nChainWork == pb->nChainWork` olduğunda yerel geliş sırasına (`nSequenceId`) bakmadan önce sayısal olarak daha küçük blok özetine (`pa->GetBlockHash() < pb->GetBlockHash()`) sahip blok indeksini deterministik olarak tercih eder; böylece ağ bölünmesi iyileştiğinde tüm düğümler anında (`< 1s` içinde) aynı kanonik zincir ucunda birleşir.
@@ -409,7 +409,12 @@ Ebeveyn bloğun zaman damgasından itibaren geçen ilk **45 saniye** boyunca (`n
   - **`10 KRISTA PoW-Lock` Kaldırıldı**: Sıfır olmayan tüm `MatchPoWLockRegistration` çıktıları consensus/mempool/miner/RPC/Qt genelinde **`"bad-txns-powlock-deprecated"`** ile reddedilir (`0 KRISTA` Free Entry korunur).
 * **KTIP-0016 Model D `45 / 35 / 20` Dağılımı**: `%7` epok temel hazinesi sonrası net `15,81 KRISTA`: **`%10` Pasif MN + en fazla `%35` LLMQ + `%35+` ADAM `10` Madenci + `%20` Üretici (`PoW %20+fee` / `PoS %17+fee + %3 Koord.`)**; sahipsiz paylar `%50` `OP_RETURN <"KTBRN">` yakımı + `%50` `rewarddb` hazinesi olarak bölüştürülür.
 
-### M. Güncel Spec: `v2.4.0.0` — KTIP-0013 Paylaşımlı Masternode'lar, Birleşik PoS Müzayedesi ve `adamregcache_v5` (`PROTOCOL_VERSION = 71011`, `MIN_PEER_PROTO_VERSION = 71010`, `SHMN_OFFER_PROTO_VERSION = 71011`)
+### M. `v2.4.0.0` — KTIP-0013 Paylaşımlı Masternode'lar, Birleşik PoS Müzayedesi ve `adamregcache_v5` (`PROTOCOL_VERSION = 71011`, `MIN_PEER_PROTO_VERSION = 71010`, `SHMN_OFFER_PROTO_VERSION = 71011`) *(Tarihsel Temel)*
 * **KTIP-0013 Rev 3 Emanetsiz Paylaşımlı Masternode'lar**: `OP_CTV`, `MuSig2`, `BIP-371/373` PSBT, `v3` `1..5` paydaşlı `protx` (`MAX_PROTX_PAYLOAD_SCRIPT_SIZE = 2048`), **Anında N-de-N Ortak Çıkış (`COOP_EXIT_SEQUENCE = 0xfffffffd`)** ve P2P **`shmnoffer`** açık teklif havuzu.
 * **En İyi Çekirdek PoS Müzayedesi ve Önbellek Güncellemesi**: `CWallet::CreateCoinStake` `256`'lık tam UTXO taraması (`MAX_BEST_STAKE_CANDIDATES = 4`, `IsBetterPoSKernelScore`), `ThreadPoSCoordAuction` (`800 ms` varsayılan, `ADAM_SLOT_PRIORITY_WINDOW_MS = 2.500 ms`, `POSCOORDREQ` `32/15 sn` & `64/15 sn`) ve reorg-güvenli **`"adamregcache_v5"`**.
+
+### N. Güncel Spec: `v2.4.1.0` & `v2.5.0.0` — Acil Canlılık, LLMQ Devir Yedeği, Modernizasyon ve Güvenlik Dalgaları 1–3 (`PROTOCOL_VERSION = 71012`)
+* **Acil Duraksama Canlılığı (`v2.4.1.0`, Mainnet `nAdamEmergencyLivenessHeight = 12165` / Testnet & Regtest `1`, `71012`):** `300s` sonrasında (`300–359s -> 2`, `360–419s -> 1`, `>= 420s -> 0`) eşiği gevşetirken PoBLS VRF/BLS imzası ve `2/3` BFT LLMQ kesinliğini korur; KTIP-0016 sıcak/soğuk `gen=1` otomatik kaydını ve `zerocoin_pow` vade öncesi yenilemesini (`nZeroRenewWindow = 24`) düzeltir.
+* **Dalga 3 LLMQ Dönem İçi Devir Yedeği (`nAdamQuorumResilienceHeight = 16600` Mainnet / `1` Testnet & Regtest):** PoSe-yasaklı MN'leri deterministik dışlar ve yükseklik-kapılı LLMQ dönem içi devir yedeğini (`src/llmq.cpp`) etkinleştirir.
+* **Modernizasyon Faz 1–5.3B, Güvenlik Dalgaları 1A–3C ve `rewarddb` Çökme Kurtarma (`v2.5.0.0`):** OpenSSL tamamen kaldırılmıştır (`GetStrongRandBytes` CSPRNG); `-asmap`/BIP-155/339/330 Erlay/BIP-352 Silent Payments/RBF-TRUC-1P1C/SQLite3/BIP-380/HWI `--stdin`/AssumeUTXO, `CheckProofOfStake` disk-öncesi bayrak ve `DisconnectBlocks` sınır düzeltmeleri ile indeks-öncesi `rewarddb` çökme geri sarması (`make -C src check-security` + `505` Boost + `27` Qt6 + `21` fuzz hedefi) eklenmiştir.
 

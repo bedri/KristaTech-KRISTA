@@ -1,6 +1,6 @@
 # ADAM (A Decentralized Approach Model) Cooperative Consensus
 
-> **Current Consensus Baseline (`v2.4.0.0`):** `PROTOCOL_VERSION = 71011`, `MIN_PEER_PROTO_VERSION = 71010`, `SHMN_OFFER_PROTO_VERSION = 71011`. Genesis hash, `pszTimestamp`, `pchMessageStart`, and `strTreasuryPubKey` remain strictly unchanged (zero chain reset).
+> **Current Consensus Baseline (`v2.5.0.0`):** `PROTOCOL_VERSION = 71012`, `MIN_PEER_PROTO_VERSION = 71012`, `SHMN_OFFER_PROTO_VERSION = 71011`. Genesis hash, `pszTimestamp`, `pchMessageStart`, and `strTreasuryPubKey` remain strictly unchanged (zero chain reset).
 
 ## 1. Introduction and Background
 
@@ -23,7 +23,7 @@ ADAM addresses these issues under **KTIP-0016 strict 3-tier role separation (`0 
 ADAM consensus is activated deterministically based on block height. Core parameters are defined in `src/consensus/params.h`, `src/consensus/adam_state_machine.h`, and `src/adam.h`, and configured per network in `src/chainparams.cpp`.
 
 ### A. Consolidated 3-Epoch Upgrade Architecture (`Consensus::UpgradeIndex`)
-KristaTech (`v2.4.0.0`, `PROTOCOL_VERSION = 71011`, `MIN_PEER_PROTO_VERSION = 71010`) uses a consolidated **3-entry** `Consensus::UpgradeIndex` state machine (`src/consensus/params.h` / `src/consensus/upgrades.cpp`):
+KristaTech (`v2.5.0.0`, `PROTOCOL_VERSION = 71012`, `MIN_PEER_PROTO_VERSION = 71012`) uses a consolidated **3-entry** `Consensus::UpgradeIndex` state machine (`src/consensus/params.h` / `src/consensus/upgrades.cpp`):
 
 1. **`Consensus::BASE_NETWORK` (`"Base"`, `ALWAYS_ACTIVE = 0`)**: Base network + permanent Block-1 rules (`nHeight >= 1` directly):
    * **SegWit, Native Taproot, & KTIP-0013 Shared MNs**: BIP-141/143/144/173/341/350, `NODE_WITNESS = (1 << 3)`, `MAX_BLOCK_WEIGHT = 8000000` (`WITNESS_SCALE_FACTOR = 4`), `wtxid` serialization, BIP-152 v2 compact blocks, `OP_CHECKTEMPLATEVERIFY` (`BIP-119`), `MuSig2` (`BIP-327`), `BIP-371/373` PSBT, **KTIP-0013 Rev 3** `v3` Taproot shared MN vaults (`Instant N-of-N Coop Exit` `0xfffffffd` + P2P `shmnoffer` `71011`).
@@ -425,7 +425,12 @@ In a 30-second cooperative PoW/PoS hybrid chain, network partitions or simultane
   - **`10 KRISTA PoW-Lock` Removed**: Non-zero `MatchPoWLockRegistration` outputs are rejected unconditionally with `"bad-txns-powlock-deprecated"`.
 * **KTIP-0016 `45/35/20` Economics, KTIP-0015 `rewarddb`, & PoSe Refinement**: Period 0 pays `17.00 KRISTA` Gross / `15.81 KRISTA` Net after `7%` stateless `240`-block epoch Base Treasury (`-2.15%` every `259,200` blocks), accruing Passive MN (`10%`), Signer-Only LLMQ (up to `35%`), Miner Committee (`35%+` = `0.55335` base/seat), PoS Coordinator (`3%`), and `50%` Unclaimed Treasury in `rewarddb` (`4.20 KRISTA` Period 0 threshold = `max(0.01, GetBlockValue * 21 / 85)`, `2,880`-block inactivity flush `>= 0.0001 KRISTA`, `259,200`-block dust burn prune into `OP_RETURN <"KTBRN">`, max `16` flushes/block, 1-block-lag FIFO). On-chain PoSe awards `-5` recovery to verified `"KTLQ"` signers & active signing Coordinator, penalizes `+5` ONLY on missed primary Coordinator replacement, applies `0` penalty to LLMQ non-signers, and enforces `nPoseReviveCooldownBlocks = 120` (`12` Testnet/Regtest).
 
-### L. `v2.4.0.0` Release — KTIP-0013 Shared Masternodes, Best-Kernel PoS Auction & `71011` *(Current Active Consensus Baseline)*
+### L. `v2.4.0.0` Release — KTIP-0013 Shared Masternodes, Best-Kernel PoS Auction & `71011` *(Historical Baseline)*
 * **Protocol Upgrade (`PROTOCOL_VERSION = 71011`, `MIN_PEER_PROTO_VERSION = 71010`, `SHMN_OFFER_PROTO_VERSION = 71011`)**: Ships **KTIP-0013 Rev 3 Trustless Shared Masternodes** (`OP_CTV`, `MuSig2`, BIP-371/373 PSBT, `CProRegTx`/`CProUpRegTx` `v3` `1..5` payees with `MAX_PROTX_PAYLOAD_SCRIPT_SIZE = 2048`, **Instant N-of-N Coop Exit** `COOP_EXIT_SEQUENCE = 0xfffffffd`, and P2P **`shmnoffer`** open-offer pool), upgrades PoS coordination to **Best-Kernel UTXO Scan + Unified Coordinator PoS Auction** (`ThreadPoSCoordAuction`, `-poscoordauctionms = 800` ms default, `ADAM_SLOT_PRIORITY_WINDOW_MS = 2,500` ms, `POSCOORDREQ` `32/15s` & `64/15s`), and advances reorg-safe registration cache to **`"adamregcache_v5"`**.
 * **Preserved Core Mechanisms**: `17`-algorithm `3`-permutation ADAM puzzles (`4,080` V12 permutations), `PoS + live self-renewing PoL (1x–3x)` staking kernel, `45s -> 60s -> 120s` PoBLS coordinator/fallback/relaxation timers, `2/3` BFT LLMQ quorums, BIP-141/143/144/341 SegWit/Taproot, BIP-324 v2 transport, MESCAL smart contracts, and Sentry relay topology remain intact.
+
+### M. `v2.4.1.0` & `v2.5.0.0` Release — Emergency Liveness, LLMQ Turnover Fallback, Modernization & Audit Waves 1–3 (`PROTOCOL_VERSION = 71012`) *(Current Active Baseline)*
+* **Emergency Stall Liveness (`v2.4.1.0`, `nAdamEmergencyLivenessHeight = 12165` Mainnet / `1` Testnet & Regtest, `71012`):** Extends `GetAdamEffectiveThreshold` past `300s` (`300–359s -> 2`, `360–419s -> 1`, `>= 420s -> 0`) while retaining PoBLS Coordinator VRF/BLS auth and 2/3 BFT LLMQ finality; fixes KTIP-0016 hot/cold `gen=1` auto-registration and `zerocoin_pow` pre-expiry renewal (`nZeroRenewWindow = 24`).
+* **Dalga 3 LLMQ Mid-Epoch Turnover Fallback (`nAdamQuorumResilienceHeight = 16600` Mainnet / `1` Testnet & Regtest):** Deterministically excludes PoSe-banned MNs and enables height-gated LLMQ mid-epoch turnover fallback (`src/llmq.cpp`).
+* **Modernization Faz 1–5.3B, Security Waves 1A–3C & `rewarddb` Crash Recovery (`v2.5.0.0`):** Removes OpenSSL completely (`GetStrongRandBytes` CSPRNG), adds `-asmap`/BIP-155/339/330 Erlay/BIP-352 Silent Payments/RBF-TRUC-1P1C/SQLite3/BIP-380/HWI `--stdin`/AssumeUTXO, hardens `CheckProofOfStake` pre-disk flags & `DisconnectBlocks` bounds, and unwinds unindexed crash-ahead `rewarddb` tips cleanly at startup (`make -C src check-security` + `505` Boost + `27` Qt6 + `21` fuzz targets).
 

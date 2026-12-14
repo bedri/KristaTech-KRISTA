@@ -6,7 +6,7 @@
 ---
 
 > [!NOTE]  
-> *This paper presents the conceptual framework and actual production implementation of the ADAM (A Decentralized Approach Model) consensus mechanism. Originally drafted for Ravencoin's algorithm discussions, the model has been fully implemented and adapted for the KristaTech blockchain (`v2.4.0.0`, `PROTOCOL_VERSION = 71011`, `MIN_PEER_PROTO_VERSION = 71010`, `SHMN_OFFER_PROTO_VERSION = 71011`). Genesis hash, `pszTimestamp`, `pchMessageStart`, and `strTreasuryPubKey` remain strictly unchanged across upgrades (zero chain reset).*
+> *This paper presents the conceptual framework and actual production implementation of the ADAM (A Decentralized Approach Model) consensus mechanism. Originally drafted for Ravencoin's algorithm discussions, the model has been fully implemented and adapted for the KristaTech blockchain (`v2.5.0.0`, `PROTOCOL_VERSION = 71012`, `MIN_PEER_PROTO_VERSION = 71012`, `SHMN_OFFER_PROTO_VERSION = 71011`). Genesis hash, `pszTimestamp`, `pchMessageStart`, and `strTreasuryPubKey` remain strictly unchanged across upgrades (zero chain reset).*
 
 ---
 
@@ -89,7 +89,7 @@ This sequential chaining ensures that the block hash $H_{\text{block}}$ is valid
 
 ### 3.2. Implemented Production Mathematics (KristaTech Blockchain)
 
-In a live blockchain database, floating-point representations and sum-of-product hashes are difficult to validate deterministically across distributed nodes. To solve this, the KristaTech (`v2.4.0.0`, `PROTOCOL_VERSION = 71011`) production codebase implements the theoretical linear combination using two concrete structures: **Lightweight PoW Puzzles** and a **Stateless Hashing Chain**.
+In a live blockchain database, floating-point representations and sum-of-product hashes are difficult to validate deterministically across distributed nodes. To solve this, the KristaTech (`v2.5.0.0`, `PROTOCOL_VERSION = 71012`) production codebase implements the theoretical linear combination using two concrete structures: **Lightweight PoW Puzzles** and a **Stateless Hashing Chain**.
 
 #### 1. Lightweight Puzzle Solving
 Each elected committee miner $i \in \lbrace 0, \dots, N-1 \rbrace$ (across the `10`-seat KTIP-0016 miner committee: `5` Coin-Lock + `5` Free Entry) must prove they performed work by solving a lightweight puzzle over the serialized input $\text{Challenge}_i = \text{Seed}_H \mathbin{\Vert} \text{len}(\text{MinerPubKey}_i) \mathbin{\Vert} \text{MinerPubKey}_i \mathbin{\Vert} \text{Nonce}_i$:
@@ -157,7 +157,7 @@ This sequential, non-linear hashing chain enforces that a block is only valid if
 
 ## 4. The Implemented Production Pipeline
 
-The `v2.4.0.0` (`PROTOCOL_VERSION = 71011`, `MIN_PEER_PROTO_VERSION = 71010`, `SHMN_OFFER_PROTO_VERSION = 71011`) consensus flow is structured as a **Cooperative Hybrid Round** governed by a consolidated 3-entry `Consensus::UpgradeIndex`:
+The `v2.5.0.0` (`PROTOCOL_VERSION = 71012`, `MIN_PEER_PROTO_VERSION = 71012`, `SHMN_OFFER_PROTO_VERSION = 71011`) consensus flow is structured as a **Cooperative Hybrid Round** governed by a consolidated 3-entry `Consensus::UpgradeIndex`:
 1. `BASE_NETWORK` (`"Base"`, `ALWAYS_ACTIVE = 0`): Base network plus permanent Block-1 rules (`nHeight >= 1` directly), enabling SegWit/Taproot (`BIP-141/143/144/173/341/350`, `NODE_WITNESS`, `wtxid` compact blocks), UTXO Hygiene (`OP_RETURN <"KTBRN">` zero-UTXO burn and `240`-block epoch base treasury), Adaptive Registration PoW (`HashX11KVS` `15-19` bit Mainnet / `12-16` Testnet / `8-12` Regtest, `20`-block challenge freshness, `240`-block lease, pool cap 150), KTDIP3 Deterministic Masternodes (`protx`, `v3` multi-payee `1..5` payees $\ge 2000$ bps, `MAX_PROTX_PAYLOAD_SCRIPT_SIZE = 2048`, BLS12-381), KTIP-0013 Trustless Shared Masternodes (`OP_CTV`, `MuSig2`, BIP-371/373 PSBT, Instant Coop Exit `COOP_EXIT_SEQUENCE = 0xfffffffd`, P2P `shmnoffer 71011`), and KTIP-0015 Deterministic Accrued Reward Ledger (`rewarddb`).
 2. `UPGRADE_MODELD` (`"ModelD"`, height `200` on Mainnet, Testnet, and Regtest): Unified Block-200 Hybrid Transition Epoch absorbing PoS/PoL `v12`, `BIP65` CLTV, Time Protocol v2, P2PKH block signatures, Stake Min Depth v2 (`600` confs Mainnet -> PoS live at `#602+` from Block 2 first coinbase; `30` Testnet; `2` Regtest), `10`-seat ADAM/PoMBL cooperative mining, PoBLS coordinator handover, and KTIP-0016 Model D (`45/35/20`) economics. Lag-1 `"KTLQ"` LLMQ quorum receipts activate at `202+` on Mainnet (`nPrevHeight > nAdamQuorumEnforcementHeight = 200`) and `201+` on Testnet/Regtest (`UPGRADE_MODELD + 1`, `IsModelDActive(nHeight - 1)`) when `>= 5` Active MNs exist; `nAdamQuorumEnforcementHeight = 200` (Mainnet; `0` Testnet/Regtest) and `nTreasuryGovernanceStartHeight = 200` (Mainnet/Testnet; `100` Regtest).
 3. `UPGRADE_TESTDUMMY` (`"Test_dummy"`, `NO_ACTIVATION_HEIGHT = -1`): Standard test/upgrade harness placeholder.
@@ -245,7 +245,7 @@ For each block height $H$ where `IsAdamActive(nHeight, consensus)` (`Consensus::
     - **Track 2 — Free Entry (`ADAM_MODELD_FREE_TRACK_QUOTA = 5` seats, `17.5%` net pool)**: Permanent permissionless seats allocated to `0 KRISTA` Free Entry Zero-Coin PoW (`HashX11KVS`, `15-19` bit Mainnet, cap 150, `20`-block challenge freshness, `240`-block lease) and Block `1..199` bootstrap keys while within `nAdamBootstrapLimit`.
     - **Bidirectional Spillover & Equal Pay**: If either track has fewer available candidates than its quota (`< 5` Coin-Lock or `< 5` Free Entry), remaining seats up to `10` spill over bidirectionally to the other track (extra Coin-Lock candidates first if Free Entry is under-populated, then extra Free Entry candidates if Coin-Lock is under-populated). Regardless of track, every solved committee seat earns the **exact same equal share** (`35% / 10 = 3.50%` of the net block reward = `0.55335000 KRISTA` in Period 0).
 
-* **Standard Mode (Block Version 12)**: Under consolidated `v2.4.0.0`, `UPGRADE_MODELD` activates deterministically at height **`200`** across Mainnet, Testnet, and Regtest, enforcing `nVersion == 12`, the `10`-seat miner committee, and 1 distinct Coordinator (`CBlockHeader::GetHash()` runs $M = \text{vAdamMiners.size()}$ sequential 3-permutation rounds). *(Legacy Version 11 Fallback Mode and historical 11-seat / 15-seat committee layouts are no longer active `UpgradeIndex` consensus branches.)*
+* **Standard Mode (Block Version 12)**: Under consolidated `v2.5.0.0`, `UPGRADE_MODELD` activates deterministically at height **`200`** across Mainnet, Testnet, and Regtest, enforcing `nVersion == 12`, the `10`-seat miner committee, and 1 distinct Coordinator (`CBlockHeader::GetHash()` runs $M = \text{vAdamMiners.size()}$ sequential 3-permutation rounds). *(Legacy Version 11 Fallback Mode and historical 11-seat / 15-seat committee layouts are no longer active `UpgradeIndex` consensus branches.)*
 
 ### 3. Solving Phase (Lightweight PoW)
 Elected committee miners solve the lightweight 3-permutation PoW puzzle and broadcast their partial solution over the P2P network (`ADAMSOL`, synced up to `MAX_ADAMSOL_SYNC_PER_PEER = 32` cached tip solutions on `VERACK` and rebroadcast every `60s` while stalled). The solution contains:
@@ -279,7 +279,7 @@ At blocks $\ge 200$ (`UPGRADE_MODELD`), consensus integrates hybrid PoS + live s
 
 ## 5. Security Analysis & Mitigations
 
-The `v2.4.0.0` production implementation of ADAM in the KristaTech blockchain is hardened against several standard consensus vulnerabilities:
+The `v2.5.0.0` production implementation of ADAM in the KristaTech blockchain is hardened against several standard consensus vulnerabilities:
 
 ### A. Sybil Attacks
 * **Threat**: A malicious actor spins up thousands of cheap virtual private servers (Sybils) to gain a majority of voting power and control leader election.
@@ -318,7 +318,7 @@ If 10% of the network consists of ASICs:
 ASIC miners win almost 85% of all block rewards, centralizing the network and forcing GPU miners to leave.
 
 ### Case 2: Cooperative Round (ADAM)
-In ADAM (`v2.4.0.0` / KTIP-0016), only the `10` elected committee miners from `minerPool` (`5` Coin-Lock `250 KRISTA` + `5` Free Entry `0 KRISTA`) solve cooperative puzzles, while `4,200 KRISTA` Masternodes are strictly excluded from the miner committee and perform LLMQ signing, Passive MN, and PoBLS Coordinator duties. Within each miner track, the probability $P_e$ of a miner being elected is uniform per registered seat (governed by `250 KRISTA` CLTV capital locks or Sybil-resistant `HashX11KVS` registration leases capped at `150` keys), not continuous puzzle-hashing power.
+In ADAM (`v2.5.0.0` / KTIP-0016), only the `10` elected committee miners from `minerPool` (`5` Coin-Lock `250 KRISTA` + `5` Free Entry `0 KRISTA`) solve cooperative puzzles, while `4,200 KRISTA` Masternodes are strictly excluded from the miner committee and perform LLMQ signing, Passive MN, and PoBLS Coordinator duties. Within each miner track, the probability $P_e$ of a miner being elected is uniform per registered seat (governed by `250 KRISTA` CLTV capital locks or Sybil-resistant `HashX11KVS` registration leases capped at `150` keys), not continuous puzzle-hashing power.
 
 Once elected, the lightweight puzzle is solved instantly by both GPUs and ASICs (since the target is relaxed by $2^{\text{nAdamDifficultyShiftV2}} = 2^6 = 64\times$). 
 * The ADAM miner committee pool (`35%` of the `93%` net block reward under KTIP-0016 Model D = `5.53350000 KRISTA`/block in Period 0) is divided **equally across all $M = 10$ committee seats** (`35% / 10 = 3.50%` = `0.55335000 KRISTA` per solved seat in Period 0, zero remainder when `10/10` solve), regardless of Coin-Lock or Free Entry track (while Active Masternodes share the separate `45%` MN pool: `10%` Passive MN + `35%` Signer-Only `"KTLQ"` LLMQ quorum, and Block Producers earn `20%` + `100%` tx fees in PoW or `17%` Staker + `3%` PoS Coordinator in PoS).

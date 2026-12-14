@@ -1,6 +1,6 @@
 # KristaTech (KRISTA) Tokenomics Study & Design Proposal
 
-**Protokol Şartnamesi:** KristaTech Core `v2.4.0.0` (`PROTOCOL_VERSION = 71011`, `MIN_PEER_PROTO_VERSION = 71010`, `SHMN_OFFER_PROTO_VERSION = 71011`)  
+**Protokol Şartnamesi:** KristaTech Core `v2.5.0.0` (`PROTOCOL_VERSION = 71012`, `MIN_PEER_PROTO_VERSION = 71012`, `SHMN_OFFER_PROTO_VERSION = 71011`)  
 **Yetkili KTIP Belgeleri:** [KTIP-0006](./ktips/KTIP-0006_Model_D_TR.md), [KTIP-0014](./ktips/KTIP-0014_Deterministic_Masternodes_TR.md), [KTIP-0015](./ktips/KTIP-0015_Reward_Ledger_TR.md), [KTIP-0016](./ktips/KTIP-0016_Role_Separation_Simplification_TR.md)
 
 Bu çalışma, KristaTech (KRISTA) blokzincirinin finansal sürdürülebilirliğini, güvenlik teşviklerini ve piyasa itibarını (reputation) maksimize etmek amacıyla hazırlanmış kapsamlı bir **Tokenomics (Token Ekonomisi)** teknik şartnamesidir.
@@ -29,11 +29,11 @@ Orijinal (dummy) yapıda 30 saniyelik blok süresiyle yılda yaklaşık **1.051.
 | :--- | :---: | :---: | :---: | :---: |
 | **Bitcoin (BTC)** | PoW | 21.000.000 BTC | Her 4 yılda bir %50 azalma (Halving) | Yok |
 | **Dash (DASH)** | PoW/Masternode | ~18.900.000 DASH | Her yıl %7.14 azalma (Decay) | %47.5 MN / %47.5 Miner / %5 Hazine |
-| **KRISTATECH (KRISTA)** | PoW/PoS Hibrit (ADAM/Model D `v2.4.0.0`) | 210.000.000 KRISTA | Her ~90 günde bir %2,15 azalma (Decay) | Seçenek A Model D (`UPGRADE_MODELD`, KTIP-0016 `45/35/20`): `M >= 25` kararlı durumda %45 MN Altyapısı (`%10` Pasif MN + `%35` İmzacı-Odaklı LLMQ; `M < 25` iken `%35 * max(1, M) / 25` ölçeklenip artan pay 1:1 ADAM'a aktarılır) / %35 10 Koltuklu ADAM Madenciler (`5` Coin-Lock [`%17,5`] + `5` Free Entry [`%17,5`], koltuk başı `%3,50`) / %20 Üretici (PoW `%20`; PoS `%17` Staker + `%3` Koordinatör) |
+| **KRISTATECH (KRISTA)** | PoW/PoS Hibrit (ADAM/Model D `v2.5.0.0`) | 210.000.000 KRISTA | Her ~90 günde bir %2,15 azalma (Decay) | Seçenek A Model D (`UPGRADE_MODELD`, KTIP-0016 `45/35/20`): `M >= 25` kararlı durumda %45 MN Altyapısı (`%10` Pasif MN + `%35` İmzacı-Odaklı LLMQ; `M < 25` iken `%35 * max(1, M) / 25` ölçeklenip artan pay 1:1 ADAM'a aktarılır) / %35 10 Koltuklu ADAM Madenciler (`5` Coin-Lock [`%17,5`] + `5` Free Entry [`%17,5`], koltuk başı `%3,50`) / %20 Üretici (PoW `%20`; PoS `%17` Staker + `%3` Koordinatör) |
 
 ---
 
-## 3. KristaTech (`v2.4.0.0`) Tokenomics ve Model D Şartnamesi
+## 3. KristaTech (`v2.5.0.0`) Tokenomics ve Model D Şartnamesi
 
 KRISTA'nın hem kesinlik altyapısını (Masternode) hem de aktif blok güvenliğini (PoW/PoS ve ADAM işbirlikçi madencilik) maksimum düzeyde koruması ve **itibarlı (reputable) bir dijital varlık** olarak kalması için protokol aşağıdaki mimariyi zorunlu kılar:
 
@@ -73,8 +73,8 @@ Sabit **`%7`** durumsuz `240`-blokluk dönemlik Temel Geliştirici Hazinesi (Dö
 ### 3.4. Sabit Masternode Teminatı
 Ağ güvenliği, deterministik kesinlik katılımı ve sunucu ROI oranlarını en dengeli seviyede tutmak amacıyla masternode teminatı KTDIP3 (`protx`, BLS12-381) kapsamında 1. bloktan itibaren sabit **4.200 KRISTA** olarak kilitlenmiştir. Bu durum, BFT LLMQ yeter çoğunlukları için gereken `5 -> 9 -> 11 -> 15` aktif masternode'un (`20+` düğüm ölçeği) dolaşımdaki arz tarafından kolayca karşılanmasını sağlar.
 
-### 3.5. Birleştirilmiş `Consensus::UpgradeIndex` Mimarisi (`v2.4.0.0`)
-`v2.4.0.0` (`PROTOCOL_VERSION = 71011`, `MIN_PEER_PROTO_VERSION = 71010`) sürümünde konsensüs yükseltmeleri [src/consensus/params.h](../src/consensus/params.h) içinde **`3` kanonik enum girdisinde** tutulur:
+### 3.5. Birleştirilmiş `Consensus::UpgradeIndex` Mimarisi (`v2.5.0.0`)
+`v2.5.0.0` (`PROTOCOL_VERSION = 71012`, `MIN_PEER_PROTO_VERSION = 71012`) sürümünde konsensüs yükseltmeleri [src/consensus/params.h](../src/consensus/params.h) içinde **`3` kanonik enum girdisinde** tutulur:
 
 | `UpgradeIndex` | Ad | Aktivasyon Yüksekliği (Mainnet / Testnet / Regtest) | Kapsam |
 | :--- | :--- | :---: | :--- |
@@ -133,7 +133,7 @@ Arz Doyum Grafiği Projeksiyonu:
 
 ## 6. Kod Seviyesinde Yapılan Değişiklikler
 
-`v2.4.0.0` (`PROTOCOL_VERSION = 71011`, `MIN_PEER_PROTO_VERSION = 71010`) sürümündeki nihai konsensüs uygulaması şunları içerir:
+`v2.5.0.0` (`PROTOCOL_VERSION = 71012`, `MIN_PEER_PROTO_VERSION = 71012`) sürümündeki nihai konsensüs uygulaması şunları içerir:
 
 1. **Maksimum Arz Limitinin, Birleştirilmiş Yükseltmelerin ve `rewarddb` Parametrelerinin Ayarlanması:**
    [src/chainparams.cpp](../src/chainparams.cpp) ve [src/consensus/params.h](../src/consensus/params.h) içinde:
@@ -224,7 +224,7 @@ Arz Doyum Grafiği Projeksiyonu:
 
 ## 7. Geliştirici Hazinesi Kesintisi, Protokol Yakımı ve KTIP-0015 `rewarddb` Yerleşimi
 
-UTXO kümesini şişirmeden uzun vadeli ekosistem fonlamasını güvence altına almak amacıyla KristaTech (`v2.4.0.0`), `BASE_NETWORK` altında (`nHeight >= 1` için UTXO Hijyeni ve `rewarddb`; `nHeight >= 2` için emisyon; `nTreasuryGovernanceStartHeight = 200`) aşağıdaki yerleşim mimarisini uygular:
+UTXO kümesini şişirmeden uzun vadeli ekosistem fonlamasını güvence altına almak amacıyla KristaTech (`v2.5.0.0`), `BASE_NETWORK` altında (`nHeight >= 1` için UTXO Hijyeni ve `rewarddb`; `nHeight >= 2` için emisyon; `nTreasuryGovernanceStartHeight = 200`) aşağıdaki yerleşim mimarisini uygular:
 
 * **Durumsuz Dönemlik Temel Geliştirici Hazinesi (`%7`):**
   - **Kesinti ve Ödeme Periyodu:** Blok yüksekliği `2`'den itibaren her bloktaki `GetBlockValue(nHeight)` değerinin `%7`'si (Dönem 0'da `1,19000000 KRISTA`/blok) `GetBlockBaseTreasurySplit` ile ayrılır ve her **`240` blokluk epokta bir** (`nTreasuryPayoutInterval = 240` Mainnet / `20` Testnet / `10` Regtest; Dönem 0'da epok başı `285,60 KRISTA`) `GetEpochBaseTreasuryPayout` üzerinden Geliştirici Fonu Adresine (`KTeRC2Kj8hXcuzRohxPp2LtYFRJm2BceRoP`; `strTreasuryPubKey` değişmemiştir) ödenir. `0`. ve `1`. bloklar (sıfır premine) muaftır.

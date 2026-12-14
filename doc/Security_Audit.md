@@ -1,14 +1,15 @@
 # ADAM & MPA Consensus Security Audit Report
 
-This report evaluates the security posture, consensus architecture, and remediation history of **ADAM (A Decentralized Approach Model)**, **MPA (Multi-Proof Algorithm)**, **KTDIP3**, **LLMQ**, **KTIP-0015 (`rewarddb`)**, **KTIP-0016**, and **KTIP-0013 (`v2.4.0.0`)** inside the KristaTech (`KRISTA`) codebase.
+This report evaluates the security posture, consensus architecture, and remediation history of **ADAM (A Decentralized Approach Model)**, **MPA (Multi-Proof Algorithm)**, **KTDIP3**, **LLMQ**, **KTIP-0015 (`rewarddb`)**, **KTIP-0016**, **KTIP-0013 (`v2.4.0.0`)**, and the **`v2.5.0.0` (`PROTOCOL_VERSION = 71012`)** Modernization & Deep Security Audit hardening inside the KristaTech (`KRISTA`) codebase.
 
-> **Document Structure & Versioning Note:** The **Executive Summary**, **Architecture Overview**, **Consensus Parameters & Upgrades Table**, and **Sections 1–2** describe the active **`v2.4.0.0` (`PROTOCOL_VERSION = 71011`, `MIN_PEER_PROTO_VERSION = 71010`, `SHMN_OFFER_PROTO_VERSION = 71011`)** production consensus specification. **Sections 3–18** preserve the complete chronological historical audit findings, vulnerability IDs (`SEC-01..13`, `Rev 30–42`, `BULGU-1..13`, `V3`/`V4` `H-*`/`M-*`/`C-*`/`L-*`), and prior release milestones as an immutable audit trail. **Sections 17–20** document **`v2.2.0.0` (`71007`)**, **`v2.3.1.0` (`71009`)**, and **`v2.4.0.0` (`71011`)** releases and summarize the full post-audit security evolution.
+> **Document Structure & Versioning Note:** The **Executive Summary**, **Architecture Overview**, **Consensus Parameters & Upgrades Table**, and **Sections 1–2** describe the active **`v2.5.0.0` (`PROTOCOL_VERSION = 71012`, `MIN_PEER_PROTO_VERSION = 71012`, `SHMN_OFFER_PROTO_VERSION = 71011`)** production consensus and security specification. **Sections 3–19** preserve the complete chronological historical audit findings, vulnerability IDs (`SEC-01..13`, `Rev 30–42`, `BULGU-1..13`, `V3`/`V4` `H-*`/`M-*`/`C-*`/`L-*`), and prior release milestones (`v1.4.5.9`–`v2.4.0.0`) as an immutable audit trail. **Section 20** documents **`v2.4.1.0` (`71012`)** and **`v2.5.0.0` (`71012`)** (Modernization Dalga 1–3, Faz 1–5.3B, Security Audit Waves 1A–3C, `CheckProofOfStake`/`DisconnectBlocks` alignment, and `rewarddb` startup crash recovery), and **Section 21** summarizes the full post-audit security evolution.
 
 ---
 
-## Executive Summary (`v2.4.0.0`, `PROTOCOL_VERSION = 71011`)
+## Executive Summary (`v2.5.0.0`, `PROTOCOL_VERSION = 71012`)
 
-- **Protocol & Zero-Reset Compatibility:** `v2.4.0.0` updates `PROTOCOL_VERSION` to **`71011`**, `MIN_PEER_PROTO_VERSION` to **`71010`**, and `SHMN_OFFER_PROTO_VERSION` to **`71011`** (`src/version.h`), strictly preserving Mainnet Genesis (`0x00000d7b4d97465272fa0873f3dd993ff58078430b1a2e944474c5c18565b86a`), `pszTimestamp`, `pchMessageStart` (`0x12 0x51 0x13 0x17`), and `strTreasuryPubKey` (zero chain reset).
+- **Protocol & Zero-Reset Compatibility:** `v2.5.0.0` (building on `v2.4.1.0`) maintains `PROTOCOL_VERSION = 71012`, `MIN_PEER_PROTO_VERSION = 71012`, and `SHMN_OFFER_PROTO_VERSION = 71011` (`src/version.h`), strictly preserving Mainnet Genesis (`0x00000d7b4d97465272fa0873f3dd993ff58078430b1a2e944474c5c18565b86a`), `pszTimestamp`, `pchMessageStart` (`0x12 0x51 0x13 0x17`), and `strTreasuryPubKey` (zero chain reset), alongside height-gated emergency liveness (`Mainnet 12165`) and LLMQ mid-epoch turnover fallback (`Mainnet 16600`).
+- **Modernization, Zero-OpenSSL & Security Hardening (`v2.5.0.0`):** `v2.5.0.0` eliminates all build-time and runtime OpenSSL dependencies (`NO_OPENSSL_LINKED`, `ZERO_OPENSSL_SYMBOLS`), introduces eclipse-hardened P2P (`-asmap`, anchors, BIP-155 `ADDRv2`, BIP-339 `WTXIDRELAY`, BIP-330 Erlay), BIP-125 RBF + TRUC v3 / P2A / 1P1C package relay, static SQLite3 + multi-wallet + BIP-380..390 descriptors + HWI external signer (`--stdin`) + BIP-352 Silent Payments, BIP-157/158 compact filters / pruning / `MuHash3072` / tri-state AssumeUTXO, **Security Audit Waves 1A–3C**, compiler/ELF hardening (`make -C src check-security` exit `0`), and `rewarddb` unindexed crash-ahead startup recovery — verified by **76 Boost suites (505 tests)**, **27 Qt6 GUI tests**, and **21 LibFuzzer targets (`test/fuzz_kristatech`)**.
 - **Attack-Surface Elimination Across `v1.6.0.0`–`v2.3.1.0`:** Post-audit hardening systematically removed trusted Spork overrides (`v1.6.0.0`), voluntary personal PoB `6x` / PoM `1.25x` multipliers and speculative `mapFutureBlocks` queueing (`v2.0.0.1`), legacy Non-SegWit `scriptSig` Taproot paths and `0x01` LLMQ formats (`v2.1.0.0`), disk/RAM LLMQ witness coupling (`v2.1.1.0`), per-block P2PKH burn UTXOs and uncoalesced payout bloat (`v2.1.2.0`–`v2.1.3.1`), redundant `10 KRISTA` Funded `PoW-Lock` validation, and `19` historical/redundant `Consensus::UpgradeIndex` flags (`7` always-active flags in Phase 1 + `12` absorbed flags in the `15 -> 3` consolidation) (`v2.3.1.0`).
 - **KTIP-0016 Strict 3-Tier Role Separation & `45 / 35 / 20` Model D Rebalance:** Masternodes (`4,200 KRISTA`, KTDIP3) are completely excluded from the ADAM miner committee (`SelectAdamNodes` removes `masternodeKeys` from `minerPool`) and operate exclusively as `5 -> 9 -> 11 -> 15` `2/3` BFT BLS12-381 LLMQ signers (`35%`), Passive MN payee (`10%`), and PoBLS Coordinator (`Primary` + `45s` XOR-ranked fallback over Active MNs; `3%` PoS Coordinator share). Cooperative `17`-algorithm `3`-permutation ADAM mining moves strictly to a **`10`-seat non-MN miner committee** (`5` Coin-Lock `250 KRISTA` + `5` Free Entry `0 KRISTA`, `35%` net pool, threshold `5` relaxing to `3`).
 - **KTIP-0015 Deterministic Accrued Reward Ledger (`rewarddb`):** Active from Block `1`, `CRewardLedgerManager` eliminates continuous micro-UTXO bloat by accruing Passive MN, LLMQ, ADAM Validator, PoS Coordinator, and Unclaimed Treasury shares in LevelDB (`rewarddb`) with an emission-scaled Period 0 flush threshold of **`4.20000000 KRISTA`**, `2,880`-block (`24h`) inactivity auto-flush (`>= 0.0001 KRISTA`), `259,200`-block (`90d`) sub-dust `OP_RETURN <"KTBRN">` pruning, starvation-free `16`/block FIFO selection, and exact 128-bit `L-1` mint conservation.
@@ -16,7 +17,7 @@ This report evaluates the security posture, consensus architecture, and remediat
 
 ---
 
-## Architecture Overview (`v2.4.0.0` Strict 3-Tier Role Separation)
+## Architecture Overview (`v2.5.0.0` Strict 3-Tier Role Separation)
 
 Under **KTIP-0016**, KristaTech enforces non-overlapping security responsibilities across three capital/participation tiers (`0 -> 250 -> 4,200 KRISTA`) while preserving `17`-algorithm `3`-permutation ADAM puzzles (`4,080` V12 permutations), `PoS + live self-renewing PoL (1x–3x)` staking, `45s -> 60s -> 120s` PoBLS escalation timers, `2/3` BFT LLMQs, BIP-141/143/144/173/341/350 SegWit/Taproot, BIP-324 v2 encrypted transport, MESCAL smart contracts, and Sentry relay topology:
 
@@ -36,7 +37,7 @@ Under **KTIP-0016**, KristaTech enforces non-overlapping security responsibiliti
 
 ---
 
-## Consensus Parameters & Upgrades Table (`v2.4.0.0`, `PROTOCOL_VERSION = 71011`)
+## Consensus Parameters & Upgrades Table (`v2.5.0.0`, `PROTOCOL_VERSION = 71012`)
 
 ### Consolidated `Consensus::UpgradeIndex` (3 Entries Total — Down from 15)
 
@@ -48,11 +49,11 @@ Under **KTIP-0016**, KristaTech enforces non-overlapping security responsibiliti
 
 > **Removed Legacy `UpgradeIndex` Flags (No Longer Enum Entries in `v2.3.1.0`):** `UPGRADE_HARDENING_V1`, `UPGRADE_HARDENING_V2`, `UPGRADE_HARDENING_V3`, `UPGRADE_HARDENING_V4`, `UPGRADE_ADAM_V2`, `UPGRADE_DIP3`, `UPGRADE_FAIRNESS` (removed in Phase 1), plus `UPGRADE_SEGWIT`, `UPGRADE_UTXO_HYGIENE`, `UPGRADE_ADAPTIVE_POW`, `UPGRADE_REWARD_LEDGER`, `UPGRADE_LLMQ_RECEIPT`, `UPGRADE_POS`, `UPGRADE_BIP65`, `UPGRADE_TIME_PROTOCOL_V2`, `UPGRADE_P2PKH_BLOCK_SIGNATURES`, `UPGRADE_STAKE_MIN_DEPTH_V2`, `UPGRADE_ADAM`, and `UPGRADE_POMBL` (absorbed into `BASE_NETWORK` / `nHeight >= 1` or `UPGRADE_MODELD` during the `15 -> 3` consolidation). They appear in **Sections 3–17** strictly as historical audit context.
 
-### Active Consensus & Security Parameters (`v2.4.0.0`)
+### Active Consensus & Security Parameters (`v2.5.0.0`)
 
 | Parameter / Rule | Mainnet | Testnet | Regtest |
 |---|---|---|---|
-| `PROTOCOL_VERSION` / `MIN_PEER_PROTO_VERSION` | `71011` / `71010` (`71011` `shmnoffer`) | `71011` / `71010` | `71011` / `71010` |
+| `PROTOCOL_VERSION` / `MIN_PEER_PROTO_VERSION` | `71012` / `71012` (`71011` `shmnoffer`) | `71012` / `71012` | `71012` / `71012` |
 | `nMaxMoneyOut` / Period 0 Gross $\rightarrow$ Net (`93%`) | `210M` / `17.00` $\rightarrow$ `15.81 KRISTA` | `43.1995M` / `17.00` $\rightarrow$ `15.81` | `43.1995M` / `17.00` $\rightarrow$ `15.81` |
 | Model D Net Split (`45 / 35 / 20`, Period 0) | `10%` Passive MN (`1.5810`) + `35%` LLMQ (`5.5335`, $M < 25$ ramp-in) / `35%` 10-Seat ADAM (`5.5335`) / `20%` Producer (`3.1620`; PoS `17%` + `3%` Coord) | Same percentages | Same percentages |
 | ADAM Committee Size & Track Quotas | `10` seats (`5` Coin-Lock + `5` Free Entry; bidirectional spillover) | `10` seats (`5` + `5`) | `10` seats (`5` + `5`) |
@@ -68,28 +69,28 @@ Under **KTIP-0016**, KristaTech enforces non-overlapping security responsibiliti
 
 ---
 
-## 1. Threat Modeling: Security Against Common Attack Vectors (`v2.4.0.0`)
+## 1. Threat Modeling: Security Against Common Attack Vectors (`v2.5.0.0`)
 
-This section analyzes how the **`v2.4.0.0` (`71011`)** KTIP-0016 hybrid ADAM/MPA consensus model mitigates the most critical attack vectors in blockchain networks.
+This section analyzes how the **`v2.5.0.0` (`71012`)** KTIP-0016 hybrid ADAM/MPA consensus model mitigates the most critical attack vectors in blockchain networks.
 
 ### 1.1. 51% Hashpower Attack / Cartel Monopolization
 * **Traditional Vulnerability**: In standard PoW, an actor controlling 51% of the network's hashpower can double-spend, reorganize blocks, and censor transactions.
-* **ADAM/MPA Mitigation (`v2.4.0.0`)**: 
+* **ADAM/MPA Mitigation (`v2.5.0.0`)**: 
   - Hashpower alone is insufficient. Under **KTIP-0016 strict 3-tier role separation** (`UPGRADE_MODELD`: Mainnet/Testnet/Regtest `200`), block production decouples finality/coordination from puzzle mining:
     - The **`10`-seat ADAM miner committee (`ADAM_MODELD_MINERS_COUNT = 10`: `5` Coin-Lock `250 KRISTA` + `5` Free Entry `0 KRISTA`, with bidirectional spillover)** is elected exclusively from non-Masternode miners (`SelectAdamNodes` excludes `masternodeKeys` from `minerPool`).
     - **Masternodes (`4,200 KRISTA`, KTDIP3)** exclusively anchor BFT finality via dynamic **`5 -> 9 -> 11 -> 15`** BLS12-381 LLMQs (`floor(2N/3)+1`: `4-of-5` `<25` MNs, `7-of-9` `25–49`, `8-of-11` `50–99`, `11-of-15` `>=100`, verified via hash-committed lag-1 `"KTLQ"` receipts at `202+` Mainnet / `201+` TN-RT) and PoBLS Coordinator leadership (`SHA256D(adamSeed || "ADAM_MN_COORD_V6")` uniformly over matured Active MNs, with `45s` XOR-ranked fallback `GetAdamFallbackCoordinatorCandidates` over Active MNs when `>= 2` MNs exist).
-  - To unilaterally compromise a block, a cartel must simultaneously control **`nAdamThresholdModelD = 5` of `10`** elected non-MN miner seats (`3` on Testnet; relaxing by `1` every `60s` after `120s` down to `ADAM_MODELD_MIN_RELAXED_THRESHOLD = 3`), **the elected `4,200 KRISTA` Masternode Coordinator**, and **the `2/3` BFT LLMQ Masternode supermajority** — while `10 KRISTA` Funded `PoW-Lock` is permanently removed (`bad-txns-powlock-deprecated`) — creating a dual-layer economic and cryptographic barrier that renders unilateral 51% hashpower attacks infeasible.
+  - To unilaterally compromise a block, a cartel must simultaneously control **`nAdamThresholdModelD = 5` of `10`** elected non-MN miner seats (`3` on Testnet; relaxing by `1` every `60s` after `120s` down to `ADAM_MODELD_MIN_RELAXED_THRESHOLD = 3`, with emergency stall relaxation at `>= 300s` gated at Mainnet `nAdamEmergencyLivenessHeight = 12165`), **the elected `4,200 KRISTA` Masternode Coordinator**, and **the `2/3` BFT LLMQ Masternode supermajority** — while `10 KRISTA` Funded `PoW-Lock` is permanently removed (`bad-txns-powlock-deprecated`) — creating a dual-layer economic and cryptographic barrier that renders unilateral 51% hashpower attacks infeasible.
 
 ### 1.2. Selfish Mining & Block Withholding
 * **Traditional Vulnerability**: A miner hides mined blocks and selectively releases them to orphan honest miners' blocks, gaining an unfair share of block rewards.
-* **ADAM/MPA Mitigation (`v2.4.0.0`)**: 
+* **ADAM/MPA Mitigation (`v2.5.0.0`)**: 
   - Block production is collaborative. An elected committee miner only solves a lightweight puzzle (`vAdamSolutions`) and relays it to the Coordinator.
   - A miner cannot "selfish mine" a private fork because they cannot forge the Masternode Coordinator's signature (`vAdamCoordinatorSig`), the signatures of the other `9` committee miners (`10`-seat committee), or the lag-1 `"KTLQ"` BFT LLMQ quorum receipt (`txPayee`).
   - If a miner withholds their solution, the Coordinator can still assemble and publish the block once the remaining elected seats satisfy `GetAdamEffectiveThreshold` (`nAdamThresholdModelD = 5` of `10` on Mainnet/Regtest, `3` on Testnet, with same-track standby handover at $t \ge 60\text{s}$ and threshold relaxation at $t \ge 120\text{s}$ down to `3`). Selfish mining is completely neutralized.
 
 ### 1.3. Block Grinding / Seed Manipulation
 * **Traditional Vulnerability**: In PoS chains, validators alter block content (nonces, transactions) to manipulate the next block's hash, attempting to bias the pseudo-random seed to elect themselves in future slots.
-* **ADAM/MPA Mitigation (`v2.4.0.0`)**: 
+* **ADAM/MPA Mitigation (`v2.5.0.0`)**: 
   - The rolling seed for the next election slot is derived from the Coordinator's deterministic BLS VRF signature of the previous seed:
 
     $$\text{Seed}_H = \text{Hash}\left(\text{Seed}_{H-1} \mathbin{\Vert} \text{VRFProof}_{H-1}\right)$$
@@ -98,14 +99,14 @@ This section analyzes how the **`v2.4.0.0` (`71011`)** KTIP-0016 hybrid ADAM/MPA
 
 ### 1.4. Nothing-at-Stake Attack
 * **Traditional Vulnerability**: In PoS, validators can sign block headers on multiple competing forks simultaneously at zero cost, preventing fork resolution.
-* **ADAM/MPA Mitigation (`v2.4.0.0`)**: 
+* **ADAM/MPA Mitigation (`v2.5.0.0`)**: 
   - To validate a block on any fork, the block must contain at least the active ADAM committee quorum of valid PoW puzzle solutions (`nAdamThresholdModelD = 5` of `10` Mainnet/Regtest, `3` Testnet, relaxing down to `3` after `120s`) matching the elected miners' keys for that fork's seed, plus a valid Masternode Coordinator signature and BFT LLMQ `"KTLQ"` receipt.
   - Solving these puzzles requires executing real C++ hashing loops (a 3-stage permutation of `17` uniform single-pass algorithms [`4,080` V12 permutations, excluding asymmetric `X11KVS`] with mandatory 33-byte compressed validator pubkeys, permanently active from Block `1`).
   - Because miners must expend actual CPU/GPU work for each competing fork and Masternode LLMQ members are bound by `llmq::AllowQuorumSignature` anti-equivocation guards, nothing-at-stake multi-fork signing is both computationally costly and cryptographically constrained.
 
 ### 1.5. Sybil Attacks on Node Election & 3-Tier Role/Quota Isolation
 * **Traditional Vulnerability**: An attacker spins up thousands of virtual nodes to dominate the peer list and win all leader elections.
-* **ADAM/MPA Mitigation (`v2.4.0.0`)**: 
+* **ADAM/MPA Mitigation (`v2.5.0.0`)**: 
   - Under **KTIP-0016 3-Tier Role Separation (`UPGRADE_MODELD` at Height `200`)**, Masternodes (`4,200 KRISTA`) are strictly excluded from `minerPool` (`SelectAdamNodes`) and instead enforce finality (`5 -> 9 -> 11 -> 15` LLMQ, `floor(2N/3)+1`) and Coordinator leadership (`ADAM_MN_COORD_V6` over matured Active MNs + `45s` MN fallback). `ElectDualTrackValidators` (`src/adam/adam_election.cpp`) partitions the **`10`-seat** non-MN ADAM miner committee (`ADAM_MODELD_MINERS_COUNT = 10`) into **`5` Coin-Lock seats (`ADAM_MODELD_COIN_LOCK_TRACK_QUOTA = 5`, `250 KRISTA` CLTV)** and **`5` Free Entry seats (`ADAM_MODELD_FREE_TRACK_QUOTA = 5`, `0 KRISTA` adaptive `HashX11KVS` PoW)** with bidirectional spillover up to `10` seats (`static_assert` in `src/adam.h` and `assert` in `src/chainparams.cpp`).
   - Even if an adversary floods the `0 KRISTA` Free Entry pool (capped at `MAX_ZEROCOIN_BOOTSTRAP_MINERS_FAIRNESS = 150` keys, with adaptive `HashX11KVS` scaling from `15` to `19` zero bits on Mainnet [`12–16` Testnet, `8–12` Regtest] bound to `<blsPubKey(48B)> <blsPoP(96B)> OP_2DROP` via `"SYBILV4"` and a `20`-block challenge window / `240`-block lease), Free Entry seats remain capped at **`5` of `10` (`17.5%`)** whenever `5+` Coin-Lock miners participate — guaranteeing the `5` honest Coin-Lock miners always hold `5` seats (`17.5%`) and single-handedly satisfy `nAdamThresholdModelD = 5` — and Free Entry keys can never become Coordinator while any Active Masternode exists, nor satisfy the `2/3` BFT Masternode LLMQ quorum. During LLMQ bootstrap (`< 5` Active MNs), `ElectQuorumMembers` prioritizes all real MNs first and caps fallback Coin-Lock seats at `LLMQ_FALLBACK_COIN_LOCK_CAP = 2`.
   - Furthermore, `Coin-Lock` registrations require locking at least **`250 KRISTA` (`MINER_REGISTRATION_LOCK_AMOUNT = 250 * COIN`)** funded by UTXOs with $\ge 100$ confirmations (`ADAM_COIN_LOCK_MIN_INPUT_DEPTH = 100`), are rate-limited to max **`1`** Coin-Lock transaction per block (`ADAM_MAX_COIN_LOCK_TX_PER_BLOCK = 1`) and **`1`** Coin-Lock output per transaction (`bad-txns-too-many-coinlock`), enforce unique BLS key binding (`bad-txns-minerreg-dup-bls`), and reject sub-250 KRISTA locks (`bad-txns-coinlock-amount-too-small`). Meanwhile, **`10 KRISTA` Funded `PoW-Lock` is completely deprecated** and rejected unconditionally across consensus, mempool, miner, RPC, and Qt with **`"bad-txns-powlock-deprecated"`** (`MatchPoWLockRegistration` is retained strictly for `0 KRISTA` Free Entry).
@@ -118,7 +119,7 @@ This section analyzes how the **`v2.4.0.0` (`71011`)** KTIP-0016 hybrid ADAM/MPA
 
 ---
 
-## 2. Technical Findings & Code Safety (`v2.4.0.0`)
+## 2. Technical Findings & Code Safety (`v2.5.0.0`)
 
 ### 2.1. Multi-Algorithm Array Bound Safety
 The puzzle hashing algorithms are selected via:
@@ -378,9 +379,33 @@ which deterministically maps the input to 3 distinct algorithm indices in the `k
 
 ---
 
-## 20. Post-Audit Release Summary (`v1.4.5.9` -> `v2.4.0.0`)
+## 20. `v2.4.1.0` & `v2.5.0.0` Modernization Roadmap, Deep Security Audit Waves 1–3 & `rewarddb` Crash Recovery (`PROTOCOL_VERSION = 71012`)
 
-| Release | `PROTOCOL_VERSION` | Principal Security & Consensus Hardening | `v2.4.0.0` Status |
+1. **`v2.4.1.0` Emergency Liveness & KTIP-0016 Auto-Registration Fixes (`caa58dc96`, `PROTOCOL_VERSION = 71012`, `MIN_PEER_PROTO_VERSION = 71012`):**
+   - Bumped `PROTOCOL_VERSION` and `MIN_PEER_PROTO_VERSION` to **`71012`** (`SHMN_OFFER_PROTO_VERSION = 71011` retained, zero chain reset).
+   - Activated height-gated emergency stall relaxation at Mainnet **`nAdamEmergencyLivenessHeight = 12165`** (`1` Testnet/Regtest), extending `GetAdamEffectiveThreshold` beyond `ADAM_EMERGENCY_LIVENESS_TIMEOUT_SECS = 300s` (`300–359s -> 2`, `360–419s -> 1`, `>=420s -> 0`) while retaining PoBLS Coordinator VRF/BLS auth, 2/3 BFT LLMQ quorum finality, and `50/50` burn/treasury split; fixed KTIP-0016 hot/cold `gen=1` auto-registration and `zerocoin_pow` pre-expiry renewal (`nZeroRenewWindow = 24`).
+2. **Modernization Dalga 1–3 (`a07ea3e6c`, `f7f24ad4d`, `aeee31fa6`):**
+   - Hardened non-consensus P2P, mempool, liveness, auxiliary-DB, SharedMN (`CSharedMNOffer`), PSBT, wallet, RPC, and Qt6 subsystems (`Dalga 1–2`), and activated height-gated LLMQ mid-epoch turnover fallback + deterministic PoSe-banned MN exclusion at Mainnet **`nAdamQuorumResilienceHeight = 16600`** (`1` Testnet/Regtest, `Dalga 3`).
+3. **Modernization Faz 1–5.3B (`c7ba70cd8`..`1ec824258`):**
+   - **Faz 1:** Complete removal of runtime and build-time OpenSSL dependencies (`NO_OPENSSL_LINKED`, `ZERO_OPENSSL_SYMBOLS`), modern OS/hardware CSPRNG (`GetStrongRandBytes`), P2P eclipse hardening (`-asmap`, anchor connections, netgroup eviction), `mempool.dat` persistence, and `test/fuzz_kristatech` fuzz harness.
+   - **Faz 2:** BIP-155 `ADDRv2` (Tor v3 `.onion`, I2P `.b32.i2p`, CJDNS `fc00::/8`), BIP-339 `WTXIDRELAY`/`TxOrphanage`, and `testmempoolaccept`.
+   - **Faz 3:** Opt-in BIP-125 RBF, TRUC v3 / Pay-to-Anchor (`OP_1 0x4e73`), 1P1C package relay (`AcceptPackage` / `submitpackage`), `bumpfee` / `psbtbumpfee`, and 3-horizon `estimatesmartfee`.
+   - **Faz 4.1 & 4.2:** Static SQLite3 (`3.46.1`) wallet backend alongside legacy BDB 4.8, runtime multi-wallet manager (`createwallet`/`loadwallet`/`unloadwallet`/`listwallets`/`listwalletdir`), lossless SHA-256-verified `migratewallet`, BIP-380..390 output descriptors, BIP-84/86 Taproot derivation, `scantxoutset`, HWI external signer (`-signer`), and BIP-322 generic message proofs.
+   - **Faz 5.1, 5.2, 5.3A & 5.3B:** BIP-157/158 compact block filters (`-blockfilterindex=basic`, `NODE_COMPACT_FILTERS`), block pruning (`-prune`, BIP-159 `NODE_NETWORK_LIMITED`), `-assumevalid`/`-minimumchainwork`, `MuHash3072` (`-coinstatsindex`), tri-state AssumeUTXO snapshots (`dumptxoutset`/`loadtxoutset`/`verifytxoutset`), BIP-330 Erlay set-reconciliation (`PinSketch32`, `TxReconciliationTracker`), and zero-OpenSSL BIP-352 Silent Payments (`ktsp1q...`, `scansilentpayments`, `sendsilentpayment`).
+4. **Deep Security Audit Waves 1A–3C (`c3f66599b`, `b62d6f3cb`, `a22231d59`, `18bd32b45`, `89cf212a3`, `75e1da776`, `dae3efd45`):**
+   - **Waves 1A & 1B:** Hardened 1P1C `AcceptPackage`, TRUC v3 validation, BIP-157 DoS bounds, BIP-330 Erlay lock ordering, HTTP/REST `WorkQueue::Run`, `unloadwallet` multi-wallet UAF guards, descriptor range bounds, `feebumper`, `ExternalSigner`, `migratewallet`, and `xprv` redaction.
+   - **Waves 2A & 2B:** Hardened ADAM seed persistence, AssumeUTXO v2 atomic flush & OOM guards, `-prune` (`3500+`) / `-reindex` aux-index integrity, `CheckProUpRegTx` `&view` consistency, `BIP38_Decrypt`, authenticated encrypted wallet keys (`cblskey`/`cdesckey`), Qt `Qt::PlainText` labels, and `check-security` ELF checks.
+   - **Waves 3A, 3B & 3C:** Hardened P2P pre-sync Sybil handling, `IsRFC1918()`, `CBanDB` `ADDRV2_FORMAT`, Erlay trickle/`REQRECON` pacing, `SHMNOFFER` DoS/refresh throttling, BIP-324 pre-handshake buffers, `peers.dat`/`fees.cpp`/indexers; `RecoverCompact`, BIP-322 `SCRIPT_VERIFY_SIGPUSHONLY`, Silent Payments `label_index = 0` & scan continuity, `memory_cleanse`/`GetStrongRandBytes` hygiene (`aux32`, `CExtKey::Decode`, `rdrand` carry + `EINTR`, `__int128` `CFeeRate::GetFee`), symlink guards, `ExternalSigner --stdin signtx`, SQLite `TxnCommit` rollback sync, `BackupWallet`/`CWalletDB::Recover`, multi-wallet `-mnconflock`; UniValue OOB read, atomic `0600` `.cookie` lifecycle, HTTP `Host` & loopback/CSRF origin checks, `MAX_REST_MEMPOOL_TXS = 5000`, Qt6 full PSBT output audit (`[CHANGE / OWN]` vs `[EXTERNAL]`), D-Bus HTML escaping, URI/console redaction, compiler hardening (`-fstack-clash-protection`, `-fcf-protection=full`, `-fno-strict-overflow`, PIE/NX/RELRO/BIND_NOW), and 5 new fuzz targets (`21` total).
+5. **Consensus-Adjacent Fixes & `rewarddb` Crash-Ahead Auto-Recovery (`b1a5c2584`, `7db263a8e`):**
+   - Aligned `CheckProofOfStake` (`src/kernel.cpp`) pre-disk script verification flags with `GetBlockScriptFlags` (`SCRIPT_VERIFY_CHECKTEMPLATEVERIFY` & `SCRIPT_VERIFY_NULLDUMMY` for `nNextHeight >= 1`) and fixed `DisconnectBlocks` (`src/main.cpp`) `nBlocks <= 0` guard and off-by-one bound (`i < nBlocks`).
+   - Hardened `AppInit2` (`src/init.cpp`) and `ReplayAuxDatabasesForward` (`src/main.cpp`) to cleanly unwind unindexed crash-ahead `rewarddb` tips at startup using persisted `'U'` undo records (`UndoBlock(hash, uint256(), false)`) with self-loop guards and fail-closed missing-undo diagnostics — eliminating spurious `-reindex` failures after unclean host shutdowns.
+6. **Verification Coverage (`v2.5.0.0`):** `76` Boost C++ suites (`505` unit test cases in `test/test_kristatech`), `27` Qt6 GUI test slots (`URITests` 13 + `SharedMNSessionTests` 14), `21` LibFuzzer targets (`test/fuzz_kristatech`), `make -C src check-security` (`exit 0`), and `0` OpenSSL dependencies across all binaries.
+
+---
+
+## 21. Post-Audit Release Summary (`v1.4.5.9` -> `v2.5.0.0`)
+
+| Release | `PROTOCOL_VERSION` | Principal Security & Consensus Hardening | `v2.5.0.0` Status |
 |---|---|---|---|
 | **`v1.4.5.9`** (`SEC-01..13`, `Rev 30–42`, `BULGU-1..13`) | `70979` (hist.) | File permissions (`0600`/`0700`), `MNBROADCAST`/`ADAMSOL`/`QSIGSHARE` bounds, `POSCOORDREQ`/`POSCOORDSIG`, `ActiveProposalGuard`, standby handover (`60s`), relaxed threshold (`120s`), BIP-324 & PSBT (`KTIP-0012`), `TX_WITNESS_V1_TAPROOT` coin-selection isolation. | Core protections permanently retained (`mapFutureBlocks` & legacy `MNPING` pruned in `v2.0.0.1`). |
 | **`v1.5.8.0`** (`KTIP-0014`) | `70983` (hist.) | Deterministic `evodb` KTDIP3 Masternodes, Hot/Cold BLS operator separation, collateral spend/conflict guards, `VerifyDB`/`-reindex` safety. | Permanently active from Block `1` under `BASE_NETWORK`. |
@@ -392,4 +417,6 @@ which deterministically maps the input to 3 distinct algorithm indices in the `k
 | **`v2.1.2.0`–`v2.1.3.1`** | `71004`–`71006` | Zero-UTXO `OP_RETURN <"KTBRN">` protocol burn, `240`-block epoch base treasury, adaptive `HashX11KVS` (`15–19` bit Mainnet, `20`-block challenge), reorg-safe `adamregcache_v4`. | Permanently active from Block `1` (`BASE_NETWORK`). |
 | **`v2.2.0.0`** (`KTIP-0015`) | `71007` | `rewarddb` deterministic accrued reward ledger (`4.20 KRISTA` Period 0 threshold, `2,880`-block inactivity, `259,200`-block sub-dust burn, `16`/block FIFO, `L-1` conservation, in-memory `VerifyDB`). | Permanently active from Block `1` (`BASE_NETWORK`). |
 | **`v2.3.1.0`** (`KTIP-0016`, `81afee09d` + `1e2e121a3`) | `71009` | Consolidated 3-enum `UpgradeIndex` (`BASE_NETWORK`, `UPGRADE_MODELD`, `UPGRADE_TESTDUMMY`), strict 3-tier role separation (`45/35/20` Model D, `10`-seat non-MN committee `5` Coin-Lock + `5` Free Entry, threshold `5 -> 3`, `ADAM_MN_COORD_V6` + `45s` MN fallback, `LLMQ_FALLBACK_COIN_LOCK_CAP = 2`), `10 KRISTA` PoW-Lock rejection (`bad-txns-powlock-deprecated`), updated MN PoSe (`-5`/`+5`/`0`), and `ConnectBlock` `indexDummy.phashBlock` NULL-dereference hardening. | Superseded by `v2.4.0.0` (`71011`). |
-| **`v2.4.0.0`** (`KTIP-0013` + PoS Auction) | **`71011`** (`min 71010`, `71011 shmnoffer`) | **Current Production Specification:** KTIP-0013 Rev 3 Trustless Shared Masternodes (`OP_CTV`, `MuSig2`, `KTDIP3 v3`, Instant Coop Exit `0xfffffffd`, `shmnoffer`), Early-MN `M < 25` LLMQ ramp-in, Best-Kernel PoS scan (`256` batch / `4` candidates) + `ThreadPoSCoordAuction` (`800 ms` / `2,500 ms` slot priority, `POSCOORDREQ` `32/15s` & `64/15s`), and `adamregcache_v5`. | **Active Production Consensus (`71011`).** |
+| **`v2.4.0.0`** (`KTIP-0013` + PoS Auction) | `71011` (`min 71010`, `71011 shmnoffer`) | KTIP-0013 Rev 3 Trustless Shared Masternodes (`OP_CTV`, `MuSig2`, `KTDIP3 v3`, Instant Coop Exit `0xfffffffd`, `shmnoffer`), Early-MN `M < 25` LLMQ ramp-in, Best-Kernel PoS scan (`256` batch / `4` candidates) + `ThreadPoSCoordAuction` (`800 ms` / `2,500 ms` slot priority, `POSCOORDREQ` `32/15s` & `64/15s`), and `adamregcache_v5`. | Superseded by `v2.4.1.0` / `v2.5.0.0` (`71012`). |
+| **`v2.4.1.0`** (`caa58dc96`) | `71012` (`min 71012`, `71011 shmnoffer`) | Height-activated emergency stall liveness (`Mainnet 12165`, `>= 300s -> 2 -> 1 -> 0`) and KTIP-0016 auto-registration / `zerocoin_pow` pre-expiry renewal fixes. | Consolidated into `v2.5.0.0` (`71012`). |
+| **`v2.5.0.0`** (`Modernization + Audit Waves 1–3`) | **`71012`** (`min 71012`, `71011 shmnoffer`) | **Current Production Specification:** Zero-OpenSSL (`NO_OPENSSL_LINKED`), Modernization Dalga 1–3 (`#16600` LLMQ turnover fallback) & Faz 1–5.3B (BIP-155/157/158/330/339/352/380, RBF/TRUC v3/1P1C, SQLite3/multi-wallet, HWI `--stdin`, AssumeUTXO/pruning), Security Audit Waves 1A–3C, `CheckProofOfStake`/`DisconnectBlocks` alignment, and `rewarddb` crash-ahead auto-recovery (`505` Boost + `27` Qt6 + `21` fuzz + `check-security`). | **Active Production Consensus (`71012`).** |
