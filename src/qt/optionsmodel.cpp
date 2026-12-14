@@ -16,6 +16,7 @@
 #include "guiutil.h"
 
 #include "amount.h"
+#include "external_signer.h"
 #include "init.h"
 #include "main.h"
 #include "net.h"
@@ -113,6 +114,27 @@ void OptionsModel::setMainDefaultOptions(QSettings& settings, bool reset)
     if (!SoftSetArg("-par", settings.value("nThreadsScriptVerif").toString().toStdString()))
         addOverriddenOption("-par");
 
+    const bool prevPrune = settings.value("bPrune", false).toBool();
+    const int prevPruneSize = settings.value("nPruneSize", 2000).toInt();
+    const int nMinPruneMiB = static_cast<int>(MIN_DISK_SPACE_FOR_BLOCK_FILES / 1024 / 1024);
+
+    if (!settings.contains("bPrune") || reset)
+        settings.setValue("bPrune", false);
+    if (!settings.contains("nPruneSize") || reset)
+        settings.setValue("nPruneSize", 2000);
+
+    const int nPruneMiB = std::max(nMinPruneMiB, settings.value("nPruneSize", 2000).toInt());
+    if (settings.value("bPrune", false).toBool()) {
+        if (!SoftSetArg("-prune", std::to_string(nPruneMiB)))
+            addOverriddenOption("-prune");
+    } else if (mapArgs.count("-prune") && GetArg("-prune", 0) != 0) {
+        addOverriddenOption("-prune");
+    }
+
+    if (reset && (prevPrune || (prevPrune && prevPruneSize != 2000))) {
+        setRestartRequired(true);
+    }
+
     if (reset) {
         refreshDataView();
     }
@@ -124,6 +146,21 @@ void OptionsModel::setWalletDefaultOptions(QSettings& settings, bool reset)
         settings.setValue("bSpendZeroConfChange", false);
     if (!SoftSetBoolArg("-spendzeroconfchange", settings.value("bSpendZeroConfChange").toBool()))
         addOverriddenOption("-spendzeroconfchange");
+
+    const QString prevSigner = settings.value("strExternalSigner", "").toString();
+    if (!settings.contains("strExternalSigner") || reset)
+        settings.setValue("strExternalSigner", "");
+    const std::string signerStr = settings.value("strExternalSigner", "").toString().trimmed().toStdString();
+    if (!signerStr.empty()) {
+        if (!SoftSetArg("-signer", signerStr))
+            addOverriddenOption("-signer");
+    } else if (!GetArg("-signer", "").empty()) {
+        addOverriddenOption("-signer");
+    }
+    if (reset && !prevSigner.isEmpty()) {
+        setRestartRequired(true);
+    }
+
     if (reset) {
         setStakeSplitThreshold(CWallet::DEFAULT_STAKE_SPLIT_THRESHOLD);
         setUseCustomFee(false);
@@ -306,6 +343,12 @@ QVariant OptionsModel::data(const QModelIndex& index, int role) const
             return settings.value("fHideOrphans");
         case Listen:
             return settings.value("fListen");
+        case Prune:
+            return settings.value("bPrune", false);
+        case PruneSize:
+            return std::max(static_cast<int>(MIN_DISK_SPACE_FOR_BLOCK_FILES / 1024 / 1024), settings.value("nPruneSize", 2000).toInt());
+        case ExternalSignerPath:
+            return settings.value("strExternalSigner", "");
         default:
             return QVariant();
         }
@@ -458,6 +501,41 @@ bool OptionsModel::setData(const QModelIndex& index, const QVariant& value, int 
                 setRestartRequired(true);
             }
             break;
+        case Prune: {
+            const bool newVal = value.toBool();
+            if (settings.value("bPrune", false).toBool() != newVal) {
+                settings.setValue("bPrune", newVal);
+                setRestartRequired(true);
+            }
+            break;
+        }
+        case PruneSize: {
+            const int nMinPruneMiB = static_cast<int>(MIN_DISK_SPACE_FOR_BLOCK_FILES / 1024 / 1024);
+            const int newSize = std::max(nMinPruneMiB, value.toInt());
+            if (settings.value("nPruneSize", 2000).toInt() != newSize) {
+                settings.setValue("nPruneSize", newSize);
+                if (settings.value("bPrune", false).toBool()) {
+                    setRestartRequired(true);
+                }
+            }
+            break;
+        }
+        case ExternalSignerPath: {
+            const QString newSigner = value.toString().trimmed();
+            if (!newSigner.isEmpty()) {
+                std::vector<std::string> argvCheck;
+                std::string parseErr;
+                if (!ExternalSigner::ParseCommandArgv(newSigner.toStdString(), argvCheck, parseErr)) {
+                    successful = false;
+                    break;
+                }
+            }
+            if (settings.value("strExternalSigner", "").toString() != newSigner) {
+                settings.setValue("strExternalSigner", newSigner);
+                setRestartRequired(true);
+            }
+            break;
+        }
         default:
             break;
         }

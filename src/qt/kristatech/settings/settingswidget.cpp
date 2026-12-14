@@ -287,6 +287,7 @@ void SettingsWidget::loadClientModel()
     if (clientModel) {
         this->settingsInformationWidget->setClientModel(this->clientModel);
         this->settingsConsoleWidget->setClientModel(this->clientModel);
+        this->settingsWalletRepairWidget->setClientModel(this->clientModel);
 
         OptionsModel *optionsModel = this->clientModel->getOptionsModel();
         if (optionsModel) {
@@ -309,6 +310,7 @@ void SettingsWidget::loadWalletModel()
     this->settingsBitToolWidget->setWalletModel(this->walletModel);
     this->settingsWalletRepairWidget->setWalletModel(this->walletModel);
     this->settingsDisplayOptionsWidget->setWalletModel(this->walletModel);
+    this->settingsWalletOptionsWidget->setWalletModel(this->walletModel);
 }
 
 void SettingsWidget::onResetAction()

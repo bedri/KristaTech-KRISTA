@@ -9,12 +9,25 @@
 #include "qt/kristatech/defaultdialog.h"
 #include "qt/kristatech/qtutils.h"
 #include "guiutil.h"
+#include "main.h"
 #include "util.h"
+#include "utxo_snapshot.h"
 #include "walletmodel.h"
 
+#include <QApplication>
 #include <QDir>
+#include <QFileInfo>
 #include <QHBoxLayout>
+#include <QLocale>
+#include <QShowEvent>
 #include <QVBoxLayout>
+
+namespace {
+struct WaitCursorGuard {
+    WaitCursorGuard() { QApplication::setOverrideCursor(Qt::WaitCursor); }
+    ~WaitCursorGuard() { QApplication::restoreOverrideCursor(); }
+};
+} // namespace
 
 SettingsWalletRepairWidget::SettingsWalletRepairWidget(KRISTATECHGUI* _window, QWidget *parent) :
     PWidget(_window, parent),
@@ -215,6 +228,53 @@ SettingsWalletRepairWidget::SettingsWalletRepairWidget(KRISTATECHGUI* _window, Q
     cardsRoot->addWidget(cardTier1);
 
     // -------------------------------------------------------------------------
+    // 1b) Blockchain Pruning & AssumeUTXO Snapshots
+    // -------------------------------------------------------------------------
+    cardChainSnapshots = new QFrame(ui->scrollAreaWidgetStack);
+    cardChainSnapshots->setObjectName(QStringLiteral("cardRepairGroup"));
+    QVBoxLayout* snapLayout = new QVBoxLayout(cardChainSnapshots);
+    snapLayout->setContentsMargins(16, 14, 16, 14);
+    snapLayout->setSpacing(8);
+
+    QLabel* lblSnapHeader = new QLabel(tr("Blockchain Pruning & AssumeUTXO Snapshots"), cardChainSnapshots);
+    lblSnapHeader->setObjectName(QStringLiteral("cardSectionHeader"));
+    labelPruneSnapshotStatus = new QLabel(tr("Pruning: checking status..."), cardChainSnapshots);
+    labelPruneSnapshotStatus->setObjectName(QStringLiteral("pruneSnapshotStatus"));
+    labelPruneSnapshotStatus->setWordWrap(true);
+    snapLayout->addWidget(lblSnapHeader);
+    snapLayout->addWidget(labelPruneSnapshotStatus);
+
+    makeActionRow(snapLayout,
+                  tr("Prune Blocks Now"),
+                  "btn-repair-action",
+                  tr("Manually prune verified historical block files"),
+                  tr("Enable block pruning in Settings -> Main Options (restart required) to use manual pruning."),
+                  &SettingsWalletRepairWidget::pruneBlocksNow,
+                  QStringLiteral("btnPruneNow"),
+                  &btnPruneNow,
+                  &lblPruneNowDesc);
+
+    makeActionRow(snapLayout,
+                  tr("Dump UTXO Snapshot"),
+                  "btn-repair-action",
+                  tr("Export UTXO + DIP3 + Reward Ledger snapshot (dumptxoutset)"),
+                  tr("Writes an atomic snapshot with MuHash3072, DIP3 list hash, and reward ledger commitment."),
+                  &SettingsWalletRepairWidget::dumpUtxoSnapshot,
+                  QStringLiteral("btnDumpSnapshot"),
+                  &btnDumpSnapshot);
+
+    makeActionRow(snapLayout,
+                  tr("Verify / Load Snapshot"),
+                  "btn-repair-action",
+                  tr("Audit or load a trusted AssumeUTXO snapshot"),
+                  tr("Runs full cryptographic verification first; loads state only if commitment matches -assumeutxo."),
+                  &SettingsWalletRepairWidget::verifyOrLoadUtxoSnapshot,
+                  QStringLiteral("btnVerifyLoadSnapshot"),
+                  &btnVerifyLoadSnapshot);
+
+    cardsRoot->addWidget(cardChainSnapshots);
+
+    // -------------------------------------------------------------------------
     // 2) Transaction Cache Recovery
     // -------------------------------------------------------------------------
     cardTier2 = new QFrame(ui->scrollAreaWidgetStack);
@@ -298,13 +358,60 @@ void SettingsWalletRepairWidget::loadWalletModel()
     updateSafetyBanner();
 }
 
+void SettingsWalletRepairWidget::showEvent(QShowEvent* event)
+{
+    PWidget::showEvent(event);
+    updateSafetyBanner();
+}
+
 void SettingsWalletRepairWidget::updateSafetyBanner()
 {
     if (!labelEncryptionBadge) return;
+
+    if (labelPruneSnapshotStatus) {
+        QString chainStatus;
+        TRY_LOCK(cs_main, lockMain);
+        if (lockMain) {
+            const double diskMiB = static_cast<double>(CalculateCurrentUsage()) / (1024.0 * 1024.0);
+            const QString diskStr = QLocale().toString(diskMiB, 'f', 1);
+            if (fPruneMode) {
+                if (nPruneTarget >= MIN_DISK_SPACE_FOR_BLOCK_FILES) {
+                    const uint64_t targetMiB = nPruneTarget / (1024ULL * 1024ULL);
+                    chainStatus = tr("Pruning: Enabled (Auto target %1 MiB, disk %2 MiB)").arg(targetMiB).arg(diskStr);
+                } else {
+                    chainStatus = tr("Pruning: Enabled (Manual mode, disk %1 MiB)").arg(diskStr);
+                }
+                if (fHavePruned) {
+                    chainStatus += tr(", pruned up to #%1").arg(GetPruneHeight());
+                }
+            } else {
+                chainStatus = tr("Pruning: Disabled (Full Archive Node, disk %1 MiB)").arg(diskStr);
+            }
+            if (fAssumeUtxoLoaded) {
+                chainStatus += tr(" \xE2\x80\xA2 AssumeUTXO base: #%1").arg(g_snapshot_base_height);
+            }
+        } else {
+            chainStatus = fPruneMode
+                ? tr("Pruning: Enabled (chain busy, disk size pending)")
+                : tr("Pruning: Disabled (Full Archive Node)");
+        }
+        labelPruneSnapshotStatus->setText(chainStatus);
+    }
+    if (btnPruneNow) {
+        btnPruneNow->setEnabled(fPruneMode);
+    }
+    if (lblPruneNowDesc) {
+        lblPruneNowDesc->setText(
+            fPruneMode
+                ? tr("Deletes old blk/rev files up to the maximum safe height allowed by consensus retention.")
+                : tr("Enable block pruning in Settings -> Main Options (restart required) to use manual pruning."));
+    }
+
     if (!walletModel) {
         labelEncryptionBadge->setText(tr("Wallet model loading..."));
         if (labelDbBackendBadge) labelDbBackendBadge->setText(tr("Storage engine: wallet loading..."));
         if (btnMigrateSqlite) btnMigrateSqlite->setEnabled(false);
+        applyTierCardTheme(isLightTheme());
         return;
     }
 
@@ -470,7 +577,7 @@ void SettingsWalletRepairWidget::applyTierCardTheme(bool isLight)
         "QLabel#cardSectionHeader { color: %5; background-color: transparent; border: none; font-size: 14px; font-weight: 600; }"
         "QLabel#repairRowTitle { color: %6; background-color: transparent; border: none; font-size: 13px; font-weight: 500; }"
         "QLabel#repairRowDesc { color: %7; background-color: transparent; border: none; font-size: 12px; font-weight: normal; }"
-        "QLabel#encryptionBadge, QLabel#dbBackendBadge { color: %8; background-color: transparent; border: none; font-size: 12px; font-weight: normal; }"
+        "QLabel#encryptionBadge, QLabel#dbBackendBadge, QLabel#pruneSnapshotStatus { color: %8; background-color: transparent; border: none; font-size: 12px; font-weight: normal; }"
     ).arg(safetyBg, safetyBorder, cardBg, cardBorder, headerCol, titleCol, descCol, statusCol) + btnSheet;
 
     if (ui && ui->scrollAreaWidgetStack) {
@@ -488,6 +595,16 @@ bool SettingsWalletRepairWidget::confirmRepairAction(const QString& title, const
     bool confirmed = openDialogWithOpaqueBackgroundY(dialog, window, 3, 5);
     dialog->deleteLater();
     return confirmed;
+}
+
+void SettingsWalletRepairWidget::showInfoDialog(const QString& title, const QString& body, bool allowRichText)
+{
+    QWidget* host = window ? static_cast<QWidget*>(window) : static_cast<QWidget*>(this);
+    showHideOp(true);
+    DefaultDialog* dlg = new DefaultDialog(host);
+    dlg->setText(title, body, tr("OK"), QString(), allowRichText);
+    openDialogWithOpaqueBackgroundY(dlg, window, 3, 5);
+    dlg->deleteLater();
 }
 
 /** Restart wallet with "-salvagewallet" */
@@ -567,13 +684,166 @@ void SettingsWalletRepairWidget::walletMigrateToSQLite()
         return;
     }
 
-    QWidget* host = window ? static_cast<QWidget*>(window) : static_cast<QWidget*>(this);
-    showHideOp(true);
-    DefaultDialog* dlg = new DefaultDialog(host);
-    dlg->setText(tr("SQLite3 Migration Complete"), summaryOut, tr("OK"), QString(), false);
-    openDialogWithOpaqueBackgroundY(dlg, window, 3, 5);
-    dlg->deleteLater();
+    showInfoDialog(tr("SQLite3 Migration Complete"), summaryOut, false);
     inform(tr("Wallet migrated to SQLite3 successfully"));
+}
+
+void SettingsWalletRepairWidget::pruneBlocksNow()
+{
+    if (!fPruneMode) {
+        inform(tr("Block pruning is not enabled. Enable it in Settings -> Main Options and restart."));
+        return;
+    }
+
+    int maxPrune = -1;
+    int tipHeight = 0;
+    {
+        LOCK(cs_main);
+        maxPrune = CalculateMaxPruneHeight();
+        tipHeight = chainActive.Tip() ? chainActive.Height() : 0;
+    }
+    if (maxPrune <= 0) {
+        inform(tr("No blocks are currently eligible for pruning (minimum trailing blocks must be retained)."));
+        return;
+    }
+
+    const QString msg = tr("<b>Manual Block Pruning (pruneblockchain)</b><br/><br/>"
+                           "Removes historical block and undo files up to height <b>#%1</b> "
+                           "(chain tip: #%2) while preserving the UTXO set, headers, and consensus retention blocks.<br/><br/>"
+                           "Proceed with manual block pruning now?")
+                            .arg(maxPrune)
+                            .arg(tipHeight);
+    if (!confirmRepairAction(tr("Confirm Manual Block Pruning"), msg, tr("PRUNE NOW"), false)) {
+        return;
+    }
+
+    int prunedTo = 0;
+    {
+        WaitCursorGuard waitCursor;
+        prunedTo = PruneBlockFilesManual(maxPrune);
+    }
+    updateSafetyBanner();
+    inform(tr("Pruned block files up to height #%1").arg(prunedTo));
+}
+
+static QString formatSnapshotMetaHtml(const KristaSnapshotMetadata& meta)
+{
+    return QObject::tr("<b>Base Height:</b> #%1<br/>"
+                       "<b>Coins:</b> %2<br/>"
+                       "<b>Base Hash:</b> <code>%3</code><br/>"
+                       "<b>UTXO MuHash:</b> <code>%4</code><br/>"
+                       "<b>DIP3 List Hash:</b> <code>%5</code><br/>"
+                       "<b>Reward Ledger Hash:</b> <code>%6</code><br/>"
+                       "<b>Snapshot Hash:</b> <code>%7</code><br/>"
+                       "<b>CLI Flag:</b> <code>-assumeutxo=%1:%3:%7</code>")
+        .arg(static_cast<qint64>(meta.base_height))
+        .arg(QLocale().toString(static_cast<qulonglong>(meta.coins_count)))
+        .arg(QString::fromStdString(meta.base_blockhash.GetHex()).toHtmlEscaped())
+        .arg(QString::fromStdString(meta.utxo_muhash.GetHex()).toHtmlEscaped())
+        .arg(QString::fromStdString(meta.dip3_list_hash.GetHex()).toHtmlEscaped())
+        .arg(QString::fromStdString(meta.reward_ledger_hash.GetHex()).toHtmlEscaped())
+        .arg(QString::fromStdString(meta.snapshot_hash.GetHex()).toHtmlEscaped());
+}
+
+void SettingsWalletRepairWidget::dumpUtxoSnapshot()
+{
+    const QString filename = GUIUtil::getSaveFileName(
+        this,
+        tr("Dump AssumeUTXO Snapshot"),
+        QDir::homePath(),
+        tr("KristaTech Snapshot (*.dat)"),
+        nullptr);
+    if (filename.isEmpty()) return;
+
+    if (QFileInfo::exists(filename)) {
+        warn(tr("File Already Exists"), tr("Snapshot export refuses to overwrite existing files. Please choose a new filename."));
+        return;
+    }
+
+    KristaSnapshotMetadata meta;
+    std::string err;
+    bool ok = false;
+    {
+        WaitCursorGuard waitCursor;
+        ok = DumpKristaSnapshot(GUIUtil::qstringToBoostPath(filename), meta, err);
+    }
+    if (!ok) {
+        warn(tr("Snapshot Dump Failed"), err.empty() ? tr("Failed to write AssumeUTXO snapshot.") : QString::fromStdString(err));
+        return;
+    }
+
+    const QString summaryHtml = tr("<b>AssumeUTXO Snapshot Created</b><br/><br/>"
+                                   "%1<br/><br/>"
+                                   "<b>Saved Path:</b><br/><code>%2</code>")
+                                    .arg(formatSnapshotMetaHtml(meta), filename.toHtmlEscaped());
+    showInfoDialog(tr("AssumeUTXO Snapshot Created"), summaryHtml, true);
+    inform(tr("UTXO snapshot exported at height #%1").arg(static_cast<qint64>(meta.base_height)));
+}
+
+void SettingsWalletRepairWidget::verifyOrLoadUtxoSnapshot()
+{
+    const QString filename = GUIUtil::getOpenFileName(
+        this,
+        tr("Select AssumeUTXO Snapshot"),
+        QDir::homePath(),
+        tr("KristaTech Snapshot (*.dat);;All Files (*)"),
+        nullptr);
+    if (filename.isEmpty()) return;
+
+    KristaSnapshotMetadata meta;
+    bool fTrusted = false;
+    std::string err;
+    bool verified = false;
+    {
+        WaitCursorGuard waitCursor;
+        verified = VerifyKristaSnapshot(GUIUtil::qstringToBoostPath(filename), meta, fTrusted, err);
+    }
+    if (!verified) {
+        warn(tr("Snapshot Verification Failed"), err.empty() ? tr("Snapshot failed cryptographic audit.") : QString::fromStdString(err));
+        return;
+    }
+
+    const QString metaHtml = formatSnapshotMetaHtml(meta);
+    if (!fTrusted) {
+        const QString untrustedHtml = tr("<b>Snapshot Cryptographically Valid (Untrusted Commitment)</b><br/><br/>"
+                                         "%1<br/><br/>"
+                                         "<b>Trusted Commitment (-assumeutxo):</b> NO<br/>"
+                                         "All MuHash3072, DIP3, and Reward Ledger hashes match the file header, "
+                                         "but no matching trusted commitment is active in this session.<br/><br/>"
+                                         "To load this snapshot into chainstate, restart the client with the <code>-assumeutxo=...</code> flag shown above.")
+                                          .arg(metaHtml);
+        showInfoDialog(tr("Snapshot Verified — Untrusted Commitment"), untrustedHtml, true);
+        return;
+    }
+
+    const QString loadPromptHtml = tr("<b>Trusted AssumeUTXO Snapshot Verified</b><br/><br/>"
+                                      "%1<br/><br/>"
+                                      "<b>Trusted Commitment (-assumeutxo):</b> YES<br/><br/>"
+                                      "Loading this snapshot replaces active chainstate, DIP3 evodb, and rewarddb at height #%2. "
+                                      "Proceed with loading now?")
+                                       .arg(metaHtml)
+                                       .arg(static_cast<qint64>(meta.base_height));
+    if (!confirmRepairAction(tr("Load Trusted AssumeUTXO Snapshot"), loadPromptHtml, tr("LOAD SNAPSHOT"), true)) {
+        return;
+    }
+
+    KristaSnapshotMetadata loadedMeta;
+    std::string loadErr;
+    bool loaded = false;
+    {
+        WaitCursorGuard waitCursor;
+        loaded = LoadKristaSnapshot(GUIUtil::qstringToBoostPath(filename), loadedMeta, loadErr);
+    }
+    updateSafetyBanner();
+    if (!loaded) {
+        warn(tr("Snapshot Load Failed"), loadErr.empty() ? tr("Failed to load AssumeUTXO snapshot.") : QString::fromStdString(loadErr));
+        return;
+    }
+
+    const QString loadedHtml = tr("<b>AssumeUTXO Snapshot Loaded Successfully</b><br/><br/>%1")
+                                   .arg(formatSnapshotMetaHtml(loadedMeta));
+    showInfoDialog(tr("Snapshot Loaded"), loadedHtml, true);
+    inform(tr("AssumeUTXO snapshot loaded at height #%1").arg(static_cast<qint64>(loadedMeta.base_height)));
 }
 
 /** Restart wallet with "-reindex" */

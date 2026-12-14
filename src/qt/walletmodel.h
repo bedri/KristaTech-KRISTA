@@ -22,7 +22,9 @@
 #include <map>
 #include <vector>
 
+#include <QList>
 #include <QObject>
+#include <QStringList>
 
 class AddressTableModel;
 class OptionsModel;
@@ -314,6 +316,43 @@ public:
     QString getWalletDatabaseFormat() const;
     bool isWalletSQLite() const;
     bool migrateWalletToSQLite(QString& summaryOut, QString& errOut);
+
+    // Output Descriptors (BIP-380..390) & External Hardware Signer (HWI)
+    struct DescriptorInfo {
+        QString desc;       // Canonical public descriptor with #checksum ONLY (never private keys)
+        bool active = false;
+        bool internal = false;
+        bool hasRange = false;
+        int rangeStart = 0;
+        int rangeEnd = 0;
+        int nextIndex = 0;
+        int64_t timestamp = 0;
+    };
+    struct ExternalSignerInfo {
+        QString fingerprint;
+        QString name;
+        QString chain;
+    };
+    bool isDescriptorWallet() const;
+    bool isExternalSignerWallet() const;
+    bool isPrivateKeysDisabled() const;
+    int getDescriptorCount() const;
+    bool listPublicDescriptors(QList<DescriptorInfo>& out, QString& errOut) const;
+    bool importDescriptor(const QString& descStr,
+                          bool active,
+                          bool internal,
+                          int rangeStart,
+                          int rangeEnd,
+                          const QString& label,
+                          QStringList& warningsOut,
+                          QString& errOut);
+    bool enumerateExternalSigners(const QString& signerCmdOverride,
+                                  QList<ExternalSignerInfo>& out,
+                                  QString& errOut) const;
+    bool displayAddressOnSigner(const QString& address,
+                                const QString& signerCmdOverride,
+                                QString& verifiedAddressOut,
+                                QString& errOut) const;
 
 private:
     CWallet* wallet;

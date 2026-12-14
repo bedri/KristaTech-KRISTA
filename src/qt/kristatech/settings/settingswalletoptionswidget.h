@@ -9,6 +9,9 @@
 
 #include <QWidget>
 #include <QDataWidgetMapper>
+#include <QLabel>
+#include <QLineEdit>
+#include <QPushButton>
 #include "qt/kristatech/pwidget.h"
 namespace Ui {
 class SettingsWalletOptionsWidget;
@@ -24,6 +27,7 @@ public:
 
     void setMapper(QDataWidgetMapper *mapper);
     void setSpinBoxStakeSplitThreshold(double val);
+    void loadWalletModel() override;
 
 Q_SIGNALS:
     void saveSettings();
@@ -37,12 +41,25 @@ protected:
 
 private Q_SLOTS:
     void changeTheme(bool isLightTheme, QString& theme) override;
+    void onBrowseSignerClicked();
+    void onDetectSignersClicked();
+    void onViewDescriptorsClicked();
+    void onImportDescriptorClicked();
+    void onVerifyHardwareAddressClicked();
 
 private:
     Ui::SettingsWalletOptionsWidget *ui;
     QWidget* modernRoot = nullptr;
+    QLabel* labelWalletDescriptorStatus = nullptr;
+    QLineEdit* lineEditExternalSigner = nullptr;
+    QPushButton* btnBrowseExternalSigner = nullptr;
+    QPushButton* btnDetectSigners = nullptr;
+    QPushButton* btnViewDescriptors = nullptr;
+    QPushButton* btnImportDescriptor = nullptr;
+    QPushButton* btnVerifyHardwareAddress = nullptr;
     void applyTheme(bool isLight);
     void updateProxyFieldsEnabled(bool enabled);
+    void updateDescriptorAndSignerStatus();
 };
 
 #endif // SETTINGSWALLETOPTIONSWIDGET_H

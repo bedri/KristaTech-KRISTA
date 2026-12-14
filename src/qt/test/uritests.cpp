@@ -49,6 +49,9 @@
 #include "qt/kristatech/settings/settingsconsolewidget.h"
 #include "qt/kristatech/settings/settingsdisplayoptionswidget.h"
 #include "qt/kristatech/settings/settingsfaqwidget.h"
+#include "qt/kristatech/settings/settingsinformationwidget.h"
+#include "qt/kristatech/settings/settingsmainoptionswidget.h"
+#include "qt/kristatech/settings/settingswalletoptionswidget.h"
 #include "qt/kristatech/settings/settingswalletrepairwidget.h"
 #include "qt/kristatech/smartcontractwidget.h"
 #include "qt/kristatech/snackbar.h"
@@ -57,6 +60,9 @@
 #include "qt/kristatech/visualdesignerdialog.h"
 #include "optionsmodel.h"
 #include "paymentserver.h"
+#include "script/descriptor.h"
+#include "util.h"
+#include "utilstrencodings.h"
 #include <univalue.h>
 
 #include <QAction>
@@ -79,6 +85,7 @@
 #include <QPlainTextEdit>
 #include <QPointer>
 #include <QPushButton>
+#include <QSettings>
 #include <QSignalSpy>
 #include <QSpinBox>
 #include <QStackedWidget>
@@ -2978,5 +2985,191 @@ void URITests::silentPaymentsAndSqliteUiTests()
             }
         }
         QVERIFY(addrEdit != nullptr);
+    }
+}
+
+void URITests::pruningSnapshotDescriptorSignerUiTests()
+{
+    if (!qobject_cast<QApplication*>(QCoreApplication::instance())) {
+        return;
+    }
+
+    SelectParams(CBaseChainParams::MAIN);
+
+    struct EnvStateGuard {
+        bool prevLight;
+        bool prevPruneMode;
+        uint64_t prevPruneTarget;
+        bool hadPruneArg;
+        std::string prevPruneArg;
+        bool hadSignerArg;
+        std::string prevSignerArg;
+        struct SavedSetting {
+            QString key;
+            bool present;
+            QVariant value;
+        };
+        QList<SavedSetting> savedSettings;
+
+        explicit EnvStateGuard()
+            : prevLight(isLightTheme()),
+              prevPruneMode(fPruneMode),
+              prevPruneTarget(nPruneTarget),
+              hadPruneArg(mapArgs.count("-prune") > 0),
+              prevPruneArg(hadPruneArg ? mapArgs["-prune"] : std::string()),
+              hadSignerArg(mapArgs.count("-signer") > 0),
+              prevSignerArg(hadSignerArg ? mapArgs["-signer"] : std::string())
+        {
+            QSettings s;
+            for (const QString& key : {QStringLiteral("bPrune"),
+                                       QStringLiteral("nPruneSize"),
+                                       QStringLiteral("strExternalSigner"),
+                                       QStringLiteral("fRestartRequired")}) {
+                savedSettings.append({key, s.contains(key), s.value(key)});
+            }
+        }
+
+        ~EnvStateGuard()
+        {
+            setTheme(prevLight);
+            fPruneMode = prevPruneMode;
+            nPruneTarget = prevPruneTarget;
+            if (hadPruneArg) mapArgs["-prune"] = prevPruneArg;
+            else mapArgs.erase("-prune");
+            if (hadSignerArg) mapArgs["-signer"] = prevSignerArg;
+            else mapArgs.erase("-signer");
+
+            QSettings s;
+            for (const auto& entry : savedSettings) {
+                if (entry.present) s.setValue(entry.key, entry.value);
+                else s.remove(entry.key);
+            }
+        }
+    } guard;
+
+    // 1. Dark & Light UI tests across Main Options, Wallet Repair, Node Info, Wallet Options
+    for (bool isLight : {false, true}) {
+        setTheme(isLight);
+
+        // 1a. SettingsMainOptionsWidget Pruning card
+        SettingsMainOptionsWidget mainOpts(nullptr);
+        QCheckBox* chkPrune = mainOpts.findChild<QCheckBox*>(QStringLiteral("checkBoxPrune"));
+        QSpinBox* spinPrune = mainOpts.findChild<QSpinBox*>(QStringLiteral("spinBoxPruneSize"));
+        QVERIFY(chkPrune != nullptr);
+        QVERIFY(spinPrune != nullptr);
+        QCOMPARE(spinPrune->minimum(), static_cast<int>(MIN_DISK_SPACE_FOR_BLOCK_FILES / 1024 / 1024));
+        const bool initialChecked = chkPrune->isChecked();
+        QCOMPARE(spinPrune->isEnabled(), initialChecked);
+        chkPrune->setChecked(!initialChecked);
+        QCOMPARE(spinPrune->isEnabled(), !initialChecked);
+        for (QLabel* lbl : mainOpts.findChildren<QLabel*>()) {
+            assertNoMojibake(lbl->text());
+        }
+
+        // 1b. SettingsWalletRepairWidget Pruning & AssumeUTXO Snapshot card
+        fPruneMode = false;
+        nPruneTarget = 0;
+        SettingsWalletRepairWidget repair(nullptr);
+        QLabel* pruneStatus = repair.findChild<QLabel*>(QStringLiteral("pruneSnapshotStatus"));
+        QPushButton* btnPrune = repair.findChild<QPushButton*>(QStringLiteral("btnPruneNow"));
+        QPushButton* btnDump = repair.findChild<QPushButton*>(QStringLiteral("btnDumpSnapshot"));
+        QPushButton* btnVerify = repair.findChild<QPushButton*>(QStringLiteral("btnVerifyLoadSnapshot"));
+        QVERIFY(pruneStatus != nullptr);
+        QVERIFY(btnPrune != nullptr);
+        QVERIFY(btnDump != nullptr);
+        QVERIFY(btnVerify != nullptr);
+        QVERIFY(!btnPrune->isEnabled());
+        QVERIFY(pruneStatus->text().contains(QStringLiteral("Disabled")));
+
+        fPruneMode = true;
+        nPruneTarget = 1200ULL * 1024ULL * 1024ULL;
+        repair.updateSafetyBanner();
+        QVERIFY(btnPrune->isEnabled());
+        QVERIFY(pruneStatus->text().contains(QStringLiteral("Enabled")));
+        for (QLabel* lbl : repair.findChildren<QLabel*>()) {
+            assertNoMojibake(lbl->text());
+        }
+        fPruneMode = false;
+        nPruneTarget = 0;
+
+        // 1c. SettingsInformationWidget Storage & Pruning status row
+        SettingsInformationWidget infoW(nullptr);
+        QLabel* infoPruneLbl = infoW.findChild<QLabel*>(QStringLiteral("labelInfoPruning"));
+        QVERIFY(infoPruneLbl != nullptr);
+        QVERIFY(!infoPruneLbl->text().isEmpty());
+        assertNoMojibake(infoPruneLbl->text());
+
+        // 1d. SettingsWalletOptionsWidget Descriptors & HWI Hardware Signer card
+        SettingsWalletOptionsWidget walletOpts(nullptr);
+        QLabel* descStatus = walletOpts.findChild<QLabel*>(QStringLiteral("labelWalletDescriptorStatus"));
+        QLineEdit* signerEdit = walletOpts.findChild<QLineEdit*>(QStringLiteral("lineEditExternalSigner"));
+        QPushButton* btnDetect = walletOpts.findChild<QPushButton*>(QStringLiteral("btnDetectSigners"));
+        QPushButton* btnView = walletOpts.findChild<QPushButton*>(QStringLiteral("btnViewDescriptors"));
+        QPushButton* btnImport = walletOpts.findChild<QPushButton*>(QStringLiteral("btnImportDescriptor"));
+        QVERIFY(descStatus != nullptr);
+        QVERIFY(signerEdit != nullptr);
+        QVERIFY(btnDetect != nullptr);
+        QVERIFY(btnView != nullptr);
+        QVERIFY(btnImport != nullptr);
+        for (QLabel* lbl : walletOpts.findChildren<QLabel*>()) {
+            assertNoMojibake(lbl->text());
+        }
+    }
+
+    // 2. OptionsModel Prune / PruneSize / ExternalSignerPath validation
+    {
+        OptionsModel opts;
+        const QModelIndex idxPrune = opts.index(OptionsModel::Prune);
+        const QModelIndex idxPruneSize = opts.index(OptionsModel::PruneSize);
+        const QModelIndex idxSigner = opts.index(OptionsModel::ExternalSignerPath);
+
+        QVERIFY(opts.setData(idxPrune, true, Qt::EditRole));
+        QCOMPARE(opts.data(idxPrune, Qt::EditRole).toBool(), true);
+
+        // Values below 550 MiB must clamp to MIN_DISK_SPACE_FOR_BLOCK_FILES / 1024 / 1024
+        QVERIFY(opts.setData(idxPruneSize, 100, Qt::EditRole));
+        QCOMPARE(opts.data(idxPruneSize, Qt::EditRole).toInt(), 550);
+        QVERIFY(opts.setData(idxPruneSize, 2500, Qt::EditRole));
+        QCOMPARE(opts.data(idxPruneSize, Qt::EditRole).toInt(), 2500);
+
+        // Unclosed quote must be rejected cleanly by ExternalSigner::ParseCommandArgv
+        QVERIFY(!opts.setData(idxSigner, QStringLiteral("\"hwi --bad"), Qt::EditRole));
+        QVERIFY(opts.setData(idxSigner, QStringLiteral("/usr/bin/hwi"), Qt::EditRole));
+        QCOMPARE(opts.data(idxSigner, Qt::EditRole).toString(), QStringLiteral("/usr/bin/hwi"));
+    }
+
+    // 3. WalletModel public-only descriptor listing & import verification
+    {
+        RandomInit();
+        ECC_Start();
+        ECCVerifyHandle verifyHandle;
+        CWallet descWallet;
+        {
+            LOCK(descWallet.cs_wallet);
+            descWallet.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+            descWallet.SetWalletFlag(WALLET_FLAG_DISABLE_PRIVATE_KEYS);
+        }
+        OptionsModel opts;
+        WalletModel wmodel(&descWallet, &opts);
+        QVERIFY(wmodel.isDescriptorWallet());
+        QVERIFY(wmodel.isPrivateKeysDisabled());
+
+        CKey testKey;
+        testKey.MakeNewKey(true);
+        const std::string pubHex = HexStr(testKey.GetPubKey());
+        const QString descWithoutPriv = QString::fromStdString(AddDescriptorChecksum(strprintf("wpkh(%s)", pubHex)));
+
+        QStringList warnings;
+        QString errOut;
+        QVERIFY(wmodel.importDescriptor(descWithoutPriv, /*active=*/false, /*internal=*/false, 0, 0, QStringLiteral("DescWatchTest"), warnings, errOut));
+        QCOMPARE(wmodel.getDescriptorCount(), 1);
+
+        QList<WalletModel::DescriptorInfo> descs;
+        QVERIFY(wmodel.listPublicDescriptors(descs, errOut));
+        QCOMPARE(descs.size(), 1);
+        QVERIFY(descs[0].desc.contains(QChar('#')));
+        QVERIFY(!descs[0].desc.contains(QStringLiteral("xprv")));
+        QCOMPARE(descs[0].desc, descWithoutPriv);
+        ECC_Stop();
     }
 }

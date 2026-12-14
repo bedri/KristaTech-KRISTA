@@ -9,10 +9,13 @@
 
 #include "qt/kristatech/pwidget.h"
 
+#include <QCheckBox>
+#include <QSpinBox>
 #include <QWidget>
 
 QT_BEGIN_NAMESPACE
 class QDataWidgetMapper;
+class QShowEvent;
 QT_END_NAMESPACE
 
 namespace Ui {
@@ -36,13 +39,19 @@ Q_SIGNALS:
 public Q_SLOTS:
     void onResetClicked();
 
+protected:
+    void showEvent(QShowEvent* event) override;
+
 private Q_SLOTS:
     void changeTheme(bool isLightTheme, QString& theme) override;
 
 private:
     Ui::SettingsMainOptionsWidget *ui;
     QWidget* modernRoot = nullptr;
+    QCheckBox* checkBoxPrune = nullptr;
+    QSpinBox* spinBoxPruneSize = nullptr;
     void applyTheme(bool isLight);
+    void updatePruneFieldsEnabled(bool enabled);
 };
 
 #endif // SETTINGSMAINOPTIONSWIDGET_H

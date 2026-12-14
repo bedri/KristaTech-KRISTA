@@ -7,6 +7,7 @@
 #ifndef SETTINGSINFORMATIONWIDGET_H
 #define SETTINGSINFORMATIONWIDGET_H
 
+#include <QLabel>
 #include <QWidget>
 #include "qt/kristatech/pwidget.h"
 #include "rpcconsole.h"
@@ -41,8 +42,10 @@ public Q_SLOTS:
 private:
     Ui::SettingsInformationWidget *ui;
     QWidget* modernRoot = nullptr;
+    QLabel* labelInfoPruning = nullptr;
     RPCConsole *rpcConsole = nullptr;
     void applyTheme(bool isLight);
+    void updateStorageStatus();
 };
 
 #endif // SETTINGSINFORMATIONWIDGET_H

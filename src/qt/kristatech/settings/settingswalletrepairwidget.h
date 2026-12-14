@@ -13,6 +13,8 @@
 #include <QPushButton>
 #include "qt/kristatech/pwidget.h"
 
+class QShowEvent;
+
 namespace Ui {
 class SettingsWalletRepairWidget;
 }
@@ -43,8 +45,14 @@ public Q_SLOTS:
     void walletZaptxes2();
     void walletUpgrade();
     void walletMigrateToSQLite();
+    void pruneBlocksNow();
+    void dumpUtxoSnapshot();
+    void verifyOrLoadUtxoSnapshot();
     void walletReindex();
     void walletResync();
+
+protected:
+    void showEvent(QShowEvent* event) override;
 
 protected Q_SLOTS:
     void changeTheme(bool isLightTheme, QString &theme) override;
@@ -53,18 +61,25 @@ private:
     Ui::SettingsWalletRepairWidget *ui;
     QFrame* cardSafety = nullptr;
     QFrame* cardTier1 = nullptr;
+    QFrame* cardChainSnapshots = nullptr;
     QFrame* cardTier2 = nullptr;
     QFrame* cardTier3 = nullptr;
     QLabel* labelEncryptionBadge = nullptr;
     QLabel* labelDbBackendBadge = nullptr;
+    QLabel* labelPruneSnapshotStatus = nullptr;
     QLabel* labelDataDirValue = nullptr;
     QPushButton* btnQuickBackup = nullptr;
     QWidget* upgradeWalletRow = nullptr;
     QWidget* migrateSqliteRow = nullptr;
     QPushButton* btnMigrateSqlite = nullptr;
     QLabel* lblMigrateSqliteDesc = nullptr;
+    QPushButton* btnPruneNow = nullptr;
+    QLabel* lblPruneNowDesc = nullptr;
+    QPushButton* btnDumpSnapshot = nullptr;
+    QPushButton* btnVerifyLoadSnapshot = nullptr;
 
     bool confirmRepairAction(const QString& title, const QString& htmlBody, const QString& okText, bool isDanger = false);
+    void showInfoDialog(const QString& title, const QString& body, bool allowRichText = false);
     void applyTierCardTheme(bool isLight);
 };
 

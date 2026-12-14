@@ -10,6 +10,7 @@
 #include "clientmodel.h"
 #include "chainparams.h"
 #include "db.h"
+#include "main.h"
 #include "util.h"
 #include "guiutil.h"
 #include "qt/kristatech/qtutils.h"
@@ -110,6 +111,12 @@ SettingsInformationWidget::SettingsInformationWidget(KRISTATECHGUI* _window,QWid
         }
     });
     addSettingsInfoRow(cardChain, chainBody, tr("Last Block Hash"), ui->labelInfoBlockHash, true, true, btnCopyHash);
+
+    labelInfoPruning = new QLabel(cardChain);
+    labelInfoPruning->setObjectName(QStringLiteral("labelInfoPruning"));
+    labelInfoPruning->setWordWrap(true);
+    addSettingsInfoRow(cardChain, chainBody, tr("Storage & Pruning"), labelInfoPruning, false, true);
+
     scrollLayout->addWidget(cardChain);
 
     scrollLayout->addStretch(1);
@@ -124,6 +131,7 @@ SettingsInformationWidget::SettingsInformationWidget(KRISTATECHGUI* _window,QWid
     });
     connect(ui->pushButtonNetworkMonitor, &QPushButton::clicked, this, &SettingsInformationWidget::openNetworkMonitor);
 
+    updateStorageStatus();
     applyTheme(isLightTheme());
 }
 
@@ -145,6 +153,7 @@ void SettingsInformationWidget::loadClientModel()
 
         connect(clientModel, &ClientModel::strMasternodesChanged, this, &SettingsInformationWidget::setMasternodeCount);
         setMasternodeCount(clientModel->getMasternodeCountString());
+        updateStorageStatus();
     }
 }
 
@@ -167,6 +176,33 @@ void SettingsInformationWidget::setNumBlocks(int count)
         ui->labelInfoBlockTime->setText(clientModel->getLastBlockDate().toString());
         ui->labelInfoBlockHash->setText(clientModel->getLastBlockHash());
     }
+    updateStorageStatus();
+}
+
+void SettingsInformationWidget::updateStorageStatus()
+{
+    if (!labelInfoPruning) return;
+    QString statusText;
+    TRY_LOCK(cs_main, lockMain);
+    if (lockMain) {
+        const double diskMiB = static_cast<double>(CalculateCurrentUsage()) / (1024.0 * 1024.0);
+        const QString diskStr = QLocale().toString(diskMiB, 'f', 1);
+        if (fPruneMode) {
+            const QString modeStr = (nPruneTarget >= MIN_DISK_SPACE_FOR_BLOCK_FILES)
+                ? tr("Auto %1 MiB").arg(nPruneTarget / (1024ULL * 1024ULL))
+                : tr("Manual");
+            const int prunedHeight = fHavePruned ? GetPruneHeight() : 0;
+            statusText = tr("Pruned (%1, height #%2, %3 MiB)").arg(modeStr).arg(prunedHeight).arg(diskStr);
+        } else {
+            statusText = tr("Full Archive (%1 MiB)").arg(diskStr);
+        }
+        if (fAssumeUtxoLoaded) {
+            statusText += tr(" \xE2\x80\xA2 AssumeUTXO #%1").arg(g_snapshot_base_height);
+        }
+    } else {
+        statusText = fPruneMode ? tr("Pruned (syncing...)") : tr("Full Archive (syncing...)");
+    }
+    labelInfoPruning->setText(statusText);
 }
 
 void SettingsInformationWidget::setMasternodeCount(const QString& strMasternodes)
@@ -220,6 +256,7 @@ void SettingsInformationWidget::detachRpcConsole()
 void SettingsInformationWidget::showEvent(QShowEvent *event)
 {
     QWidget::showEvent(event);
+    updateStorageStatus();
     if (clientModel) {
         setMasternodeCount(clientModel->getMasternodeCountString());
         clientModel->startMasternodesTimer();

@@ -28,11 +28,14 @@
 
 #include <boost/thread.hpp>
 
+#include <QCheckBox>
 #include <QDataWidgetMapper>
 #include <QHBoxLayout>
 #include <QIntValidator>
 #include <QLabel>
 #include <QLocale>
+#include <QShowEvent>
+#include <QSpinBox>
 #include <QTimer>
 #include <QVBoxLayout>
 
@@ -128,15 +131,66 @@ SettingsMainOptionsWidget::SettingsMainOptionsWidget(KRISTATECHGUI* _window, QWi
     scrollLayout->addWidget(cardWin);
 #endif
 
+    // Card 3: Blockchain Storage & Pruning
+    QVBoxLayout* storageBody = nullptr;
+    QFrame* cardStorage = createSettingsCard(modernRoot, tr("Blockchain Storage & Pruning"), storageBody);
+
+    checkBoxPrune = new QCheckBox(cardStorage);
+    checkBoxPrune->setObjectName(QStringLiteral("checkBoxPrune"));
+    addSettingsCheckRow(
+        cardStorage,
+        storageBody,
+        checkBoxPrune,
+        tr("Enable block pruning (reduce disk usage)"),
+        tr("Deletes old block files to stay under the target size (minimum 550 MiB). Restart required; incompatible with -txindex, -masternode, and -rescan."),
+        false);
+
+    spinBoxPruneSize = new QSpinBox(cardStorage);
+    spinBoxPruneSize->setObjectName(QStringLiteral("spinBoxPruneSize"));
+    const int minPruneMiB = static_cast<int>(MIN_DISK_SPACE_FOR_BLOCK_FILES / 1024 / 1024);
+    spinBoxPruneSize->setMinimum(minPruneMiB);
+    spinBoxPruneSize->setMaximum(1000000);
+    spinBoxPruneSize->setValue(2000);
+    spinBoxPruneSize->setFixedSize(160, 36);
+    spinBoxPruneSize->setSuffix(QStringLiteral(" MiB"));
+    spinBoxPruneSize->setAttribute(Qt::WA_MacShowFocusRect, false);
+    spinBoxPruneSize->setProperty("settingsInput", true);
+    addSettingsControlRow(
+        cardStorage,
+        storageBody,
+        tr("Prune Target Storage"),
+        tr("Maximum disk space allocated for historical block and undo files."),
+        spinBoxPruneSize,
+        true);
+
+    scrollLayout->addWidget(cardStorage);
     scrollLayout->addStretch(1);
 
     buildSettingsOptionsFooter(modernRoot, rootLayout, ui->pushButtonReset, ui->pushButtonClean, ui->pushButtonSave);
+
+    connect(checkBoxPrune, &QCheckBox::toggled, this, &SettingsMainOptionsWidget::updatePruneFieldsEnabled);
+    updatePruneFieldsEnabled(checkBoxPrune->isChecked());
 
     connect(ui->pushButtonSave, &QPushButton::clicked, [this] { Q_EMIT saveSettings(); });
     connect(ui->pushButtonReset, &QPushButton::clicked, this, &SettingsMainOptionsWidget::onResetClicked);
     connect(ui->pushButtonClean, &QPushButton::clicked, [this] { Q_EMIT discardSettings(); });
 
     applyTheme(isLightTheme());
+}
+
+void SettingsMainOptionsWidget::updatePruneFieldsEnabled(bool enabled)
+{
+    if (spinBoxPruneSize) {
+        spinBoxPruneSize->setEnabled(enabled);
+    }
+}
+
+void SettingsMainOptionsWidget::showEvent(QShowEvent* event)
+{
+    PWidget::showEvent(event);
+    if (checkBoxPrune) {
+        updatePruneFieldsEnabled(checkBoxPrune->isChecked());
+    }
 }
 
 void SettingsMainOptionsWidget::applyTheme(bool isLight)
@@ -164,6 +218,9 @@ void SettingsMainOptionsWidget::onResetClicked()
             GUIUtil::SetStartOnSystemStartup(false);
         optionsModel->setMainDefaultOptions(settings, true);
         optionsModel->setWindowDefaultOptions(settings, true);
+        if (checkBoxPrune) {
+            updatePruneFieldsEnabled(checkBoxPrune->isChecked());
+        }
         inform(tr("Options reset succeed"));
     }
 }
@@ -173,6 +230,12 @@ void SettingsMainOptionsWidget::setMapper(QDataWidgetMapper *mapper)
     mapper->addMapping(ui->pushSwitchStart, OptionsModel::StartAtStartup);
     mapper->addMapping(ui->threadsScriptVerif, OptionsModel::ThreadsScriptVerif);
     mapper->addMapping(ui->databaseCache, OptionsModel::DatabaseCache);
+    if (checkBoxPrune) {
+        mapper->addMapping(checkBoxPrune, OptionsModel::Prune);
+    }
+    if (spinBoxPruneSize) {
+        mapper->addMapping(spinBoxPruneSize, OptionsModel::PruneSize);
+    }
     /* Window */
 #ifndef Q_OS_MAC
     mapper->addMapping(ui->checkBoxMinTaskbar, OptionsModel::MinimizeToTray);

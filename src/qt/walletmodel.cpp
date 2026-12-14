@@ -20,10 +20,12 @@
 #include "coincontrol.h"
 #include "db.h"
 #include "evo/deterministicmns.h"
+#include "external_signer.h"
 #include "keystore.h"
 #include "main.h"
 #include "miner.h"
 #include "rpc/server.h"
+#include "script/descriptor.h"
 #include "sync.h"
 #include "guiinterface.h"
 #include "key_io.h"
@@ -1728,5 +1730,289 @@ bool WalletModel::migrateWalletToSQLite(QString& summaryOut, QString& errOut)
                      .arg(backupPath);
 
     emitBalanceChanged();
+    return true;
+}
+
+bool WalletModel::isDescriptorWallet() const
+{
+    if (!wallet) return false;
+    LOCK(wallet->cs_wallet);
+    return wallet->IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS);
+}
+
+bool WalletModel::isExternalSignerWallet() const
+{
+    if (!wallet) return false;
+    LOCK(wallet->cs_wallet);
+    return wallet->IsWalletFlagSet(WALLET_FLAG_EXTERNAL_SIGNER);
+}
+
+bool WalletModel::isPrivateKeysDisabled() const
+{
+    if (!wallet) return false;
+    LOCK(wallet->cs_wallet);
+    return wallet->IsPrivateKeysDisabled();
+}
+
+int WalletModel::getDescriptorCount() const
+{
+    if (!wallet) return 0;
+    LOCK(wallet->cs_wallet);
+    return static_cast<int>(wallet->mapDescriptors.size());
+}
+
+bool WalletModel::listPublicDescriptors(QList<DescriptorInfo>& out, QString& errOut) const
+{
+    out.clear();
+    errOut.clear();
+    if (!wallet) {
+        errOut = tr("Wallet is not loaded");
+        return false;
+    }
+
+    LOCK(wallet->cs_wallet);
+    if (!wallet->IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS)) {
+        errOut = tr("This wallet is not a descriptor wallet");
+        return false;
+    }
+
+    for (const auto& kv : wallet->mapDescriptors) {
+        const WalletDescriptorRecord& rec = kv.second;
+        DescriptorInfo info;
+        std::string parseErr;
+        auto parsed = ParseDescriptor(rec.descriptor, parseErr, false);
+        if (parsed) {
+            // Strictly public descriptor output ONLY — never call ToPrivateString in GUI.
+            info.desc = QString::fromStdString(parsed->ToString());
+            info.hasRange = parsed->IsRange();
+        } else {
+            info.desc = QString::fromStdString(rec.descriptor);
+        }
+        info.active = rec.active;
+        info.internal = rec.internal;
+        info.rangeStart = rec.range_start;
+        info.rangeEnd = rec.range_end;
+        info.nextIndex = rec.next_index;
+        info.timestamp = static_cast<int64_t>(rec.creation_time);
+        out.append(info);
+    }
+    return true;
+}
+
+bool WalletModel::importDescriptor(const QString& descStr,
+                                 bool active,
+                                 bool internal,
+                                 int rangeStart,
+                                 int rangeEnd,
+                                 const QString& label,
+                                 QStringList& warningsOut,
+                                 QString& errOut)
+{
+    warningsOut.clear();
+    errOut.clear();
+    if (!wallet) {
+        errOut = tr("Wallet is not loaded");
+        return false;
+    }
+    if (!isDescriptorWallet()) {
+        errOut = tr("Descriptor import is only available for descriptor wallets");
+        return false;
+    }
+
+    const QString trimmedDesc = descStr.trimmed();
+    if (trimmedDesc.isEmpty()) {
+        errOut = tr("Descriptor cannot be empty");
+        return false;
+    }
+    if (rangeStart < 0 || rangeEnd < rangeStart || (rangeEnd - rangeStart) > 10000) {
+        errOut = tr("Range must satisfy 0 <= start <= end and span <= 10000");
+        return false;
+    }
+    const QString trimmedLabel = label.trimmed();
+    if (internal && !trimmedLabel.isEmpty()) {
+        errOut = tr("Internal (change) descriptors cannot have an address label");
+        return false;
+    }
+
+    const std::string descStd = trimmedDesc.toStdString();
+    std::string parseErr;
+    auto parsed = ParseDescriptor(descStd, parseErr, false);
+    if (!parsed) {
+        errOut = parseErr.empty() ? tr("Invalid output descriptor") : QString::fromStdString(parseErr);
+        return false;
+    }
+
+    std::unique_ptr<UnlockContext> unlockCtx;
+    if (parsed->HasPrivateKeys() || active) {
+        bool needUnlock = false;
+        {
+            LOCK(wallet->cs_wallet);
+            needUnlock = wallet->IsCrypted() && (wallet->IsLocked() || wallet->fWalletUnlockStaking);
+        }
+        if (needUnlock) {
+            unlockCtx.reset(new UnlockContext(requestUnlock()));
+            LOCK(wallet->cs_wallet);
+            if (!unlockCtx->isValid() || wallet->IsLocked() || wallet->fWalletUnlockStaking) {
+                errOut = tr("Wallet unlock was cancelled or failed; descriptor import aborted");
+                return false;
+            }
+        }
+    }
+
+    std::vector<std::string> warnings;
+    std::string errMsg;
+    {
+        LOCK2(cs_main, wallet->cs_wallet);
+        if (!wallet->ImportDescriptorRecord(descStd,
+                                            active,
+                                            static_cast<int32_t>(rangeStart),
+                                            static_cast<int32_t>(rangeEnd),
+                                            static_cast<int32_t>(rangeStart),
+                                            static_cast<uint64_t>(GetTime()),
+                                            internal,
+                                            trimmedLabel.toStdString(),
+                                            warnings,
+                                            errMsg)) {
+            errOut = errMsg.empty() ? tr("Descriptor import failed") : QString::fromStdString(errMsg);
+            return false;
+        }
+    }
+
+    for (const std::string& w : warnings) {
+        warningsOut.append(QString::fromStdString(w));
+    }
+    emitBalanceChanged();
+    return true;
+}
+
+bool WalletModel::enumerateExternalSigners(const QString& signerCmdOverride,
+                                         QList<ExternalSignerInfo>& out,
+                                         QString& errOut) const
+{
+    out.clear();
+    errOut.clear();
+
+    const std::string cmd = !signerCmdOverride.trimmed().isEmpty()
+        ? signerCmdOverride.trimmed().toStdString()
+        : GetArg("-signer", "");
+    if (cmd.empty()) {
+        errOut = tr("External signer command (-signer) is not configured");
+        return false;
+    }
+
+    std::vector<std::string> argvCheck;
+    std::string parseErr;
+    if (!ExternalSigner::ParseCommandArgv(cmd, argvCheck, parseErr)) {
+        errOut = parseErr.empty() ? tr("Invalid external signer command") : QString::fromStdString(parseErr);
+        return false;
+    }
+
+    std::vector<ExternalSigner> signers;
+    std::string enumErr;
+    if (!ExternalSigner::Enumerate(cmd, signers, ExternalSigner::NetworkChainName(), enumErr)) {
+        errOut = enumErr.empty() ? tr("Failed to enumerate external signers") : QString::fromStdString(enumErr);
+        return false;
+    }
+
+    for (const ExternalSigner& s : signers) {
+        ExternalSignerInfo info;
+        info.fingerprint = QString::fromStdString(s.m_fingerprint);
+        info.name = QString::fromStdString(s.m_name);
+        info.chain = QString::fromStdString(s.m_chain);
+        out.append(info);
+    }
+    return true;
+}
+
+bool WalletModel::displayAddressOnSigner(const QString& address,
+                                         const QString& signerCmdOverride,
+                                         QString& verifiedAddressOut,
+                                         QString& errOut) const
+{
+    verifiedAddressOut.clear();
+    errOut.clear();
+    if (!wallet) {
+        errOut = tr("Wallet is not loaded");
+        return false;
+    }
+
+    {
+        LOCK(wallet->cs_wallet);
+        if (!wallet->IsWalletFlagSet(WALLET_FLAG_EXTERNAL_SIGNER)) {
+            errOut = tr("On-device address verification is only available for external signer wallets");
+            return false;
+        }
+    }
+
+    const std::string cmd = !signerCmdOverride.trimmed().isEmpty()
+        ? signerCmdOverride.trimmed().toStdString()
+        : GetArg("-signer", "");
+    if (cmd.empty()) {
+        errOut = tr("External signer command (-signer) is not configured");
+        return false;
+    }
+
+    std::vector<std::string> argvCheck;
+    std::string parseErr;
+    if (!ExternalSigner::ParseCommandArgv(cmd, argvCheck, parseErr)) {
+        errOut = parseErr.empty() ? tr("Invalid external signer command") : QString::fromStdString(parseErr);
+        return false;
+    }
+
+    const std::string addrStd = address.trimmed().toStdString();
+    const CTxDestination dest = DecodeDestination(addrStd);
+    if (!IsValidDestination(dest)) {
+        errOut = tr("Invalid KRISTA address");
+        return false;
+    }
+    const CScript targetScript = GetScriptForDestination(dest);
+
+    std::string concreteDesc;
+    std::string expectedFp;
+    {
+        LOCK(wallet->cs_wallet);
+        if (!wallet->FindDescriptorForScript(targetScript, concreteDesc, expectedFp)) {
+            errOut = tr("Address does not belong to any descriptor in this wallet");
+            return false;
+        }
+    }
+
+    std::vector<ExternalSigner> signers;
+    std::string err;
+    if (!ExternalSigner::Enumerate(cmd, signers, ExternalSigner::NetworkChainName(), err) || signers.empty()) {
+        errOut = err.empty() ? tr("No connected external signer found") : QString::fromStdString(err);
+        return false;
+    }
+
+    const ExternalSigner* chosen = nullptr;
+    for (const ExternalSigner& s : signers) {
+        if (expectedFp.empty() || s.m_fingerprint == expectedFp) {
+            chosen = &s;
+            break;
+        }
+    }
+    if (!chosen) {
+        errOut = tr("Connected external signer fingerprint does not match descriptor origin");
+        return false;
+    }
+
+    UniValue displayRes;
+    if (!chosen->DisplayAddress(concreteDesc, displayRes, err)) {
+        errOut = err.empty() ? tr("External signer failed displaying address") : QString::fromStdString(err);
+        return false;
+    }
+    if (!displayRes.isObject() || !displayRes.exists("address") || !displayRes["address"].isStr()) {
+        errOut = tr("External signer returned malformed displayaddress response");
+        return false;
+    }
+
+    const std::string returnedAddr = displayRes["address"].get_str();
+    if (returnedAddr != addrStd) {
+        errOut = tr("Address returned by signer (%1) does not match requested address (%2)")
+                     .arg(QString::fromStdString(returnedAddr), QString::fromStdString(addrStd));
+        return false;
+    }
+
+    verifiedAddressOut = QString::fromStdString(returnedAddr);
     return true;
 }

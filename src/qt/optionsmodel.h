@@ -55,6 +55,9 @@ public:
         StakeSplitThreshold,    // CAmount (LongLong)
         fUseCustomFee,          // bool
         nCustomFee,             // CAmount (LongLong)
+        Prune,                  // bool
+        PruneSize,              // int (MiB)
+        ExternalSignerPath,     // QString
         OptionIDRowCount,
     };
 
