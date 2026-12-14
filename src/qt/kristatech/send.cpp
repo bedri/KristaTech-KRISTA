@@ -1003,6 +1003,69 @@ bool SendWidget::send(QList<SendCoinsRecipient> recipients)
     QPointer<SendWidget> self(this);
     QPointer<KRISTATECHGUI> safeWindow(window);
 
+    // BIP-352 Silent Payment Send Path (must precede legacy CTxDestination prepareTransaction)
+    bool anySilentPayment = false;
+    for (const SendCoinsRecipient& rec : recipients) {
+        if (walletModel && walletModel->validateSilentPaymentAddress(rec.address)) {
+            anySilentPayment = true;
+            break;
+        }
+    }
+    if (anySilentPayment) {
+        if (recipients.size() > 1) {
+            inform(tr("BIP-352 Silent Payments must be sent to one recipient at a time."));
+            return false;
+        }
+        if (coinControlDialog && coinControlDialog->coinControl && coinControlDialog->coinControl->HasSelected()) {
+            inform(tr("Manual Coin Control is not supported for Silent Payments; clear Coin Control selection to continue."));
+            return false;
+        }
+
+        const SendCoinsRecipient& spRec = recipients.first();
+        const int displayUnit = walletModel->getOptionsModel()->getDisplayUnit();
+        const QString amountStr = BitcoinUnits::formatWithUnit(displayUnit, spRec.amount, false, BitcoinUnits::separatorAlways);
+        const QString feeMode = spRec.fSubtractFeeFromAmount
+            ? tr("Subtracted from sent amount")
+            : tr("Paid from remaining wallet balance");
+
+        showHideOp(true);
+        QPointer<DefaultDialog> spDlg = new DefaultDialog(safeWindow);
+        spDlg->setText(
+            tr("Confirm BIP-352 Silent Payment"),
+            tr("Recipient:\n%1\n\nAmount: %2\nNetwork Fee: %3\n\n"
+               "A unique one-time Taproot (kt1p...) output will be derived from your inputs. Proceed?")
+                .arg(spRec.address.trimmed(), amountStr, feeMode),
+            tr("SEND SILENT PAYMENT"),
+            tr("CANCEL")
+        );
+        spDlg->adjustSize();
+        const bool confirmedSp = openDialogWithOpaqueBackgroundY(spDlg, safeWindow, 3, 5);
+        if (spDlg) spDlg->deleteLater();
+        if (!self || !confirmedSp) {
+            return false;
+        }
+
+        QString txidOut, derivedAddrOut, errOut;
+        CAmount feeOut = 0;
+        if (!walletModel->sendSilentPayment(spRec.address.trimmed(),
+                                            spRec.amount,
+                                            spRec.fSubtractFeeFromAmount,
+                                            spRec.message,
+                                            spRec.label,
+                                            txidOut,
+                                            derivedAddrOut,
+                                            feeOut,
+                                            errOut)) {
+            warn(tr("Silent Payment Failed"), errOut);
+            return false;
+        }
+
+        clearAll(false);
+        const QString feeFormatted = BitcoinUnits::formatWithUnit(displayUnit, feeOut, false, BitcoinUnits::separatorAlways);
+        inform(tr("Silent Payment sent (%1...) \xE2\x80\xA2 Fee: %2").arg(txidOut.left(16), feeFormatted));
+        return true;
+    }
+
     // Safety Guard 1: Permanent Burn Address Warning
     for (const SendCoinsRecipient& rec : recipients) {
         const std::string addrStd = rec.address.trimmed().toStdString();
@@ -1175,6 +1238,7 @@ void SendWidget::updateEntryLabels(QList<SendCoinsRecipient> recipients)
 {
     if (!walletModel || !walletModel->getAddressTableModel()) return;
     for (const SendCoinsRecipient& rec : recipients) {
+        if (walletModel->validateSilentPaymentAddress(rec.address)) continue;
         const QString label = rec.label.trimmed();
         if (label.isEmpty()) continue;
         const QString labelOld = walletModel->getAddressTableModel()->labelForAddress(rec.address);

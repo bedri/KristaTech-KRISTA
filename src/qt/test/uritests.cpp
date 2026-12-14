@@ -41,6 +41,7 @@
 #include "qt/kristatech/minerhubwidget.h"
 #include "qt/kristatech/mnrow.h"
 #include "qt/kristatech/qtutils.h"
+#include "qt/kristatech/receivewidget.h"
 #include "qt/kristatech/send.h"
 #include "qt/kristatech/sendconfirmdialog.h"
 #include "qt/kristatech/sendmultirow.h"
@@ -48,6 +49,7 @@
 #include "qt/kristatech/settings/settingsconsolewidget.h"
 #include "qt/kristatech/settings/settingsdisplayoptionswidget.h"
 #include "qt/kristatech/settings/settingsfaqwidget.h"
+#include "qt/kristatech/settings/settingswalletrepairwidget.h"
 #include "qt/kristatech/smartcontractwidget.h"
 #include "qt/kristatech/snackbar.h"
 #include "qt/kristatech/topbar.h"
@@ -2487,14 +2489,15 @@ void URITests::dashboardLifecycleAndTxClickTests()
     }
 }
 
+static void assertNoMojibake(const QString& s)
+{
+    QVERIFY2(!s.contains(QChar(0x00C2)) && !s.contains(QChar(0x00E2)) && !s.contains(QChar(0x0080)),
+             qPrintable(s));
+}
+
 void URITests::smartContractFriendlyListingTests()
 {
     SelectParams(CBaseChainParams::MAIN);
-
-    auto assertNoMojibake = [](const QString& s) {
-        QVERIFY2(!s.contains(QChar(0x00C2)) && !s.contains(QChar(0x00E2)) && !s.contains(QChar(0x0080)),
-                 qPrintable(s));
-    };
 
     const std::string pub1 = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
     const std::string pub2 = "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5";
@@ -2901,5 +2904,79 @@ void URITests::smartContractFriendlyListingTests()
             btnToggleRunTech->click();
             QVERIFY(runTechContainer->isHidden());
         }
+    }
+}
+
+void URITests::silentPaymentsAndSqliteUiTests()
+{
+    if (!qobject_cast<QApplication*>(QCoreApplication::instance())) {
+        return;
+    }
+
+    SelectParams(CBaseChainParams::MAIN);
+
+    struct ThemeGuard {
+        bool prevLight;
+        explicit ThemeGuard(bool prev) : prevLight(prev) {}
+        ~ThemeGuard() { setTheme(prevLight); }
+    } themeGuard(isLightTheme());
+
+    for (bool isLight : {false, true}) {
+        setTheme(isLight);
+
+        // 1. ReceiveWidget BIP-352 Silent Payment mode toggle & controls in Dark & Light themes
+        ReceiveWidget rw(nullptr);
+        QPushButton* btnStd = rw.findChild<QPushButton*>(QStringLiteral("btnReceiveModeStandard"));
+        QPushButton* btnSp = rw.findChild<QPushButton*>(QStringLiteral("btnReceiveModeSilent"));
+        QFrame* reqCard = rw.findChild<QFrame*>(QStringLiteral("receiveRequestCard"));
+        QFrame* spCard = rw.findChild<QFrame*>(QStringLiteral("receiveSilentCard"));
+        QPushButton* btnScanSp = rw.findChild<QPushButton*>(QStringLiteral("btnScanSilentPayments"));
+        QVERIFY(btnStd != nullptr);
+        QVERIFY(btnSp != nullptr);
+        QVERIFY(reqCard != nullptr);
+        QVERIFY(spCard != nullptr);
+        QVERIFY(btnScanSp != nullptr);
+        QVERIFY(btnStd->isChecked());
+        QVERIFY(!btnSp->isChecked());
+        QVERIFY(!reqCard->isHidden());
+        QVERIFY(spCard->isHidden());
+
+        btnSp->click();
+        QVERIFY(!btnStd->isChecked());
+        QVERIFY(btnSp->isChecked());
+        QVERIFY(reqCard->isHidden());
+        QVERIFY(!spCard->isHidden());
+
+        for (QLabel* lbl : spCard->findChildren<QLabel*>()) {
+            assertNoMojibake(lbl->text());
+        }
+
+        btnStd->click();
+        QVERIFY(btnStd->isChecked());
+        QVERIFY(!btnSp->isChecked());
+        QVERIFY(!reqCard->isHidden());
+        QVERIFY(spCard->isHidden());
+
+        // 2. SettingsWalletRepairWidget SQLite3 backend status & migration button in Dark & Light themes
+        SettingsWalletRepairWidget repair(nullptr);
+        QLabel* dbBadge = repair.findChild<QLabel*>(QStringLiteral("dbBackendBadge"));
+        QPushButton* btnMigrate = repair.findChild<QPushButton*>(QStringLiteral("btnMigrateSqlite"));
+        QVERIFY(dbBadge != nullptr);
+        QVERIFY(btnMigrate != nullptr);
+        QVERIFY(!dbBadge->text().isEmpty());
+        assertNoMojibake(dbBadge->text());
+        assertNoMojibake(btnMigrate->text());
+
+        // 3. SendMultiRow ktsp1q placeholder hint
+        SendWidget sendW(nullptr);
+        SendMultiRow row(&sendW);
+        QLineEdit* addrEdit = nullptr;
+        for (QLineEdit* edit : row.findChildren<QLineEdit*>()) {
+            if (edit->placeholderText().contains(QStringLiteral("ktsp1q"))) {
+                addrEdit = edit;
+                break;
+            }
+        }
+        QVERIFY(addrEdit != nullptr);
     }
 }

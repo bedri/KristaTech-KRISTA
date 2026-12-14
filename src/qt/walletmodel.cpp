@@ -26,10 +26,16 @@
 #include "rpc/server.h"
 #include "sync.h"
 #include "guiinterface.h"
+#include "key_io.h"
+#include "script/standard.h"
+#include "silentpayments.h"
+#include "wallet/sqlite.h"
 #include "wallet/wallet.h"
 #include "wallet/walletdb.h" // for BackupWallet
+#include "wallet/walletmanager.h"
 #include <stdint.h>
 #include <iostream>
+#include <memory>
 
 #include <boost/bind/bind.hpp>
 
@@ -1466,4 +1472,261 @@ bool WalletModel::getWalletActivitySummary(WalletActivitySummary& out, bool nonB
 
     LOCK2(cs_main, wallet->cs_wallet);
     return computeSummary();
+}
+
+bool WalletModel::validateSilentPaymentAddress(const QString& address, QString* errorOut) const
+{
+    const std::string addrStr = address.trimmed().toStdString();
+    if (addrStr.empty()) {
+        if (errorOut) *errorOut = tr("Address is empty");
+        return false;
+    }
+    silentpayments::SilentPaymentAddress parsed;
+    std::string err;
+    const bool ok = silentpayments::DecodeSilentPaymentAddress(addrStr, Params().SilentPaymentHRP(), parsed, err);
+    if (!ok && errorOut) {
+        *errorOut = QString::fromStdString(err);
+    }
+    return ok;
+}
+
+bool WalletModel::isSilentPaymentsEnabled() const
+{
+    if (!wallet) return false;
+    LOCK(wallet->cs_wallet);
+    return wallet->IsSilentPaymentsEnabled();
+}
+
+int WalletModel::getSilentPaymentBirthdayHeight() const
+{
+    if (!wallet) return 0;
+    LOCK(wallet->cs_wallet);
+    return wallet->IsSilentPaymentsEnabled() ? wallet->m_sp_meta.birthdayHeight : 0;
+}
+
+bool WalletModel::getSilentPaymentAddress(bool useLabel,
+                                          uint32_t labelIndex,
+                                          const QString& labelName,
+                                          QString& addrOut,
+                                          QString& errOut)
+{
+    addrOut.clear();
+    errOut.clear();
+    if (!wallet) {
+        errOut = tr("Wallet is not loaded");
+        return false;
+    }
+    if (wallet->IsPrivateKeysDisabled()) {
+        errOut = tr("Silent Payments are not available for watch-only wallets");
+        return false;
+    }
+
+    LOCK2(cs_main, wallet->cs_wallet);
+    if ((!wallet->IsSilentPaymentsEnabled() || useLabel) && wallet->IsLocked()) {
+        errOut = tr("Wallet is locked; unlock to derive Silent Payment keys");
+        return false;
+    }
+
+    std::string addrStd;
+    std::string errStd;
+    silentpayments::SilentPaymentAddress parsed;
+    if (!wallet->GetSilentPaymentAddress(useLabel, labelIndex, labelName.toStdString(), addrStd, parsed, errStd)) {
+        errOut = errStd.empty() ? tr("Failed to derive Silent Payment address") : QString::fromStdString(errStd);
+        return false;
+    }
+
+    addrOut = QString::fromStdString(addrStd);
+    return true;
+}
+
+bool WalletModel::scanSilentPayments(int startHeight,
+                                       int stopHeight,
+                                       int& blocksScannedOut,
+                                       int& outputsFoundOut,
+                                       CAmount& amountFoundOut,
+                                       QString& errOut)
+{
+    blocksScannedOut = 0;
+    outputsFoundOut = 0;
+    amountFoundOut = 0;
+    errOut.clear();
+    if (!wallet) {
+        errOut = tr("Wallet is not loaded");
+        return false;
+    }
+    if (wallet->IsPrivateKeysDisabled()) {
+        errOut = tr("Silent Payment scanning requires private keys");
+        return false;
+    }
+
+    CWallet::SilentPaymentScanResult scanRes;
+    {
+        LOCK2(cs_main, wallet->cs_wallet);
+        if (wallet->IsLocked()) {
+            errOut = tr("Wallet is locked; full unlock is required to scan Silent Payments");
+            return false;
+        }
+        const int tipHeight = std::max(0, chainActive.Height());
+        const int resolvedStart = (startHeight < 0)
+            ? (wallet->IsSilentPaymentsEnabled() ? wallet->m_sp_meta.birthdayHeight : 0)
+            : startHeight;
+        const int resolvedStop = (stopHeight < 0) ? tipHeight : stopHeight;
+
+        std::string errStd;
+        if (!wallet->ScanBlockRangeForSilentPayments(resolvedStart, resolvedStop, scanRes, errStd)) {
+            errOut = errStd.empty() ? tr("Silent Payment scan failed") : QString::fromStdString(errStd);
+            return false;
+        }
+    }
+
+    blocksScannedOut = scanRes.blocksScanned;
+    outputsFoundOut = scanRes.outputsFound;
+    amountFoundOut = scanRes.totalAmount;
+    if (outputsFoundOut > 0) {
+        pollBalanceChanged();
+        emitBalanceChanged();
+    }
+    return true;
+}
+
+bool WalletModel::sendSilentPayment(const QString& spAddress,
+                                      CAmount amount,
+                                      bool subtractFee,
+                                      const QString& comment,
+                                      const QString& commentTo,
+                                      QString& txidOut,
+                                      QString& derivedAddrOut,
+                                      CAmount& feeOut,
+                                      QString& errOut)
+{
+    txidOut.clear();
+    derivedAddrOut.clear();
+    feeOut = 0;
+    errOut.clear();
+
+    if (!wallet) {
+        errOut = tr("Wallet is not loaded");
+        return false;
+    }
+    if (wallet->IsPrivateKeysDisabled()) {
+        errOut = tr("Cannot send from a watch-only wallet");
+        return false;
+    }
+    if (amount <= 0) {
+        errOut = tr("Amount must be greater than zero");
+        return false;
+    }
+
+    silentpayments::SilentPaymentAddress recipientAddr;
+    std::string decodeErr;
+    if (!silentpayments::DecodeSilentPaymentAddress(spAddress.trimmed().toStdString(), Params().SilentPaymentHRP(), recipientAddr, decodeErr)) {
+        errOut = QString::fromStdString(decodeErr);
+        return false;
+    }
+
+    {
+        LOCK2(cs_main, wallet->cs_wallet);
+        if (wallet->IsLocked()) {
+            errOut = tr("Wallet is locked; unlock before sending");
+            return false;
+        }
+
+        CWalletTx wtxNew;
+        CScript derivedScript;
+        std::string sendErr;
+        if (!wallet->SendSilentPayment(recipientAddr,
+                                       amount,
+                                       subtractFee,
+                                       comment.toStdString(),
+                                       commentTo.toStdString(),
+                                       g_connman.get(),
+                                       wtxNew,
+                                       derivedScript,
+                                       feeOut,
+                                       sendErr)) {
+            errOut = sendErr.empty() ? tr("Failed to send Silent Payment") : QString::fromStdString(sendErr);
+            return false;
+        }
+
+        txidOut = QString::fromStdString(wtxNew.GetHash().GetHex());
+        CTxDestination outDest;
+        if (ExtractDestination(derivedScript, outDest)) {
+            derivedAddrOut = QString::fromStdString(EncodeDestination(outDest));
+        }
+    }
+
+    emitBalanceChanged();
+    return true;
+}
+
+QString WalletModel::getWalletDatabaseFormat() const
+{
+    if (!wallet) return QStringLiteral("unknown");
+    const fs::path absPath = ResolveWalletDBPath(wallet->strWalletFile);
+    const WalletDBFormat fmt = DetectWalletDBFormat(absPath);
+    return QString::fromLatin1(WalletDBFormatToString(fmt));
+}
+
+bool WalletModel::isWalletSQLite() const
+{
+    return getWalletDatabaseFormat() == QStringLiteral("sqlite");
+}
+
+bool WalletModel::migrateWalletToSQLite(QString& summaryOut, QString& errOut)
+{
+    summaryOut.clear();
+    errOut.clear();
+    if (!wallet) {
+        errOut = tr("Wallet is not loaded");
+        return false;
+    }
+    if (isWalletSQLite()) {
+        errOut = tr("Wallet is already using the SQLite3 backend");
+        return false;
+    }
+
+    bool needUnlock = false;
+    {
+        LOCK(wallet->cs_wallet);
+        needUnlock = wallet->IsCrypted() && (wallet->IsLocked() || wallet->fWalletUnlockStaking);
+    }
+
+    std::unique_ptr<UnlockContext> unlockCtx;
+    if (needUnlock) {
+        unlockCtx.reset(new UnlockContext(requestUnlock()));
+        LOCK(wallet->cs_wallet);
+        if (!unlockCtx->isValid() || wallet->IsLocked() || wallet->fWalletUnlockStaking) {
+            errOut = tr("Full wallet unlock was cancelled or failed; migration aborted safely");
+            return false;
+        }
+    }
+
+    UniValue result(UniValue::VOBJ);
+    std::string migrateErr;
+    int rpcErr = 0;
+    if (!g_wallet_manager.MigrateWallet(wallet->GetName(), SecureString(), result, migrateErr, rpcErr)) {
+        errOut = migrateErr.empty() ? tr("SQLite3 migration failed") : QString::fromStdString(migrateErr);
+        return false;
+    }
+
+    const QString backupPath = result.exists("backup_path") ? QString::fromStdString(result["backup_path"].get_str()) : QString();
+    const uint64_t recordsMigrated = result.exists("records_migrated") ? static_cast<uint64_t>(result["records_migrated"].get_int64()) : 0;
+    const uint64_t keysVerified = result.exists("keys_verified") ? static_cast<uint64_t>(result["keys_verified"].get_int64()) : 0;
+    const uint64_t blsVerified = result.exists("bls_keys_verified") ? static_cast<uint64_t>(result["bls_keys_verified"].get_int64()) : 0;
+    const uint64_t mnVerified = result.exists("mnmeta_verified") ? static_cast<uint64_t>(result["mnmeta_verified"].get_int64()) : 0;
+    const QString integrity = result.exists("integrity_check") ? QString::fromStdString(result["integrity_check"].get_str()) : QStringLiteral("ok");
+
+    summaryOut = tr("Wallet migrated cleanly to SQLite3.\n\n"
+                    "Records migrated: %1 (SHA-256 verified, integrity: %2)\n"
+                    "Keys verified: %3 ECDSA, %4 BLS, %5 Masternode records\n"
+                    "Legacy BDB backup saved at:\n%6")
+                     .arg(recordsMigrated)
+                     .arg(integrity)
+                     .arg(keysVerified)
+                     .arg(blsVerified)
+                     .arg(mnVerified)
+                     .arg(backupPath);
+
+    emitBalanceChanged();
+    return true;
 }

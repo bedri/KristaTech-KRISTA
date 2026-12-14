@@ -42,6 +42,7 @@ public Q_SLOTS:
     void walletZaptxes1();
     void walletZaptxes2();
     void walletUpgrade();
+    void walletMigrateToSQLite();
     void walletReindex();
     void walletResync();
 
@@ -55,9 +56,13 @@ private:
     QFrame* cardTier2 = nullptr;
     QFrame* cardTier3 = nullptr;
     QLabel* labelEncryptionBadge = nullptr;
+    QLabel* labelDbBackendBadge = nullptr;
     QLabel* labelDataDirValue = nullptr;
     QPushButton* btnQuickBackup = nullptr;
     QWidget* upgradeWalletRow = nullptr;
+    QWidget* migrateSqliteRow = nullptr;
+    QPushButton* btnMigrateSqlite = nullptr;
+    QLabel* lblMigrateSqliteDesc = nullptr;
 
     bool confirmRepairAction(const QString& title, const QString& htmlBody, const QString& okText, bool isDanger = false);
     void applyTierCardTheme(bool isLight);

@@ -10,6 +10,7 @@
 #include "qt/kristatech/qtutils.h"
 #include "guiutil.h"
 #include "util.h"
+#include "walletmodel.h"
 
 #include <QDir>
 #include <QHBoxLayout>
@@ -69,7 +70,10 @@ SettingsWalletRepairWidget::SettingsWalletRepairWidget(KRISTATECHGUI* _window, Q
                                 const QString& btnCssClass,
                                 const QString& titleText,
                                 const QString& descText,
-                                void (SettingsWalletRepairWidget::*slot)()) -> QWidget* {
+                                void (SettingsWalletRepairWidget::*slot)(),
+                                const QString& btnObjectName = QString(),
+                                QPushButton** btnOut = nullptr,
+                                QLabel** descOut = nullptr) -> QWidget* {
         QWidget* row = new QWidget(this);
         row->setObjectName("repairActionRow");
         QHBoxLayout* h = new QHBoxLayout(row);
@@ -77,6 +81,9 @@ SettingsWalletRepairWidget::SettingsWalletRepairWidget(KRISTATECHGUI* _window, Q
         h->setSpacing(16);
 
         QPushButton* btn = new QPushButton(btnText, row);
+        if (!btnObjectName.isEmpty()) {
+            btn->setObjectName(btnObjectName);
+        }
         btn->setMinimumSize(220, 38);
         btn->setMaximumSize(240, 38);
         btn->setCursor(Qt::PointingHandCursor);
@@ -99,6 +106,8 @@ SettingsWalletRepairWidget::SettingsWalletRepairWidget(KRISTATECHGUI* _window, Q
         h->addWidget(btn, 0, Qt::AlignVCenter);
         h->addLayout(textCol, 1);
         parentLayout->addWidget(row);
+        if (btnOut) *btnOut = btn;
+        if (descOut) *descOut = lblDesc;
         return row;
     };
 
@@ -127,6 +136,10 @@ SettingsWalletRepairWidget::SettingsWalletRepairWidget(KRISTATECHGUI* _window, Q
     labelEncryptionBadge->setObjectName("encryptionBadge");
     labelEncryptionBadge->setWordWrap(true);
 
+    labelDbBackendBadge = new QLabel(tr("Storage engine: checking..."), cardSafety);
+    labelDbBackendBadge->setObjectName(QStringLiteral("dbBackendBadge"));
+    labelDbBackendBadge->setWordWrap(true);
+
     QString dataDirStr = GUIUtil::boostPathToQString(GetDataDir());
     labelDataDirValue = new QLabel(tr("Data Directory: %1").arg(dataDirStr), cardSafety);
     labelDataDirValue->setObjectName("repairRowDesc");
@@ -135,6 +148,7 @@ SettingsWalletRepairWidget::SettingsWalletRepairWidget(KRISTATECHGUI* _window, Q
 
     safetyInfoCol->addWidget(lblSafetyHeader);
     safetyInfoCol->addWidget(labelEncryptionBadge);
+    safetyInfoCol->addWidget(labelDbBackendBadge);
     safetyInfoCol->addWidget(labelDataDirValue);
 
     btnQuickBackup = new QPushButton(tr("Backup Wallet (.dat)"), cardSafety);
@@ -187,6 +201,16 @@ SettingsWalletRepairWidget::SettingsWalletRepairWidget(KRISTATECHGUI* _window, Q
                   tr("Upgrade wallet.dat internal database structure (-upgradewallet)"),
                   tr("Updates legacy wallet database metadata on startup."),
                   &SettingsWalletRepairWidget::walletUpgrade);
+
+    migrateSqliteRow = makeActionRow(tier1Layout,
+                  tr("Migrate to SQLite3"),
+                  "btn-repair-action",
+                  tr("Upgrade wallet database backend from legacy BDB to SQLite3 (no restart)"),
+                  tr("Creates an automatic legacy backup, migrates all records in place, and verifies SHA-256 parity and integrity."),
+                  &SettingsWalletRepairWidget::walletMigrateToSQLite,
+                  QStringLiteral("btnMigrateSqlite"),
+                  &btnMigrateSqlite,
+                  &lblMigrateSqliteDesc);
 
     cardsRoot->addWidget(cardTier1);
 
@@ -279,6 +303,8 @@ void SettingsWalletRepairWidget::updateSafetyBanner()
     if (!labelEncryptionBadge) return;
     if (!walletModel) {
         labelEncryptionBadge->setText(tr("Wallet model loading..."));
+        if (labelDbBackendBadge) labelDbBackendBadge->setText(tr("Storage engine: wallet loading..."));
+        if (btnMigrateSqlite) btnMigrateSqlite->setEnabled(false);
         return;
     }
 
@@ -292,6 +318,39 @@ void SettingsWalletRepairWidget::updateSafetyBanner()
     } else {
         labelEncryptionBadge->setText(tr("Wallet status: Encrypted & Unlocked — ready for maintenance or backup."));
         labelEncryptionBadge->setProperty("encrypted", true);
+    }
+
+    const QString dbFmt = walletModel->getWalletDatabaseFormat();
+    if (dbFmt == QStringLiteral("sqlite")) {
+        if (labelDbBackendBadge) {
+            labelDbBackendBadge->setText(tr("Storage engine: SQLite3 (Modern)"));
+        }
+        if (btnMigrateSqlite) {
+            btnMigrateSqlite->setText(tr("Already SQLite3"));
+            btnMigrateSqlite->setEnabled(false);
+        }
+        if (lblMigrateSqliteDesc) {
+            lblMigrateSqliteDesc->setText(tr("Your wallet already uses the modern transactional SQLite3 storage backend."));
+        }
+    } else if (dbFmt == QStringLiteral("bdb")) {
+        if (labelDbBackendBadge) {
+            labelDbBackendBadge->setText(tr("Storage engine: BerkeleyDB (Legacy \xE2\x80\x94 SQLite3 migration available)"));
+        }
+        if (btnMigrateSqlite) {
+            btnMigrateSqlite->setText(tr("Migrate to SQLite3"));
+            btnMigrateSqlite->setEnabled(true);
+        }
+        if (lblMigrateSqliteDesc) {
+            lblMigrateSqliteDesc->setText(tr("Creates an automatic legacy backup, migrates all records in place, and verifies SHA-256 parity and integrity."));
+        }
+    } else {
+        if (labelDbBackendBadge) {
+            labelDbBackendBadge->setText(tr("Storage engine: Unknown (%1)").arg(dbFmt));
+        }
+        if (btnMigrateSqlite) {
+            btnMigrateSqlite->setText(tr("Migrate to SQLite3"));
+            btnMigrateSqlite->setEnabled(false);
+        }
     }
     applyTierCardTheme(isLightTheme());
 }
@@ -354,6 +413,9 @@ void SettingsWalletRepairWidget::applyTierCardTheme(bool isLight)
         "QPushButton[cssClass=\"btn-repair-action\"]:pressed {"
         "  background-color: #D5E2F6; border: 1px solid #7695CD; color: #243A61;"
         "}"
+        "QPushButton[cssClass=\"btn-repair-action\"]:disabled {"
+        "  background-color: #F1F5F9; border: 1px solid #CBD5E1; color: #94A3B8;"
+        "}"
         "QPushButton[cssClass=\"btn-repair-subtle\"] {"
         "  background-color: #F8FAFC; border: 1px solid #CBD5E1; border-radius: 6px;"
         "  color: #475569; font-size: 13px; font-weight: 500; padding: 6px 12px;"
@@ -385,6 +447,9 @@ void SettingsWalletRepairWidget::applyTierCardTheme(bool isLight)
         "QPushButton[cssClass=\"btn-repair-action\"]:pressed {"
         "  background-color: #2A416E; border: 1px solid #7695CD; color: #FFFFFF;"
         "}"
+        "QPushButton[cssClass=\"btn-repair-action\"]:disabled {"
+        "  background-color: #131D32; border: 1px solid #22304D; color: #64748B;"
+        "}"
         "QPushButton[cssClass=\"btn-repair-subtle\"] {"
         "  background-color: #141E33; border: 1px solid #263654; border-radius: 6px;"
         "  color: #CBD5E1; font-size: 13px; font-weight: 500; padding: 6px 12px;"
@@ -405,7 +470,7 @@ void SettingsWalletRepairWidget::applyTierCardTheme(bool isLight)
         "QLabel#cardSectionHeader { color: %5; background-color: transparent; border: none; font-size: 14px; font-weight: 600; }"
         "QLabel#repairRowTitle { color: %6; background-color: transparent; border: none; font-size: 13px; font-weight: 500; }"
         "QLabel#repairRowDesc { color: %7; background-color: transparent; border: none; font-size: 12px; font-weight: normal; }"
-        "QLabel#encryptionBadge { color: %8; background-color: transparent; border: none; font-size: 12px; font-weight: normal; }"
+        "QLabel#encryptionBadge, QLabel#dbBackendBadge { color: %8; background-color: transparent; border: none; font-size: 12px; font-weight: normal; }"
     ).arg(safetyBg, safetyBorder, cardBg, cardBorder, headerCol, titleCol, descCol, statusCol) + btnSheet;
 
     if (ui && ui->scrollAreaWidgetStack) {
@@ -477,6 +542,38 @@ void SettingsWalletRepairWidget::walletUpgrade()
                      "Restart and upgrade format now?");
     if (!confirmRepairAction(tr("Confirm Wallet Format Upgrade"), msg, tr("UPGRADE"), false)) return;
     buildParameterlist(UPGRADEWALLET);
+}
+
+/** Migrate legacy BDB wallet to SQLite3 backend in-place */
+void SettingsWalletRepairWidget::walletMigrateToSQLite()
+{
+    if (!walletModel || walletModel->isWalletSQLite()) return;
+
+    const QString msg = tr("<b>Migrate Wallet Backend to SQLite3 (In-Place)</b><br/><br/>"
+                           "This will safely upgrade your wallet database from legacy BerkeleyDB to transactional SQLite3 without restarting:<br/>"
+                           "&bull; Writes a timestamped <code>0600</code> backup copy (<code>*.legacy.bak</code>)<br/>"
+                           "&bull; Verifies byte-for-byte SHA-256 record parity and <code>PRAGMA integrity_check</code><br/>"
+                           "&bull; Re-verifies balance, ECDSA keys, BLS keys, and Masternode records<br/><br/>"
+                           "Proceed with SQLite3 migration now?");
+    if (!confirmRepairAction(tr("Confirm SQLite3 Migration"), msg, tr("MIGRATE TO SQLITE3"), false)) {
+        return;
+    }
+
+    QString summaryOut, errOut;
+    const bool ok = walletModel->migrateWalletToSQLite(summaryOut, errOut);
+    updateSafetyBanner();
+    if (!ok) {
+        warn(tr("SQLite3 Migration Failed"), errOut);
+        return;
+    }
+
+    QWidget* host = window ? static_cast<QWidget*>(window) : static_cast<QWidget*>(this);
+    showHideOp(true);
+    DefaultDialog* dlg = new DefaultDialog(host);
+    dlg->setText(tr("SQLite3 Migration Complete"), summaryOut, tr("OK"), QString(), false);
+    openDialogWithOpaqueBackgroundY(dlg, window, 3, 5);
+    dlg->deleteLater();
+    inform(tr("Wallet migrated to SQLite3 successfully"));
 }
 
 /** Restart wallet with "-reindex" */

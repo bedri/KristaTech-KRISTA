@@ -11,6 +11,7 @@
 #include "bitcoinunits.h"
 #include "chainparams.h"
 #include "guiutil.h"
+#include "key_io.h"
 #include "optionsmodel.h"
 #include "qt/kristatech/qtutils.h"
 #include "script/standard.h"
@@ -79,7 +80,7 @@ SendMultiRow::SendMultiRow(PWidget *parent) :
     lineEditAddress->setMinimumHeight(40);
     lineEditAddress->setMaximumHeight(40);
     lineEditAddress->setClearButtonEnabled(true);
-    lineEditAddress->setPlaceholderText(tr("Enter KRISTA address (KT... / kt1q... / kt1p...) or paste payment URI..."));
+    lineEditAddress->setPlaceholderText(tr("Enter KRISTA address (KT... / kt1q... / kt1p... / ktsp1q...) or paste payment URI..."));
     lineEditAddress->setAttribute(Qt::WA_MacShowFocusRect, false);
 
     btnPaste = new QPushButton(tr("Paste"), cardFrame);
@@ -328,7 +329,16 @@ void SendMultiRow::refreshInputStyles()
 void SendMultiRow::updateAddressBadge(const QString& trimmedStr, bool validAddress)
 {
     if (!lblAddressStatus) return;
+    auto setSaveContactAllowed = [this](bool allowed) {
+        if (!btnSaveContact) return;
+        btnSaveContact->setEnabled(allowed);
+        btnSaveContact->setToolTip(allowed
+            ? tr("Save this recipient address to your Address Book")
+            : tr("Silent Payment addresses are not stored in the legacy address book"));
+    };
+
     if (trimmedStr.isEmpty()) {
+        setSaveContactAllowed(true);
         lblAddressStatus->setVisible(false);
         return;
     }
@@ -340,11 +350,19 @@ void SendMultiRow::updateAddressBadge(const QString& trimmedStr, bool validAddre
     QString brd;
 
     if (!validAddress) {
+        setSaveContactAllowed(true);
         text = tr("\xE2\x9C\x97 Invalid KRISTA address");
         fg = light ? "#B91C1C" : "#FCA5A5";
         bg = "rgba(239, 68, 68, 0.14)";
         brd = "rgba(239, 68, 68, 0.45)";
+    } else if (walletModel && walletModel->validateSilentPaymentAddress(trimmedStr)) {
+        setSaveContactAllowed(false);
+        text = tr("\xE2\x9C\x93 Silent Payment (BIP-352)");
+        fg = light ? "#4338CA" : "#A5B4FC";
+        bg = "rgba(99, 102, 241, 0.15)";
+        brd = "rgba(99, 102, 241, 0.45)";
     } else {
+        setSaveContactAllowed(true);
         const std::string addrStd = trimmedStr.toStdString();
         const bool fKnownBurn = Params().GetConsensus().mBurnAddresses.count(addrStd) > 0 ||
                                 trimmedStr.startsWith(QStringLiteral("KTburn"), Qt::CaseInsensitive);
@@ -439,7 +457,11 @@ bool SendMultiRow::addressChanged(const QString& str, bool fOnlyValidate)
 
     if (!walletModel) return false;
 
-    const bool valid = walletModel->validateAddress(trimmedStr);
+    auto isSupportedRecipientAddr = [this](const QString& addr) -> bool {
+        return walletModel->validateAddress(addr) || walletModel->validateSilentPaymentAddress(addr);
+    };
+
+    const bool valid = isSupportedRecipientAddr(trimmedStr);
     if (!valid) {
         SendCoinsRecipient rcp;
         if (GUIUtil::parseBitcoinURI(trimmedStr, &rcp)) {
@@ -455,7 +477,7 @@ bool SendMultiRow::addressChanged(const QString& str, bool fOnlyValidate)
                 lineEditDescription->setText(rcp.message);
             }
             Q_EMIT onUriParsed(rcp);
-            const bool parsedValid = walletModel->validateAddress(rcp.address);
+            const bool parsedValid = isSupportedRecipientAddr(rcp.address);
             addrInvalid = !parsedValid;
             refreshInputStyles();
             updateAddressBadge(rcp.address, parsedValid);
@@ -517,6 +539,10 @@ void SendMultiRow::clear()
     if (checkSubtractFee) checkSubtractFee->setChecked(false);
     if (lblSubtractHint) lblSubtractHint->setVisible(false);
     if (lblAddressStatus) lblAddressStatus->setVisible(false);
+    if (btnSaveContact) {
+        btnSaveContact->setEnabled(true);
+        btnSaveContact->setToolTip(tr("Save this recipient address to your Address Book"));
+    }
     addrInvalid = false;
     amountInvalid = false;
     refreshInputStyles();
@@ -538,7 +564,9 @@ bool SendMultiRow::validate()
     }
 
     const CAmount value = getAmountValue(lineEditAmount->text());
-    if (value <= 0 || (retval && GUIUtil::isDust(address, value))) {
+    const bool isSilent = retval && walletModel->validateSilentPaymentAddress(address);
+    const QString dustCheckAddr = isSilent ? QString::fromStdString(EncodeDestination(WitnessV1Taproot())) : address;
+    if (value <= 0 || (retval && GUIUtil::isDust(dustCheckAddr, value))) {
         amountInvalid = true;
         retval = false;
     } else {

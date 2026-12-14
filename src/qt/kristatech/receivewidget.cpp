@@ -31,6 +31,7 @@
 #include <QVBoxLayout>
 #include <algorithm>
 #include <climits>
+#include <memory>
 
 ReceiveWidget::ReceiveWidget(KRISTATECHGUI* parent) :
     PWidget(parent)
@@ -60,6 +61,30 @@ ReceiveWidget::ReceiveWidget(KRISTATECHGUI* parent) :
     QVBoxLayout* qrCardLayout = new QVBoxLayout(qrCard);
     qrCardLayout->setContentsMargins(22, 18, 22, 18);
     qrCardLayout->setSpacing(12);
+
+    QHBoxLayout* modeBar = new QHBoxLayout();
+    modeBar->setContentsMargins(0, 0, 0, 2);
+    modeBar->setSpacing(8);
+    btnModeStandard = new QPushButton(tr("Standard Address"), qrCard);
+    btnModeStandard->setObjectName(QStringLiteral("btnReceiveModeStandard"));
+    btnModeStandard->setCheckable(true);
+    btnModeStandard->setChecked(true);
+    btnModeStandard->setCursor(Qt::PointingHandCursor);
+    btnModeStandard->setFocusPolicy(Qt::TabFocus);
+    btnModeStandard->setFixedHeight(30);
+
+    btnModeSilent = new QPushButton(tr("Silent Payment (BIP-352)"), qrCard);
+    btnModeSilent->setObjectName(QStringLiteral("btnReceiveModeSilent"));
+    btnModeSilent->setCheckable(true);
+    btnModeSilent->setChecked(false);
+    btnModeSilent->setCursor(Qt::PointingHandCursor);
+    btnModeSilent->setFocusPolicy(Qt::TabFocus);
+    btnModeSilent->setFixedHeight(30);
+
+    modeBar->addWidget(btnModeStandard);
+    modeBar->addWidget(btnModeSilent);
+    modeBar->addStretch();
+    qrCardLayout->addLayout(modeBar);
 
     QHBoxLayout* metaRow = new QHBoxLayout();
     metaRow->setContentsMargins(0, 0, 0, 0);
@@ -188,6 +213,94 @@ ReceiveWidget::ReceiveWidget(KRISTATECHGUI* parent) :
     reqLayout->addLayout(reqGrid);
 
     leftLayout->addWidget(requestCard);
+
+    // Card 2B: BIP-352 Silent Payment Controls (toggled in Silent Payment mode)
+    spCard = new QFrame(leftCol);
+    spCard->setObjectName(QStringLiteral("receiveSilentCard"));
+    spCard->setAttribute(Qt::WA_StyledBackground, true);
+    spCard->setVisible(false);
+    QVBoxLayout* spLayout = new QVBoxLayout(spCard);
+    spLayout->setContentsMargins(22, 16, 22, 18);
+    spLayout->setSpacing(10);
+
+    lblSpTitle = new QLabel(tr("BIP-352 Silent Payment Controls"), spCard);
+    lblSpDesc = new QLabel(tr("Share your static reusable ktsp1q... address. Senders derive private one-time Taproot (kt1p...) outputs automatically without address reuse."), spCard);
+    lblSpDesc->setWordWrap(true);
+    spLayout->addWidget(lblSpTitle);
+    spLayout->addWidget(lblSpDesc);
+
+    QGridLayout* spGrid = new QGridLayout();
+    spGrid->setContentsMargins(0, 2, 0, 0);
+    spGrid->setHorizontalSpacing(10);
+    spGrid->setVerticalSpacing(6);
+    spGrid->setColumnStretch(0, 0);
+    spGrid->setColumnStretch(1, 1);
+
+    lblSpLabelIdxKey = new QLabel(tr("Label Index"), spCard);
+    lblSpLabelNameKey = new QLabel(tr("Label Name (optional, index >= 1)"), spCard);
+
+    spinSpLabelIndex = new QSpinBox(spCard);
+    spinSpLabelIndex->setObjectName(QStringLiteral("spinSpLabelIndex"));
+    spinSpLabelIndex->setRange(0, 9999);
+    spinSpLabelIndex->setValue(0);
+    spinSpLabelIndex->setSpecialValueText(tr("0 (Default)"));
+    spinSpLabelIndex->setMinimumHeight(36);
+    spinSpLabelIndex->setMaximumHeight(36);
+    spinSpLabelIndex->setMinimumWidth(130);
+
+    editSpLabelName = new QLineEdit(spCard);
+    editSpLabelName->setObjectName(QStringLiteral("editSpLabelName"));
+    editSpLabelName->setMinimumHeight(36);
+    editSpLabelName->setMaximumHeight(36);
+    editSpLabelName->setClearButtonEnabled(true);
+    editSpLabelName->setPlaceholderText(tr("Optional label name (for index >= 1)"));
+
+    btnSpDerive = new QPushButton(tr("Show Address"), spCard);
+    btnSpDerive->setObjectName(QStringLiteral("btnSpDerive"));
+    btnSpDerive->setCursor(Qt::PointingHandCursor);
+    btnSpDerive->setFocusPolicy(Qt::TabFocus);
+    btnSpDerive->setFixedHeight(36);
+    btnSpDerive->setMinimumWidth(118);
+
+    QHBoxLayout* spLabelRow = new QHBoxLayout();
+    spLabelRow->setContentsMargins(0, 0, 0, 0);
+    spLabelRow->setSpacing(8);
+    spLabelRow->addWidget(editSpLabelName, 1);
+    spLabelRow->addWidget(btnSpDerive);
+
+    spGrid->addWidget(lblSpLabelIdxKey, 0, 0);
+    spGrid->addWidget(lblSpLabelNameKey, 0, 1);
+    spGrid->addWidget(spinSpLabelIndex, 1, 0);
+    spGrid->addLayout(spLabelRow, 1, 1);
+    spLayout->addLayout(spGrid);
+
+    lblSpScanStartKey = new QLabel(tr("Scan Historical Blocks (0 = Wallet Birthday)"), spCard);
+    spinSpScanStart = new QSpinBox(spCard);
+    spinSpScanStart->setObjectName(QStringLiteral("spinSpScanStart"));
+    spinSpScanStart->setRange(0, 99999999);
+    spinSpScanStart->setValue(0);
+    spinSpScanStart->setSpecialValueText(tr("Birthday"));
+    spinSpScanStart->setMinimumHeight(36);
+    spinSpScanStart->setMaximumHeight(36);
+    spinSpScanStart->setMinimumWidth(130);
+
+    btnSpScan = new QPushButton(tr("Scan Silent Payments"), spCard);
+    btnSpScan->setObjectName(QStringLiteral("btnScanSilentPayments"));
+    btnSpScan->setCursor(Qt::PointingHandCursor);
+    btnSpScan->setFocusPolicy(Qt::TabFocus);
+    btnSpScan->setFixedHeight(36);
+    btnSpScan->setMinimumWidth(170);
+
+    QHBoxLayout* spScanRow = new QHBoxLayout();
+    spScanRow->setContentsMargins(0, 0, 0, 0);
+    spScanRow->setSpacing(8);
+    spScanRow->addWidget(spinSpScanStart);
+    spScanRow->addStretch();
+    spScanRow->addWidget(btnSpScan);
+    spLayout->addWidget(lblSpScanStartKey);
+    spLayout->addLayout(spScanRow);
+
+    leftLayout->addWidget(spCard);
     leftLayout->addStretch(1);
 
     // =========================================================================
@@ -318,6 +431,10 @@ ReceiveWidget::ReceiveWidget(KRISTATECHGUI* parent) :
     connect(btnQuickNew, &QPushButton::clicked, this, &ReceiveWidget::onNewAddressClicked);
     connect(btnSaveLabel, &QPushButton::clicked, this, &ReceiveWidget::onSaveInlineLabelClicked);
     connect(btnClearRequest, &QPushButton::clicked, this, &ReceiveWidget::onClearRequestClicked);
+    connect(btnModeStandard, &QPushButton::clicked, this, [this]() { setReceiveMode(false); });
+    connect(btnModeSilent, &QPushButton::clicked, this, [this]() { setReceiveMode(true); });
+    connect(btnSpDerive, &QPushButton::clicked, this, &ReceiveWidget::onDeriveSilentPaymentClicked);
+    connect(btnSpScan, &QPushButton::clicked, this, &ReceiveWidget::onScanSilentPaymentsClicked);
 
     connect(btnFilterAll,    &QPushButton::clicked, this, [this]() { setUsageFilter(0); });
     connect(btnFilterUsed,   &QPushButton::clicked, this, [this]() { setUsageFilter(1); });
@@ -355,7 +472,10 @@ ReceiveWidget::ReceiveWidget(KRISTATECHGUI* parent) :
         QTableWidgetItem* item = tableAddresses->item(row, 1);
         if (!item) return;
         const QString fullAddr = item->data(Qt::UserRole).toString();
-        if (!fullAddr.isEmpty()) refreshView(fullAddr);
+        if (!fullAddr.isEmpty()) {
+            if (silentPaymentMode) setReceiveMode(false);
+            refreshView(fullAddr);
+        }
     });
     connect(tableAddresses, &QTableWidget::cellDoubleClicked, this, [this](int row, int) {
         if (!tableAddresses || row < 0 || row >= tableAddresses->rowCount()) return;
@@ -468,6 +588,7 @@ void ReceiveWidget::applyTheme(bool isLight)
     const QString cardStyle = QString("QFrame#%1 { background-color: %2; border: 1px solid %3; border-radius: 10px; }");
     if (qrCard)      qrCard->setStyleSheet(cardStyle.arg("receiveQrCard", cardBg, cardBrd));
     if (requestCard) requestCard->setStyleSheet(cardStyle.arg("receiveRequestCard", cardBg, cardBrd));
+    if (spCard)      spCard->setStyleSheet(cardStyle.arg("receiveSilentCard", cardBg, cardBrd));
     if (listCard)    listCard->setStyleSheet(cardStyle.arg("receiveListCard", cardBg, cardBrd));
 
     if (lblActiveLabel) lblActiveLabel->setStyleSheet(QString("QLabel { color: %1; font-size: 14px; font-weight: 600; background: transparent; }").arg(titleCol));
@@ -486,12 +607,17 @@ void ReceiveWidget::applyTheme(bool isLight)
 
     const QString secTitleStyle = QString("QLabel { color: %1; font-size: 14px; font-weight: 600; background: transparent; }").arg(titleCol);
     if (lblReqTitle)  lblReqTitle->setStyleSheet(secTitleStyle);
+    if (lblSpTitle)   lblSpTitle->setStyleSheet(secTitleStyle);
     if (lblListTitle) lblListTitle->setStyleSheet(secTitleStyle);
+    if (lblSpDesc)    lblSpDesc->setStyleSheet(QString("QLabel { color: %1; font-size: 12px; background: transparent; }").arg(subCol));
 
     const QString keyStyle = QString("QLabel { color: %1; font-size: 12px; font-weight: 600; background: transparent; }").arg(subCol);
     if (lblReqLabelKey)   lblReqLabelKey->setStyleSheet(keyStyle);
     if (lblReqAmountKey)  lblReqAmountKey->setStyleSheet(keyStyle);
     if (lblReqMessageKey) lblReqMessageKey->setStyleSheet(keyStyle);
+    if (lblSpLabelIdxKey) lblSpLabelIdxKey->setStyleSheet(keyStyle);
+    if (lblSpLabelNameKey) lblSpLabelNameKey->setStyleSheet(keyStyle);
+    if (lblSpScanStartKey) lblSpScanStartKey->setStyleSheet(keyStyle);
     if (lblEmptyList)     lblEmptyList->setStyleSheet(QString("QLabel { color: %1; font-size: 13px; padding: 24px; background: transparent; }").arg(subCol));
 
     if (lblAddrCount) {
@@ -508,27 +634,29 @@ void ReceiveWidget::applyTheme(bool isLight)
         "QPushButton:pressed { background-color: %5; border-color: #5576B2; }"
         "QPushButton:focus { outline: none; border: 1.5px solid %6; }"
     ).arg(secBg, secFg, secBrd, secHov, secPres, focCol);
+    const QString priBtnStyle = QString(
+        "QPushButton { background-color: %1; color: #FFFFFF; border: 1px solid %2; border-radius: 7px; padding: 0 14px; font-size: 12px; font-weight: 600; }"
+        "QPushButton:hover { background-color: %3; border-color: %4; }"
+        "QPushButton:pressed { background-color: %5; border-color: %6; }"
+        "QPushButton:disabled { background-color: %7; color: %8; border-color: %7; }"
+        "QPushButton:focus { outline: none; border: 2px solid %9; }"
+    ).arg(isLight ? QStringLiteral("#3E5B94") : QStringLiteral("#4A6AB0"),
+          isLight ? QStringLiteral("#354F82") : QStringLiteral("#5B7CC4"),
+          isLight ? QStringLiteral("#2F4A7D") : QStringLiteral("#5576B2"),
+          isLight ? QStringLiteral("#2A4270") : QStringLiteral("#6B8CD4"),
+          isLight ? QStringLiteral("#253B66") : QStringLiteral("#3E5B94"),
+          isLight ? QStringLiteral("#253B66") : QStringLiteral("#3E5B94"),
+          isLight ? QStringLiteral("#CBD5E1") : QStringLiteral("#1E293B"),
+          isLight ? QStringLiteral("#64748B") : QStringLiteral("#475569"),
+          isLight ? QStringLiteral("#1E3A8A") : QStringLiteral("#93B4F0"));
+
     if (btnCopyAddress)  btnCopyAddress->setStyleSheet(secBtnStyle);
     if (btnCopyUri)      btnCopyUri->setStyleSheet(secBtnStyle);
     if (btnSaveQr)       btnSaveQr->setStyleSheet(secBtnStyle);
     if (btnNewAddress)   btnNewAddress->setStyleSheet(secBtnStyle);
-    if (btnSaveLabel) {
-        btnSaveLabel->setStyleSheet(QString(
-            "QPushButton { background-color: %1; color: #FFFFFF; border: 1px solid %2; border-radius: 7px; padding: 0 14px; font-size: 12px; font-weight: 600; }"
-            "QPushButton:hover { background-color: %3; border-color: %4; }"
-            "QPushButton:pressed { background-color: %5; border-color: %6; }"
-            "QPushButton:disabled { background-color: %7; color: %8; border-color: %7; }"
-            "QPushButton:focus { outline: none; border: 2px solid %9; }"
-        ).arg(isLight ? QStringLiteral("#3E5B94") : QStringLiteral("#4A6AB0"),
-              isLight ? QStringLiteral("#354F82") : QStringLiteral("#5B7CC4"),
-              isLight ? QStringLiteral("#2F4A7D") : QStringLiteral("#5576B2"),
-              isLight ? QStringLiteral("#2A4270") : QStringLiteral("#6B8CD4"),
-              isLight ? QStringLiteral("#253B66") : QStringLiteral("#3E5B94"),
-              isLight ? QStringLiteral("#253B66") : QStringLiteral("#3E5B94"),
-              isLight ? QStringLiteral("#CBD5E1") : QStringLiteral("#1E293B"),
-              isLight ? QStringLiteral("#64748B") : QStringLiteral("#475569"),
-              isLight ? QStringLiteral("#1E3A8A") : QStringLiteral("#93B4F0")));
-    }
+    if (btnSpDerive)     btnSpDerive->setStyleSheet(secBtnStyle);
+    if (btnSaveLabel)    btnSaveLabel->setStyleSheet(priBtnStyle);
+    if (btnSpScan)       btnSpScan->setStyleSheet(priBtnStyle);
     if (btnClearRequest) btnClearRequest->setStyleSheet(secBtnStyle);
     if (btnQuickNew)     btnQuickNew->setStyleSheet(secBtnStyle);
     if (btnShowAllRows)  btnShowAllRows->setStyleSheet(secBtnStyle);
@@ -545,6 +673,8 @@ void ReceiveWidget::applyTheme(bool isLight)
           isLight ? QStringLiteral("#DCE7F7") : QStringLiteral("#243860"),
           isLight ? QStringLiteral("#5576B2") : QStringLiteral("#93B4F0"),
           focCol);
+    if (btnModeStandard) btnModeStandard->setStyleSheet(pillCss);
+    if (btnModeSilent)   btnModeSilent->setStyleSheet(pillCss);
     if (btnFilterAll)    btnFilterAll->setStyleSheet(pillCss);
     if (btnFilterUsed)   btnFilterUsed->setStyleSheet(pillCss);
     if (btnFilterUnused) btnFilterUnused->setStyleSheet(pillCss);
@@ -556,10 +686,20 @@ void ReceiveWidget::applyTheme(bool isLight)
     if (editLabel)      editLabel->setStyleSheet(editStyle);
     if (editAmount)     editAmount->setStyleSheet(editStyle);
     if (editMessage)    editMessage->setStyleSheet(editStyle);
+    if (editSpLabelName) editSpLabelName->setStyleSheet(editStyle);
     if (lineEditSearch) lineEditSearch->setStyleSheet(editStyle);
+
+    const QString spinStyle = QString(
+        "QSpinBox { background-color: %1; color: %2; border: 1.5px solid %3; border-radius: 7px; padding: 0 8px; font-size: 13px; }"
+        "QSpinBox:focus { border-color: #7695CD; }"
+        "QSpinBox::up-button, QSpinBox::down-button { width: 18px; border: none; background: transparent; }"
+    ).arg(inputBg, titleCol, inputBrd);
+    if (spinSpLabelIndex) spinSpLabelIndex->setStyleSheet(spinStyle);
+    if (spinSpScanStart)  spinSpScanStart->setStyleSheet(spinStyle);
 
     styleLineEditClearButton(editLabel);
     styleLineEditClearButton(editMessage);
+    styleLineEditClearButton(editSpLabelName);
     styleLineEditClearButton(lineEditSearch);
 
     const QString comboStyle = QString(
@@ -674,7 +814,7 @@ void ReceiveWidget::refreshView(const QModelIndex& tl, const QModelIndex&)
     if (rowType != AddressTableModel::Receive) return;
 
     const QString changedAddr = tl.sibling(tl.row(), AddressTableModel::Address).data(Qt::DisplayRole).toString();
-    if (currentAddress.isEmpty() || changedAddr == currentAddress) {
+    if (!silentPaymentMode && (currentAddress.isEmpty() || changedAddr == currentAddress)) {
         refreshView(changedAddr);
     } else {
         scheduleTableRebuild(false);
@@ -684,6 +824,11 @@ void ReceiveWidget::refreshView(const QModelIndex& tl, const QModelIndex&)
 void ReceiveWidget::refreshView(QString refreshAddress)
 {
     if (!walletModel || !addressTableModel) return;
+    if (silentPaymentMode && refreshAddress.isEmpty()) {
+        refreshSilentPaymentView(false);
+        scheduleTableRebuild(false);
+        return;
+    }
     try {
         QString latestAddress = refreshAddress.isEmpty() ? this->addressTableModel->getAddressToShow() : refreshAddress;
         if (latestAddress.isEmpty()) {
@@ -728,6 +873,19 @@ void ReceiveWidget::updateLabel()
 
 void ReceiveWidget::updateActiveAddressMeta()
 {
+    if (silentPaymentMode) {
+        if (!lblUsageBadge) return;
+        const bool light = isLightTheme();
+        lblUsageBadge->setText(tr("Reusable \xE2\x80\xA2 Private"));
+        lblUsageBadge->setToolTip(tr("Static BIP-352 Silent Payment address — safe to share repeatedly without on-chain linkability"));
+        lblUsageBadge->setStyleSheet(QString(
+            "QLabel { color: %1; background-color: %2; border: 1px solid %3; border-radius: 10px; padding: 2px 9px; font-size: 11px; font-weight: 600; }"
+        ).arg(light ? QStringLiteral("#4338CA") : QStringLiteral("#A5B4FC"),
+              QStringLiteral("rgba(99, 102, 241, 0.15)"),
+              QStringLiteral("rgba(99, 102, 241, 0.45)")));
+        lblUsageBadge->setVisible(true);
+        return;
+    }
     if (!lblUsageBadge || !walletModel || currentAddress.isEmpty()) {
         if (lblUsageBadge) lblUsageBadge->setVisible(false);
         return;
@@ -790,14 +948,17 @@ void ReceiveWidget::updateQrFromFields()
 void ReceiveWidget::updateQr(QString address)
 {
     if (address.isEmpty()) {
+        qrImage = QPixmap();
         lblQrImg->clear();
         return;
     }
     if (!info) info = new SendCoinsRecipient();
     info->address = address;
-    updateLabel();
+    if (!silentPaymentMode) {
+        updateLabel();
+    }
 
-    QString uri = GUIUtil::formatBitcoinURI(*info);
+    const QString uri = silentPaymentMode ? address : GUIUtil::formatBitcoinURI(*info);
     lblQrImg->setText(QString());
 
     QString error;
@@ -1067,13 +1228,18 @@ void ReceiveWidget::onNewAddressClicked()
 
 void ReceiveWidget::onCopyClicked()
 {
-    if (currentAddress.isEmpty()) return;
-    GUIUtil::setClipboard(currentAddress);
-    inform(tr("Address copied"));
+    const QString addrToCopy = silentPaymentMode ? currentSpAddress : currentAddress;
+    if (addrToCopy.isEmpty()) return;
+    GUIUtil::setClipboard(addrToCopy);
+    inform(silentPaymentMode ? tr("Silent Payment address copied") : tr("Address copied"));
 }
 
 void ReceiveWidget::onCopyUriClicked()
 {
+    if (silentPaymentMode) {
+        onCopyClicked();
+        return;
+    }
     if (!info || info->address.isEmpty()) return;
     GUIUtil::setClipboard(GUIUtil::formatBitcoinURI(*info));
     inform(tr("Payment URI copied"));
@@ -1088,9 +1254,10 @@ void ReceiveWidget::onSaveQrClicked()
     }
 
     isShowingDialog = true;
-    const QString defaultName = currentAddress.isEmpty()
+    const QString activeAddr = silentPaymentMode ? currentSpAddress : currentAddress;
+    const QString defaultName = activeAddr.isEmpty()
         ? QStringLiteral("krista-qr.png")
-        : QStringLiteral("krista-%1.png").arg(currentAddress.left(10));
+        : QStringLiteral("krista-%1.png").arg(activeAddr.left(10));
     const QString fileName = QFileDialog::getSaveFileName(
         this,
         tr("Save QR Code Image"),
@@ -1172,6 +1339,136 @@ void ReceiveWidget::sortAddresses()
         this->filter->sort(sortType, sortOrder);
         tableDirty = true;
         flushPendingRefresh();
+    }
+}
+
+void ReceiveWidget::setReceiveMode(bool silent)
+{
+    silentPaymentMode = silent;
+    if (btnModeStandard) btnModeStandard->setChecked(!silent);
+    if (btnModeSilent)   btnModeSilent->setChecked(silent);
+
+    if (requestCard) requestCard->setVisible(!silent);
+    if (spCard)      spCard->setVisible(silent);
+    if (btnCopyUri)  btnCopyUri->setVisible(!silent);
+    if (btnNewAddress) btnNewAddress->setVisible(!silent);
+    if (lblLiveUriHint && silent) lblLiveUriHint->setVisible(false);
+
+    if (silent) {
+        refreshSilentPaymentView(isVisible());
+    } else if (walletModel) {
+        refreshView(currentAddress);
+    }
+}
+
+void ReceiveWidget::refreshSilentPaymentView(bool promptUnlockIfNeeded)
+{
+    if (!silentPaymentMode) return;
+    if (!walletModel) {
+        if (lblActiveLabel) lblActiveLabel->setText(tr("Silent Payment Address (BIP-352)"));
+        if (lblDate)        lblDate->setText(tr("Static • Reusable"));
+        if (lblAddress)     lblAddress->setText(tr("Loading..."));
+        updateActiveAddressMeta();
+        updateQr(QString());
+        return;
+    }
+
+    const int rawIdx = spinSpLabelIndex ? spinSpLabelIndex->value() : 0;
+    const bool useLabel = rawIdx > 0;
+    const uint32_t labelIndex = useLabel ? static_cast<uint32_t>(rawIdx) : 0;
+    const QString labelName = editSpLabelName ? editSpLabelName->text().trimmed() : QString();
+
+    if (lblDate) {
+        const int bday = walletModel->getSilentPaymentBirthdayHeight();
+        lblDate->setText(bday > 0 ? tr("Birthday #%1").arg(bday) : tr("BIP-352"));
+    }
+
+    const bool needsUnlock = (!walletModel->isSilentPaymentsEnabled() || useLabel) && walletModel->isWalletLocked(true);
+    std::unique_ptr<WalletModel::UnlockContext> unlockCtx;
+    if (needsUnlock) {
+        if (!promptUnlockIfNeeded) {
+            currentSpAddress.clear();
+            if (lblActiveLabel) lblActiveLabel->setText(tr("Silent Payment Address (BIP-352)"));
+            if (lblAddress)     lblAddress->setText(tr("Unlock wallet and click 'Show Address' to initialize your Silent Payment address."));
+            updateActiveAddressMeta();
+            updateQr(QString());
+            if (lblQrImg) lblQrImg->setText(tr("Wallet locked"));
+            return;
+        }
+        unlockCtx.reset(new WalletModel::UnlockContext(walletModel->requestUnlock()));
+        if (!unlockCtx->isValid()) {
+            currentSpAddress.clear();
+            if (lblAddress) lblAddress->setText(tr("Wallet locked — unlock and click 'Show Address'"));
+            updateActiveAddressMeta();
+            updateQr(QString());
+            if (lblQrImg) lblQrImg->setText(tr("Wallet locked"));
+            return;
+        }
+    }
+
+    QString addrOut, errOut;
+    if (!walletModel->getSilentPaymentAddress(useLabel, labelIndex, labelName, addrOut, errOut)) {
+        currentSpAddress.clear();
+        if (lblActiveLabel) lblActiveLabel->setText(tr("Silent Payment Address (BIP-352)"));
+        if (lblAddress)     lblAddress->setText(errOut);
+        updateActiveAddressMeta();
+        updateQr(QString());
+        if (lblQrImg) lblQrImg->setText(tr("Unavailable"));
+        return;
+    }
+
+    currentSpAddress = addrOut;
+    if (lblActiveLabel) {
+        if (useLabel) {
+            lblActiveLabel->setText(labelName.isEmpty()
+                                        ? tr("Silent Payment Label #%1").arg(labelIndex)
+                                        : tr("Silent Payment • %1 (#%2)").arg(labelName).arg(labelIndex));
+        } else {
+            lblActiveLabel->setText(tr("Silent Payment Address (BIP-352)"));
+        }
+    }
+    if (lblAddress) lblAddress->setText(currentSpAddress);
+    updateActiveAddressMeta();
+    updateQr(currentSpAddress);
+}
+
+void ReceiveWidget::onDeriveSilentPaymentClicked()
+{
+    if (!silentPaymentMode) setReceiveMode(true);
+    else refreshSilentPaymentView(true);
+}
+
+void ReceiveWidget::onScanSilentPaymentsClicked()
+{
+    if (!walletModel) {
+        inform(tr("Wallet is not loaded yet."));
+        return;
+    }
+
+    WalletModel::UnlockContext ctx(walletModel->requestUnlock());
+    if (!ctx.isValid()) {
+        inform(tr("Full wallet unlock is required to scan Silent Payments"));
+        return;
+    }
+
+    const int startHeight = (spinSpScanStart && spinSpScanStart->value() > 0) ? spinSpScanStart->value() : -1;
+    int blocksScanned = 0;
+    int outputsFound = 0;
+    CAmount amountFound = 0;
+    QString errOut;
+    if (!walletModel->scanSilentPayments(startHeight, -1, blocksScanned, outputsFound, amountFound, errOut)) {
+        warn(tr("Silent Payment Scan Failed"), errOut);
+        return;
+    }
+
+    const int unit = walletModel->getOptionsModel() ? walletModel->getOptionsModel()->getDisplayUnit() : BitcoinUnits::PIV;
+    if (outputsFound > 0) {
+        inform(tr("Scanned %1 blocks — found %2 Silent Payment(s) totaling %3")
+                   .arg(blocksScanned)
+                   .arg(outputsFound)
+                   .arg(BitcoinUnits::formatWithUnit(unit, amountFound, false, BitcoinUnits::separatorAlways)));
+    } else {
+        inform(tr("Scanned %1 blocks — no new Silent Payments found").arg(blocksScanned));
     }
 }
 

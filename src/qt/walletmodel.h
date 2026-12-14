@@ -302,6 +302,19 @@ public:
     void loadReceiveRequests(std::vector<std::string>& vReceiveRequests);
     bool saveReceiveRequest(const std::string& sAddress, const int64_t nId, const std::string& sRequest);
 
+    // BIP-352 Silent Payments
+    bool validateSilentPaymentAddress(const QString& address, QString* errorOut = nullptr) const;
+    bool isSilentPaymentsEnabled() const;
+    int getSilentPaymentBirthdayHeight() const;
+    bool getSilentPaymentAddress(bool useLabel, uint32_t labelIndex, const QString& labelName, QString& addrOut, QString& errOut);
+    bool scanSilentPayments(int startHeight, int stopHeight, int& blocksScannedOut, int& outputsFoundOut, CAmount& amountFoundOut, QString& errOut);
+    bool sendSilentPayment(const QString& spAddress, CAmount amount, bool subtractFee, const QString& comment, const QString& commentTo, QString& txidOut, QString& derivedAddrOut, CAmount& feeOut, QString& errOut);
+
+    // Wallet Storage Backend & SQLite3 Migration
+    QString getWalletDatabaseFormat() const;
+    bool isWalletSQLite() const;
+    bool migrateWalletToSQLite(QString& summaryOut, QString& errOut);
+
 private:
     CWallet* wallet;
     // Simple Wallet interface.

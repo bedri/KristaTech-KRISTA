@@ -19,6 +19,7 @@
 #include <QPushButton>
 #include <QSet>
 #include <QShowEvent>
+#include <QSpinBox>
 #include <QTableWidget>
 #include <QTimer>
 #include <QWidget>
@@ -61,6 +62,8 @@ private Q_SLOTS:
     void handleAddressClicked(const QModelIndex &index);
     void onSortChanged(int idx);
     void onSortOrderChanged(int idx);
+    void onDeriveSilentPaymentClicked();
+    void onScanSilentPaymentsClicked();
 
 private:
     // Header
@@ -69,12 +72,26 @@ private:
 
     // Left Column: QR & Payment Request Cards
     QFrame *qrCard = nullptr;
+    QPushButton *btnModeStandard = nullptr;
+    QPushButton *btnModeSilent = nullptr;
     QLabel *lblActiveLabel = nullptr;
     QLabel *lblUsageBadge = nullptr;
     QLabel *lblDate = nullptr;
     QLabel *lblQrImg = nullptr;
     QLabel *lblAddress = nullptr;
     QLabel *lblLiveUriHint = nullptr;
+
+    QFrame *spCard = nullptr;
+    QLabel *lblSpTitle = nullptr;
+    QLabel *lblSpDesc = nullptr;
+    QLabel *lblSpLabelIdxKey = nullptr;
+    QLabel *lblSpLabelNameKey = nullptr;
+    QLabel *lblSpScanStartKey = nullptr;
+    QSpinBox *spinSpLabelIndex = nullptr;
+    QLineEdit *editSpLabelName = nullptr;
+    QPushButton *btnSpDerive = nullptr;
+    QSpinBox *spinSpScanStart = nullptr;
+    QPushButton *btnSpScan = nullptr;
 
     QPushButton *btnCopyAddress = nullptr;
     QPushButton *btnCopyUri = nullptr;
@@ -113,6 +130,7 @@ private:
     SendCoinsRecipient *info = nullptr;
     QPixmap qrImage;
     QString currentAddress;
+    QString currentSpAddress;
     QSet<QString> usedAddresses;
     QTimer *rebuildTimer = nullptr;
 
@@ -121,12 +139,15 @@ private:
     int usageFilterMode = 0; // 0 = All, 1 = Used, 2 = Unused
     int maxDisplayedRows = 250;
 
+    bool silentPaymentMode = false;
     bool isShowingDialog = false;
     bool updatingRequestFields = false;
     bool tableDirty = false;
     bool usedSetDirty = true;
 
     void applyTheme(bool isLight);
+    void setReceiveMode(bool silent);
+    void refreshSilentPaymentView(bool promptUnlockIfNeeded);
     bool refreshUsedAddressSet();
     void scheduleTableRebuild(bool markUsedDirty = false);
     void flushPendingRefresh();
