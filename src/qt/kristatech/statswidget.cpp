@@ -218,6 +218,9 @@ void StyleCartesianChart(QChart* ch, QAbstractAxis* axX, QValueAxis* axY, bool l
         QFont xf = axX->labelsFont();
         xf.setPointSize(9);
         axX->setLabelsFont(xf);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 2, 0)
+        axX->setTruncateLabels(false);
+#endif
     }
     if (axY) {
         axY->setGridLineColor(grid);
@@ -1093,6 +1096,12 @@ void StatsWidget::updateThemeStyles()
 
 #ifdef USE_QTCHARTS
     StyleCartesianChart(chart, axisX, axisY, light);
+    if (axisX && periodMode == 2) {
+        QFont xf = axisX->labelsFont();
+        xf.setPointSize(8);
+        axisX->setLabelsFont(xf);
+        axisX->setLabelsAngle(-45);
+    }
     StyleCartesianChart(diffChart, diffAxisX, diffAxisY, light);
     StyleCartesianChart(blockTimeChart, blockTimeAxisX, blockTimeAxisY, light);
     StyleCartesianChart(mempoolChart, mempoolBarAxisX, mempoolAxisY, light);
@@ -1699,6 +1708,20 @@ void StatsWidget::renderRewardChart(const RewardStatsSnapshot& snap)
         lblChartPeriodTotal->setText(tr("Shown: +%1").arg(formatAmountPlain(shown, true)));
     }
 
+    auto configureAxisX = [&]() {
+        axisX->setVisible(true);
+        axisY->setVisible(true);
+        chart->setMargins(periodMode == 2 ? QMargins(12, 2, 0, 4) : QMargins(0, 2, 0, 0));
+        axisX->append(snap.labels);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 2, 0)
+        axisX->setTruncateLabels(false);
+#endif
+        axisX->setLabelsAngle(periodMode == 2 ? -45 : 0);
+        QFont xf = axisX->labelsFont();
+        xf.setPointSize(periodMode == 2 ? 8 : 9);
+        axisX->setLabelsFont(xf);
+    };
+
     if (chartMode == 2) {
         axisX->setVisible(false);
         axisY->setVisible(false);
@@ -1765,14 +1788,7 @@ void StatsWidget::renderRewardChart(const RewardStatsSnapshot& snap)
 
         chart->addSeries(pie);
     } else if (chartMode == 1) {
-        axisX->setVisible(true);
-        axisY->setVisible(true);
-        chart->setMargins({0, 2, 0, 0});
-        axisX->append(snap.labels);
-
-        QFont xf = axisX->labelsFont();
-        xf.setPointSize(periodMode == 2 ? 8 : 9);
-        axisX->setLabelsFont(xf);
+        configureAxisX();
 
         const double unitScale = (unitCopy == BitcoinUnits::mPIV) ? 1000.0 : (unitCopy == BitcoinUnits::uPIV ? 1000000.0 : 1.0);
         QLineSeries* upper = new QLineSeries();
@@ -1828,14 +1844,7 @@ void StatsWidget::renderRewardChart(const RewardStatsSnapshot& snap)
         axisY->setLabelFormat(yMax >= 20.0 ? "%.0f" : (yMax >= 0.4 ? "%.2f" : "%.4f"));
         axisY->setRange(0.0, yMax);
     } else {
-        axisX->setVisible(true);
-        axisY->setVisible(true);
-        chart->setMargins({0, 2, 0, 0});
-        axisX->append(snap.labels);
-
-        QFont xf = axisX->labelsFont();
-        xf.setPointSize(periodMode == 2 ? 8 : 9);
-        axisX->setLabelsFont(xf);
+        configureAxisX();
 
         QBarSet* setPos  = new QBarSet(tr("PoS Staking"));
         QBarSet* setMn   = new QBarSet(tr("Masternode"));
