@@ -3,10 +3,10 @@
 - **KTIP**: 0013
 - **Title**: Trustless Shared Masternodes via Taproot, `OP_CTV` (BIP-119), `MuSig2` (BIP-327), BIP-371 PSBT & KTDIP3 Multi-Payee Consensus (Rev 3)
 - **Author**: KristaTech Core Developers
-- **Status**: Implemented & Active (`v2.4.0.0` / `BASE_NETWORK`, `PROTOCOL_VERSION = 71011`, `MIN_PEER_PROTO_VERSION = 71010`)
+- **Status**: Implemented & Active (Initially activated `v2.4.0.0` / `BASE_NETWORK` / `71011`; current baseline `v2.6.0.0` / `develop`, `PROTOCOL_VERSION = 71013`, `MIN_PEER_PROTO_VERSION = 71012`, `SHMN_OFFER_PROTO_VERSION = 71011`, `SHMN_JOIN_PROTO_VERSION = 71013`)
 - **Type**: Standard Track (Consensus / Script / KTDIP3 / Reward Ledger / Wallet)
 - **Created**: 2026-11-17
-- **Updated**: 2026-12-08
+- **Updated**: 2026-12-20
 - **Live Demo & CLI Guide**: [Trustless_Shared_Masternode_Demo.md](../Trustless_Shared_Masternode_Demo.md) ([5-Node Regtest Script](../../contrib/demos/trustless_shared_mn_demo.py))
 - **Requires**: [KTIP-0005](./KTIP-0005_PoBLS.md), [KTIP-0006](./KTIP-0006_Model_D.md), [KTIP-0008](./KTIP-0008_MESCAL.md), [KTIP-0012](./KTIP-0012_Security_BIP324_HeadersSync_PSBT.md), [KTIP-0014](./KTIP-0014_Deterministic_Masternodes.md), [KTIP-0015](./KTIP-0015_Reward_Ledger.md), [KTIP-0016](./KTIP-0016_Role_Separation_Simplification.md)
 
@@ -25,7 +25,7 @@ This specification defines KristaTech's **Stage B Fully Trustless Shared Mastern
 > **Alignment with `v2.3.1.0` / `v2.4.0.0` Economics & `UpgradeIndex` Consolidation:**
 > - **3-Tier Role Separation & `45 / 35 / 20` Model D Split ([KTIP-0016](./KTIP-0016_Role_Separation_Simplification.md)):** The legacy `10 KRISTA` `PoW-Lock` tier (`Track 2A` in earlier drafts) has been removed (`bad-txns-powlock-deprecated`), leaving the clean `0 -> 250 -> 4,200 KRISTA` participation ladder (`PoS/PoL`, `5` Coin-Lock `250 KRISTA` + `5` Free Entry `0 KRISTA` ADAM seats, and `4,200 KRISTA` MNs). Masternodes hold `0%` ADAM committee seats and command **`10%` Passive MN + up to `35%` Signer-Only LLMQ = `45%` of the `93%` net pool** (`35% * max(1, M) / 25` linear ramp when `M < 25`), plus the `3%` PoS Coordinator share on PoS blocks.
 > - **Zero Per-Block UTXO Bloat via `rewarddb` ([KTIP-0015](./KTIP-0015_Reward_Ledger.md)):** Active permanently from Block `1`, `rewarddb` accumulates `scriptPubKey` accruals off-`chainstate` and flushes cleanly at `4.20000000 KRISTA` (Period 0) or `2,880`-block inactivity, capped at `16` flushes/block.
-> - **Permanent `BASE_NETWORK` Activation (`ALWAYS_ACTIVE = 0`, Block `1+`):** Preserving the consolidated 3-epoch `Consensus::UpgradeIndex` (`BASE_NETWORK`, `UPGRADE_MODELD`, `UPGRADE_TESTDUMMY` in [src/consensus/params.h](../../src/consensus/params.h)), KTIP-0013 Rev 3 activates from Block `1` under **`BASE_NETWORK`** in `v2.4.0.0` (`PROTOCOL_VERSION = 71011`, `MIN_PEER_PROTO_VERSION = 71010`), strictly preserving the genesis `pszTimestamp`.
+> - **Permanent `BASE_NETWORK` Activation (`ALWAYS_ACTIVE = 0`, Block `1+`):** Preserving the consolidated 3-epoch `Consensus::UpgradeIndex` (`BASE_NETWORK`, `UPGRADE_MODELD`, `UPGRADE_TESTDUMMY` in [src/consensus/params.h](../../src/consensus/params.h)), KTIP-0013 Rev 3 initially activated from Block `1` under **`BASE_NETWORK`** in `v2.4.0.0` (`PROTOCOL_VERSION = 71011`, `MIN_PEER_PROTO_VERSION = 71010`). As of **`v2.6.0.0` (`develop`)**, the active network baseline is `PROTOCOL_VERSION = 71013`, `MIN_PEER_PROTO_VERSION = 71012` (peers `< 71012` are rejected by `ActiveProtocol()`), `SHMN_OFFER_PROTO_VERSION = 71011`, and `SHMN_JOIN_PROTO_VERSION = 71013` (adding `shmnjoin`, `shmnocancel`, atomic disk persistence, and the 3-sub-tab Qt6 marketplace). Genesis hash (`0x00000d7b4d97465272fa0873f3dd993ff58078430b1a2e944474c5c18565b86a`), `pszTimestamp`, `pchMessageStart`, and `strTreasuryPubKey` remain strictly preserved.
 
 ---
 
@@ -521,7 +521,9 @@ Unknown proprietary/future fields continue preserving round-trip compatibility t
    - **Cooperative Instant Exit (Zero Wait):** Co-owners run `sharedmn build_coop_exit` $\rightarrow$ BIP-327 `MuSig2` Key-Path (`nonce_gen`, `partial_sign`, `aggregate`) $\rightarrow$ `sharedmn finalize_coop_exit` (`64B` witness total) to immediately return proportional shares without waiting for `csvLock`.
    - **Unilateral Trustless Exit (Hostile / Unresponsive Majority):** After `csvLock` elapses, **any single co-owner** invokes `sharedmn build_ctv_exit` (`nVersion = 2`, `vin[0].nSequence = csvLock`), signs with their own single Schnorr key on Leaf 0, broadcasts `refundTx` (optionally CPFP-boosting via their `840+ KRISTA` output), and recovers `100%` of their proportional principal minus `refundFeeSat * share`.
 
-### 7.3 RPC, P2P Open Offers (`71011`) & Qt Wallet Interface
+### 7.3 RPC, P2P Marketplace (`71011` / `71013`) & Qt6 Wallet Interface
+
+The `sharedmn` RPC command (`src/rpc/sharedmn.cpp`) exposes **14 subcommands** (6 vault/ProTx/exit + 8 P2P marketplace), alongside `musig2` and `protx`:
 
 | RPC Command | Arguments / Purpose |
 |---|---|
@@ -531,18 +533,36 @@ Unknown proprietary/future fields continue preserving round-trip compatibility t
 | `sharedmn build_ctv_exit` | `<col_txid> <col_vout> <csv_lock> [<admin_m>] <participants_json> (<refund_fee_sat>) (<sign_with_wallet=true>) (<collateral_amount>) (<mode>)` $\rightarrow$ reconstructs deterministic `refundTx` and produces ready-to-broadcast Leaf 0 witness. |
 | `sharedmn build_coop_exit` | `<col_txid> <col_vout> <csv_lock> <admin_m> <participants_json> (<refund_fee_sat>) (<collateral_amount>)` $\rightarrow$ builds the unsigned instant N-of-N `MuSig2` key-path cooperative exit transaction and `keyPathMsgHash`. |
 | `sharedmn finalize_coop_exit` | `<tx_hex> <signature64_hex>` $\rightarrow$ attaches and Schnorr-verifies the `64B` aggregated `MuSig2` signature on the cooperative exit transaction. |
-| `sharedmn publishoffer` / `importoffer` / `listoffers` / `getoffer` | Signed `KTSMOFFER1:` open-offer discovery (`P2P` relay via `shmnoffer` / `MSG_SHMN_OFFER` in `PROTOCOL_VERSION = 71011`, plus paste / `.ktsm` import), anchored to a spendable `P2PKH`/`P2WPKH` proof-of-funds UTXO (`>= 15` confs, auto-evicted once spent or expired). |
+| `sharedmn publishoffer` / `importoffer` / `listoffers` / `getoffer` | Signed `KTSMOFFER1:` open-offer discovery (`shmnoffer` / `MSG_SHMN_OFFER = 21`, `>= 71011`, plus paste / `.ktsm` import), anchored to a spendable `P2PKH`/`P2WPKH` proof-of-funds UTXO (`>= 15` confs, auto-evicted once spent or expired). `listoffers` includes `isMine`, `joinRequestCount`, `fundsAmountSat`/`fundsAmount`, and `slots[].amountSat`/`amount`. |
+| `sharedmn canceloffer` | `<offer_id>` $\rightarrow$ signs and broadcasts a `shmnocancel` (`MSG_SHMN_OFFER_CANCEL = 23`, `>= 71013`) tombstone signed by the offer coordinator key, erasing the offer and dependent join requests. |
+| `sharedmn joinrequest` | `<offer_id> <slot_index> <funds_txid> <funds_vout> <participant_pubkey> <payout_address> (<contact>)` $\rightarrow$ constructs, signs (`KTSMJOIN1:`), validates (`>= 15` confs P2PKH/P2WPKH UTXO >= slot amount), and relays a `shmnjoin` (`MSG_SHMN_JOIN = 22`, `>= 71013`) request. |
+| `sharedmn listjoinrequests` | `(<offer_id>)` $\rightarrow$ lists active verified join requests (all or filtered by offer ID). |
+| `sharedmn importjoinrequest` | `<join_package>` $\rightarrow$ validates and imports an out-of-band `KTSMJOIN1:` join request package into the local pool and relays if eligible. |
 | `musig2 keyagg` / `nonce_gen` / `partial_sign` / `aggregate` | Low-level BIP-327 RPC suite supporting PSBT/ProTx/CoopExit key-path coordination (with non-persisted `secnonce` handles scrubbed upon single use). |
 | `protx register_shared` | `<colHash> <colIdx> <ip:port> <ownerPubKeyOrTaproot> <opBlsPub> <voteAddr> <opRewardBps> <payees_json> <auth_json> (<opBlsPoP>)` $\rightarrow$ validates, serializes `CProRegTx` v3, and broadcasts. |
 | `protx update_registrar_shared` | `<proTxHash> <opBlsPub> <voteAddr> <auth_json> (<opBlsPoP>)` $\rightarrow$ validates and broadcasts `CProUpRegTx` v3 (preserving immutable `vPayees`). |
 | `protx info` / `protx list detailed` | Adds `"collateralType": "p2pkh" \| "taproot"`, `"shared": bool`, `"payees": [ { "address", "scriptPubKey", "shareBps", "sharePct" } ]`. |
 
-**Qt Desktop Wallet Updates:**
-- `IsKnownMasternodePayoutScript()` ([src/qt/transactionrecord.cpp](../../src/qt/transactionrecord.cpp)) iterates `dmn.state.vPayees` in addition to `scriptPayout`, tagging shared MN reward flushes as `TransactionRecord::MNReward` in every co-owner's Qt history and `StatsWidget`.
+#### P2P Marketplace Protocol, Disk Persistence & DoS Limits (`src/evo/sharedmnoffer.h`, `src/net_processing.cpp`)
+
+| Message / Constant | Spec & Limits |
+|---|---|
+| **`shmnoffer`** (`MSG_SHMN_OFFER = 21`, `>= 71011`) | Prefix `KTSMOFFER1:`, domain `KRISTA_SHMN_OFFER_V1`. Max serialized `1,024 B`, lifetime `600..86,400s` (24h), clock skew `600s`, contact `64 B` ASCII, pool cap `256` offers, `OFFER_MIN_FUNDS_CONFS = 15`, `DEFAULT_OFFER_CSV_LOCK = 8,640` blocks (~3 days on 30s blocks), P2P replace interval `600s`. |
+| **`shmnjoin`** (`MSG_SHMN_JOIN = 22`, `>= 71013`) | Prefix `KTSMJOIN1:`, domain `KRISTA_SHMN_JOIN_V1`. Max serialized `768 B`, payout address max `96 B`, max `16` joins per offer, global pool cap `512` joins, requires `>= 15` confs P2PKH/P2WPKH UTXO >= slot amount, P2P replace interval `60s`. |
+| **`shmnocancel`** (`MSG_SHMN_OFFER_CANCEL = 23`, `>= 71013`) | Signing domain `KRISTA_SHMN_CANCEL_V1`. Max serialized `256 B`, pool cap `512` tombstones retained until `max(nCancelTime + 86,400, offer.nExpiresAt)`, erasing the target offer and all dependent join requests. |
+| **Disk Persistence** | `<datadir>/sharedmn_offers.dat` (`KTSM` v1 binary, atomic temp-file rename; loaded in `AppInit2`, saved on mutation, tip-prune, and shutdown). Qt local session drafts persist under `<datadir>/sharedmn_sessions/`. |
+| **P2P Rate Limits & DoS Scoring** | Per-peer 60s sliding window: `10` offers, `20` joins, `10` cancels (silent drop over cap). Malformed, oversized, invalid, or wrong-signer messages trigger `Misbehaving(peer, 20)`. Transient validation floods (`> 8` offers or `> 16` joins per 60s) trigger `Misbehaving(peer, 10)`. Skipped under `-blocksonly`; deferred during IBD. |
+
+**Qt6 Desktop Wallet Updates (`v2.6.0.0`):**
+- `IsKnownMasternodePayoutScript()` ([src/qt/transactionrecord.cpp](../../src/qt/transactionrecord.cpp)) iterates `dmn.state.vPayees` in addition to `scriptPayout`, tagging shared MN reward flushes as `TransactionRecord::MNReward` in every co-owner's Qt history and `StatsWidget` (with 30D Reward Analytics X-axis formatting fix).
 - `getwalletaccruedrewards`, `getwalletinfo`, `DashboardWidget`, and `MNModel` ([src/qt/kristatech/mnmodel.cpp](../../src/qt/kristatech/mnmodel.cpp)) surface each co-owner's live accrued `rewarddb` share, Taproot collateral address, and local session CTV countdown.
-- **Masternodes -> Shared (`Paylaşımlı`) Tab (`SharedMNOffersWidget`) & "+ Create / Join Shared MN" Wizard (`SharedMNWizardDialog`):**
-  - Displays on-chain Shared Masternodes (with quick actions for 3-of-5 operator rotation, instant cooperative exit, and emergency CTV exit), saved local sessions, and open `KTSMOFFER1:` offers received via P2P (`shmnoffer`), paste, or `.ktsm` files (showing stall-risk warnings when `csvLockDays > 7.0` and rendering contact notes strictly as `Qt::PlainText`).
-  - Guides co-owners through **Step 0** (identity + parameters + optional `publishoffer`), **Step 1** (`create_vault` + mandatory local `verify_vault` gate), **Step 2** (UTXO selection + `createpsbt`/`utxoupdatepsbt` + mandatory `decodepsbt` client-side safety audit gate before `walletprocesspsbt` + 15-conf tracker), **Step 3** (two-round `MuSig2` `protx register_shared` keeping wallet unlocked across Round 1 $\rightarrow$ Round 2 + 3-of-5 Tapscript rotation), and **Step 4** (`build_coop_exit`/`finalize_coop_exit` instant cooperative exit + CSV-locked `build_ctv_exit` emergency exit), exchanging serverless checksummed `KTSM1:` session packages via clipboard (`GUIUtil::setSensitiveClipboard`) or `.ktsm` files only.
+- **Masternodes -> Shared (`Paylaşımlı`) Marketplace (`SharedMNOffersWidget`) & Wizard (`SharedMNWizardDialog`):**
+  - Header toolbar: **`Paste Code`** (`Kod Yapıştır`, accepting `KTSMOFFER1:` / `KTSMJOIN1:`), **`Open .ktsm`** (`.ktsm Aç`), **`Refresh`** (`Yenile`), **`Open Wizard`** (`Sihirbazı Aç`), and **`+ Publish Offer`** (`+ Açık İlan Yayınla`, quick-publish modal defaulting to `8,640` blocks / 3 days). `MasterNodesWidget` footer provides **`+ Create / Join Shared MN`**.
+  - **3 Sub-Tabs:**
+    1. **`Open Offers`** (`Açık İlanlar`): Card-based marketplace with search, `Min Slots` (`Min Slot`), `Max Lock` (`Maks Kilit`), `Max Share` (`Maks Pay`), `Eligible Only` (`Sadece Bakiyeme Uygun`) balance-eligibility filter, **`Quick Join`** (`Tek Tıkla Katıl` -> broadcasts `shmnjoin` + creates local session), **`Open in Wizard`** (`Sihirbazda Aç`), **`Copy`** (`Kopyala`), and coordinator controls **`View Requests`** (`İstekleri Gör`) & **`Cancel Offer`** (`İlanı İptal Et`). Renders contact notes strictly as `Qt::PlainText` and shows lock-duration risk warnings when `csvLockDays > 7.0`.
+    2. **`Active Shared MN`** (`Aktif Paylaşımlı MN`): On-chain KTDIP3 v3 Shared Masternodes with quick actions for `3-of-5` operator rotation, instant cooperative exit, and emergency CTV exit.
+    3. **`Sessions & Requests`** (`Oturumlarım & İstekler`): Incoming Join Requests (with **`Accept & Add`** / `Kabul Et & Ekle`), My Outgoing Join Requests, and My Local Shared MN Sessions.
+  - Guides co-owners through **Step 0** (identity + parameters + optional `publishoffer`), **Step 1** (`create_vault` + mandatory local `verify_vault` gate), **Step 2** (UTXO selection + `createpsbt`/`utxoupdatepsbt` + mandatory `decodepsbt` client-side safety audit gate before `walletprocesspsbt` + 15-conf tracker), **Step 3** (two-round `MuSig2` `protx register_shared` keeping wallet unlocked across Round 1 $\rightarrow$ Round 2 + `3-of-5` Tapscript rotation), and **Step 4** (`build_coop_exit`/`finalize_coop_exit` instant cooperative exit + CSV-locked `build_ctv_exit` emergency exit), exchanging serverless checksummed `KTSM1:` session packages via clipboard (`GUIUtil::setSensitiveClipboard`) or `.ktsm` files only. Full English translations reside in `src/qt/locale/kristatech_en.ts`.
 
 ---
 
@@ -577,10 +597,11 @@ Unknown proprietary/future fields continue preserving round-trip compatibility t
 | `dip3_tests` | `CProRegTx` v3 (`P2PKH` + `Taproot` key-path & `KTPROTX`/`OP_CHECKSIGADD` script-path), `KTPROTX` unspendability on UTXO spend, `M == N` enforcement on `ProReg` vs `M < N` allowed on `ProUpReg`, `vPayees` bounds/sum/duplicate/burn checks, `v2` downgrade rejection (`bad-proupreg-version`), `2048`-byte payload boundary, `evodb` `mapSharedMeta` snapshot/diff/reorg integrity. |
 | `rewardledger_tests` | Multi-payee `128`-bit splitting across Passive MN (`10%`), LLMQ (`up to 35%`), and PoS Coordinator (`3%`) with operator bps, exact `<= 4`-satoshi remainder folding into `vPayees[0]`, `L-1` satoshi conservation, `CRewardBreakdown` per-co-owner attribution, and `VerifyDB`/reorg unwind. |
 | Regtest End-to-End | Multi-wallet (`5` co-owners + `1` hot operator) flow: `sharedmn create_vault` $\rightarrow$ independent `verify_vault` $\rightarrow$ PSBT co-funding $\rightarrow$ `protx register_shared` $\rightarrow$ LLMQ signing & `rewarddb` flush to all `5` owners $\rightarrow$ `3-of-5` `protx update_registrar_shared` $\rightarrow$ both cooperative `MuSig2` exit and post-`CSV` unilateral `OP_CTV` exit + CPFP confirmation. |
+| `sharedmn_offer_tests` / `DoS_tests` / Qt6 | P2P marketplace `KTSMOFFER1:`, `KTSMJOIN1:`, `shmnocancel` tombstones, atomic `sharedmn_offers.dat` persistence, `71011`/`71013` version gating & rate limits (`DoS_tests`), and `SharedMNSessionTests` (part of `v2.6.0.0` baseline: `76` Boost suites / `509` test cases, `2` Qt6 classes / `25` explicit `private Q_SLOTS` / `29` QTest checks, `21` LibFuzzer targets at `HEAD = bfe02fba2`). |
 
 ---
 
 ## Activation & Backward Compatibility
 
-- **Activation:** Permanently active from **Block `1` (`BASE_NETWORK`, `ALWAYS_ACTIVE = 0`)** in `v2.4.0.0` (`PROTOCOL_VERSION = 71011`, preserving `MIN_PEER_PROTO_VERSION = 71010` for full peer compatibility), keeping `Consensus::UpgradeIndex` consolidated at `3` entries (`BASE_NETWORK`, `UPGRADE_MODELD`, `UPGRADE_TESTDUMMY`) and strictly preserving the existing genesis `pszTimestamp`.
+- **Activation:** Initially activated from **Block `1` (`BASE_NETWORK`, `ALWAYS_ACTIVE = 0`)** in `v2.4.0.0` (`PROTOCOL_VERSION = 71011`, `MIN_PEER_PROTO_VERSION = 71010`). Current active baseline (`v2.6.0.0` / `develop`) operates with `PROTOCOL_VERSION = 71013`, `MIN_PEER_PROTO_VERSION = 71012` (peers `< 71012` rejected by `ActiveProtocol()`), `SHMN_OFFER_PROTO_VERSION = 71011`, and `SHMN_JOIN_PROTO_VERSION = 71013`, keeping `Consensus::UpgradeIndex` consolidated at `3` entries (`BASE_NETWORK`, `UPGRADE_MODELD`, `UPGRADE_TESTDUMMY`) and strictly preserving the existing genesis hash and `pszTimestamp`.
 - **Backward Compatibility:** All single-owner **KTDIP3 v2** registrations (`P2PKH` collateral, `vPayees.empty()`, `CProUpRegTx` v2, `CProUpServTx`, `CProUpRevTx`) remain `100%` valid and supported alongside `v3` Shared Masternodes. Legacy `evodb` snapshots/diffs without `mapSharedMeta` deserialize cleanly with `fTaprootCollateral = false`.

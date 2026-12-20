@@ -6,10 +6,10 @@
 - **Durum**: Uygulandı (`v2.2.0.0`, `PROTOCOL_VERSION = 71007`; `v2.3.1.0`, `PROTOCOL_VERSION = 71009` ile `BASE_NETWORK` içine birleştirildi)
 - **Tür**: Konsensüs ve Protokol Yükseltmesi (`BASE_NETWORK` / `rewarddb`; `v2.2.0.0` sürümünde başlangıçta `UPGRADE_REWARD_LEDGER`)
 - **Oluşturulma**: 2026-12-01
-- **Güncelleyen**: [KTIP-0016](./KTIP-0016_Role_Separation_Simplification_TR.md) (`v2.3.1.0`, `PROTOCOL_VERSION = 71009`), [KTIP-0013](./KTIP-0013_Trustless_Shared_Masternodes_TR.md) (`v2.4.0.0`, `PROTOCOL_VERSION = 71011`, `MIN_PEER_PROTO_VERSION = 71010`)
+- **Güncelleyen**: [KTIP-0016](./KTIP-0016_Role_Separation_Simplification_TR.md) (`v2.3.1.0`, `PROTOCOL_VERSION = 71009`), [KTIP-0013](./KTIP-0013_Trustless_Shared_Masternodes_TR.md) (`v2.4.0.0`, `PROTOCOL_VERSION = 71011`, `MIN_PEER_PROTO_VERSION = 71010`; `v2.6.0.0`'da genişletildi, `PROTOCOL_VERSION = 71013`, `MIN_PEER_PROTO_VERSION = 71012`)
 
 > [!NOTE]
-> **`v2.3.1.0` (`71009`, [KTIP-0016](./KTIP-0016_Role_Separation_Simplification_TR.md)) ve `v2.4.0.0` (`71011`, [KTIP-0013](./KTIP-0013_Trustless_Shared_Masternodes_TR.md)) Güncellemesi:** `15 -> 3` `Consensus::UpgradeIndex` birleştirmesi kapsamında bağımsız `UPGRADE_REWARD_LEDGER` bayrağı kalıcı Blok-1 **`BASE_NETWORK`** kapsamına alınmıştır (`IsRewardLedgerActive(nHeight) = (nHeight >= 1)` — Mainnet, Testnet ve Regtest'te doğrudan aktif). Blok 200 (`UPGRADE_MODELD`) sonrası Model D birikimli yönlendirmesi kararlı durumda (`M >= 25`) **`45 / 35 / 20` dağılımını** izler: **`%10`** Pasif MN, en fazla **`%35`** İmzacı Odaklı LLMQ (`"KTLQ"` imzacıları; `M < 25` iken `%35 * max(1, M) / 25` ölçeğinde artar ve kalan pay sıfır enflasyonla 1:1 ADAM madencilerine aktarılır), **`%35+`** `10` koltuklu ADAM madencileri (`5` Coin-Lock + `5` Free Entry) ve **`%3`** PoS Koordinatörü (artı sahipsiz payların `%50`'si Birikimli Hazineye). `v2.4.0.0` itibarıyla paylaşımlı Masternode'ların (`CProRegTx` v3) `1..5` değiştirilemez `vPayees` payları da deterministik 128-bit tam sayı bölüşümüyle doğrudan `rewarddb` içinde birikir.
+> **`v2.3.1.0` (`71009`, [KTIP-0016](./KTIP-0016_Role_Separation_Simplification_TR.md)), `v2.4.0.0` (`71011`, [KTIP-0013](./KTIP-0013_Trustless_Shared_Masternodes_TR.md)), `v2.5.0.0` (`7db263a8e`) ve `v2.6.0.0` (`71013` / min eş `71012`) Güncellemesi:** `15 -> 3` `Consensus::UpgradeIndex` birleştirmesi kapsamında bağımsız `UPGRADE_REWARD_LEDGER` bayrağı kalıcı Blok-1 **`BASE_NETWORK`** kapsamına alınmıştır (`IsRewardLedgerActive(nHeight) = (nHeight >= 1)` — Mainnet, Testnet ve Regtest'te doğrudan aktif). Blok 200 (`UPGRADE_MODELD`) sonrası Model D birikimli yönlendirmesi kararlı durumda (`M >= 25`) **`45 / 35 / 20` dağılımını** izler: **`%10`** Pasif MN, en fazla **`%35`** İmzacı Odaklı LLMQ (**Mainnet `202+`**, Testnet/Regtest `201+` bloklarında zorunlu `"KTLQ"` imzacıları; `M < 25` iken `%35 * max(1, M) / 25` ölçeğinde artar ve kalan pay sıfır enflasyonla 1:1 ADAM madencilerine aktarılır), **`%35+`** `10` koltuklu ADAM madencileri (`5` Coin-Lock + `5` Free Entry) ve **`%3`** PoS Koordinatörü (artı sahipsiz payların `%50`'si Birikimli Hazineye). `v2.4.0.0` itibarıyla paylaşımlı Masternode'ların (`CProRegTx` v3) `1..5` değiştirilemez `vPayees` payları da deterministik 128-bit tam sayı bölüşümüyle doğrudan `rewarddb` içinde birikir. `v2.5.0.0` (`7db263a8e`) ile açılıştaki yardımcı veritabanı kurtarması (`AppInit2` / `ReplayAuxDatabasesForward`), kalıcı `'U'` geri alma kayıtlarını kullanarak `chainstate` önüne geçmiş (veya `mapBlockIndex`'te bulunmayan) `rewarddb` uçlarını otomatik olarak geri sarar.
 
 ---
 
@@ -50,7 +50,7 @@ Buna karşılık tüm kullanıcıları günde yalnızca `1` ödeme almaya zorlam
 
 ### 2. Ödeme Yönlendirme Tablosu: Doğrudan vs. Birikimli
 
-`BASE_NETWORK` aktif tüm bloklarda (`H >= 1`; `45 / 35 / 20` Model D dağılımı `UPGRADE_MODELD = 200` ile, 1-blok gecikmeli `"KTLQ"` imzacı yönlendirmesi `201+` ile devreye girer):
+`BASE_NETWORK` aktif tüm bloklarda (`H >= 1`; `45 / 35 / 20` Model D dağılımı `UPGRADE_MODELD = 200` ile, 1-blok gecikmeli `"KTLQ"` imzacı yönlendirmesi **Mainnet `202+`** / Testnet & Regtest `201+` bloklarında devreye girer):
 
 | Pay | Yönlendirme | Yerleşim Mekanizması |
 |---|---|---|
@@ -114,6 +114,7 @@ $$\text{nMoneySupply}(H) + \text{TotalAccrued}(H) + \text{PendingEpochTreasury}(
 
 - **Depolama (`<datadir>/rewarddb`):** `CRewardLedgerManager` ([src/evo/rewardledger.h](../../src/evo/rewardledger.h) / [src/evo/rewardledger.cpp](../../src/evo/rewardledger.cpp)) tarafından yönetilen ayrı LevelDB (`'R'` hesaplar, `'U'` blok undo kayıtları, `'M'` uç metaverisi `tipBlockHash`/`tipHeight`/`nTotalAccrued`).
 - **Atomik İşleme ve Geri Alma:** `ConnectBlock`, `UpdateCoins` öncesinde salt-okunur `PrepareBlock` çalıştırır, `GetExpectedBlockMintLimit` sonrası `CommitBlock` (`CDBBatch`) ile `evodb` commit'i yanında atomik yazar. `DisconnectBlock` ise `UndoBlock(blockHash, expectedPrevHash, fVerifyingBlocks)` ile yalnızca uçtaki bloğun geri alınmasını zorunlu kılar.
+- **Açılışta Crash-Ahead Otomatik Geri Sarma (`v2.5.0.0`, `7db263a8e`):** Beklenmeyen kapanma sonrası `rewarddb` ucu `chainstate` önüne geçmişse (veya `mapBlockIndex`'te bulunmayan bir uç içeriyorsa), `AppInit2` (`src/init.cpp`) tarafından çağrılan `ReplayAuxDatabasesForward` (`src/main.cpp`), ileri tekrar (replay) öncesinde kalıcı `'U'` undo kayıtlarıyla `rewardLedgerManager->UndoBlock(..., /*fMemoryOnly=*/false)` işlemini yineleyerek aktif `chainstate` atasına otomatik geri sarar.
 - **`VerifyDB` Güvenliği:** Başlangıçtaki `VerifyDB` kontrolünde (`fVerifyingBlocks = true`) `CRewardLedgerManager` yalnızca bellekte (`mapMemoryVerifyUndos`, `fVerifyDirty = true`) çalışır ve `~SecVerifyingBlocks()` çıkışında `ReloadFromDiskIfDirty()` ile diski temiz yükler.
 - **Kilit Sırası Disiplini:** Kesin sıra `cs_main -> cs_wallet -> rewardLedgerManager::cs` şeklindedir. `CRewardLedgerManager` hiçbir zaman `cs_main`, `cs_wallet` veya `deterministicMNManager->cs` almaz.
 

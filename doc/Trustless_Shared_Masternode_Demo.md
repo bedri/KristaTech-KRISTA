@@ -2,7 +2,7 @@
 
 **Five independent users who do not trust each other can co-fund a single `4,200 KRISTA` Masternode without handing custody of their keys or principal to any pool operator, coordinator, or majority collusion.**
 
-Unlike conventional Masternode projects where shared MN pools rely on custodial websites, pooled hot wallets, or `M-of-N` multisig majorities capable of sweeping collateral, KristaTech (`v2.4.0.0`, Protocol `71011`, `MIN_PEER_PROTO_VERSION = 71010`) enforces trustlessness at consensus using **Bitcoin Taproot**, **`MuSig2` (`BIP-327`)**, **`OP_CHECKTEMPLATEVERIFY` (`OP_CTV`, `BIP-119`)**, **`OP_CHECKSEQUENCEVERIFY` (`CSV`, `BIP-68/112`)**, and on-chain **`KTIP-0015` `rewarddb`** splitting.
+Unlike conventional Masternode projects where shared MN pools rely on custodial websites, pooled hot wallets, or `M-of-N` multisig majorities capable of sweeping collateral, KristaTech (`v2.6.0.0`, Protocol `71013`, `MIN_PEER_PROTO_VERSION = 71012`, `SHMN_OFFER_PROTO_VERSION = 71011`, `SHMN_JOIN_PROTO_VERSION = 71013`) enforces trustlessness at consensus using **Bitcoin Taproot**, **`MuSig2` (`BIP-327`)**, **`OP_CHECKTEMPLATEVERIFY` (`OP_CTV`, `BIP-119`)**, **`OP_CHECKSEQUENCEVERIFY` (`CSV`, `BIP-68/112`)**, and on-chain **`KTIP-0015` `rewarddb`** splitting.
 
 ---
 
@@ -182,7 +182,7 @@ kristatech-cli protx update_registrar_shared "$PRO_TX_HASH" "$NEW_OP_BLS_PUB" "$
 ### Step 6 — Exit Paths (Instant Cooperative vs Unilateral `OP_CTV` Rescue)
 
 - **Instant Cooperative Exit (`build_coop_exit` / `finalize_coop_exit`, Zero Wait):** When all 5 co-owners agree, run `sharedmn build_coop_exit` $\rightarrow$ BIP-327 `MuSig2` (`nonce_gen`, `partial_sign`, `aggregate` for a `64B` key-path Schnorr witness) $\rightarrow$ `sharedmn finalize_coop_exit` and broadcast immediately without waiting `csv_lock`.
-- **Qt Desktop Wallet Wizard & Open Offers Discovery:** Open **Masternodes** in `kristatech-qt` (footer button **+ Create / Join Shared MN**, or open the **Shared** sub-tab toolbar **+ Start New Shared MN**) to browse live P2P `shmnoffer` (`KTSMOFFER1:`) offers (or import via **Paste Offer (`KTSMOFFER1`)** / `.ktsm`) and run the 5-step wizard (`SharedMNWizardDialog` with `KTSM1:` / `.ktsm` packages, independent `verify_vault` gate, mandatory `decodepsbt` client-side audit gate, two-round `MuSig2`, 3-of-5 operator rotation, cooperative exit, and CSV-gated CTV rescue).
+- **Qt6 Desktop Wallet Wizard & P2P Marketplace (`71013`):** Open **Masternodes** in `kristatech-qt` (footer **`+ Create / Join Shared MN`**, or open the **Shared** tab toolbar with **`Paste Code`** for `KTSMOFFER1:`/`KTSMJOIN1:`, **`Open .ktsm`**, **`Open Wizard`**, and **`+ Publish Offer`** defaulting to `8,640` blocks / 3 days). Browse the 3-sub-tab marketplace (**`Open Offers`** card view with `Eligible Only` balance filter, **`Quick Join`** broadcasting `shmnjoin` / `KTSMJOIN1:`, and **`Cancel Offer`** broadcasting `shmnocancel`; **`Active Shared MN`**; and **`Sessions & Requests`** with **`Accept & Add`**), persisted atomically in `<datadir>/sharedmn_offers.dat` (`KTSM` v1). Launch the 5-step wizard (`SharedMNWizardDialog` with `KTSM1:` / `.ktsm` packages, independent `verify_vault` gate, mandatory `decodepsbt` client-side audit gate, two-round `MuSig2`, `3-of-5` operator rotation, cooperative exit, and CSV-gated CTV rescue).
 - **Unilateral Rescue (After `csv_lock` = `43,200` Blocks):** Even if 4 partners permanently vanish, **any single surviving wallet** executes:
 
 ```bash
@@ -206,7 +206,7 @@ python3 contrib/demos/trustless_shared_mn_demo.py
 ./src/test/test_kristatech --run_test=rpc_protx_tests/rpc_sharedmn_5owner_full_lifecycle_e2e --log_level=test_suite
 ```
 
-### Verified Live Capture Highlights (`v2.4.0.0`, Protocol `71011`, `11.13s`)
+### Verified Live Capture Highlights *(Historical capture on `v2.4.0.0`, Protocol `71011`, `11.13s`)*
 
 | Stage | Live Verified Fact / Cryptographic Proof |
 |---|---|
@@ -224,14 +224,14 @@ python3 contrib/demos/trustless_shared_mn_demo.py
 
 ## Bitcointalk Showcase BBCode (Ready to Paste — Board 159)
 
-Replace `<GITHUB_ORG>` below with the final public GitHub username or organization before posting to Bitcointalk (`[ANN]` / Board 159):
+Ready to paste directly into Bitcointalk (`[ANN]` / Board 159):
 
 ```bbcode
 [center]
-[size=18pt][b][color=#4A6AB0]KristaTech (KRISTA) v2.4.0.0 — Trustless Shared Masternodes (KTIP-0013 Rev 3)[/color][/b][/size]
-[size=12pt][b]5 Strangers. 1 Masternode (4,200 KRISTA). Zero Custodial Pool Risk.[/b][/size]
+[size=18pt][b][color=#4A6AB0]KristaTech (KRISTA) v2.6.0.0 — Trustless Shared Masternodes (KTIP-0013 Rev 3)[/color][/b][/size]
+[size=12pt][b]5 Strangers. 1 Masternode (4,200 KRISTA). Zero Custodial Pool Risk. (Proto 71013 | min 71012)[/b][/size]
 
-[url=https://github.com/<GITHUB_ORG>/KristaTech-KRISTA/blob/develop/doc/media/krista_ktip0013_trustless_shared_mn_demo_en.mp4][img]https://raw.githubusercontent.com/<GITHUB_ORG>/KristaTech-KRISTA/develop/doc/media/krista_ktip0013_trustless_shared_mn_demo_en.gif[/img][/url]
+[url=https://github.com/bedri/KristaTech-KRISTA/blob/develop/doc/media/krista_ktip0013_trustless_shared_mn_demo_en.mp4][img]https://raw.githubusercontent.com/bedri/KristaTech-KRISTA/develop/doc/media/krista_ktip0013_trustless_shared_mn_demo_en.gif[/img][/url]
 [i](Watch full 1080p MP4 demo & reproduction guide in the repository: doc/Trustless_Shared_Masternode_Demo.md)[/i]
 [/center]
 
@@ -249,7 +249,7 @@ Traditional shared Masternode setups force partners to deposit collateral into a
 [/list]
 
 [b][color=#2B6CB0]Live Verified On-Chain Proof (Not Slideware — Reproduce in 11 Seconds!)[/color][/b]
-Run [tt]python3 contrib/demos/trustless_shared_mn_demo.py[/tt] against 5 real [tt]kristatechd v2.4.0.0[/tt] daemons:
+Run [tt]python3 contrib/demos/trustless_shared_mn_demo.py[/tt] against 5 real [tt]kristatechd[/tt] daemons [i](sample capture recorded on v2.4.0.0 / Proto 71011; current release v2.6.0.0 / Proto 71013)[/i]:
 [code]
 • Taproot Vault (5/5 Verified) : ktrt1pdegxe0lt4a0wgavm3njvttw05lsj2dm6fww668jhpd9c6v4vt4hq70ucwg
 • OP_CTV Template Hash         : 36b2f281307184376344a250a088f189eec224e22efe9cc0dead26b97907d925

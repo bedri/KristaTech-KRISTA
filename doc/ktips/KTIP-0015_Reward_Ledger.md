@@ -6,10 +6,10 @@
 - **Status**: Implemented (`v2.2.0.0`, `PROTOCOL_VERSION = 71007`; consolidated into `BASE_NETWORK` in `v2.3.1.0`, `PROTOCOL_VERSION = 71009`)
 - **Type**: Consensus & Protocol Upgrade (`BASE_NETWORK` / `rewarddb`; originally `UPGRADE_REWARD_LEDGER` in `v2.2.0.0`)
 - **Created**: 2026-12-01
-- **Updated by**: [KTIP-0016](./KTIP-0016_Role_Separation_Simplification.md) (`v2.3.1.0`, `PROTOCOL_VERSION = 71009`), [KTIP-0013](./KTIP-0013_Trustless_Shared_Masternodes.md) (`v2.4.0.0`, `PROTOCOL_VERSION = 71011`, `MIN_PEER_PROTO_VERSION = 71010`)
+- **Updated by**: [KTIP-0016](./KTIP-0016_Role_Separation_Simplification.md) (`v2.3.1.0`, `PROTOCOL_VERSION = 71009`), [KTIP-0013](./KTIP-0013_Trustless_Shared_Masternodes.md) (`v2.4.0.0`, `PROTOCOL_VERSION = 71011`, `MIN_PEER_PROTO_VERSION = 71010`; extended in `v2.6.0.0`, `PROTOCOL_VERSION = 71013`, `MIN_PEER_PROTO_VERSION = 71012`)
 
 > [!NOTE]
-> **Updated in `v2.3.1.0` (`71009`, [KTIP-0016](./KTIP-0016_Role_Separation_Simplification.md)) & `v2.4.0.0` (`71011`, [KTIP-0013](./KTIP-0013_Trustless_Shared_Masternodes.md)):** During the `15 -> 3` `Consensus::UpgradeIndex` consolidation, the standalone `UPGRADE_REWARD_LEDGER` enum flag was folded into permanent Block-1 **`BASE_NETWORK`** (`IsRewardLedgerActive(nHeight) = (nHeight >= 1)` on Mainnet, Testnet, and Regtest). Post-Block-200 (`UPGRADE_MODELD`) Model D accrued routing follows the steady-state (`M >= 25`) **`45 / 35 / 20` split**: **`10%`** Passive MN, up to **`35%`** Signer-Only LLMQ (`"KTLQ"` signers; scales linearly as `35% * max(1, M) / 25` when `M < 25` with zero-inflation surplus shifted 1:1 to ADAM miners), **`35%+`** `10`-seat ADAM miners (`5` Coin-Lock + `5` Free Entry), plus **`3%`** PoS Coordinator (and `50%` of unclaimed slots to Accrued Treasury). In `v2.4.0.0`, shared Masternodes (`CProRegTx` v3) accrue their `1..5` immutable `vPayees` shares directly inside `rewarddb` via deterministic 128-bit integer splitting (`L-1` conservation exact to the satoshi, zero per-block UTXO bloat).
+> **Updated in `v2.3.1.0` (`71009`, [KTIP-0016](./KTIP-0016_Role_Separation_Simplification.md)), `v2.4.0.0` (`71011`, [KTIP-0013](./KTIP-0013_Trustless_Shared_Masternodes.md)), `v2.5.0.0` (`7db263a8e`), & `v2.6.0.0` (`71013` / min peer `71012`):** During the `15 -> 3` `Consensus::UpgradeIndex` consolidation, the standalone `UPGRADE_REWARD_LEDGER` enum flag was folded into permanent Block-1 **`BASE_NETWORK`** (`IsRewardLedgerActive(nHeight) = (nHeight >= 1)` on Mainnet, Testnet, and Regtest). Post-Block-200 (`UPGRADE_MODELD`) Model D accrued routing follows the steady-state (`M >= 25`) **`45 / 35 / 20` split**: **`10%`** Passive MN, up to **`35%`** Signer-Only LLMQ (`"KTLQ"` signers enforced at **`202+` Mainnet** / `201+` Testnet & Regtest; scales linearly as `35% * max(1, M) / 25` when `M < 25` with zero-inflation surplus shifted 1:1 to ADAM miners), **`35%+`** `10`-seat ADAM miners (`5` Coin-Lock + `5` Free Entry), plus **`3%`** PoS Coordinator (and `50%` of unclaimed slots to Accrued Treasury). In `v2.4.0.0`, shared Masternodes (`CProRegTx` v3) accrue their `1..5` immutable `vPayees` shares directly inside `rewarddb` via deterministic 128-bit integer splitting (`L-1` conservation exact to the satoshi, zero per-block UTXO bloat). In `v2.5.0.0` (`7db263a8e`), startup aux-DB recovery (`AppInit2` / `ReplayAuxDatabasesForward`) automatically unwinds unindexed crash-ahead `rewarddb` tips via persisted `'U'` undo records.
 
 ---
 
@@ -50,7 +50,7 @@ At the same time, forcing everyone onto a once-per-day epoch payout breaks the U
 
 ### 2. Payout Routing: Direct vs. Accrued
 
-At every active block `H >= 1` (`BASE_NETWORK`, with `45 / 35 / 20` Model D splits activating at `UPGRADE_MODELD = 200` and lag-1 `"KTLQ"` signer routing at `201+`):
+At every active block `H >= 1` (`BASE_NETWORK`, with `45 / 35 / 20` Model D splits activating at `UPGRADE_MODELD = 200` and lag-1 `"KTLQ"` signer routing enforced at **`202+` Mainnet** / `201+` Testnet & Regtest):
 
 | Share | Routing | Settlement Mechanism |
 |---|---|---|
@@ -127,6 +127,7 @@ $$\text{nMoneySupply}(H) + \text{TotalAccrued}(H) + \text{PendingEpochTreasury}(
   - `'U' || blockHash -> CRewardLedgerUndo`
   - `'M' || "tip" -> CRewardLedgerTipMeta` (`tipBlockHash`, `tipHeight`, `nTotalAccrued`)
 - **Atomic Commits & Reorgs:** `ConnectBlock` runs read-only `PrepareBlock` prior to `UpdateCoins`, verifies `GetExpectedBlockMintLimit(..., &rewardAccounting)` and `IsBlockValueValid`, and atomically commits `CommitBlock` (`CDBBatch`) alongside `evodb`. `DisconnectBlock` calls `UndoBlock(blockHash, expectedPrevHash, fVerifyingBlocks)` enforcing strict tip-hash alignment.
+- **Startup Crash-Ahead Auto-Unwind (`v2.5.0.0`, `7db263a8e`):** If `rewarddb` persisted a tip ahead of `chainstate` (or an unindexed tip absent from `mapBlockIndex`) during an unclean shutdown, `AppInit2` (`src/init.cpp`) invokes `ReplayAuxDatabasesForward` (`src/main.cpp`), which iteratively calls `rewardLedgerManager->UndoBlock(..., /*fMemoryOnly=*/false)` using persisted `'U'` undo records to unwind back to the active `chainstate` ancestor before replaying forward.
 - **`VerifyDB` Safety:** During startup `VerifyDB` rollback/reconnect verification (`fVerifyingBlocks = true`), `CRewardLedgerManager` operates strictly in memory (`mapMemoryVerifyUndos`, `fVerifyDirty = true`) and restores cleanly via `ReloadFromDiskIfDirty()` in `~SecVerifyingBlocks()`, never corrupting disk state.
 - **Lock Order Discipline:** Strict `cs_main -> cs_wallet -> rewardLedgerManager::cs`. `CRewardLedgerManager` never acquires `cs_main`, `cs_wallet`, or `deterministicMNManager->cs`.
 

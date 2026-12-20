@@ -73,7 +73,7 @@ your kristatechd's P2P listen port (27999 by default on mainnet, 27989 on testne
 
 In a typical situation, where you're only reachable via Tor, this should suffice:
 
-	./kristatechd -proxy=127.0.0.1:9050 -externalip=kristazj6l4cvo2fxy.onion -listen
+	./kristatechd -proxy=127.0.0.1:9050 -externalip=fya3xhiopjavbhx6dngbz3uswesihllyebstgmnzoznozjiuoxbwplid.onion -listen
 
 (obviously, replace the .onion address with your own). It should be noted that you still
 listen on all devices and another node could establish a clearnet connection, when knowing
@@ -91,13 +91,15 @@ and open port 27999 on your firewall (or use -upnp).
 If you only want to use Tor to reach .onion addresses, but not use it as a proxy
 for normal IPv4/IPv6 communication, use:
 
-	./kristatechd -onion=127.0.0.1:9050 -externalip=kristazj6l4cvo2fxy.onion -discover
+	./kristatechd -onion=127.0.0.1:9050 -externalip=fya3xhiopjavbhx6dngbz3uswesihllyebstgmnzoznozjiuoxbwplid.onion -discover
 
 ## 3. Automatically listen on Tor
 
-Starting with Tor version 0.2.7.1 it is possible, through Tor's control socket
-API, to create and destroy 'ephemeral' hidden services programmatically.
-KristaTech Core has been updated to make use of this.
+Starting with Tor version `0.3.3.6` it is possible, through Tor's control socket
+API, to create and destroy **Tor v3 (`ED25519-V3`)** ephemeral hidden services
+programmatically. KristaTech Core uses `NEW:ED25519-V3` exclusively; legacy Tor v2
+(`RSA1024`) onion addresses and keys are rejected/ignored and replaced with an
+`ED25519-V3` key.
 
 This means that if Tor is running (and proper authentication has been configured),
 KristaTech Core automatically creates a hidden service to listen on. This will positively

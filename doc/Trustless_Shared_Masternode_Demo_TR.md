@@ -2,7 +2,7 @@
 
 **Birbirini hiç tanımayan ve güvenmeyen 5 bağımsız kullanıcı, anahtarlarını veya anapara emanetini hiçbir havuz operatörüne, koordinatöre ya da çoğunluk koalisyonuna devretmeden tek bir `4,200 KRISTA` Masternode kurabilir.**
 
-Klasik Masternode projelerindeki paylaşımlı havuzlar merkezi web sitelerine, emanet cüzdanlara veya çoğunluğun (`M-of-N`) anlaşarak fonu çekebildiği multisig kurgulara dayanır. KristaTech (`v2.4.0.0`, Protokol `71011`, `MIN_PEER_PROTO_VERSION = 71010`), emanetsizliği doğrudan konsensüs katmanında zorunlu kılar: **Bitcoin Taproot**, **`MuSig2` (`BIP-327`)**, **`OP_CHECKTEMPLATEVERIFY` (`OP_CTV`, `BIP-119`)**, **`OP_CHECKSEQUENCEVERIFY` (`CSV`, `BIP-68/112`)** ve zincir içi **`KTIP-0015` `rewarddb`** pay defteri.
+Klasik Masternode projelerindeki paylaşımlı havuzlar merkezi web sitelerine, emanet cüzdanlara veya çoğunluğun (`M-of-N`) anlaşarak fonu çekebildiği multisig kurgulara dayanır. KristaTech (`v2.6.0.0`, Protokol `71013`, `MIN_PEER_PROTO_VERSION = 71012`, `SHMN_OFFER_PROTO_VERSION = 71011`, `SHMN_JOIN_PROTO_VERSION = 71013`), emanetsizliği doğrudan konsensüs katmanında zorunlu kılar: **Bitcoin Taproot**, **`MuSig2` (`BIP-327`)**, **`OP_CHECKTEMPLATEVERIFY` (`OP_CTV`, `BIP-119`)**, **`OP_CHECKSEQUENCEVERIFY` (`CSV`, `BIP-68/112`)** ve zincir içi **`KTIP-0015` `rewarddb`** pay defteri.
 
 ---
 
@@ -182,7 +182,7 @@ kristatech-cli protx update_registrar_shared "$PRO_TX_HASH" "$NEW_OP_BLS_PUB" "$
 ### Adım 6 — Çıkış Senaryoları (Anında İşbirlikçi vs Tek Taraflı `OP_CTV` Kurtarma)
 
 - **Anında İşbirlikçi Çıkış (`build_coop_exit` / `finalize_coop_exit`, Bekleme Yok):** Tüm 5 ortak anlaşarak `sharedmn build_coop_exit` $\rightarrow$ BIP-327 `MuSig2` $\rightarrow$ `sharedmn finalize_coop_exit` adımlarıyla `csv_lock` beklemeden teminatı anında böler.
-- **Qt Masaüstü Cüzdan Sihirbazı ve Açık Teklif Keşfi:** `kristatech-qt` içinde **Masternode'lar** ekranındaki **+ Paylaşımlı MN Oluştur / Katıl** butonundan (veya **Paylaşımlı** alt sekmesindeki **+ Yeni Paylaşımlı MN Başlat** araç çubuğu butonundan) canlı P2P `shmnoffer` (`KTSMOFFER1:`) açık tekliflerini inceleyebilir (veya **Teklif Yapıştır (`KTSMOFFER1`)** / `.ktsm` dosyası ile içe aktarabilir) ve 5 adımlı emanetsiz sihirbazı (`KTSM1:`, zorunlu yerel `verify_vault` ve `decodepsbt` denetimi, iki turlu `MuSig2`, 3-of-5 operatör değişikliği, anında ortak çıkış ve CTV acil çıkış) yönetebilirsiniz.
+- **Qt6 Masaüstü Cüzdan Sihirbazı ve P2P Pazar Yeri (`71013`):** `kristatech-qt` içinde **Masternodes** alt çubuğundaki **`+ Create / Join Shared MN`** düğmesinden (veya **Shared** sekmesi üst araç çubuğundaki **`Kod Yapıştır`** [`KTSMOFFER1:`/`KTSMJOIN1:`], **`.ktsm Aç`**, **`Sihirbazı Aç`** ve varsayılan `8.640` blok / 3 günlük **`+ Açık İlan Yayınla`** düğmelerinden) 3 alt sekmeli P2P pazar yerini (**`Açık İlanlar`** — `Sadece Bakiyeme Uygun` filtresi, `shmnjoin` / `KTSMJOIN1:` yayınlayan **`Tek Tıkla Katıl`** ve `shmnocancel` yayınlayan **`İlanı İptal Et`**; **`Aktif Paylaşımlı MN`**; **`Oturumlarım & İstekler`** — **`Kabul Et & Ekle`**) açabilirsiniz. İlan/istek/iptal havuzu `<datadir>/sharedmn_offers.dat` (`KTSM` v1) dosyasına atomik olarak kaydedilir; 5 adımlı sihirbaz (`KTSM1:`, zorunlu yerel `verify_vault` ve `decodepsbt` denetimi, iki turlu `MuSig2`, 3-of-5 operatör değişikliği, anında ortak çıkış ve CTV acil çıkış) doğrudan buradan yönetilir.
 - **Tek Taraflı Kurtarma (`csv_lock` = `43,200` Blok Sonrası):** 4 ortak tamamen kaybolsa bile **hayatta kalan tek bir ortak** şu komutla tüm ortakların payını iade eder:
 
 ```bash
@@ -206,7 +206,7 @@ python3 contrib/demos/trustless_shared_mn_demo.py
 ./src/test/test_kristatech --run_test=rpc_protx_tests/rpc_sharedmn_5owner_full_lifecycle_e2e --log_level=test_suite
 ```
 
-### Gerçek Koşuda Yakalanan Canlı Doğrulama Çıktıları (`v2.4.0.0`, Protokol `71011`, `11.13 sn`)
+### Gerçek Koşuda Yakalanan Canlı Doğrulama Çıktıları *(`v2.4.0.0`, Protokol `71011`, `11.13 sn` tarihsel yakalama)*
 
 | Aşama | Canlı Doğrulanmış Kriptografik / Zincir Çıktısı |
 |---|---|

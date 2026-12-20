@@ -56,7 +56,7 @@ Build KristaTech Core
 
         make check
 
-5.  You can also create a .dmg that contains the .app bundle (optional):
+4.  You can also create a .dmg that contains the .app bundle (optional):
 
         make deploy
 
@@ -69,7 +69,7 @@ disable-wallet mode with:
 
     ./configure --disable-wallet
 
-In this case there is no dependency on Berkeley DB 4.8.
+In this case there is no dependency on Berkeley DB 4.8 or SQLite3.
 
 Running
 -------
@@ -100,12 +100,14 @@ Other commands:
 Notes
 -----
 
-* Tested on OS X 10.10 Yosemite through macOS 10.13 High Sierra on 64-bit Intel processors only.
+* Modern macOS builds target current macOS releases on 64-bit Intel (`x86_64`) and Apple Silicon (`arm64`) using current Xcode Command Line Tools, Qt 6 (`qt@6`), SQLite3, and `blst`.
 
 * Building with downloaded Qt binaries is not officially supported. See the notes in [#7714](https://github.com/bitcoin/bitcoin/issues/7714)
 
-Deterministic macOS DMG Notes
------------------------------
+Deterministic macOS DMG Notes (Legacy / Historical Reference)
+-------------------------------------------------------------
+
+> **Note:** The Gitian / Xcode 7.3.1 / `MacOSX10.11.sdk` instructions below are retained as historical upstream context and are superseded for modern KristaTech Core v2.6.0.0 Qt 6 builds. For current macOS releases, build natively with current Xcode Command Line Tools and Qt 6 (via Homebrew or `depends`), then package with `make deploy`.
 
 Working macOS DMGs are created in Linux by combining a recent clang,
 the Apple binutils (ld, ar, etc) and DMG authoring tools.

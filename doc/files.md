@@ -10,7 +10,9 @@ chainstate/*        | blockchain state database (LevelDB); since 0.8.0
 evodb/*             | deterministic KTDIP3 masternode & special-tx state database (LevelDB); tracks CDeterministicMNManager & CCoinsView diffs
 rewarddb/*          | KTIP-0015 deterministic accrued reward ledger database (LevelDB)
 scripts/*           | MESCAL ScriptDB persistent metadata database (LevelDB)
-balances/settings?   | ...
+sharedmn_offers.dat | KTIP-0013 Shared Masternode marketplace persistence (`KTSM` v1 binary, atomic temp-file rename; stores offers, join requests, and cancel tombstones)
+sharedmn_sessions/* | Qt local KTIP-0013 Shared Masternode session drafts
+anchors.dat         | outbound block-relay-only anchor peer addresses dumped on shutdown and deleted on startup for eclipse protection
 backups/*           | automatic wallet backups created on startup
 database/*          | BDB database environment for Berkeley DB wallets inside $DATADIR
 db.log              | Berkeley DB wallet database log file inside $DATADIR
@@ -23,8 +25,8 @@ indexes/coinstats/* | per-block `MuHash3072` UTXO set commitment & coin statisti
 activemasternode.conf | contains aliases, operator ECDSA private keys, and optional BLS private keys (`alias privkey [bls_privkey_hex]`) for single-IP multi-masternode hot nodes (used with `masternode=1`)
 masternode.conf.migrated | archived legacy cold controller config created with `0600` permissions after automatic one-time migration into `wallet.dat` (`mnmeta` + encrypted keystore)
 peers.dat           | peer IP address database (custom format, with BIP-155 ADDRv2 & ASMap support); since 0.7.0
-wallets/*           | default multi-wallet directory (`-walletdir`); holds named Berkeley DB or SQLite3 (`3.46.1`) wallets
-wallet.dat          | personal wallet (Berkeley DB 4.8 or SQLite3 backend, lossless migration via `migratewallet`) storing keys, BLS keys, descriptors (`desc`), encrypted operator keys, local MN controller drafts/aliases (`mnmeta`), BIP-352 Silent Payment state (`spmeta`/`splabel`/`spkey`), and transactions
+wallets/*           | default multi-wallet directory (`-walletdir`); holds named SQLite3 (`3.46.1`, default for new wallets) or Berkeley DB (`-legacywallet`) wallets
+wallet.dat          | personal wallet (SQLite3 backend by default for newly created wallets; Berkeley DB 4.8 with `-legacywallet`, lossless in-place migration via `migratewallet`) storing keys, BLS keys, descriptors (`desc`), encrypted operator keys, local MN controller drafts/aliases (`mnmeta`), BIP-352 Silent Payment state (`spmeta`/`splabel`/`spkey`), and transactions
 .cookie             | session RPC authentication cookie (written at start when cookie authentication is used, deleted on shutdown): since 0.12.0
 onion_private_key   | cached Tor hidden service private key for `-listenonion`: since 0.12.0
 chainstate/* (keys) | includes UTXO set plus persistent ADAM registration cache (`adamregcache_v5`) and PoBLS key pins (`PinBLSPubKey`)

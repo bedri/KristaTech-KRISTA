@@ -1,4 +1,4 @@
-# KristaTech (KRISTA) Hazine Yönetişim Şartnamesi ve Şeffaflık Standardı (`v2.4.0.0`)
+# KristaTech (KRISTA) Hazine Yönetişim Şartnamesi ve Şeffaflık Standardı (`v2.6.0.0`)
 
 ## 1. Amaç ve Temel İlke
 Bağımsız bir Layer-1 ağının uzun ömürlü olabilmesi için güvenlik denetimleri (audit), bug bounty programları, halka açık block explorer'lar, seed sunucuları ve borsa entegrasyonları sürdürülebilir bütçe gerektirir. Buna karşın topluluk, hesap vermeyen "kara kutu" geliştirici vergilerine haklı olarak karşı çıkar.
@@ -38,7 +38,7 @@ $H \ge nTreasuryGovernanceStartHeight$ yüksekliğinde `DeveloperFundAddress()` 
 
 ### 2.4 `strTreasuryPubKey` Soğuk Saklama ve Uzun Vadeli Yol Haritası
 - `strTreasuryPubKey` Mainnet'te tekil bir secp256k1 anahtarı olduğu için, çevrimdışı soğuk ortamda ve çok parçalı fiziksel yedeklerle (anahtar kaybının fonu kalıcı kilitlememesi için) muhafaza edilir.
-- `v2.4.0.0` protokol kararlılığını bozan gereksiz hard-fork'lardan kaçınmak adına mevcut konsensüs korunur; uzun vadede planlı bir yükseltmede eşikli/Taproot script yapısına geçilebilir. Bugünden itibaren ise onaylanan tüm bütçeler doğrudan halka açık, zaman-kilitli **MESCAL Taproot Kasalarına** yönlendirilebilir (Bölüm 5).
+- `v2.6.0.0` protokol kararlılığını bozan gereksiz hard-fork'lardan kaçınmak adına mevcut konsensüs korunur; uzun vadede planlı bir yükseltmede eşikli/Taproot script yapısına geçilebilir. Bugünden itibaren ise onaylanan tüm bütçeler doğrudan halka açık, zaman-kilitli **MESCAL Taproot Kasalarına** yönlendirilebilir (Bölüm 5).
 
 ---
 

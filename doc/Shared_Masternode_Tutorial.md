@@ -53,7 +53,7 @@ flowchart LR
 ## 4. Scenario A: Setup with Known Partners (Alice & Bob)
 
 On both wallets, open the wizard via:  
-**`Masternodes`** → **`Shared`** tab → **`+ Start New Shared MN`**
+**`Masternodes`** → **`Shared`** tab → **`Open Wizard`** *(or click **`+ Create / Join Shared MN`** in the `Masternodes` footer)*
 
 ---
 
@@ -169,16 +169,24 @@ Leave Step 5 untouched while your Masternode is active. Whenever you want to exi
 
 ---
 
-## 5. Scenario B: Finding Co-Owners via Open Offers (`KTSMOFFER1 / P2P`)
+## 5. Scenario B: Finding Co-Owners via the P2P Marketplace (`KTSMOFFER1` / `KTSMJOIN1`)
 
-- **Coordinator:** Check and expand **`4. Optional: Publish Open Offer to Network (Find Partners)`** in Step 1, select a Proof-of-Funds UTXO (`≥ 15` confirmations), enter your Telegram/Matrix handle, and click **`Sign & Publish Offer`**. Check **`Participants complete (mark offer filled)`** once all slots are filled.
-- **Co-Owner:** Open **`Masternodes → Shared`**, browse **Open Shared MN Offers (Available to Join)**, and click **`Join`** (or paste a `KTSMOFFER1:...` string via **`Paste Offer (KTSMOFFER1)`** / **`Paste Code`**). Click **`Create My Identity`**, then send your `KTSM1` to the coordinator via their contact note.
-  *(Watch for the orange `⚠ Long Lock Risk` badge if `csvLock` exceeds `7` days.)*
+The **`Masternodes → Shared`** view provides a **3-sub-tab P2P marketplace** (`PROTOCOL_VERSION = 71013`, persisted locally in `<datadir>/sharedmn_offers.dat`). Its header toolbar offers **`Paste Code`** (accepts `KTSMOFFER1:` or `KTSMJOIN1:`), **`Open .ktsm`**, **`Refresh`**, **`Open Wizard`**, and **`+ Publish Offer`**.
+
+- **Sub-tab 1 — `Open Offers` (Card Marketplace):**
+  - **Coordinator (Publish):** Click **`+ Publish Offer`** in the header toolbar to open the quick-publish modal *(defaults to **`8,640` blocks / ~3 days** CSV lock; or expand **`4. Optional: Publish Open Offer to Network (Find Partners)`** inside Step 1 of the wizard)*, choose a spendable Proof-of-Funds UTXO (`≥ 15` confs), enter an optional contact note (`≤ 64` ASCII chars), and click **`Sign & Broadcast`**. Your own offer cards expose **`View Requests`** and **`Cancel Offer`** (which broadcasts a signed `shmnocancel` tombstone removing the offer and its pending join requests across the network).
+  - **Co-Owner (Discover & Join):** Filter cards by search text, **`Min Slots`**, **`Max Lock`**, **`Max Share`**, or toggle **`Eligible Only`** to show only slots covered by your wallet's single UTXOs (`≥ 15` confs). Click **`Quick Join`** to sign and broadcast a **`shmnjoin` (`KTSMJOIN1:`)** request and automatically create a local session draft — or click **`Open in Wizard`** / **`Copy`** (or import a raw `KTSMOFFER1:` string via **`Paste Code`**). *(Offers with a CSV lock longer than `7` days display a lock-duration warning.)*
+- **Sub-tab 2 — `Active Shared MN`:**
+  - Lists registered on-chain **KTDIP3 v3** Shared Masternodes with quick access to `3-of-5` operator rotation, instant cooperative exit, and emergency CTV exit.
+- **Sub-tab 3 — `Sessions & Requests`:**
+  - **Incoming Join Requests (Applicants to Your Offers):** Review incoming `shmnjoin` (`KTSMJOIN1:`) applications and click **`Accept & Add`** to add an applicant directly into your wizard session.
+  - **My Outgoing Join Requests:** Track join requests you have broadcast to other coordinators.
+  - **My Local Shared MN Sessions:** Resume, open, or delete saved session drafts stored in `<datadir>/sharedmn_sessions/`.
 
 ---
 
 ## 6. FAQ
 
 - **Why does "Create My Identity" produce a `kt1q...` address?** `kt` is KristaTech's **Mainnet** Bech32 prefix (`kt1q...` = SegWit v0, `kt1p...` = Taproot v1). Testnet uses `tk1q...` / `tk1p...`.
-- **Is it safe to paste `KTSM1:` or `KTSMOFFER1:` in public chat?** Yes — they contain zero private keys.
-- **What if I accidentally close the wizard?** Sessions in Steps 1–3 are saved on disk under **Saved Sessions** (and in `Masternodes → Shared`). Only an in-progress MuSig2 `Round 1 → Round 2` session wipes its RAM security code on close; simply click **`Reset Signing Rounds`** (**`Reset Exit Rounds`** in Step 5) with your partners to restart Round 1 cleanly.
+- **Is it safe to paste `KTSM1:`, `KTSMOFFER1:`, or `KTSMJOIN1:` in public chat?** Yes — they contain only public keys, payout addresses, UTXO references, and signed coordination/draft metadata, with **zero private keys**.
+- **What if I accidentally close the wizard?** Sessions in Steps 1–3 are saved on disk under **Saved Sessions** (and under **`Masternodes → Shared → Sessions & Requests`**). Only an in-progress MuSig2 `Round 1 → Round 2` session wipes its RAM security code on close; simply click **`Reset Signing Rounds`** (**`Reset Exit Rounds`** in Step 5) with your partners to restart Round 1 cleanly.

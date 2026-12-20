@@ -40,6 +40,14 @@ Only supports JSON as output format.
 * difficulty : (numeric) the current difficulty
 * verificationprogress : (numeric) estimate of verification progress [0..1]
 * chainwork : (string) total amount of work in active chain, in hexadecimal
+* size_on_disk : (numeric) the estimated size of the block and undo files on disk
+* pruned : (boolean) if the blocks are subject to pruning
+* pruneheight : (numeric) lowest-height complete block stored (only present if `pruned` is true)
+* automatic_pruning : (boolean) whether automatic pruning is enabled (only present if `pruned` is true)
+* prune_target_size : (numeric) the target size in bytes used by pruning (only present if `automatic_pruning` is true)
+* snapshot_base_height : (numeric) base height of a loaded AssumeUTXO snapshot (only present when a snapshot is loaded)
+* snapshot_base_hash : (string) base block hash of a loaded AssumeUTXO snapshot (only present when a snapshot is loaded)
+* upgrades : (object) status of network upgrades and height-gated activations (`activationheight`, `status`, `info`)
 
 #### Query UTXO set
 `GET /rest/getutxos/<checkmempool>/<txid>-<n>/<txid>-<n>/.../<txid>-<n>.<bin|hex|json>`
@@ -80,11 +88,12 @@ Returns various information about the TX mempool.
 Only supports JSON as output format.
 * size : (numeric) the number of transactions in the TX mempool
 * bytes : (numeric) size of the TX mempool in bytes
+* usage : (numeric) total dynamic memory usage for the mempool in bytes
 
 `GET /rest/mempool/contents.json`
 
 Returns transactions in the TX mempool.
-Only supports JSON as output format.
+Only supports JSON as output format. Capped at `MAX_REST_MEMPOOL_TXS = 5000` entries; larger mempools return `400 Bad Request` directing callers to RPC `getrawmempool`.
 
 Risks
 -------------

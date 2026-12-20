@@ -8,6 +8,9 @@
 - **Tarih**: 2026-12-01 (`v2.3.1.0` için 2026-12-03 tarihinde güncellendi)
 - **Güncellediği Öneriler**: [KTIP-0006](./KTIP-0006_Model_D_TR.md), [KTIP-0009](./KTIP-0009_Miner_Registration_Dual_Track_TR.md) ve [KTIP-0015](./KTIP-0015_Reward_Ledger_TR.md) belgelerinin ilgili maddelerini kısmen günceller
 
+> [!NOTE]
+> **Güncel Taban (`v2.6.0.0`, `PROTOCOL_VERSION = 71013`, `MIN_PEER_PROTO_VERSION = 71012`):** Sonraki sürümler bu KTIP-0016 mimarisini `nAdamQuorumResilienceHeight = 16600` (Mainnet; `1` Testnet/Regtest) — epok ortası devirde anlık görüntüden sağ kalan üye sayısı `< 5` olduğunda güncel geçerli MN'lerden tamamlama yapan LLMQ yedeği (`src/llmq.cpp`) ve etkin olmayan/PoSe banlı MN sahip anahtarlarının ADAM madenci havuzundan dışlanması (`src/adam/adam_registration.cpp`, `GetAdamMinerPoolSnapshot`) — ile süresi dolmuş onaylanmamış saf öz-gönderim `TX_ADAM_COINLOCK` işlemlerini cüzdanda otomatik terk eden `CWallet::SweepExpiredCoinLockRegistrations` (`v2.6.0.0`, `96feddaf9`) mekanizmasıyla genişletir.
+
 ---
 
 ## Özet (Abstract)

@@ -2,12 +2,13 @@
 
 ## Supported Versions
 
-Only the latest release on the active Mainnet protocol branch (`develop` / `v2.4.0.0`, Protocol `71011`, `MIN_PEER_PROTO_VERSION = 71010`) receives security updates.
+Only the latest release on the active Mainnet protocol branch (`develop` / `v2.6.0.0`, Protocol `71013`, `MIN_PEER_PROTO_VERSION = 71012`) receives security updates. Peers running `< 71012` (`< v2.4.1.0`) are rejected by `ActiveProtocol()`.
 
 | Version | Protocol Version | Supported |
 | --- | --- | --- |
-| `v2.4.0.x` | `71011` (`min 71010`) | Yes |
-| `< v2.4.0.0` | `<= 71009` | No |
+| `v2.6.0.0` (`develop`) | `71013` (`min 71012`) | Yes |
+| `v2.4.1.0 – v2.6.0.0` (tag `7e83c0987`) | `71012` (`min 71012`) | Superseded (protocol-compatible) |
+| `< v2.4.1.0` | `<= 71011` (rejected by `ActiveProtocol()`) | No |
 
 ## Reporting a Vulnerability
 
@@ -32,7 +33,7 @@ When reporting, please include:
 ## Scope
 
 This policy covers:
-- **KristaTech Core (`kristatechd`, `kristatech-cli`, `kristatech-tx`, `kristatech-qt`):** Consensus (ADAM, PoS + PoL, KTDIP3, Model D, KTIP-0013 Shared Masternodes / `OP_CTV` / `MuSig2` / `BIP-371/373` PSBT / Instant Coop Exit, KTIP-0015/0016, MESCAL v2), P2P (`BIP324` v2 transport, `shmnoffer` `71011`), RPC, and wallet cryptography.
+- **KristaTech Core (`kristatechd`, `kristatech-cli`, `kristatech-tx`, `kristatech-qt`):** Consensus (ADAM, PoS + PoL, KTDIP3, Model D, KTIP-0013 Shared Masternodes / `OP_CTV` / `MuSig2` / `BIP-371/373` PSBT / Instant Coop Exit, KTIP-0015/0016, MESCAL v2), Zero-OpenSSL cryptography (`secp256k1`, `blst`, ChaCha20-Poly1305, SHA-2, AES, MuHash3072), P2P (`BIP-324` v2 transport, `BIP-155` `ADDRv2`, `BIP-330` Erlay, `BIP-339` `WTXIDRELAY`, `shmnoffer` `71011`, `shmnjoin`/`shmnocancel` `71013`), wallet & privacy (`BIP-352` Silent Payments, static SQLite3 backend & `migratewallet`, `BIP-380..390` Output Descriptors, HWI External Signer), sync/storage (`AssumeUTXO`, block pruning, `BIP-157/158` compact block filters), RPC, and wallet/Qt6 security.
 - **Official Ecosystem Repositories:** Electrum SPV Server, Wallet SDK, Light/Browser/Mobile Wallets, Explorer, Website, MESCAL Web, Treasury Portal, Faucet, Masternode Setup, and Miner Manager.
 
 ## Critical Reminders

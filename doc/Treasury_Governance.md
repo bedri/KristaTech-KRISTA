@@ -1,4 +1,4 @@
-# KristaTech (KRISTA) Treasury Governance Charter & Transparency Standard (`v2.4.0.0`)
+# KristaTech (KRISTA) Treasury Governance Charter & Transparency Standard (`v2.6.0.0`)
 
 ## 1. Purpose & Core Principle
 Sustainable Layer-1 infrastructure requires funding for independent security audits, bug bounties, public block explorers, seed nodes, and exchange integrations. At the same time, the community rightly rejects opaque "black-box" developer taxes.
@@ -38,7 +38,7 @@ Neither the core team (`strTreasuryPubKey`) nor Masternodes alone can move a sin
 
 ### 2.4 Cold-Custody Policy & Long-Term Roadmap for `strTreasuryPubKey`
 - Because `strTreasuryPubKey` is a single secp256k1 key on Mainnet, it is maintained strictly in offline cold storage with geographically separated split backups (so key loss cannot permanently lock the treasury).
-- To preserve `v2.4.0.0` protocol stability without unnecessary hard forks, consensus rules remain unchanged; long-term, a scheduled governance upgrade may replace single-key ECDSA custody with a threshold/Taproot script policy. Immediately today, approved treasury disbursements can already be routed into public, timelocked **MESCAL Taproot Vaults** (Section 5).
+- To preserve `v2.6.0.0` protocol stability without unnecessary hard forks, consensus rules remain unchanged; long-term, a scheduled governance upgrade may replace single-key ECDSA custody with a threshold/Taproot script policy. Immediately today, approved treasury disbursements can already be routed into public, timelocked **MESCAL Taproot Vaults** (Section 5).
 
 ---
 

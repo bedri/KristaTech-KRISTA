@@ -53,7 +53,7 @@ flowchart LR
 ## 4. Senaryo A: Tanıdığınız Ortaklarla Adım Adım Kurulum (Ali & Ayşe)
 
 Sihirbazı açmak için her iki cüzdanda da şu yolu izleyin:
-**`Masternodes`** sekmesi → **`Shared`** alt sekmesi → **`+ Yeni Paylaşımlı MN Başlat`**
+**`Masternodes`** sekmesi → **`Shared`** alt sekmesi → **`Sihirbazı Aç`** *(veya `Masternodes` alt çubuğundaki **`+ Create / Join Shared MN`** düğmesi)*
 
 ---
 
@@ -179,13 +179,19 @@ Gerekmediği sürece bu adıma dokunmanıza gerek yoktur. İleride ortaklığı 
 
 ---
 
-## 5. Senaryo B: Ortak Arıyorsanız (Açık İlan / Open Offer)
+## 5. Senaryo B: P2P Pazar Yeri ile Ortak Arama (`KTSMOFFER1` / `KTSMJOIN1`)
 
-Çevrenizde 5 kişi tamamlanmıyorsa ağ üzerinden ilan açabilir veya açık ilanlara katılabilirsiniz:
+**`Masternodes → Shared`** ekranı **3 alt sekmeli P2P pazar yeri** sunar (`PROTOCOL_VERSION = 71013`; yerel olarak `<datadir>/sharedmn_offers.dat` dosyasında saklanır). Üst araç çubuğunda **`Kod Yapıştır`** (`KTSMOFFER1:` veya `KTSMJOIN1:` kabul eder), **`.ktsm Aç`**, **`Yenile`**, **`Sihirbazı Aç`** ve **`+ Açık İlan Yayınla`** düğmeleri bulunur.
 
-- **İlan Açacak Koordinatör:** Adım 1'in en altındaki **`4. İsteğe Bağlı: Açık Teklif Olarak Ağa Yayınla (Ortak Bul)`** kutusunu işaretleyip genişletir, `≥ 15` onaylı fon kanıtı UTXO seçer, Telegram/Matrix iletişim notunu yazar ve **`Teklifi İmzala & Ağa Yayınla`** düğmesine basar. Kendi cüzdanınızdaki katılım dolunca **`Katılımcılar tamamlandı (teklifi dolu işaretle)`** kutucuğunu işaretleyin.
-- **İlana Katılacak Ortak:** **`Masternodes → Shared`** ekranındaki **Açık Paylaşımlı MN Teklifleri (Katılınabilir)** tablosunda ilanın yanındaki **`Katıl`** düğmesine basar *(veya Koordinatörün `KTSMOFFER1:...` kodunu `Teklif Yapıştır (KTSMOFFER1)` / `Kod Yapıştır` ile ekler)*. Sihirbaz kuralları salt okunur olarak otomatik yükler; ortak **`Kimliğim Oluştur`** deyip oluşan `KTSM1` kodunu ilandaki iletişim adresinden Koordinatöre iletir.
-  *(Not: `CSV Kilidi` sütununda `⚠ Uzun Kilit Riski` rozeti görüyorsanız kilit süresi `7` günden uzundur — ortaklardan biri yanıt vermezse acil çıkış için o kadar gün beklemeniz gerekir.)*
+- **1. Alt Sekme — `Açık İlanlar` (Kart Pazar Yeri):**
+  - **İlan Açacak Koordinatör:** Üst araç çubuğundan **`+ Açık İlan Yayınla`** düğmesine tıklayın *(hızlı yayınlama penceresi varsayılan **`8.640` blok / ~3 gün** CSV kilidiyle açılır; isterseniz sihirbaz Adım 1'deki **`4. İsteğe Bağlı: Açık Teklif Olarak Ağa Yayınla (Ortak Bul)`** bölümünü de kullanabilirsiniz)*. `≥ 15` onaylı fon kanıtı UTXO'nuzu seçin, isteğe bağlı iletişim notu (`≤ 64` ASCII karakter) girin ve **`İmzala & Ağa Yayınla`** düğmesine basın. Kendi ilan kartlarınızda **`İstekleri Gör`** ve **`İlanı İptal Et`** (ağ genelinde ilanı ve bağlı katılım isteklerini silen imzalı `shmnocancel` mezar taşı yayınlar) düğmeleri yer alır.
+  - **İlana Katılacak Ortak:** Kartları arama kutusu, **`Min Slot`**, **`Maks Kilit`**, **`Maks Pay`** ve **`Sadece Bakiyeme Uygun`** bakiye uygunluk filtresiyle daraltın. **`Tek Tıkla Katıl`** düğmesine basarak imzalı bir **`shmnjoin` (`KTSMJOIN1:`)** katılım isteği yayınlayın ve otomatik yerel oturum oluşturun — veya **`Sihirbazda Aç`** / **`Kopyala`** seçeneklerini (ya da **`Kod Yapıştır`** ile `KTSMOFFER1:` içe aktarmayı) kullanın. *(Not: Kilit süresi `7` günden uzun ilanlarda uyarı rozeti gösterilir.)*
+- **2. Alt Sekme — `Aktif Paylaşımlı MN`:**
+  - Zincir üstünde kayıtlı **KTDIP3 v3** Paylaşımlı Masternode'ları listeler; 3-of-5 operatör rotasyonu, anlık işbirlikçi çıkış ve acil CTV çıkış işlemlerine hızlı erişim sağlar.
+- **3. Alt Sekme — `Oturumlarım & İstekler`:**
+  - **Gelen Katılım İstekleri (İlanlarınıza Başvuranlar):** İlanlarınıza gelen `shmnjoin` (`KTSMJOIN1:`) başvurularını inceleyip **`Kabul Et & Ekle`** ile adayı doğrudan sihirbaz oturumunuza dahil edin.
+  - **Gönderdiğim Katılım İstekleri:** Başka koordinatörlerin ilanlarına yayınladığınız başvuruları takip edin.
+  - **Yerel Shared MN Oturumlarım:** `<datadir>/sharedmn_sessions/` altındaki kayıtlı oturum taslaklarını açın, devam edin veya silin.
 
 ---
 
@@ -194,8 +200,8 @@ Gerekmediği sürece bu adıma dokunmanıza gerek yoktur. İleride ortaklığı 
 **S: "Kimliğim Oluştur" dediğimde `kt1q...` adresi çıktı, bu Testnet adresi mi?**  
 **C:** Hayır. KristaTech Mainnet'te Legacy adresler `KT...`, Native SegWit adresler **`kt1q...`**, Taproot kasa adresleri **`kt1p...`** ile başlar. Testnet adresleri `tk1q...` / `tk1p...` şeklindedir.
 
-**S: Sohbet uygulamasında `KTSM1:...` veya `KTSMOFFER1:...` kodunu paylaşmak riskli mi?**  
-**C:** Hayır. Bu paketlerde yalnızca genel anahtarlar (pubkey), ödeme adresleri, UTXO kimlikleri ve imzalı/kısmi işlem taslakları bulunur; **asla gizli anahtar içermez.**
+**S: Sohbet uygulamasında `KTSM1:...`, `KTSMOFFER1:...` veya `KTSMJOIN1:...` kodunu paylaşmak riskli mi?**  
+**C:** Hayır. Bu paketlerde yalnızca genel anahtarlar (pubkey), ödeme adresleri, UTXO kimlikleri ve imzalı koordinasyon/taslak verileri bulunur; **asla gizli anahtar içermez.**
 
 **S: Sihirbaz penceresini yanlışlıkla kapatırsam baştan mı başlamam gerekir?**  
-**C:** Hayır. Adım 1, 2 ve 3 bilgileri diske otomatik kaydedilir; sihirbazın en üstündeki **`Kayıtlı Oturumlar`** kutusundan veya **`Shared`** sekmesindeki *Devam Eden Yerel Shared MN Oturumları* tablosundan kaldığınız yerden devam edebilirsiniz. Sadece Adım 4 veya 5'te `1. Tur` ile `2. Tur` arasında pencereyi kapattıysanız RAM'deki tek kullanımlık güvenlik kodu silinir; bu durumda herkesin **`İmza Turlarını Sıfırla`** (Adım 5'te **`Çıkış Turlarını Sıfırla`**) düğmesine basıp 1. Turu tazelemesi yeterlidir.
+**C:** Hayır. Adım 1, 2 ve 3 bilgileri diske otomatik kaydedilir; sihirbazın en üstündeki **`Kayıtlı Oturumlar`** kutusundan veya **`Shared → Oturumlarım & İstekler`** alt sekmesindeki *Yerel Shared MN Oturumlarım* bölümünden kaldığınız yerden devam edebilirsiniz. Sadece Adım 4 veya 5'te `1. Tur` ile `2. Tur` arasında pencereyi kapattıysanız RAM'deki tek kullanımlık güvenlik kodu silinir; bu durumda herkesin **`İmza Turlarını Sıfırla`** (Adım 5'te **`Çıkış Turlarını Sıfırla`**) düğmesine basıp 1. Turu tazelemesi yeterlidir.

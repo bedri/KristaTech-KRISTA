@@ -1,6 +1,6 @@
 # KristaTech (KRISTA) Tokenomics Study & Design Proposal
 
-**Protokol Şartnamesi:** KristaTech Core `v2.5.0.0` (`PROTOCOL_VERSION = 71012`, `MIN_PEER_PROTO_VERSION = 71012`, `SHMN_OFFER_PROTO_VERSION = 71011`)  
+**Protokol Şartnamesi:** KristaTech Core `v2.6.0.0` (`develop`, `PROTOCOL_VERSION = 71013`, `MIN_PEER_PROTO_VERSION = 71012`, `SHMN_OFFER_PROTO_VERSION = 71011`, `SHMN_JOIN_PROTO_VERSION = 71013`)  
 **Yetkili KTIP Belgeleri:** [KTIP-0006](./ktips/KTIP-0006_Model_D_TR.md), [KTIP-0014](./ktips/KTIP-0014_Deterministic_Masternodes_TR.md), [KTIP-0015](./ktips/KTIP-0015_Reward_Ledger_TR.md), [KTIP-0016](./ktips/KTIP-0016_Role_Separation_Simplification_TR.md)
 
 Bu çalışma, KristaTech (KRISTA) blokzincirinin finansal sürdürülebilirliğini, güvenlik teşviklerini ve piyasa itibarını (reputation) maksimize etmek amacıyla hazırlanmış kapsamlı bir **Tokenomics (Token Ekonomisi)** teknik şartnamesidir.
@@ -29,11 +29,11 @@ Orijinal (dummy) yapıda 30 saniyelik blok süresiyle yılda yaklaşık **1.051.
 | :--- | :---: | :---: | :---: | :---: |
 | **Bitcoin (BTC)** | PoW | 21.000.000 BTC | Her 4 yılda bir %50 azalma (Halving) | Yok |
 | **Dash (DASH)** | PoW/Masternode | ~18.900.000 DASH | Her yıl %7.14 azalma (Decay) | %47.5 MN / %47.5 Miner / %5 Hazine |
-| **KRISTATECH (KRISTA)** | PoW/PoS Hibrit (ADAM/Model D `v2.5.0.0`) | 210.000.000 KRISTA | Her ~90 günde bir %2,15 azalma (Decay) | Seçenek A Model D (`UPGRADE_MODELD`, KTIP-0016 `45/35/20`): `M >= 25` kararlı durumda %45 MN Altyapısı (`%10` Pasif MN + `%35` İmzacı-Odaklı LLMQ; `M < 25` iken `%35 * max(1, M) / 25` ölçeklenip artan pay 1:1 ADAM'a aktarılır) / %35 10 Koltuklu ADAM Madenciler (`5` Coin-Lock [`%17,5`] + `5` Free Entry [`%17,5`], koltuk başı `%3,50`) / %20 Üretici (PoW `%20`; PoS `%17` Staker + `%3` Koordinatör) |
+| **KRISTATECH (KRISTA)** | PoW/PoS Hibrit (ADAM/Model D `v2.6.0.0`) | 210.000.000 KRISTA | Her ~90 günde bir %2,15 azalma (Decay) | Seçenek A Model D (`UPGRADE_MODELD`, KTIP-0016 `45/35/20`): `M >= 25` kararlı durumda %45 MN Altyapısı (`%10` Pasif MN + `%35` İmzacı-Odaklı LLMQ; `M < 25` iken `%35 * max(1, M) / 25` ölçeklenip artan pay 1:1 ADAM'a aktarılır) / %35 10 Koltuklu ADAM Madenciler (`5` Coin-Lock [`%17,5`] + `5` Free Entry [`%17,5`], koltuk başı `%3,50`) / %20 Üretici (PoW `%20`; PoS `%17` Staker + `%3` Koordinatör) |
 
 ---
 
-## 3. KristaTech (`v2.5.0.0`) Tokenomics ve Model D Şartnamesi
+## 3. KristaTech (`v2.6.0.0`) Tokenomics ve Model D Şartnamesi
 
 KRISTA'nın hem kesinlik altyapısını (Masternode) hem de aktif blok güvenliğini (PoW/PoS ve ADAM işbirlikçi madencilik) maksimum düzeyde koruması ve **itibarlı (reputable) bir dijital varlık** olarak kalması için protokol aşağıdaki mimariyi zorunlu kılar:
 
@@ -48,7 +48,7 @@ Emisyon programı, Blok 2'den itibaren tekdüze **17 KRISTA** ile başlar (Blok 
 ### 3.3. KTIP-0016 Model D (`45 / 35 / 20`) ve Katı 3 Katmanlı Rol Ayrımı
 Blok ödülü dağılımı, KTIP-0016 Model D hibrit bölüşüm kuralları kapsamında deterministik BFT kesinliğini, izinsiz ADAM işbirlikçi madenciliğini ve PoW/PoS blok üretimini dengeler:
 
-* **Blok 2 - 199 (`BASE_NETWORK` Altında Klasik PoW Dönem 0 Başlangıcı):** `BASE_NETWORK` (`"Base"`, `ALWAYS_ACTIVE = 0`), Blok `1`'den itibaren kalıcı aktif kuralları (`nHeight >= 1`: SegWit/Taproot, UTXO Hijyeni sıfır-UTXO `OP_RETURN <"KTBRN">` yakımı ve `240`-blokluk dönemlik temel hazine, Uyarlanabilir Kayıt PoW `HashX11KVS`, KTDIP3 `v3` Deterministik Masternode'lar + KTIP-0013 Emanetsiz Paylaşımlı MN [`OP_CTV`, `MuSig2`, `shmnoffer 71011`] ve KTIP-0015 `rewarddb`) uygular. Klasik PoW madencileri ilk coin dağılımını ve kazım gücünü başlatmak için `%93` net havuzun **%100**'ünü (`%7` Temel Hazine sonrası `15,81000000 KRISTA`) alır.
+* **Blok 2 - 199 (`BASE_NETWORK` Altında Klasik PoW Dönem 0 Başlangıcı):** `BASE_NETWORK` (`"Base"`, `ALWAYS_ACTIVE = 0`), Blok `1`'den itibaren kalıcı aktif kuralları (`nHeight >= 1`: SegWit/Taproot, UTXO Hijyeni sıfır-UTXO `OP_RETURN <"KTBRN">` yakımı ve `240`-blokluk dönemlik temel hazine, Uyarlanabilir Kayıt PoW `HashX11KVS`, KTDIP3 `v3` Deterministik Masternode'lar + KTIP-0013 Emanetsiz Paylaşımlı MN [`OP_CTV`, `MuSig2`, `shmnoffer 71011`, `shmnjoin`/`shmnocancel 71013`] ve KTIP-0015 `rewarddb`) uygular. Klasik PoW madencileri ilk coin dağılımını ve kazım gücünü başlatmak için `%93` net havuzun **%100**'ünü (`%7` Temel Hazine sonrası `15,81000000 KRISTA`) alır.
 * **Blok 200+ (Birleşik `UPGRADE_MODELD` ve KTIP-0016 `45 / 35 / 20` Aktivasyonu):** `UPGRADE_MODELD` (`"ModelD"`), Mainnet, Testnet ve Regtest üzerinde tekdüze biçimde **`200`** yüksekliğinde (`nAdamQuorumEnforcementHeight = 200` ve `nTreasuryGovernanceStartHeight = 200` ile birlikte) devreye girer; PoS/PoL `v12`, `BIP65` CLTV, Zaman Protokolü v2, P2PKH blok imzaları, Stake Min Depth v2 (`Mainnet` `600` onay -> Blok 2 ilk coinbase'den PoS `#602+` bloklarda; `Testnet` `30` onay; `Regtest` `2` onay), En İyi Çekirdek PoS taraması (`STAKE_SCAN_BATCH_SIZE = 256`, `MAX_BEST_STAKE_CANDIDATES = 4`) & `ThreadPoSCoordAuction` (`800 ms`, `ADAM_SLOT_PRIORITY_WINDOW_MS = 2.500 ms`), `10` koltuklu ADAM/PoMBL işbirlikçi madenciliği, PoBLS koordinatör devri ve KTIP-0016 Model D ekonomisini (`M < 25` LLMQ ölçeklemeli) tek epokta toplar. 1-blok gecikmeli `"KTLQ"` LLMQ yeter çoğunluk makbuzları Mainnet'te **`202+`** (`nPrevHeight > nAdamQuorumEnforcementHeight = 200`), Testnet/Regtest'te **`201+`** (`UPGRADE_MODELD + 1`, `IsModelDActive(nHeight - 1)`) yüksekliğinde etkinleşir.
 
 Sabit **`%7`** durumsuz `240`-blokluk dönemlik Temel Geliştirici Hazinesi (Dönem 0'da `1,19000000 KRISTA`/blok) düşüldükten sonra, **`%93`** net dağıtılabilir havuz (Dönem 0'da **`15,81000000 KRISTA`/blok**; `2.880` blok/gün üzerinden **`45.532,80 KRISTA`/gün**) aşağıdaki gibi paylaşılır:
@@ -73,12 +73,12 @@ Sabit **`%7`** durumsuz `240`-blokluk dönemlik Temel Geliştirici Hazinesi (Dö
 ### 3.4. Sabit Masternode Teminatı
 Ağ güvenliği, deterministik kesinlik katılımı ve sunucu ROI oranlarını en dengeli seviyede tutmak amacıyla masternode teminatı KTDIP3 (`protx`, BLS12-381) kapsamında 1. bloktan itibaren sabit **4.200 KRISTA** olarak kilitlenmiştir. Bu durum, BFT LLMQ yeter çoğunlukları için gereken `5 -> 9 -> 11 -> 15` aktif masternode'un (`20+` düğüm ölçeği) dolaşımdaki arz tarafından kolayca karşılanmasını sağlar.
 
-### 3.5. Birleştirilmiş `Consensus::UpgradeIndex` Mimarisi (`v2.5.0.0`)
-`v2.5.0.0` (`PROTOCOL_VERSION = 71012`, `MIN_PEER_PROTO_VERSION = 71012`) sürümünde konsensüs yükseltmeleri [src/consensus/params.h](../src/consensus/params.h) içinde **`3` kanonik enum girdisinde** tutulur:
+### 3.5. Birleştirilmiş `Consensus::UpgradeIndex` Mimarisi (`v2.6.0.0`)
+`v2.6.0.0` (`develop`, `PROTOCOL_VERSION = 71013`, `MIN_PEER_PROTO_VERSION = 71012`, `SHMN_OFFER_PROTO_VERSION = 71011`, `SHMN_JOIN_PROTO_VERSION = 71013`) sürümünde konsensüs yükseltmeleri [src/consensus/params.h](../src/consensus/params.h) içinde **`3` kanonik enum girdisinde** tutulur:
 
 | `UpgradeIndex` | Ad | Aktivasyon Yüksekliği (Mainnet / Testnet / Regtest) | Kapsam |
 | :--- | :--- | :---: | :--- |
-| `BASE_NETWORK` | `"Base"` | `ALWAYS_ACTIVE (0)` | Temel ağ ve Blok `1`'den kalıcı kurallar (`nHeight >= 1` doğrudan): SegWit/Taproot (BIP-141/143/144/173/341/350, `NODE_WITNESS`, `wtxid` compact blocks), UTXO Hijyeni (`OP_RETURN <"KTBRN">` sıfır-UTXO yakımı, `240`-blokluk dönemlik temel hazine), Uyarlanabilir Kayıt PoW (`HashX11KVS`), KTDIP3 `v3` Deterministik Masternode'lar + KTIP-0013 (`OP_CTV`, `MuSig2`, `shmnoffer 71011`) ve KTIP-0015 `rewarddb`. |
+| `BASE_NETWORK` | `"Base"` | `ALWAYS_ACTIVE (0)` | Temel ağ ve Blok `1`'den kalıcı kurallar (`nHeight >= 1` doğrudan): SegWit/Taproot (BIP-141/143/144/173/341/350, `NODE_WITNESS`, `wtxid` compact blocks), UTXO Hijyeni (`OP_RETURN <"KTBRN">` sıfır-UTXO yakımı, `240`-blokluk dönemlik temel hazine), Uyarlanabilir Kayıt PoW (`HashX11KVS`), KTDIP3 `v3` Deterministik Masternode'lar + KTIP-0013 (`OP_CTV`, `MuSig2`, `shmnoffer 71011`, `shmnjoin`/`shmnocancel 71013`) ve KTIP-0015 `rewarddb`. |
 | `UPGRADE_MODELD` | `"ModelD"` | `200` / `200` / `200` | PoS/PoL `v12`, `BIP65` CLTV, Zaman Protokolü v2, P2PKH blok imzaları, Stake Min Depth v2 (`Mainnet` `600` onay -> PoS `#602+`; `Testnet` `30`; `Regtest` `2`), `10` koltuklu ADAM/PoMBL işbirlikçi madenciliği, PoBLS koordinatör devri ve KTIP-0016 Model D (`45/35/20`) ekonomisini birleştiren Blok-200 Hibrit Geçiş Epoku. 1-blok gecikmeli `"KTLQ"` makbuzları Mainnet'te `202+` (`nPrevHeight > nAdamQuorumEnforcementHeight = 200`), Testnet/Regtest'te `201+` (`IsModelDActive(nHeight - 1)`) yüksekliğinde etkinleşir. |
 | `UPGRADE_TESTDUMMY` | `"Test_dummy"` | `NO_ACTIVATION_HEIGHT (-1)` | Standart test ve yükseltme çerçevesi yer tutucusu. |
 
@@ -133,7 +133,7 @@ Arz Doyum Grafiği Projeksiyonu:
 
 ## 6. Kod Seviyesinde Yapılan Değişiklikler
 
-`v2.5.0.0` (`PROTOCOL_VERSION = 71012`, `MIN_PEER_PROTO_VERSION = 71012`) sürümündeki nihai konsensüs uygulaması şunları içerir:
+`v2.6.0.0` (`develop`, `PROTOCOL_VERSION = 71013`, `MIN_PEER_PROTO_VERSION = 71012`, `SHMN_OFFER_PROTO_VERSION = 71011`, `SHMN_JOIN_PROTO_VERSION = 71013`) sürümündeki nihai konsensüs uygulaması şunları içerir:
 
 1. **Maksimum Arz Limitinin, Birleştirilmiş Yükseltmelerin ve `rewarddb` Parametrelerinin Ayarlanması:**
    [src/chainparams.cpp](../src/chainparams.cpp) ve [src/consensus/params.h](../src/consensus/params.h) içinde:
@@ -224,7 +224,7 @@ Arz Doyum Grafiği Projeksiyonu:
 
 ## 7. Geliştirici Hazinesi Kesintisi, Protokol Yakımı ve KTIP-0015 `rewarddb` Yerleşimi
 
-UTXO kümesini şişirmeden uzun vadeli ekosistem fonlamasını güvence altına almak amacıyla KristaTech (`v2.5.0.0`), `BASE_NETWORK` altında (`nHeight >= 1` için UTXO Hijyeni ve `rewarddb`; `nHeight >= 2` için emisyon; `nTreasuryGovernanceStartHeight = 200`) aşağıdaki yerleşim mimarisini uygular:
+UTXO kümesini şişirmeden uzun vadeli ekosistem fonlamasını güvence altına almak amacıyla KristaTech (`v2.6.0.0`), `BASE_NETWORK` altında (`nHeight >= 1` için UTXO Hijyeni ve `rewarddb`; `nHeight >= 2` için emisyon; `nTreasuryGovernanceStartHeight = 200`) aşağıdaki yerleşim mimarisini uygular:
 
 * **Durumsuz Dönemlik Temel Geliştirici Hazinesi (`%7`):**
   - **Kesinti ve Ödeme Periyodu:** Blok yüksekliği `2`'den itibaren her bloktaki `GetBlockValue(nHeight)` değerinin `%7`'si (Dönem 0'da `1,19000000 KRISTA`/blok) `GetBlockBaseTreasurySplit` ile ayrılır ve her **`240` blokluk epokta bir** (`nTreasuryPayoutInterval = 240` Mainnet / `20` Testnet / `10` Regtest; Dönem 0'da epok başı `285,60 KRISTA`) `GetEpochBaseTreasuryPayout` üzerinden Geliştirici Fonu Adresine (`KTeRC2Kj8hXcuzRohxPp2LtYFRJm2BceRoP`; `strTreasuryPubKey` değişmemiştir) ödenir. `0`. ve `1`. bloklar (sıfır premine) muaftır.

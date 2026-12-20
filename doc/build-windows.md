@@ -5,8 +5,7 @@ Below are some notes on how to build KristaTech Core for Windows.
 
 The options known to work for building KristaTech Core on Windows are:
 
-* On Linux, using the [Mingw-w64](https://mingw-w64.org/doku.php) cross compiler tool chain. Ubuntu Bionic 18.04 is required
-and is the platform used to build the KristaTech Core Windows release binaries.
+* On Linux, using the [Mingw-w64](https://mingw-w64.org/doku.php) cross compiler tool chain (`x86_64-w64-mingw32`). Ubuntu Jammy 22.04 LTS (matching `.github/workflows/ci.yml`) or Fedora MinGW64 (`x86_64`) are supported.
 * On Windows, using [Windows
 Subsystem for Linux (WSL)](https://msdn.microsoft.com/commandline/wsl/about) and the Mingw-w64 cross compiler tool chain.
 
@@ -38,15 +37,14 @@ To install WSL on Windows 10 with Fall Creators Update installed (version >= 162
   * Enable 'Windows Subsystem for Linux'
   * Click 'OK' and restart if necessary
 2. Install Ubuntu
-  * Open Microsoft Store and search for "Ubuntu 18.04" or use [this link](https://www.microsoft.com/store/productId/9N9TNGVNDL3Q)
-  * Click Install
+  * Install Ubuntu 22.04 LTS from the Microsoft Store or via PowerShell (`wsl --install -d Ubuntu-22.04`)
 3. Complete Installation
-  * Open a cmd prompt and type "Ubuntu1804"
+  * Launch `Ubuntu 22.04 LTS` (or run `ubuntu2204` in a terminal)
   * Create a new UNIX user account (this is a separate account from your Windows account)
 
 After the bash shell is active, you can follow the instructions below, starting
-with the "Cross-compilation" section. Compiling the 64-bit version is
-recommended, but it is possible to compile the 32-bit version.
+with the "Cross-compilation" section. Only 64-bit Windows (`x86_64-w64-mingw32`)
+builds are supported.
 
 Cross-compilation for Ubuntu and Windows Subsystem for Linux
 ------------------------------------------------------------
@@ -82,9 +80,13 @@ The first step is to install the mingw-w64 cross-compilation tool chain:
 
     sudo apt install g++-mingw-w64-x86-64
 
-Ubuntu Bionic 18.04 <sup>[1](#footnote1)</sup>:
+Ubuntu Jammy 22.04 LTS <sup>[1](#footnote1)</sup>:
 
     sudo update-alternatives --config x86_64-w64-mingw32-g++ # Set the default mingw32 g++ compiler option to posix.
+
+On Fedora (MinGW64 x86_64), install the cross-compiler toolchain with:
+
+    sudo dnf install mingw64-gcc-c++ gcc-c++ libtool autoconf automake cmake ninja-build python3 pkg-config curl git
 
 Once the toolchain is installed the build steps are common:
 
@@ -123,7 +125,7 @@ You can also create an installer using:
 Footnotes
 ---------
 
-<a name="footnote1">1</a>: Starting from Ubuntu Xenial 16.04, both the 32 and 64 bit Mingw-w64 packages install two different
+<a name="footnote1">1</a>: On Debian/Ubuntu, the Mingw-w64 (`x86_64`) package installs two different
 compiler options to allow a choice between either posix or win32 threads. The default option is win32 threads which is the more
 efficient since it will result in binary code that links directly with the Windows kernel32.lib. Unfortunately, the headers
 required to support win32 threads conflict with some of the classes in the C++17 standard library, in particular std::mutex.

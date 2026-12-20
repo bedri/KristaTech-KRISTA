@@ -17,7 +17,6 @@ Developer Notes
         - [DEBUG_LOCKORDER](#debug_lockorder)
         - [Valgrind suppressions file](#valgrind-suppressions-file)
         - [Compiling for test coverage](#compiling-for-test-coverage)
-        - [Performance profiling with perf](#performance-profiling-with-perf)
     - [Locking/mutex usage notes](#lockingmutex-usage-notes)
     - [Threads](#threads)
     - [Ignoring IDE/editor files](#ignoring-ideeditor-files)
@@ -145,12 +144,12 @@ As Doxygen recognizes the comments by the delimiters (`/**` and `*/` in this cas
 
 To describe a class use the same construct above the class definition:
 ```c++
-/**
- * Alerts are for notifying old versions if they become too obsolete and
- * need to upgrade. The message is displayed in the status bar.
- * @see GetWarnings()
+/** The block chain is a tree shaped structure starting with the
+ * genesis block at the root, with each block potentially having multiple
+ * candidates to be the next block. A blockindex may have multiple pprev pointing
+ * to it, but at most one of them can be part of the currently active branch.
  */
-class CAlert
+class CBlockIndex
 {
 ```
 
@@ -355,7 +354,7 @@ General KristaTech Core
   - *Rationale*: RPC allows for better automatic testing. The test suite for
     the GUI is very limited
 
-- Make sure pull requests pass Travis CI before merging
+- Make sure pull requests pass GitHub Actions CI (`.github/workflows/ci.yml`) before merging
 
   - *Rationale*: Makes sure that they pass thorough testing, and that the tester will keep passing
      on the master branch. Otherwise all new pull requests will start failing the tests, resulting in
@@ -371,7 +370,7 @@ Wallet
 
   - *Rationale*: In RPC code that conditionally uses the wallet (such as
     `validateaddress`) it is easy to forget that global pointer `pwalletMain`
-    can be nullptr. See `test/functional/disablewallet.py` for functional tests
+    can be nullptr. See `test/functional/wallet_disable.py` for functional tests
     exercising the API with `-disablewallet`
 
 - Include `db_cxx.h` (BerkeleyDB header) only when `ENABLE_WALLET` is set
@@ -478,9 +477,9 @@ Strings and formatting
 
   - *Rationale*: These functions do overflow checking, and avoid pesky locale issues.
 
-- Avoid using locale dependent functions if possible. You can use the provided
-  `lint-locale-dependence.sh`
-  to check for accidental use of locale dependent functions.
+- Avoid using locale dependent functions if possible. You can review the list below
+  to avoid accidental use of locale dependent functions (note that the repo's
+  active lint script is `test/lint/lint-qt.sh`).
 
   - *Rationale*: Unnecessary locale dependence can cause bugs that are very tricky to isolate and fix.
 
@@ -662,8 +661,7 @@ Others are external projects without a tight relationship with our project.  Cha
 be sent upstream but bugfixes may also be prudent to PR against KristaTech Core so that they can be integrated
 quickly.  Cosmetic changes should be purely taken upstream.
 
-There is a tool in `test/lint/git-subtree-check.sh` to check a subtree directory for consistency with
-its upstream repository.
+There is a Qt lint helper at `test/lint/lint-qt.sh`. (Upstream subtree consistency scripts are not bundled in this repository; verify subtree updates manually against upstream.)
 
 Current subtrees include:
 
@@ -713,7 +711,7 @@ The `mem` value shows how many files are mmap'ed, and the `fd` value shows you
 many file descriptors these files are using. You should check that `fd` is a
 small number (usually 0 on 64-bit hosts).
 
-See the notes in the `SetMaxOpenFiles()` function in `dbwrapper.cc` for more
+See the `options.max_open_files` setting in `src/dbwrapper.cpp` for more
 details.
 
 ### Consensus Compatibility
@@ -734,8 +732,7 @@ Scripted diffs
 --------------
 
 For reformatting and refactoring commits where the changes can be easily automated using a bash script, we use
-scripted-diff commits. The bash script is included in the commit message and our Travis CI job checks that
-the result of the script is identical to the commit. This aids reviewers since they can verify that the script
+scripted-diff commits. The bash script is included in the commit message so reviewers can verify that the script
 does exactly what it's supposed to do. It is also helpful for rebasing (since the same script can just be re-run
 on the new master commit).
 
@@ -746,16 +743,7 @@ To create a scripted-diff:
     - `-BEGIN VERIFY SCRIPT-`
     - `-END VERIFY SCRIPT-`
 
-The scripted-diff is verified by the tool `test/lint/commit-script-check.sh`. The tool's default behavior when supplied
-with a commit is to verify all scripted-diffs from the beginning of time up to said commit. Internally, the tool passes
-the first supplied argument to `git rev-list --reverse` to determine which commits to verify script-diffs for, ignoring
-commits that don't conform to the commit message format described above.
-
-For development, it might be more convenient to verify all scripted-diffs in a range `A..B`, for example:
-
-```bash
-test/lint/commit-script-check.sh origin/master..HEAD
-```
+*(Note: `test/lint/commit-script-check.sh` from upstream Bitcoin Core is not bundled in this repository; only `test/lint/lint-qt.sh` is currently present in `test/lint/`. GitHub Actions CI is defined in `.github/workflows/ci.yml`.)*
 
 Commit [`bb81e173`](https://github.com/bitcoin/bitcoin/commit/bb81e173) is an example of a scripted-diff.
 
@@ -801,7 +789,7 @@ Git and GitHub tips
 
         [remote "upstream-pull"]
                 fetch = +refs/pull/*:refs/remotes/upstream-pull/*
-                url = git@github.com:KristaTech-Project/KristaTech-KRISTA.git
+                url = git@github.com:bedri/KristaTech-KRISTA.git
 
   This will add an `upstream-pull` remote to your git repository, which can be fetched using `git fetch --all`
   or `git fetch upstream-pull`. Afterwards, you can use `upstream-pull/NUMBER/head` in arguments to `git show`,
@@ -879,7 +867,7 @@ A few guidelines for introducing and reviewing new RPC interfaces:
   - *Rationale*: Troubleshooting a node in safe mode is difficult if half the
     RPCs don't work.
 
-- Add every non-string RPC argument `(method, idx, name)` to the table `vRPCConvertParams` in `rpc/client.cpp`.
+- Add every non-string RPC argument as a 2-tuple `{"method", idx}` to the table `vRPCConvertParams` in `src/rpc/client.cpp` (each entry is a `CRPCConvertParam` with `{methodName, paramIdx}`).
 
   - *Rationale*: `kristatech-cli` and the GUI debug console use this table to determine how to
     convert a plaintext command line to JSON. If the types don't match, the method can be unusable

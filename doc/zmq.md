@@ -59,11 +59,11 @@ the command line or in the configuration file.
 Currently, the following notifications are supported:
 
     -zmqpubhashtx=address
-    -zmqpubhashtxlock=address   (legacy compatibility topic; not emitted in v2.4.0.0)
+    -zmqpubhashtxlock=address   (legacy compatibility topic; not emitted in v2.6.0.0)
     -zmqpubhashblock=address
     -zmqpubrawblock=address
     -zmqpubrawtx=address
-    -zmqpubrawtxlock=address    (legacy compatibility topic; not emitted in v2.4.0.0)
+    -zmqpubrawtxlock=address    (legacy compatibility topic; not emitted in v2.6.0.0)
 
 The socket type is PUB and the address must be a valid ZeroMQ socket
 address. The same address can be used in more than one notification.

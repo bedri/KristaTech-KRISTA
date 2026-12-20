@@ -76,7 +76,16 @@ Now, you can either build from self-compiled [depends](/depends/README.md) (whic
 
     sudo apt-get install libgmp-dev libevent-dev libboost-all-dev libsqlite3-dev
 
-BerkeleyDB is required for the wallet.
+KristaTech Core also requires `blst` (`libblst.a` + `blst.h`, `blst.hpp`, `blst_aux.h`) for BLS12-381 consensus crypto (mandatory `-lblst`). If not building via `depends`, install `blst` `v0.3.17` from source into `/usr/local` (matching `.github/workflows/ci.yml`):
+
+    curl -fsSL -o v0.3.17.tar.gz "https://github.com/supranational/blst/archive/refs/tags/v0.3.17.tar.gz"
+    echo "c3fef37b566b67419703b2bbb648e15176276af9a880c22aa8f5f2e8cecc2e4d  v0.3.17.tar.gz" | sha256sum -c -
+    tar -xzf v0.3.17.tar.gz && cd blst-0.3.17
+    CFLAGS="-O2 -fPIC -D__BLST_PORTABLE__" ./build.sh
+    sudo cp libblst.a /usr/local/lib/
+    sudo cp bindings/blst.h bindings/blst.hpp bindings/blst_aux.h /usr/local/include/
+
+SQLite3 (`libsqlite3-dev`) is the default wallet backend for new wallets; BerkeleyDB is only needed for legacy BDB wallet compatibility (`-legacywallet` / migration).
 
 To build BerkeleyDB 4.8 locally from source (preserving binary `wallet.dat` compatibility):
 
@@ -110,7 +119,7 @@ To build without GUI pass `--without-gui`.
 
 To build with Qt 6 on Ubuntu/Debian you need the following:
 
-    sudo apt-get install cmake qt6-base-dev qt6-base-dev-tools qt6-tools-dev qt6-tools-dev-tools qt6-l10n-tools libqt6svg6-dev libqt6charts6-dev libqrencode-dev
+    sudo apt-get install cmake qt6-base-dev qt6-base-dev-tools qt6-tools-dev qt6-tools-dev-tools qt6-l10n-tools libqt6svg6-dev libqt6charts6-dev libqrencode-dev libgl-dev libegl-dev libxkbcommon-dev libvulkan-dev
 
 Once these are installed, they will be found by configure and a kristatech-qt executable will be
 built by default.
@@ -178,7 +187,7 @@ If you need to build Boost yourself:
 
 	sudo su
 	./bootstrap.sh
-	./bjam install
+	./b2 install
 
 
 Security
@@ -242,7 +251,7 @@ disable-wallet mode with:
 
     ./configure --disable-wallet
 
-In this case there is no dependency on Berkeley DB 4.8.
+In this case there is no dependency on Berkeley DB 4.8 or SQLite3.
 
 
 Additional Configure Flags

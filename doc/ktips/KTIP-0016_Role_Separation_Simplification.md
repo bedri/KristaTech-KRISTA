@@ -8,6 +8,9 @@
 - **Created**: 2026-12-01 (Updated 2026-12-03 for `v2.3.1.0`)
 - **Supersedes / Updates**: Partially supersedes [KTIP-0006](./KTIP-0006_Model_D.md), [KTIP-0009](./KTIP-0009_Miner_Registration_Dual_Track.md), and [KTIP-0015](./KTIP-0015_Reward_Ledger.md)
 
+> [!NOTE]
+> **Current Baseline (`v2.6.0.0`, `PROTOCOL_VERSION = 71013`, `MIN_PEER_PROTO_VERSION = 71012`):** Subsequent releases extend this KTIP-0016 architecture with `nAdamQuorumResilienceHeight = 16600` (Mainnet; `1` Testnet/Regtest) — adding LLMQ mid-epoch turnover fallback (`src/llmq.cpp`: tops up from currently valid MNs if epoch snapshot survivors `< 5`) and excluding inactive/PoSe-banned MN owner keys from the ADAM miner pool (`src/adam/adam_registration.cpp`, `GetAdamMinerPoolSnapshot`) — and `CWallet::SweepExpiredCoinLockRegistrations` (`v2.6.0.0`, `96feddaf9`), which auto-abandons expired unconfirmed pure self-send `TX_ADAM_COINLOCK` transactions in the wallet.
+
 ---
 
 ## Abstract

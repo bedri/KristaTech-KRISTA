@@ -9,6 +9,7 @@ can be found in the contrib/init folder.
     contrib/init/kristatechd.openrcconf: OpenRC conf.d file
     contrib/init/kristatechd.conf:       Upstart service configuration file
     contrib/init/kristatechd.init:       CentOS compatible SysV style init script
+    contrib/init/org.kristatech.kristatechd.plist: macOS launchd agent configuration
 
 Service User
 ---------------------------------
@@ -22,9 +23,11 @@ Configuration
 
 When running `kristatechd` with the `-server` flag (set by default) and no `rpcpassword` set, it automatically generates a `.cookie` file with random credentials on startup (deleted cleanly on shutdown), allowing local RPC clients to authenticate without editing `kristatech.conf` manually. You may optionally set `rpcuser` and a strong `rpcpassword` in `kristatech.conf` (or via flags) for fixed RPC authentication.
 
+> **Caveat (OpenRC & Upstart):** Although `kristatechd` supports cookie authentication without `rpcpassword`, `contrib/init/kristatechd.openrc` (`checkconfig()`) and `contrib/init/kristatechd.conf` (`pre-start script`) explicitly check for a `^rpcpassword=` line in `kristatech.conf` and refuse to start if it is missing. Configure `rpcpassword` when using those init scripts, or remove that check locally if you intend to rely on `.cookie` authentication.
+
 By default the cookie is stored in the data directory, and its location can be overridden with `-rpccookiefile`.
 
-`conf` and `pid` accept relative paths which are interpreted as relative to the data directory. `wallet` *only* supports a plain filename without any directory separators (stored directly inside the data directory).
+`conf` and `pid` accept relative paths which are interpreted as relative to the data directory. `-wallet=<name>` may be specified multiple times in `kristatechd` and accepts a wallet name or relative subdirectory path using `/` separators (max 128 chars; no leading/trailing `/`, and no `.`, `..`, `database`, or `backups` path components), resolved inside `-walletdir=<dir>` (defaults to the data directory; symlinks rejected).
 
 For an example configuration file that describes the configuration settings,
 see contrib/debian/examples/kristatech.conf.
@@ -106,7 +109,7 @@ use old versions of Upstart and do not supply the start-stop-daemon utility.
 
 Copy kristatechd.init to /etc/init.d/kristatechd. Test by running `service kristatechd start`.
 
-Using `contrib/init/kristatechd.init`, you can adjust the binary path, lockfile, and flags by setting the `BITCOIND_BIN`, `BITCOIND_LOCKFILE`, `BITCOIND_OPTS`, and `DAEMONOPTS` environment variables in `/etc/sysconfig/kristatechd`.
+Using `contrib/init/kristatechd.init`, you can adjust the binary path, lockfile, and `kristatechd` flags by setting the `BITCOIND_BIN`, `BITCOIND_LOCKFILE`, and `BITCOIND_OPTS` environment variables in `/etc/sysconfig/kristatechd` (note: `DAEMONOPTS` is forwarded to the SysV `daemon` wrapper function itself rather than to `kristatechd`).
 
 ### macOS
 
