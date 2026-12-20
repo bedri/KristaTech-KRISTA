@@ -643,8 +643,14 @@ void SharedMNSessionTests::sharedOffersUiAndMasterNodesScopeTests()
     SharedMNSessionStore::setOverrideStorageDir(tmpDir.path());
 
     SharedMNOffersWidget widget;
+    QFrame* rootContainer = widget.findChild<QFrame*>(QStringLiteral("shmnRootContainer"));
+    QVERIFY(rootContainer != nullptr);
     widget.applyModernTheme(true);
+    QVERIFY(rootContainer->styleSheet().contains(QStringLiteral("QDialog#shmnModalDialog")));
+    QVERIFY(rootContainer->styleSheet().contains(QStringLiteral("QComboBox QAbstractItemView")));
     widget.applyModernTheme(false);
+    QVERIFY(rootContainer->styleSheet().contains(QStringLiteral("QDialog#shmnModalDialog")));
+    QVERIFY(rootContainer->styleSheet().contains(QStringLiteral("QComboBox QAbstractItemView")));
 
     // 3 sub-tabs, defaulting to Tab 0 (Open Offers Marketplace)
     QCOMPARE(widget.currentSubTabIndex(), 0);

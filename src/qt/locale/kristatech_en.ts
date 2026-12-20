@@ -2745,6 +2745,18 @@ Address: %4
         <source>✓ İmzalı</source>
         <translation>✓ Signed</translation>
     </message>
+    <message>
+        <source>%1 dk</source>
+        <translation>%1 min</translation>
+    </message>
+    <message>
+        <source>%1 sa %2 dk</source>
+        <translation>%1 hr %2 min</translation>
+    </message>
+    <message>
+        <source>İçe Aktarıldı</source>
+        <translation>Imported</translation>
+    </message>
 </context>
 <context>
     <name>RPCConsole</name>
@@ -8372,6 +8384,242 @@ KristaTech Wallet</source>
     <message>
         <source>Doğrula &amp;&amp; İçe Aktar</source>
         <translation>Verify &amp;&amp; Import</translation>
+    </message>
+    <message>
+        <source> saat</source>
+        <translation> hours</translation>
+    </message>
+    <message>
+        <source> • İlan: %1</source>
+        <translation> • Offer: %1</translation>
+    </message>
+    <message>
+        <source>%1:%2 — %3 (%4 onay)</source>
+        <translation>%1:%2 — %3 (%4 confs)</translation>
+    </message>
+    <message>
+        <source>15 gün (43,200 blok — Uzun kilit)</source>
+        <translation>15 days (43,200 blocks — Long lock)</translation>
+    </message>
+    <message>
+        <source>2 Ortak × %50 (%1 / ortak)</source>
+        <translation>2 Partners × 50% (%1 / partner)</translation>
+    </message>
+    <message>
+        <source>3 Ortak (%34 / %33 / %33)</source>
+        <translation>3 Partners (34% / 33% / 33%)</translation>
+    </message>
+    <message>
+        <source>3 gün (8,640 blok — Önerilen)</source>
+        <translation>3 days (8,640 blocks — Recommended)</translation>
+    </message>
+    <message>
+        <source>4 Ortak × %25 (%1 / ortak)</source>
+        <translation>4 Partners × 25% (%1 / partner)</translation>
+    </message>
+    <message>
+        <source>5 Ortak × %20 (%1 / ortak)</source>
+        <translation>5 Partners × 20% (%1 / partner)</translation>
+    </message>
+    <message>
+        <source>7 gün (20,160 blok)</source>
+        <translation>7 days (20,160 blocks)</translation>
+    </message>
+    <message>
+        <source>Acil Çıkış Kilidi:</source>
+        <translation>Emergency Exit Lock:</translation>
+    </message>
+    <message>
+        <source>Açık Shared MN ilanınız (%1) P2P ağından kaldırılacak ve tüm ağa iptal sinyali yayınlanacak. Devam edilsin mi?</source>
+        <translation>Your open Shared MN offer (%1) will be removed from the P2P network and a cancellation will be broadcast. Continue?</translation>
+    </message>
+    <message>
+        <source>Açık Slot Sayısı:</source>
+        <translation>Open Slots:</translation>
+    </message>
+    <message>
+        <source>Ağa açık ortaklık ilanı yayınlayın (0 TX ücreti, P2P + disk kalıcılığı)</source>
+        <translation>Publish an open partnership offer to the network (0 TX fee, P2P + disk persistence)</translation>
+    </message>
+    <message>
+        <source>Ben</source>
+        <translation>Me</translation>
+    </message>
+    <message>
+        <source>Bu katılım isteğine ait yerel oturum bulunamadı.</source>
+        <translation>No local session found for this join request.</translation>
+    </message>
+    <message>
+        <source>Bu oturumdaki tüm slotlar (%1/%1) zaten dolu.</source>
+        <translation>All slots (%1/%1) in this session are already filled.</translation>
+    </message>
+    <message>
+        <source>Bu slot için uygun UTXO seçilmedi.</source>
+        <translation>No eligible UTXO selected for this slot.</translation>
+    </message>
+    <message>
+        <source>Fon Kanıtı UTXO:</source>
+        <translation>Proof-of-Funds UTXO:</translation>
+    </message>
+    <message>
+        <source>KTSMOFFER1 / KTSMJOIN1 Paketi Yapıştır</source>
+        <translation>Paste KTSMOFFER1 / KTSMJOIN1 Package</translation>
+    </message>
+    <message>
+        <source>KTSMOFFER1 ilan paketi panoya kopyalandı (60 sn içinde temizlenir).</source>
+        <translation>KTSMOFFER1 offer package copied to clipboard (auto-cleared in 60s).</translation>
+    </message>
+    <message>
+        <source>KTSMOFFER1:... (ilan) veya KTSMJOIN1:... (katılım isteği) kodunu yapıştırın:</source>
+        <translation>Paste a KTSMOFFER1:... (offer) or KTSMJOIN1:... (join request) package:</translation>
+    </message>
+    <message>
+        <source>Katılım isteği göndermek için aktif bir cüzdan gereklidir.</source>
+        <translation>An active wallet is required to send a join request.</translation>
+    </message>
+    <message>
+        <source>Katılım isteğini imzalamak için cüzdan kilidi açılmadı.</source>
+        <translation>Wallet was not unlocked to sign the join request.</translation>
+    </message>
+    <message>
+        <source>Koordinatör İletişim: %1</source>
+        <translation>Coordinator Contact: %1</translation>
+    </message>
+    <message>
+        <source>Koordinatörün size ulaşabileceği not (opsiyonel, düz metin)</source>
+        <translation>Optional plain-text contact note for the coordinator</translation>
+    </message>
+    <message>
+        <source>Ortak #%1</source>
+        <translation>Partner #%1</translation>
+    </message>
+    <message>
+        <source>Ortaklık Şablonu:</source>
+        <translation>Partnership Preset:</translation>
+    </message>
+    <message>
+        <source>Oturum kaydedilemedi: %1</source>
+        <translation>Failed to save session: %1</translation>
+    </message>
+    <message>
+        <source>Paket dosyası beklenenden büyük.</source>
+        <translation>Package file is larger than expected.</translation>
+    </message>
+    <message>
+        <source>Seçilen Slot:</source>
+        <translation>Selected Slot:</translation>
+    </message>
+    <message>
+        <source>Shared MN Paketi Aç</source>
+        <translation>Open Shared MN Package</translation>
+    </message>
+    <message>
+        <source>Slot %1 — %%2 (%3)</source>
+        <translation>Slot %1 — %2% (%3)</translation>
+    </message>
+    <message>
+        <source>Slot %1 • %%2
+%3</source>
+        <translation>Slot %1 • %2%
+%3</translation>
+    </message>
+    <message>
+        <source>Uygun fon kanıtı UTXO seçilmedi.</source>
+        <translation>No eligible proof-of-funds UTXO selected.</translation>
+    </message>
+    <message>
+        <source>İlan ID: %1 • Fon kanıtlı imzalı katılım isteğiniz (shmnjoin) koordinatöre P2P üzerinden ücretsiz iletilir.</source>
+        <translation>Offer ID: %1 • Your signed proof-of-funds join request (shmnjoin) is sent to the coordinator over P2P for free.</translation>
+    </message>
+    <message>
+        <source>İlan Süresi:</source>
+        <translation>Offer Lifetime:</translation>
+    </message>
+    <message>
+        <source>İlan yayınlamak için aktif bir cüzdan gereklidir.</source>
+        <translation>An active wallet is required to publish an offer.</translation>
+    </message>
+    <message>
+        <source>İlanı imzalamak için cüzdan kilidi açılmadı.</source>
+        <translation>Wallet was not unlocked to sign the offer.</translation>
+    </message>
+    <message>
+        <source>İlanı iptal etmek için cüzdan kilidi açılmadı.</source>
+        <translation>Wallet was not unlocked to cancel the offer.</translation>
+    </message>
+    <message>
+        <source>İletişim Notu:</source>
+        <translation>Contact Note:</translation>
+    </message>
+    <message>
+        <source>İletişim Notum:</source>
+        <translation>My Contact Note:</translation>
+    </message>
+    <message>
+        <source>İletişim notu yalnızca yazdırılabilir ASCII karakterler içermelidir.</source>
+        <translation>Contact note must contain only printable ASCII characters.</translation>
+    </message>
+    <message>
+        <source>İsteğe bağlı düz metin iletişim (ör. Telegram @..., Matrix @...)</source>
+        <translation>Optional plain-text contact (e.g. Telegram @..., Matrix @...)</translation>
+    </message>
+    <message>
+        <source>⏱ %1</source>
+        <translation>⏱ %1</translation>
+    </message>
+    <message>
+        <source>⚠ Bu slot için en az 15 onaylı ve ≥ %1 tek bir P2PKH/P2WPKH UTXO gerekiyor.</source>
+        <translation>⚠ This slot requires a single P2PKH/P2WPKH UTXO with at least 15 confirmations and ≥ %1.</translation>
+    </message>
+    <message>
+        <source>⚠ Bu şablon için en az 15 onaylı ve ≥ %1 tek bir P2PKH/P2WPKH UTXO gerekiyor.</source>
+        <translation>⚠ This preset requires a single P2PKH/P2WPKH UTXO with at least 15 confirmations and ≥ %1.</translation>
+    </message>
+    <message>
+        <source>⚠ Uzun Kilit Riski: Eş-sahiplerden biri yanıt vermezse fonlar %1 gün boyunca CTV kilidinde kalabilir.</source>
+        <translation>⚠ Long Lock Risk: If a co-owner stops responding, funds can remain locked in CTV for %1 days.</translation>
+    </message>
+    <message>
+        <source>✓ %1
+(%2)</source>
+        <translation>✓ %1
+(%2)</translation>
+    </message>
+    <message>
+        <source>✓ %1 uygun UTXO bulundu. Fonunuz harcanmaz; sadece sahiplik kanıtı imzalanır.</source>
+        <translation>✓ %1 eligible UTXO(s) found. Your funds are not spent; only ownership is signed.</translation>
+    </message>
+    <message>
+        <source>✓ %1 uygun fon kanıtı UTXO bulundu (fon harcanmaz, sadece sahiplik imzası atılır).</source>
+        <translation>✓ %1 eligible proof-of-funds UTXO(s) found (funds are not spent; only ownership is signed).</translation>
+    </message>
+    <message>
+        <source>✓ Açık ilan (%1) P2P ağına yayınlandı ve koordinatör oturumu hazırlandı.</source>
+        <translation>✓ Open offer (%1) broadcast to P2P network and coordinator session prepared.</translation>
+    </message>
+    <message>
+        <source>✓ Katılım isteği (%1) doğrulandı ve eklendi.</source>
+        <translation>✓ Join request (%1) verified and added.</translation>
+    </message>
+    <message>
+        <source>✓ Katılım isteğiniz (%1) P2P ağına gönderildi! Koordinatör kabul ettiğinde oturumunuz üzerinden devam edebilirsiniz.</source>
+        <translation>✓ Your join request (%1) was sent over P2P! Continue from your session once the coordinator accepts.</translation>
+    </message>
+    <message>
+        <source>✓ Katılımcı oturuma (%1) eklendi (%2/%3 ortak).</source>
+        <translation>✓ Participant added to session (%1) (%2/%3 partners).</translation>
+    </message>
+    <message>
+        <source>✓ Katılımcı oturuma (%1) eklendi — tüm slotlar doldu (%2/%2)! İlanı artık iptal edebilir ve Taproot kasa adımına geçebilirsiniz.</source>
+        <translation>✓ Participant added to session (%1) — all slots filled (%2/%2)! You can now cancel the offer and proceed to Taproot vault setup.</translation>
+    </message>
+    <message>
+        <source>✓ İlan (%1) doğrulandı ve eklendi.</source>
+        <translation>✓ Offer (%1) verified and added.</translation>
+    </message>
+    <message>
+        <source>✓ İlan (%1) iptal edildi ve ağa bildirildi.</source>
+        <translation>✓ Offer (%1) cancelled and broadcast to the network.</translation>
     </message>
 </context>
 <context>

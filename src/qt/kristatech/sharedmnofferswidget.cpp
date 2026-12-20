@@ -23,7 +23,6 @@
 #include <QComboBox>
 #include <QDateTime>
 #include <QDialog>
-#include <QDialogButtonBox>
 #include <QFile>
 #include <QFileDialog>
 #include <QFrame>
@@ -135,6 +134,13 @@ bool IsPrintableAsciiContact(const QString& s)
         if (u < 0x20 || u > 0x7e) return false;
     }
     return true;
+}
+
+void StyleModalDialog(QDialog& dlg, const QWidget* rootContainer)
+{
+    dlg.setObjectName(QStringLiteral("shmnModalDialog"));
+    dlg.setAutoFillBackground(true);
+    dlg.setStyleSheet(rootContainer ? rootContainer->styleSheet() : QString());
 }
 
 } // namespace
@@ -1400,7 +1406,6 @@ void SharedMNOffersWidget::onQuickPublishOfferClicked()
     QDialog dlg(this);
     dlg.setWindowTitle(tr("Hızlı Açık Shared MN İlanı Yayınla"));
     dlg.setMinimumWidth(560);
-    dlg.setStyleSheet(m_rootContainer ? m_rootContainer->styleSheet() : QString());
 
     QVBoxLayout* lay = new QVBoxLayout(&dlg);
     lay->setContentsMargins(20, 18, 20, 18);
@@ -1453,6 +1458,7 @@ void SharedMNOffersWidget::onQuickPublishOfferClicked()
     };
 
     QVector<EligibleUtxoItem> dialogUtxos;
+    QPushButton* btnSubmit = nullptr;
     auto refillUtxos = [&]() {
         const int n = comboPreset->currentData().toInt();
         spinOpen->setMaximum(std::max(1, n - 1));
@@ -1462,7 +1468,7 @@ void SharedMNOffersWidget::onQuickPublishOfferClicked()
         dialogUtxos = filterUtxosForAmount(minCoordSat);
         comboUtxo->clear();
         for (const auto& u : dialogUtxos) {
-            comboUtxo->addItem(QStringLiteral("%1:%2 — %3 (%4 onay)")
+            comboUtxo->addItem(tr("%1:%2 — %3 (%4 onay)")
                                    .arg(u.txid.left(12))
                                    .arg(u.vout)
                                    .arg(FormatKristaCompact(u.amountSat))
@@ -1472,6 +1478,9 @@ void SharedMNOffersWidget::onQuickPublishOfferClicked()
             lblUtxoHint->setText(tr("⚠ Bu şablon için en az 15 onaylı ve ≥ %1 tek bir P2PKH/P2WPKH UTXO gerekiyor.").arg(FormatKristaCompact(minCoordSat)));
         } else {
             lblUtxoHint->setText(tr("✓ %1 uygun fon kanıtı UTXO bulundu (fon harcanmaz, sadece sahiplik imzası atılır).").arg(dialogUtxos.size()));
+        }
+        if (btnSubmit) {
+            btnSubmit->setEnabled(!dialogUtxos.isEmpty());
         }
     };
     connect(comboPreset, qOverload<int>(&QComboBox::currentIndexChanged), &dlg, [&](int) { refillUtxos(); });
@@ -1492,14 +1501,24 @@ void SharedMNOffersWidget::onQuickPublishOfferClicked()
     grid->addWidget(editContact, 6, 1);
     lay->addLayout(grid);
 
-    QDialogButtonBox* btns = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
-    btns->button(QDialogButtonBox::Ok)->setText(tr("İmzala && Ağa Yayınla"));
-    btns->button(QDialogButtonBox::Ok)->setProperty("shmnPrimary", true);
-    btns->button(QDialogButtonBox::Cancel)->setText(tr("İptal"));
-    btns->button(QDialogButtonBox::Cancel)->setProperty("shmnSecondary", true);
-    connect(btns, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
-    connect(btns, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
-    lay->addWidget(btns);
+    QHBoxLayout* btnLay = new QHBoxLayout();
+    btnLay->setSpacing(8);
+    btnLay->addStretch(1);
+    QPushButton* btnCancel = new QPushButton(tr("İptal"), &dlg);
+    btnCancel->setProperty("shmnSecondary", true);
+    btnCancel->setCursor(Qt::PointingHandCursor);
+    btnSubmit = new QPushButton(tr("İmzala && Ağa Yayınla"), &dlg);
+    btnSubmit->setProperty("shmnPrimary", true);
+    btnSubmit->setCursor(Qt::PointingHandCursor);
+    btnSubmit->setDefault(true);
+    btnSubmit->setEnabled(!dialogUtxos.isEmpty());
+    connect(btnCancel, &QPushButton::clicked, &dlg, &QDialog::reject);
+    connect(btnSubmit, &QPushButton::clicked, &dlg, &QDialog::accept);
+    btnLay->addWidget(btnCancel);
+    btnLay->addWidget(btnSubmit);
+    lay->addLayout(btnLay);
+
+    StyleModalDialog(dlg, m_rootContainer);
 
     if (dlg.exec() != QDialog::Accepted) return;
 
@@ -1605,7 +1624,6 @@ void SharedMNOffersWidget::openQuickJoinDialog(const UniValue& offer)
     QDialog dlg(this);
     dlg.setWindowTitle(tr("Paylaşımlı MN İlanına Tek Tıkla Katıl"));
     dlg.setMinimumWidth(520);
-    dlg.setStyleSheet(m_rootContainer ? m_rootContainer->styleSheet() : QString());
 
     QVBoxLayout* lay = new QVBoxLayout(&dlg);
     lay->setContentsMargins(20, 18, 20, 18);
@@ -1660,13 +1678,14 @@ void SharedMNOffersWidget::openQuickJoinDialog(const UniValue& offer)
     lblHint->setProperty("shmnSub", true);
 
     QVector<EligibleUtxoItem> dialogUtxos;
+    QPushButton* btnSubmit = nullptr;
     auto refillJoinUtxos = [&]() {
         const int slotIdx = comboSlot->currentData().toInt();
         const qint64 reqSat = (slotIdx > 0) ? ComputeSlotAmountSat(offer, static_cast<size_t>(slotIdx)) : 0;
         dialogUtxos = filterUtxosForAmount(reqSat);
         comboUtxo->clear();
         for (const auto& u : dialogUtxos) {
-            comboUtxo->addItem(QStringLiteral("%1:%2 — %3 (%4 onay)")
+            comboUtxo->addItem(tr("%1:%2 — %3 (%4 onay)")
                                    .arg(u.txid.left(12))
                                    .arg(u.vout)
                                    .arg(FormatKristaCompact(u.amountSat))
@@ -1676,6 +1695,9 @@ void SharedMNOffersWidget::openQuickJoinDialog(const UniValue& offer)
             lblHint->setText(tr("⚠ Bu slot için en az 15 onaylı ve ≥ %1 tek bir P2PKH/P2WPKH UTXO gerekiyor.").arg(FormatKristaCompact(reqSat)));
         } else {
             lblHint->setText(tr("✓ %1 uygun UTXO bulundu. Fonunuz harcanmaz; sadece sahiplik kanıtı imzalanır.").arg(dialogUtxos.size()));
+        }
+        if (btnSubmit) {
+            btnSubmit->setEnabled(!dialogUtxos.isEmpty());
         }
     };
     connect(comboSlot, qOverload<int>(&QComboBox::currentIndexChanged), &dlg, [&](int) { refillJoinUtxos(); });
@@ -1694,14 +1716,24 @@ void SharedMNOffersWidget::openQuickJoinDialog(const UniValue& offer)
     grid->addWidget(editContact, 3, 1);
     lay->addLayout(grid);
 
-    QDialogButtonBox* btns = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
-    btns->button(QDialogButtonBox::Ok)->setText(tr("Kimlik Üret && İstek Gönder"));
-    btns->button(QDialogButtonBox::Ok)->setProperty("shmnPrimary", true);
-    btns->button(QDialogButtonBox::Cancel)->setText(tr("İptal"));
-    btns->button(QDialogButtonBox::Cancel)->setProperty("shmnSecondary", true);
-    connect(btns, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
-    connect(btns, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
-    lay->addWidget(btns);
+    QHBoxLayout* btnLay = new QHBoxLayout();
+    btnLay->setSpacing(8);
+    btnLay->addStretch(1);
+    QPushButton* btnCancel = new QPushButton(tr("İptal"), &dlg);
+    btnCancel->setProperty("shmnSecondary", true);
+    btnCancel->setCursor(Qt::PointingHandCursor);
+    btnSubmit = new QPushButton(tr("Kimlik Üret && İstek Gönder"), &dlg);
+    btnSubmit->setProperty("shmnPrimary", true);
+    btnSubmit->setCursor(Qt::PointingHandCursor);
+    btnSubmit->setDefault(true);
+    btnSubmit->setEnabled(!dialogUtxos.isEmpty());
+    connect(btnCancel, &QPushButton::clicked, &dlg, &QDialog::reject);
+    connect(btnSubmit, &QPushButton::clicked, &dlg, &QDialog::accept);
+    btnLay->addWidget(btnCancel);
+    btnLay->addWidget(btnSubmit);
+    lay->addLayout(btnLay);
+
+    StyleModalDialog(dlg, m_rootContainer);
 
     if (dlg.exec() != QDialog::Accepted) return;
 
@@ -1813,7 +1845,6 @@ void SharedMNOffersWidget::onPasteImportClicked()
     QDialog dlg(this);
     dlg.setWindowTitle(tr("KTSMOFFER1 / KTSMJOIN1 Paketi Yapıştır"));
     dlg.setMinimumSize(520, 240);
-    dlg.setStyleSheet(m_rootContainer ? m_rootContainer->styleSheet() : QString());
     QVBoxLayout* lay = new QVBoxLayout(&dlg);
     lay->addWidget(new QLabel(tr("KTSMOFFER1:... (ilan) veya KTSMJOIN1:... (katılım isteği) kodunu yapıştırın:"), &dlg));
     QPlainTextEdit* edit = new QPlainTextEdit(&dlg);
@@ -1821,14 +1852,23 @@ void SharedMNOffersWidget::onPasteImportClicked()
     edit->setPlainText(initial);
     lay->addWidget(edit, 1);
 
-    QDialogButtonBox* btns = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
-    btns->button(QDialogButtonBox::Ok)->setText(tr("Doğrula && İçe Aktar"));
-    btns->button(QDialogButtonBox::Ok)->setProperty("shmnPrimary", true);
-    btns->button(QDialogButtonBox::Cancel)->setText(tr("İptal"));
-    btns->button(QDialogButtonBox::Cancel)->setProperty("shmnSecondary", true);
-    connect(btns, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
-    connect(btns, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
-    lay->addWidget(btns);
+    QHBoxLayout* btnLay = new QHBoxLayout();
+    btnLay->setSpacing(8);
+    btnLay->addStretch(1);
+    QPushButton* btnCancel = new QPushButton(tr("İptal"), &dlg);
+    btnCancel->setProperty("shmnSecondary", true);
+    btnCancel->setCursor(Qt::PointingHandCursor);
+    QPushButton* btnSubmit = new QPushButton(tr("Doğrula && İçe Aktar"), &dlg);
+    btnSubmit->setProperty("shmnPrimary", true);
+    btnSubmit->setCursor(Qt::PointingHandCursor);
+    btnSubmit->setDefault(true);
+    connect(btnCancel, &QPushButton::clicked, &dlg, &QDialog::reject);
+    connect(btnSubmit, &QPushButton::clicked, &dlg, &QDialog::accept);
+    btnLay->addWidget(btnCancel);
+    btnLay->addWidget(btnSubmit);
+    lay->addLayout(btnLay);
+
+    StyleModalDialog(dlg, m_rootContainer);
 
     if (dlg.exec() != QDialog::Accepted) return;
     importPackageText(edit->toPlainText());
@@ -1985,7 +2025,7 @@ void SharedMNOffersWidget::applyModernTheme(bool isLight)
 
     const QString css =
         QStringLiteral(
-            "QFrame#shmnRootContainer, QWidget#shmnOffersCardsHost { background-color: %1; color: %4; }"
+            "QFrame#shmnRootContainer, QWidget#shmnOffersCardsHost, QDialog#shmnModalDialog { background-color: %1; color: %4; }"
             "QScrollArea { background-color: %1; border: none; }"
             "QFrame[shmnCard=\"true\"] { background-color: %2; border: 1px solid %3; border-radius: 10px; }"
             "QFrame[shmnOfferCard=\"true\"] { background-color: %2; border: 1px solid %10; border-radius: 10px; }"
@@ -2004,10 +2044,12 @@ void SharedMNOffersWidget::applyModernTheme(bool isLight)
             "QLabel[shmnWarnBadge=\"true\"] { background-color: %4; color: %5; border: 1px solid %6; border-radius: 6px; padding: 2px 7px; font-size: 11px; font-weight: 700; }"
             "QCheckBox { color: %7; font-size: 12px; spacing: 6px; }"
             "QLineEdit, QComboBox, QPlainTextEdit { background-color: %8; color: %7; border: 1.5px solid %9; border-radius: 6px; padding: 5px 10px; min-height: 28px; font-size: 13px; }"
+            "QComboBox:hover, QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QPlainTextEdit:focus { border-color: %10; }"
+            "QComboBox QAbstractItemView { background-color: %11; color: %7; border: 1px solid %12; selection-background-color: %10; selection-color: #FFFFFF; outline: 0; }"
             "QSpinBox { background-color: %8; color: %7; border: 1.5px solid %9; border-radius: 6px; padding: 4px 22px 4px 8px; min-height: 28px; font-size: 12px; }"
             "QSpinBox::up-button { subcontrol-origin: border; subcontrol-position: top right; width: 18px; border: none; background: transparent; image: url(\"://ic-arrow-drop-up-purple\"); }"
             "QSpinBox::down-button { subcontrol-origin: border; subcontrol-position: bottom right; width: 18px; border: none; background: transparent; image: url(\"://ic-arrow-drop-down-purple\"); }"
-        ).arg(okBg, okFg, okBrd, warnBg, warnFg, warnBrd, titleCol, inputBg, inputBrd) +
+        ).arg(okBg, okFg, okBrd, warnBg, warnFg, warnBrd, titleCol, inputBg, inputBrd, priBg, cardBg, cardBrd) +
         QStringLiteral(
             "QTableWidget { background-color: %1; color: %2; border: 1px solid %3; border-radius: 6px; gridline-color: %4; font-size: 12px; }"
             "QTableWidget::item { padding: 4px 8px; }"
@@ -2024,11 +2066,13 @@ void SharedMNOffersWidget::applyModernTheme(bool isLight)
             "QPushButton[shmnSubTab=\"true\"]:checked { background-color: %1; color: #FFFFFF; border-color: %1; }"
             "QPushButton[shmnPrimary=\"true\"] { background-color: %1; color: #FFFFFF; border: 1px solid %1; border-radius: 6px; padding: 6px 14px; min-height: 28px; font-size: 12px; font-weight: 600; }"
             "QPushButton[shmnPrimary=\"true\"]:hover:enabled { background-color: %2; border-color: %2; }"
+            "QPushButton[shmnPrimary=\"true\"]:disabled { background-color: %3; color: %10; border-color: %5; }"
             "QPushButton[shmnSecondary=\"true\"] { background-color: %3; color: %6; border: 1px solid %5; border-radius: 6px; padding: 6px 12px; min-height: 28px; font-size: 12px; font-weight: 600; }"
             "QPushButton[shmnSecondary=\"true\"]:hover:enabled { background-color: %4; border-color: %1; }"
+            "QPushButton[shmnSecondary=\"true\"]:disabled { background-color: %3; color: %10; border-color: %5; }"
             "QPushButton[shmnDanger=\"true\"] { background-color: %7; color: %8; border: 1px solid %9; border-radius: 6px; padding: 6px 12px; min-height: 28px; font-size: 12px; font-weight: 600; }"
             "QPushButton[shmnDanger=\"true\"]:hover:enabled { border-color: %8; }"
-        ).arg(priBg, priHov, secBg, secHov, secBrd, titleCol, dangerBg, dangerFg, dangerBrd);
+        ).arg(priBg, priHov, secBg, secHov, secBrd, titleCol, dangerBg, dangerFg, dangerBrd, subCol);
 
     m_rootContainer->setStyleSheet(css);
 }
