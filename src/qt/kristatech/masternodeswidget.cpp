@@ -509,7 +509,13 @@ MasterNodesWidget::MasterNodesWidget(KRISTATECHGUI *parent) :
     });
     connect(sharedOffersWidget, &SharedMNOffersWidget::countsUpdated, this, [this](int activeCount, int offersCount) {
         if (btnScopeShared) {
-            btnScopeShared->setText(tr("Shared (%1)").arg(activeCount + offersCount));
+            btnScopeShared->setText(tr("Shared (%1)").arg(activeCount + offersCount + sharedOffersWidget->incomingJoinRequestsCount()));
+        }
+    });
+    connect(sharedOffersWidget, &SharedMNOffersWidget::incomingRequestsCountUpdated, this, [this](int incomingCount) {
+        if (btnScopeShared && sharedOffersWidget) {
+            const int total = sharedOffersWidget->activeSharedRowCount() + sharedOffersWidget->openOffersRowCount() + incomingCount;
+            btnScopeShared->setText(tr("Shared (%1)").arg(total));
         }
     });
 
@@ -630,7 +636,10 @@ void MasterNodesWidget::loadWalletModel()
         if (mnModel) mnModel->updateMNList();
         ui->listMn->setModel(proxyModel ? static_cast<QAbstractItemModel*>(proxyModel) : static_cast<QAbstractItemModel*>(mnModel));
         ui->listMn->setModelColumn(AddressTableModel::Label);
-        if (sharedOffersWidget) sharedOffersWidget->setWalletModel(walletModel);
+        if (sharedOffersWidget) {
+            sharedOffersWidget->setWalletModel(walletModel);
+            sharedOffersWidget->refreshAll();
+        }
         updateListState();
     }
 }

@@ -58,6 +58,20 @@ public:
     void importOffer(const QString& packageText, RpcCallback callback);
     void listOffers(RpcCallback callback);
     void getOffer(const QString& offerId, RpcCallback callback);
+    void cancelOffer(const QString& offerId,
+                     std::shared_ptr<WalletModel::UnlockContext> unlockCtx,
+                     RpcCallback callback);
+    void sendJoinRequest(const QString& offerId,
+                         int slotIndex,
+                         const QString& fundsTxid,
+                         int fundsVout,
+                         const QString& participantPubKey,
+                         const QString& payoutAddress,
+                         const QString& contact,
+                         std::shared_ptr<WalletModel::UnlockContext> unlockCtx,
+                         RpcCallback callback);
+    void listJoinRequests(const QString& offerIdFilter, RpcCallback callback);
+    void importJoinRequest(const QString& packageText, RpcCallback callback);
 
     void createOrVerifyVault(bool fVerify,
                              quint32 csvLock,

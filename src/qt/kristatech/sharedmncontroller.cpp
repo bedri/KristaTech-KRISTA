@@ -315,6 +315,58 @@ void SharedMNController::getOffer(const QString& offerId, RpcCallback callback)
     callRpc(QStringLiteral("sharedmn"), params, std::move(callback));
 }
 
+void SharedMNController::cancelOffer(const QString& offerId,
+                                     std::shared_ptr<WalletModel::UnlockContext> unlockCtx,
+                                     RpcCallback callback)
+{
+    UniValue params(UniValue::VARR);
+    params.push_back("canceloffer");
+    params.push_back(offerId.trimmed().toStdString());
+    callRpc(QStringLiteral("sharedmn"), params, std::move(callback), std::move(unlockCtx));
+}
+
+void SharedMNController::sendJoinRequest(const QString& offerId,
+                                         int slotIndex,
+                                         const QString& fundsTxid,
+                                         int fundsVout,
+                                         const QString& participantPubKey,
+                                         const QString& payoutAddress,
+                                         const QString& contact,
+                                         std::shared_ptr<WalletModel::UnlockContext> unlockCtx,
+                                         RpcCallback callback)
+{
+    UniValue params(UniValue::VARR);
+    params.push_back("joinrequest");
+    params.push_back(offerId.trimmed().toStdString());
+    params.push_back(slotIndex);
+    params.push_back(fundsTxid.trimmed().toStdString());
+    params.push_back(fundsVout);
+    params.push_back(participantPubKey.trimmed().toStdString());
+    params.push_back(payoutAddress.trimmed().toStdString());
+    if (!contact.trimmed().isEmpty()) {
+        params.push_back(contact.trimmed().left(64).toStdString());
+    }
+    callRpc(QStringLiteral("sharedmn"), params, std::move(callback), std::move(unlockCtx));
+}
+
+void SharedMNController::listJoinRequests(const QString& offerIdFilter, RpcCallback callback)
+{
+    UniValue params(UniValue::VARR);
+    params.push_back("listjoinrequests");
+    if (!offerIdFilter.trimmed().isEmpty()) {
+        params.push_back(offerIdFilter.trimmed().toStdString());
+    }
+    callRpc(QStringLiteral("sharedmn"), params, std::move(callback));
+}
+
+void SharedMNController::importJoinRequest(const QString& packageText, RpcCallback callback)
+{
+    UniValue params(UniValue::VARR);
+    params.push_back("importjoinrequest");
+    params.push_back(packageText.trimmed().toStdString());
+    callRpc(QStringLiteral("sharedmn"), params, std::move(callback));
+}
+
 void SharedMNController::createOrVerifyVault(bool fVerify,
                                              quint32 csvLock,
                                              int adminM,

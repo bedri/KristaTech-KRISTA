@@ -1588,6 +1588,16 @@ void SharedMNWizardDialog::loadSavedSession(const QString& sessionId)
 void SharedMNWizardDialog::prefillFromOffer(const UniValue& offerJson, const QString& offerPackage)
 {
     if (!offerJson.isObject()) return;
+    const QString incomingOfferId = QString::fromStdString(find_value(offerJson, "offerId").get_str());
+    if (!incomingOfferId.isEmpty()) {
+        for (const SharedMNSession& existing : SharedMNSessionStore::listSessions(SharedMNSession::activeChainNetworkId())) {
+            if (existing.role == SharedMNRole::CoOwner && existing.offerId == incomingOfferId) {
+                loadSavedSession(existing.sessionId);
+                setBanner(tr("Bu ilan (%1) için mevcut yerel oturumunuz yüklendi.").arg(incomingOfferId.left(10)), BannerTone::Info);
+                return;
+            }
+        }
+    }
     SharedMNSession s;
     s.version = SharedMNSession::SESSION_VERSION;
     s.network = SharedMNSession::activeChainNetworkId();

@@ -53,6 +53,8 @@ const char* GETBLOCKTXN = "getblocktxn";
 const char* BLOCKTXN = "blocktxn";
 const char* FEEFILTER = "feefilter";
 const char* SHMNOFFER = "shmnoffer";
+const char* SHMNJOIN = "shmnjoin";
+const char* SHMNOFFERCANCEL = "shmnocancel";
 const char* SENDADDRV2 = "sendaddrv2";
 const char* ADDRV2 = "addrv2";
 const char* WTXIDRELAY = "wtxidrelay";
@@ -110,6 +112,8 @@ const static std::string allNetMessageTypes[] = {
     NetMsgType::BLOCKTXN,
     NetMsgType::FEEFILTER,
     NetMsgType::SHMNOFFER,
+    NetMsgType::SHMNJOIN,
+    NetMsgType::SHMNOFFERCANCEL,
     NetMsgType::SENDADDRV2,
     NetMsgType::ADDRV2,
     NetMsgType::WTXIDRELAY,
@@ -212,6 +216,8 @@ CInv::CInv(const std::string& strType, const uint256& hashIn)
     else if (strType == "filtered block") type = MSG_FILTERED_BLOCK;
     else if (strType == NetMsgType::CMPCTBLOCK) type = MSG_CMPCT_BLOCK;
     else if (strType == NetMsgType::SHMNOFFER) type = MSG_SHMN_OFFER;
+    else if (strType == NetMsgType::SHMNJOIN) type = MSG_SHMN_JOIN;
+    else if (strType == NetMsgType::SHMNOFFERCANCEL) type = MSG_SHMN_OFFER_CANCEL;
     else if (strType == NetMsgType::IX) type = 4;
     else if (strType == "wtx") type = MSG_WTX;
     else if (strType == "dstx") type = MSG_DSTX;
@@ -241,6 +247,8 @@ bool CInv::IsKnownType() const
     case MSG_DSTX:
     case MSG_CMPCT_BLOCK:
     case MSG_SHMN_OFFER:
+    case MSG_SHMN_JOIN:
+    case MSG_SHMN_OFFER_CANCEL:
         return true;
     default:
         return false;
@@ -271,6 +279,8 @@ const char* CInv::GetCommand() const
     case MSG_DSTX:                       return "dstx";
     case MSG_CMPCT_BLOCK:                return NetMsgType::CMPCTBLOCK;
     case MSG_SHMN_OFFER:                 return NetMsgType::SHMNOFFER;
+    case MSG_SHMN_JOIN:                  return NetMsgType::SHMNJOIN;
+    case MSG_SHMN_OFFER_CANCEL:          return NetMsgType::SHMNOFFERCANCEL;
     default:
         LogPrint(BCLog::NET, "CInv::GetCommand() : type=%d unknown type", type);
         return "UNKNOWN";

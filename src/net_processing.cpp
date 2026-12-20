@@ -219,7 +219,11 @@ static std::map<NodeId, PeerRateLimitEntry> mapPeerCmpctBlockRate GUARDED_BY(cs_
 static std::map<NodeId, PeerRateLimitEntry> mapPeerGetBlockTxnRate GUARDED_BY(cs_p2p_rate);
 static std::map<NodeId, PeerRateLimitEntry> mapPeerShmnOfferRate GUARDED_BY(cs_p2p_rate);
 static std::map<NodeId, PeerRateLimitEntry> mapPeerShmnOfferTransientRate GUARDED_BY(cs_p2p_rate);
+static std::map<NodeId, PeerRateLimitEntry> mapPeerShmnJoinRate GUARDED_BY(cs_p2p_rate);
+static std::map<NodeId, PeerRateLimitEntry> mapPeerShmnJoinTransientRate GUARDED_BY(cs_p2p_rate);
+static std::map<NodeId, PeerRateLimitEntry> mapPeerShmnCancelRate GUARDED_BY(cs_p2p_rate);
 static constexpr int SHMN_OFFER_MAX_TRANSIENT_PER_WINDOW = 8;
+static constexpr int SHMN_JOIN_MAX_TRANSIENT_PER_WINDOW = 16;
 
 // Must be invoked with NO locks held. Automatically assembles vQuorumSig and submits a cached
 // PROPOSEBLOCK via ProcessNewBlock once >= threshold quorum shares arrive (preserving a short
@@ -352,6 +356,8 @@ static uint256 hashSeenStakeCoordParent GUARDED_BY(cs_pos_coord_sigs);
 static std::map<NodeId, std::deque<uint256>> mapPeerKnownProposals GUARDED_BY(cs_seen_prop);
 static std::map<NodeId, std::deque<uint256>> mapPeerKnownPoSCoordReqs GUARDED_BY(cs_pos_coord_sigs);
 static std::map<NodeId, std::vector<uint256>> mapPeerDeferredOffers GUARDED_BY(cs_main);
+static std::map<NodeId, std::vector<uint256>> mapPeerDeferredJoins GUARDED_BY(cs_main);
+static std::map<NodeId, std::vector<uint256>> mapPeerDeferredCancels GUARDED_BY(cs_main);
 
 static void RecordPeerKnownHashLocked(std::map<NodeId, std::deque<uint256>>& table, NodeId peerId, const uint256& hash)
 {
@@ -682,6 +688,8 @@ void FinalizeNode(NodeId nodeid, bool& fUpdateConnectionTime)
     EraseOrphansFor(nodeid);
     EraseHeadersSyncStateLocked(nodeid);
     mapPeerDeferredOffers.erase(nodeid);
+    mapPeerDeferredJoins.erase(nodeid);
+    mapPeerDeferredCancels.erase(nodeid);
     {
         LOCK(cs_seen_prop);
         mapPeerKnownProposals.erase(nodeid);
@@ -721,6 +729,9 @@ void FinalizeNode(NodeId nodeid, bool& fUpdateConnectionTime)
         mapPeerGetBlockTxnRate.erase(nodeid);
         mapPeerShmnOfferRate.erase(nodeid);
         mapPeerShmnOfferTransientRate.erase(nodeid);
+        mapPeerShmnJoinRate.erase(nodeid);
+        mapPeerShmnJoinTransientRate.erase(nodeid);
+        mapPeerShmnCancelRate.erase(nodeid);
     }
     for (auto itSrc = mapBlockSource.begin(); itSrc != mapBlockSource.end(); ) {
         if (itSrc->second == nodeid) {
@@ -1022,6 +1033,8 @@ void ClearNetProcessingState()
     mapBlockSource.clear();
     mapBlocksInFlight.clear();
     mapPeerDeferredOffers.clear();
+    mapPeerDeferredJoins.clear();
+    mapPeerDeferredCancels.clear();
     nQueuedValidatedHeaders = 0;
     nPreferredDownload = 0;
     mapNodeState.clear();
@@ -1077,6 +1090,12 @@ bool static AlreadyHave(const CInv& inv) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
 
     case MSG_SHMN_OFFER:
         return sharedmn::g_sharedMNOffers.HaveOffer(inv.hash);
+
+    case MSG_SHMN_JOIN:
+        return sharedmn::g_sharedMNOffers.HaveJoinRequest(inv.hash);
+
+    case MSG_SHMN_OFFER_CANCEL:
+        return sharedmn::g_sharedMNOffers.HaveCancel(inv.hash);
     }
     // Don't know what it is, just say we already got one
     return true;
@@ -1089,6 +1108,32 @@ void RelaySharedMNOffer(const uint256& offerId, CConnman& connman, NodeId skipPe
         if (pnode->GetId() == skipPeer || pnode->fFeeler || pnode->IsBlockOnlyConn() ||
             !pnode->fSuccessfullyConnected || pnode->fPauseSend ||
             pnode->nVersion < SHMN_OFFER_PROTO_VERSION) {
+            return;
+        }
+        pnode->PushInventory(inv);
+    });
+}
+
+void RelaySharedMNJoinRequest(const uint256& joinId, CConnman& connman, NodeId skipPeer)
+{
+    const CInv inv(MSG_SHMN_JOIN, joinId);
+    connman.ForEachNode([&inv, skipPeer](CNode* pnode) {
+        if (pnode->GetId() == skipPeer || pnode->fFeeler || pnode->IsBlockOnlyConn() ||
+            !pnode->fSuccessfullyConnected || pnode->fPauseSend ||
+            pnode->nVersion < SHMN_JOIN_PROTO_VERSION) {
+            return;
+        }
+        pnode->PushInventory(inv);
+    });
+}
+
+void RelaySharedMNOfferCancel(const uint256& cancelId, CConnman& connman, NodeId skipPeer)
+{
+    const CInv inv(MSG_SHMN_OFFER_CANCEL, cancelId);
+    connman.ForEachNode([&inv, skipPeer](CNode* pnode) {
+        if (pnode->GetId() == skipPeer || pnode->fFeeler || pnode->IsBlockOnlyConn() ||
+            !pnode->fSuccessfullyConnected || pnode->fPauseSend ||
+            pnode->nVersion < SHMN_JOIN_PROTO_VERSION) {
             return;
         }
         pnode->PushInventory(inv);
@@ -1266,9 +1311,33 @@ void static ProcessGetData(CNode* pfrom, CConnman& connman, std::atomic<bool>& i
                                 pushed = true;
                             }
                         }
+                    } else if (inv.type == MSG_SHMN_JOIN) {
+                        if (pfrom->nVersion >= SHMN_JOIN_PROTO_VERSION && pcoinsTip) {
+                            sharedmn::CJoinRequestEntry entry;
+                            sharedmn::COfferEntry offerEntry;
+                            std::string strUnusedErr;
+                            if (sharedmn::g_sharedMNOffers.GetJoinRequest(inv.hash, entry) &&
+                                entry.request.nExpiresAt > GetAdjustedTime() &&
+                                sharedmn::g_sharedMNOffers.GetOffer(entry.request.offerId, offerEntry) &&
+                                sharedmn::CheckJoinRequestContextual(entry.request, offerEntry.offer, *pcoinsTip, std::max(0, chainActive.Height()), strUnusedErr)) {
+                                connman.PushMessage(pfrom, msgMaker.Make(NetMsgType::SHMNJOIN, entry.request));
+                                pfrom->AddInventoryKnown(inv);
+                                pushed = true;
+                            }
+                        }
+                    } else if (inv.type == MSG_SHMN_OFFER_CANCEL) {
+                        if (pfrom->nVersion >= SHMN_JOIN_PROTO_VERSION) {
+                            sharedmn::COfferCancelEntry entry;
+                            if (sharedmn::g_sharedMNOffers.GetCancel(inv.hash, entry) &&
+                                entry.nExpiresAt > GetAdjustedTime()) {
+                                connman.PushMessage(pfrom, msgMaker.Make(NetMsgType::SHMNOFFERCANCEL, entry.cancel));
+                                pfrom->AddInventoryKnown(inv);
+                                pushed = true;
+                            }
+                        }
                     }
 
-                    if (!pushed && inv.type != MSG_SHMN_OFFER) {
+                    if (!pushed && inv.type != MSG_SHMN_OFFER && inv.type != MSG_SHMN_JOIN && inv.type != MSG_SHMN_OFFER_CANCEL) {
                         const CInv lookupInv((inv.type == MSG_WITNESS_TX) ? MSG_TX : inv.type, inv.hash);
                         LOCK(cs_mapRelay);
                         std::map<CInv, CDataStream>::iterator mi = mapRelay.find(lookupInv);
@@ -1859,15 +1928,27 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
 
         if (!pfrom->fFeeler && !pfrom->IsBlockOnlyConn() && pfrom->nVersion >= SHMN_OFFER_PROTO_VERSION && !GetBoolArg("-blocksonly", false)) {
             std::vector<sharedmn::COfferEntry> vOffers;
+            std::vector<sharedmn::CJoinRequestEntry> vJoins;
+            std::vector<sharedmn::COfferCancelEntry> vCancels;
             {
                 LOCK(cs_main);
                 if (pcoinsTip && !IsInitialBlockDownload()) {
                     sharedmn::g_sharedMNOffers.RemoveStale(*pcoinsTip, std::max(0, chainActive.Height()), GetAdjustedTime());
                     vOffers = sharedmn::g_sharedMNOffers.GetOffers();
+                    if (pfrom->nVersion >= SHMN_JOIN_PROTO_VERSION) {
+                        vJoins = sharedmn::g_sharedMNOffers.GetJoinRequests();
+                        vCancels = sharedmn::g_sharedMNOffers.GetCancels();
+                    }
                 }
             }
             for (const sharedmn::COfferEntry& entry : vOffers) {
                 pfrom->PushInventory(CInv(MSG_SHMN_OFFER, entry.offer.GetId()));
+            }
+            for (const sharedmn::COfferCancelEntry& entry : vCancels) {
+                pfrom->PushInventory(CInv(MSG_SHMN_OFFER_CANCEL, entry.cancel.GetId()));
+            }
+            for (const sharedmn::CJoinRequestEntry& entry : vJoins) {
+                pfrom->PushInventory(CInv(MSG_SHMN_JOIN, entry.request.GetId()));
             }
         }
     }
@@ -2273,6 +2354,8 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
 
         std::vector<CInv> vToFetch;
         size_t nOfferAsked = 0;
+        size_t nJoinAsked = 0;
+        size_t nCancelAsked = 0;
 
         for (unsigned int nInv = 0; nInv < vInv.size(); nInv++) {
             const CInv& inv = vInv[nInv];
@@ -2299,6 +2382,22 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
                     continue;
                 }
             }
+            if (baseType == MSG_SHMN_JOIN) {
+                if (inv.type != MSG_SHMN_JOIN || pfrom->nVersion < SHMN_JOIN_PROTO_VERSION || fBlocksOnly) {
+                    continue;
+                }
+                if (nJoinAsked >= sharedmn::MAX_JOINS_IN_POOL) {
+                    continue;
+                }
+            }
+            if (baseType == MSG_SHMN_OFFER_CANCEL) {
+                if (inv.type != MSG_SHMN_OFFER_CANCEL || pfrom->nVersion < SHMN_JOIN_PROTO_VERSION || fBlocksOnly) {
+                    continue;
+                }
+                if (nCancelAsked >= sharedmn::MAX_CANCELS_IN_POOL) {
+                    continue;
+                }
+            }
             if (fBlocksOnly && (baseType == MSG_TX || inv.type == MSG_WTX)) {
                 continue;
             }
@@ -2321,6 +2420,26 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
                         continue;
                     }
                     ++nOfferAsked;
+                } else if (inv.type == MSG_SHMN_JOIN) {
+                    if (chainActive.Height() < pfrom->nStartingHeight || IsInitialBlockDownload()) {
+                        auto& q = mapPeerDeferredJoins[pfrom->GetId()];
+                        if (q.size() < sharedmn::MAX_JOINS_IN_POOL &&
+                            std::find(q.begin(), q.end(), inv.hash) == q.end()) {
+                            q.push_back(inv.hash);
+                        }
+                        continue;
+                    }
+                    ++nJoinAsked;
+                } else if (inv.type == MSG_SHMN_OFFER_CANCEL) {
+                    if (chainActive.Height() < pfrom->nStartingHeight || IsInitialBlockDownload()) {
+                        auto& q = mapPeerDeferredCancels[pfrom->GetId()];
+                        if (q.size() < sharedmn::MAX_CANCELS_IN_POOL &&
+                            std::find(q.begin(), q.end(), inv.hash) == q.end()) {
+                            q.push_back(inv.hash);
+                        }
+                        continue;
+                    }
+                    ++nCancelAsked;
                 }
                 pfrom->AskFor(CInv(inv.type == MSG_WTX ? MSG_WTX : (inv.type & MSG_TYPE_MASK), inv.hash));
             }
@@ -4582,7 +4701,168 @@ bool static ProcessMessage(CNode* pfrom, std::string strCommand, CDataStream& vR
             return true;
         }
         if (addRes == sharedmn::OfferAddResult::ADDED || addRes == sharedmn::OfferAddResult::REPLACED) {
+            sharedmn::PersistSharedMNOffersToDisk();
             RelaySharedMNOffer(offerId, connman, pfrom->GetId());
+            uiInterface.NotifySharedMNOfferChanged();
+        }
+    }
+
+    else if (strCommand == NetMsgType::SHMNJOIN) {
+        if (pfrom->nVersion < SHMN_JOIN_PROTO_VERSION || GetBoolArg("-blocksonly", false)) {
+            return true;
+        }
+        if (!pfrom->fWhitelisted) {
+            LOCK(cs_p2p_rate);
+            if (!CheckSlidingRateLimitLocked(mapPeerShmnJoinRate, pfrom->GetId(), GetTime(), 60, 20)) {
+                LogPrint(BCLog::NET, "ProcessMessage: shmnjoin rate limit exceeded peer=%d\n", pfrom->GetId());
+                return true;
+            }
+        }
+        if (vRecv.size() > sharedmn::MAX_JOIN_SERIALIZED_SIZE) {
+            LOCK(cs_main);
+            Misbehaving(pfrom->GetId(), 20);
+            return true;
+        }
+
+        sharedmn::CSharedMNJoinRequest req;
+        try {
+            vRecv >> req;
+        } catch (const std::exception& e) {
+            LogPrintf("ProcessMessage: shmnjoin: Failed to deserialize join request from peer=%d: %s\n", pfrom->GetId(), e.what());
+            LOCK(cs_main);
+            Misbehaving(pfrom->GetId(), 20);
+            return true;
+        }
+        if (!vRecv.empty()) {
+            LOCK(cs_main);
+            Misbehaving(pfrom->GetId(), 20);
+            return true;
+        }
+
+        const uint256 joinId = req.GetId();
+        pfrom->AddInventoryKnown(CInv(MSG_SHMN_JOIN, joinId));
+
+        if (sharedmn::g_sharedMNOffers.HaveJoinRequest(joinId)) {
+            return true;
+        }
+
+        const int64_t nNow = GetAdjustedTime();
+        std::string strErr;
+        bool fTransient = false;
+        if (!sharedmn::CheckJoinRequestContextFree(req, nNow, strErr, &fTransient)) {
+            LogPrintf("ProcessMessage: shmnjoin: Invalid join request %s from peer=%d: %s\n", joinId.ToString(), pfrom->GetId(), strErr);
+            if (!fTransient) {
+                LOCK(cs_main);
+                Misbehaving(pfrom->GetId(), 20);
+            }
+            return true;
+        }
+        if (IsInitialBlockDownload()) {
+            return true;
+        }
+
+        sharedmn::OfferAddResult addRes = sharedmn::OfferAddResult::INVALID;
+        {
+            LOCK(cs_main);
+            if (!pcoinsTip) {
+                return true;
+            }
+            addRes = sharedmn::g_sharedMNOffers.AddJoinRequest(req, sharedmn::OfferSource::P2P, *pcoinsTip,
+                                                               std::max(0, chainActive.Height()), nNow, strErr,
+                                                               /*fAlreadyCheckedContextFree=*/true);
+        }
+        if (addRes == sharedmn::OfferAddResult::TRANSIENT) {
+            LogPrint(BCLog::NET, "ProcessMessage: shmnjoin: Transient check failed for %s from peer=%d: %s\n",
+                     joinId.ToString(), pfrom->GetId(), strErr);
+            if (!pfrom->fWhitelisted) {
+                bool fPenalize = false;
+                {
+                    LOCK(cs_p2p_rate);
+                    fPenalize = !CheckSlidingRateLimitLocked(mapPeerShmnJoinTransientRate, pfrom->GetId(), GetTime(), 60, SHMN_JOIN_MAX_TRANSIENT_PER_WINDOW);
+                }
+                if (fPenalize) {
+                    LOCK(cs_main);
+                    Misbehaving(pfrom->GetId(), 10);
+                }
+            }
+            return true;
+        }
+        if (addRes == sharedmn::OfferAddResult::INVALID) {
+            LogPrintf("ProcessMessage: shmnjoin: Contextual check failed for %s from peer=%d: %s\n",
+                      joinId.ToString(), pfrom->GetId(), strErr);
+            LOCK(cs_main);
+            Misbehaving(pfrom->GetId(), 20);
+            return true;
+        }
+        if (addRes == sharedmn::OfferAddResult::ADDED || addRes == sharedmn::OfferAddResult::REPLACED) {
+            sharedmn::PersistSharedMNOffersToDisk();
+            RelaySharedMNJoinRequest(joinId, connman, pfrom->GetId());
+            uiInterface.NotifySharedMNOfferChanged();
+        }
+    }
+
+    else if (strCommand == NetMsgType::SHMNOFFERCANCEL) {
+        if (pfrom->nVersion < SHMN_JOIN_PROTO_VERSION || GetBoolArg("-blocksonly", false)) {
+            return true;
+        }
+        if (!pfrom->fWhitelisted) {
+            LOCK(cs_p2p_rate);
+            if (!CheckSlidingRateLimitLocked(mapPeerShmnCancelRate, pfrom->GetId(), GetTime(), 60, 10)) {
+                LogPrint(BCLog::NET, "ProcessMessage: shmnocancel rate limit exceeded peer=%d\n", pfrom->GetId());
+                return true;
+            }
+        }
+        if (vRecv.size() > sharedmn::MAX_CANCEL_SERIALIZED_SIZE) {
+            LOCK(cs_main);
+            Misbehaving(pfrom->GetId(), 20);
+            return true;
+        }
+
+        sharedmn::CSharedMNOfferCancel cancel;
+        try {
+            vRecv >> cancel;
+        } catch (const std::exception& e) {
+            LogPrintf("ProcessMessage: shmnocancel: Failed to deserialize cancel from peer=%d: %s\n", pfrom->GetId(), e.what());
+            LOCK(cs_main);
+            Misbehaving(pfrom->GetId(), 20);
+            return true;
+        }
+        if (!vRecv.empty()) {
+            LOCK(cs_main);
+            Misbehaving(pfrom->GetId(), 20);
+            return true;
+        }
+
+        const uint256 cancelId = cancel.GetId();
+        pfrom->AddInventoryKnown(CInv(MSG_SHMN_OFFER_CANCEL, cancelId));
+
+        if (sharedmn::g_sharedMNOffers.HaveCancel(cancelId)) {
+            return true;
+        }
+
+        const int64_t nNow = GetAdjustedTime();
+        std::string strErr;
+        bool fTransient = false;
+        if (!sharedmn::CheckOfferCancelContextFree(cancel, nNow, strErr, &fTransient)) {
+            LogPrintf("ProcessMessage: shmnocancel: Invalid cancel %s from peer=%d: %s\n", cancelId.ToString(), pfrom->GetId(), strErr);
+            if (!fTransient) {
+                LOCK(cs_main);
+                Misbehaving(pfrom->GetId(), 20);
+            }
+            return true;
+        }
+        const sharedmn::OfferAddResult addRes = sharedmn::g_sharedMNOffers.CancelOffer(
+            cancel, sharedmn::OfferSource::P2P, nNow, strErr, /*fAlreadyCheckedContextFree=*/true);
+        if (addRes == sharedmn::OfferAddResult::INVALID) {
+            LogPrintf("ProcessMessage: shmnocancel: Rejected cancel %s from peer=%d: %s\n", cancelId.ToString(), pfrom->GetId(), strErr);
+            LOCK(cs_main);
+            Misbehaving(pfrom->GetId(), 20);
+            return true;
+        }
+        if (addRes == sharedmn::OfferAddResult::ADDED) {
+            sharedmn::PersistSharedMNOffersToDisk();
+            RelaySharedMNOfferCancel(cancelId, connman, pfrom->GetId());
+            uiInterface.NotifySharedMNOfferChanged();
         }
     }
 
@@ -4883,9 +5163,10 @@ bool SendMessages(CNode* pto, CConnman& connman, std::atomic<bool>& interruptMsg
             const bool fBlocksOnly = GetBoolArg("-blocksonly", false) || pto->IsBlockOnlyConn();
             for (const CInv& inv : pto->vInventoryToSend) {
                 const bool isTxInv = (inv.type == MSG_TX || inv.type == MSG_WTX);
-                if ((isTxInv || inv.type == MSG_SHMN_OFFER) && fBlocksOnly)
+                const bool isShmnInv = (inv.type == MSG_SHMN_OFFER || inv.type == MSG_SHMN_JOIN || inv.type == MSG_SHMN_OFFER_CANCEL);
+                if ((isTxInv || isShmnInv) && fBlocksOnly)
                     continue;
-                if ((isTxInv || inv.type == MSG_SHMN_OFFER) && pto->filterInventoryKnown.contains(inv.hash))
+                if ((isTxInv || isShmnInv) && pto->filterInventoryKnown.contains(inv.hash))
                     continue;
                 if (isTxInv && pto->minFeeFilter > 0) {
                     bool fFilterOut = false;
@@ -5024,6 +5305,26 @@ bool SendMessages(CNode* pto, CConnman& connman, std::atomic<bool>& interruptMsg
                     }
                 }
                 mapPeerDeferredOffers.erase(itDef);
+            }
+            auto itDefC = mapPeerDeferredCancels.find(pto->GetId());
+            if (itDefC != mapPeerDeferredCancels.end()) {
+                for (const uint256& cancelId : itDefC->second) {
+                    const CInv cancelInv(MSG_SHMN_OFFER_CANCEL, cancelId);
+                    if (!AlreadyHave(cancelInv)) {
+                        pto->AskFor(cancelInv);
+                    }
+                }
+                mapPeerDeferredCancels.erase(itDefC);
+            }
+            auto itDefJ = mapPeerDeferredJoins.find(pto->GetId());
+            if (itDefJ != mapPeerDeferredJoins.end()) {
+                for (const uint256& joinId : itDefJ->second) {
+                    const CInv joinInv(MSG_SHMN_JOIN, joinId);
+                    if (!AlreadyHave(joinInv)) {
+                        pto->AskFor(joinInv);
+                    }
+                }
+                mapPeerDeferredJoins.erase(itDefJ);
             }
         }
         while (!pto->mapAskFor.empty() && (*pto->mapAskFor.begin()).first <= nNow) {

@@ -62,4 +62,10 @@ bool ProcessHeadersMessage(CNode* pfrom, CDataStream& vRecv, CConnman& connman);
 /** Announce a validated open shared masternode offer to compatible peers via inv(MSG_SHMN_OFFER). */
 void RelaySharedMNOffer(const uint256& offerId, CConnman& connman, NodeId skipPeer = -1);
 
+/** Announce a validated shared masternode join request to compatible peers via inv(MSG_SHMN_JOIN). */
+void RelaySharedMNJoinRequest(const uint256& joinId, CConnman& connman, NodeId skipPeer = -1);
+
+/** Announce a validated shared masternode offer cancellation to compatible peers via inv(MSG_SHMN_OFFER_CANCEL). */
+void RelaySharedMNOfferCancel(const uint256& cancelId, CConnman& connman, NodeId skipPeer = -1);
+
 #endif // KRISTATECH_NET_PROCESSING_H

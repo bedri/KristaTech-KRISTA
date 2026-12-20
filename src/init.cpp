@@ -22,6 +22,7 @@
 #include "adam.h"
 #include "evo/deterministicmns.h"
 #include "evo/rewardledger.h"
+#include "evo/sharedmnoffer.h"
 #include "addrman.h"
 #include "amount.h"
 #include "blockfilter.h"
@@ -269,6 +270,8 @@ void PrepareShutdown()
             LogPrintf("%s: Failed to write fee estimates to %s\n", __func__, est_path.string());
         fFeeEstimatesInitialized = false;
     }
+
+    sharedmn::PersistSharedMNOffersToDisk();
 
     if (GetBoolArg("-persistmempool", DEFAULT_PERSIST_MEMPOOL) && mempool.IsLoaded()) {
         DumpMempool(mempool);
@@ -2057,6 +2060,19 @@ bool AppInit2()
     if (!est_filein.IsNull())
         mempool.ReadFeeEstimates(est_filein);
     fFeeEstimatesInitialized = true;
+
+    {
+        LOCK(cs_main);
+        if (pcoinsTip) {
+            const size_t nRestored = sharedmn::g_sharedMNOffers.LoadFromFile(
+                GetDataDir() / sharedmn::OFFER_PERSIST_FILENAME, *pcoinsTip,
+                std::max(0, chainActive.Height()), GetAdjustedTime());
+            if (nRestored > 0) {
+                LogPrintf("Loaded %u valid KTIP-0013 shared MN offer/join/cancel entries from disk\n",
+                          static_cast<unsigned>(nRestored));
+            }
+        }
+    }
 
 // ********************************************************* Step 8: load wallet
 #ifdef ENABLE_WALLET

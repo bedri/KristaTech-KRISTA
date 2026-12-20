@@ -2,9 +2,11 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include "base58.h"
 #include "coins.h"
 #include "evo/deterministicmns.h"
 #include "evo/sharedmnoffer.h"
+#include "fs.h"
 #include "key.h"
 #include "masternode.h"
 #include "script/standard.h"
@@ -311,6 +313,165 @@ BOOST_AUTO_TEST_CASE(offer_p2p_replacement_cooldown_and_prechecked_flag)
     // Local wallet updates are exempt from the P2P replacement cooldown
     const CSharedMNOffer localUpdate = MakeOffer(key, funds, NOW + 10, {3000, 3500, 3500}, 2);
     BOOST_CHECK(mgr.AddOffer(localUpdate, OfferSource::LOCAL, view, TIP_HEIGHT, NOW + 10, err) == OfferAddResult::REPLACED);
+}
+
+BOOST_AUTO_TEST_CASE(join_request_validation_codec_and_limits)
+{
+    CSharedMNOfferManager mgr;
+    std::string err;
+    const CKey coordKey = NewKey();
+    const COutPoint coordFunds = AddFunds(coordKey, 2000 * COIN);
+    const CSharedMNOffer offer = MakeOffer(coordKey, coordFunds, NOW);
+    BOOST_REQUIRE(mgr.AddOffer(offer, OfferSource::LOCAL, view, TIP_HEIGHT, NOW, err) == OfferAddResult::ADDED);
+
+    const CKey aliceFundsKey = NewKey();
+    const CKey alicePartKey = NewKey();
+    const COutPoint aliceFunds = AddFunds(aliceFundsKey, 1500 * COIN, TIP_HEIGHT - 50, /*fWitness=*/true);
+
+    auto makeJoin = [&](const CKey& fKey, const CKey& pKey, const COutPoint& out, uint8_t slot = 1, int64_t created = NOW) {
+        CSharedMNJoinRequest req;
+        req.nNetworkMagic = GetActiveNetworkMagic();
+        req.offerId = offer.GetId();
+        req.nSlotIndex = slot;
+        req.fundsPubKey = fKey.GetPubKey();
+        req.fundsOutpoint = out;
+        req.participantPubKey = pKey.GetPubKey();
+        req.strPayoutAddress = EncodeDestination(WitnessV0KeyHash(pKey.GetPubKey().GetID()));
+        req.strContact = "matrix:@alice:test";
+        req.nCreatedTime = created;
+        req.nExpiresAt = created + 1800;
+        BOOST_REQUIRE(req.Sign(fKey));
+        return req;
+    };
+
+    const CSharedMNJoinRequest req = makeJoin(aliceFundsKey, alicePartKey, aliceFunds);
+
+    // KTSMJOIN1 round-trip & tamper rejection
+    const std::string pkg = EncodeJoinRequestPackage(req);
+    BOOST_CHECK(pkg.compare(0, 10, JOIN_PACKAGE_PREFIX) == 0);
+    CSharedMNJoinRequest decoded;
+    BOOST_CHECK(DecodeJoinRequestPackage(pkg, decoded, err));
+    BOOST_CHECK(decoded.GetId() == req.GetId());
+    std::string tampered = pkg;
+    tampered[12] = (tampered[12] == 'A') ? 'B' : 'A';
+    BOOST_CHECK(!DecodeJoinRequestPackage(tampered, decoded, err));
+
+    // Add valid P2WPKH-backed join request
+    BOOST_CHECK(mgr.AddJoinRequest(req, OfferSource::P2P, view, TIP_HEIGHT, NOW, err) == OfferAddResult::ADDED);
+    BOOST_CHECK_EQUAL(mgr.GetJoinRequestCountForOffer(offer.GetId()), 1U);
+
+    // Duplicate check
+    BOOST_CHECK(mgr.AddJoinRequest(req, OfferSource::P2P, view, TIP_HEIGHT, NOW, err) == OfferAddResult::DUPLICATE);
+
+    // Reject reusing coordinator funds UTXO
+    {
+        CSharedMNJoinRequest reuseCoord = makeJoin(coordKey, NewKey(), coordFunds, 1, NOW + 5);
+        BOOST_CHECK(mgr.AddJoinRequest(reuseCoord, OfferSource::P2P, view, TIP_HEIGHT, NOW + 5, err) == OfferAddResult::INVALID);
+    }
+    // Reject wrong slot index (0 or >= totalSlots)
+    {
+        CSharedMNJoinRequest slot0 = makeJoin(aliceFundsKey, NewKey(), aliceFunds, 0, NOW + 5);
+        BOOST_CHECK(mgr.AddJoinRequest(slot0, OfferSource::P2P, view, TIP_HEIGHT, NOW + 5, err) == OfferAddResult::INVALID);
+        CSharedMNJoinRequest slotOob = makeJoin(aliceFundsKey, NewKey(), aliceFunds, 3, NOW + 5);
+        BOOST_CHECK(mgr.AddJoinRequest(slotOob, OfferSource::P2P, view, TIP_HEIGHT, NOW + 5, err) == OfferAddResult::INVALID);
+    }
+    // Reject insufficient funds for slot (30% of 4200 = 1260 KRISTA)
+    {
+        const CKey smallKey = NewKey();
+        const COutPoint smallOut = AddFunds(smallKey, 1000 * COIN);
+        CSharedMNJoinRequest tooSmall = makeJoin(smallKey, NewKey(), smallOut, 1, NOW);
+        BOOST_CHECK(mgr.AddJoinRequest(tooSmall, OfferSource::P2P, view, TIP_HEIGHT, NOW, err) == OfferAddResult::INVALID);
+    }
+    // Reject unknown target offer as TRANSIENT (avoid P2P ordering race bans)
+    {
+        CSharedMNJoinRequest orphan = req;
+        orphan.offerId = GetRandHash();
+        BOOST_REQUIRE(orphan.Sign(aliceFundsKey));
+        BOOST_CHECK(mgr.AddJoinRequest(orphan, OfferSource::P2P, view, TIP_HEIGHT, NOW, err) == OfferAddResult::TRANSIENT);
+    }
+    // P2P replacement cooldown (60s)
+    {
+        CSharedMNJoinRequest tooSoon = makeJoin(aliceFundsKey, alicePartKey, aliceFunds, 2, NOW + 10);
+        BOOST_CHECK(mgr.AddJoinRequest(tooSoon, OfferSource::P2P, view, TIP_HEIGHT, NOW + 10, err) == OfferAddResult::TRANSIENT);
+        CSharedMNJoinRequest allowed = makeJoin(aliceFundsKey, alicePartKey, aliceFunds, 2, NOW + JOIN_MIN_P2P_REPLACE_INTERVAL_SECS);
+        BOOST_CHECK(mgr.AddJoinRequest(allowed, OfferSource::P2P, view, TIP_HEIGHT, NOW + JOIN_MIN_P2P_REPLACE_INTERVAL_SECS, err) == OfferAddResult::REPLACED);
+        BOOST_CHECK_EQUAL(mgr.GetJoinRequestCountForOffer(offer.GetId()), 1U);
+    }
+
+    // Spending the joiner's proof-of-funds UTXO prunes the join request in RemoveStale
+    view.SpendCoin(aliceFunds);
+    BOOST_CHECK_EQUAL(mgr.RemoveStale(view, TIP_HEIGHT, NOW + 120), 1U);
+    BOOST_CHECK_EQUAL(mgr.GetJoinRequestCountForOffer(offer.GetId()), 0U);
+}
+
+BOOST_AUTO_TEST_CASE(offer_cancel_tombstone_and_disk_persistence)
+{
+    CSharedMNOfferManager mgr;
+    std::string err;
+    const CKey coord1 = NewKey();
+    const COutPoint funds1 = AddFunds(coord1, 2000 * COIN);
+    const CSharedMNOffer offer1 = MakeOffer(coord1, funds1, NOW);
+    BOOST_REQUIRE(mgr.AddOffer(offer1, OfferSource::LOCAL, view, TIP_HEIGHT, NOW, err) == OfferAddResult::ADDED);
+
+    const CKey joinKey = NewKey();
+    const CKey joinPart = NewKey();
+    const COutPoint joinFunds = AddFunds(joinKey, 1500 * COIN);
+    CSharedMNJoinRequest joinReq;
+    joinReq.nNetworkMagic = GetActiveNetworkMagic();
+    joinReq.offerId = offer1.GetId();
+    joinReq.nSlotIndex = 1;
+    joinReq.fundsPubKey = joinKey.GetPubKey();
+    joinReq.fundsOutpoint = joinFunds;
+    joinReq.participantPubKey = joinPart.GetPubKey();
+    joinReq.strPayoutAddress = EncodeDestination(WitnessV0KeyHash(joinPart.GetPubKey().GetID()));
+    joinReq.strContact = "bob";
+    joinReq.nCreatedTime = NOW;
+    joinReq.nExpiresAt = NOW + 1800;
+    BOOST_REQUIRE(joinReq.Sign(joinKey));
+    BOOST_REQUIRE(mgr.AddJoinRequest(joinReq, OfferSource::P2P, view, TIP_HEIGHT, NOW, err) == OfferAddResult::ADDED);
+
+    // Persistence round-trip before cancellation
+    const CKey coord2 = NewKey();
+    const COutPoint funds2 = AddFunds(coord2, 2000 * COIN);
+    const CSharedMNOffer offer2 = MakeOffer(coord2, funds2, NOW);
+    BOOST_REQUIRE(mgr.AddOffer(offer2, OfferSource::P2P, view, TIP_HEIGHT, NOW, err) == OfferAddResult::ADDED);
+
+    // Wrong coordinator cannot cancel offer1
+    CSharedMNOfferCancel forgedCancel;
+    forgedCancel.nNetworkMagic = GetActiveNetworkMagic();
+    forgedCancel.offerId = offer1.GetId();
+    forgedCancel.coordinatorPubKey = coord2.GetPubKey();
+    forgedCancel.nCancelTime = NOW + 5;
+    BOOST_REQUIRE(forgedCancel.Sign(coord2));
+    BOOST_CHECK(mgr.CancelOffer(forgedCancel, OfferSource::P2P, NOW + 5, err) == OfferAddResult::INVALID);
+    BOOST_CHECK(mgr.HaveOffer(offer1.GetId()));
+
+    // Valid cancel removes offer1 AND its dependent join request, and blocks re-adding offer1
+    CSharedMNOfferCancel validCancel;
+    validCancel.nNetworkMagic = GetActiveNetworkMagic();
+    validCancel.offerId = offer1.GetId();
+    validCancel.coordinatorPubKey = coord1.GetPubKey();
+    validCancel.nCancelTime = NOW + 5;
+    BOOST_REQUIRE(validCancel.Sign(coord1));
+    BOOST_CHECK(mgr.CancelOffer(validCancel, OfferSource::LOCAL, NOW + 5, err) == OfferAddResult::ADDED);
+    BOOST_CHECK(!mgr.HaveOffer(offer1.GetId()));
+    BOOST_CHECK(!mgr.HaveJoinRequest(joinReq.GetId()));
+    BOOST_CHECK(mgr.IsOfferCancelled(offer1.GetId()));
+    BOOST_CHECK(mgr.AddOffer(offer1, OfferSource::P2P, view, TIP_HEIGHT, NOW + 10, err) == OfferAddResult::STALE);
+
+    // Save to disk and reload into a fresh manager
+    const fs::path tmpPath = GetDataDir() / "test_sharedmn_offers_persist.dat";
+    BOOST_REQUIRE(mgr.SaveToFile(tmpPath));
+
+    CSharedMNOfferManager reloaded;
+    BOOST_CHECK_EQUAL(reloaded.LoadFromFile(tmpPath, view, TIP_HEIGHT, NOW + 10), 2U); // offer2 + validCancel tombstone
+    BOOST_CHECK(reloaded.HaveOffer(offer2.GetId()));
+    BOOST_CHECK(reloaded.IsOfferCancelled(offer1.GetId()));
+    BOOST_CHECK(!reloaded.HaveOffer(offer1.GetId()));
+    BOOST_CHECK(reloaded.AddOffer(offer1, OfferSource::P2P, view, TIP_HEIGHT, NOW + 10, err) == OfferAddResult::STALE);
+
+    // Cleanup temp file
+    fs::remove(tmpPath);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

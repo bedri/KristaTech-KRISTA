@@ -8121,9 +8121,265 @@ KristaTech Wallet</source>
         <source>✓ Teklif (%1) doğrulandı ve eklendi.</source>
         <translation>✓ Offer (%1) verified and imported.</translation>
     </message>
+    <message>
+        <source>Açık İlanlar (0)</source>
+        <translation>Open Offers (0)</translation>
+    </message>
+    <message>
+        <source>Açık İlanlar (%1)</source>
+        <translation>Open Offers (%1)</translation>
+    </message>
+    <message>
+        <source>Aktif Paylaşımlı MN (0)</source>
+        <translation>Active Shared MN (0)</translation>
+    </message>
+    <message>
+        <source>Aktif Paylaşımlı MN (%1)</source>
+        <translation>Active Shared MN (%1)</translation>
+    </message>
+    <message>
+        <source>Oturumlarım &amp; İstekler (0)</source>
+        <translation>Sessions &amp; Requests (0)</translation>
+    </message>
+    <message>
+        <source>Oturumlar &amp; İstekler (%1)</source>
+        <translation>Sessions &amp; Requests (%1)</translation>
+    </message>
+    <message>
+        <source>Oturumlar &amp; İstekler (%1 • %2 yeni)</source>
+        <translation>Sessions &amp; Requests (%1 • %2 new)</translation>
+    </message>
+    <message>
+        <source>Kod Yapıştır</source>
+        <translation>Paste Code</translation>
+    </message>
+    <message>
+        <source>KTSMOFFER1 veya KTSMJOIN1 paketini yapıştırıp doğrulayarak ekleyin</source>
+        <translation>Paste and verify a KTSMOFFER1 or KTSMJOIN1 package</translation>
+    </message>
+    <message>
+        <source>.ktsm Aç</source>
+        <translation>Open .ktsm</translation>
+    </message>
+    <message>
+        <source>Sihirbazı Aç</source>
+        <translation>Open Wizard</translation>
+    </message>
+    <message>
+        <source>+ Açık İlan Yayınla</source>
+        <translation>+ Publish Offer</translation>
+    </message>
+    <message>
+        <source>İlan ID, koordinatör veya iletişim notu ara...</source>
+        <translation>Search offer ID, coordinator, or contact...</translation>
+    </message>
+    <message>
+        <source>Min Slot: </source>
+        <translation>Min Slots: </translation>
+    </message>
+    <message>
+        <source>Maks Kilit: </source>
+        <translation>Max Lock: </translation>
+    </message>
+    <message>
+        <source> g</source>
+        <translation> d</translation>
+    </message>
+    <message>
+        <source>Sadece Bakiyeme Uygun</source>
+        <translation>Eligible Only</translation>
+    </message>
+    <message>
+        <source>Cüzdan: kontrol ediliyor...</source>
+        <translation>Wallet: checking...</translation>
+    </message>
+    <message>
+        <source>Uygun UTXO (≥15 onay): Yok</source>
+        <translation>Eligible UTXO (≥15 confs): None</translation>
+    </message>
+    <message>
+        <source>En büyük UTXO: %1 (%2 adet)</source>
+        <translation>Largest UTXO: %1 (%2 avail.)</translation>
+    </message>
+    <message>
+        <source>Şu anda ağda açık Paylaşımlı MN ilanı bulunmuyor</source>
+        <translation>No open Shared MN offers on the network right now</translation>
+    </message>
+    <message>
+        <source>Kendi ortaklık ilanınızı tek tıkla P2P ağına yayınlayabilir veya bir KTSMOFFER1 kodu yapıştırabilirsiniz.</source>
+        <translation>Publish your own offer to the P2P network in one click or paste a KTSMOFFER1 code.</translation>
+    </message>
+    <message>
+        <source>İlan Yapıştır (KTSMOFFER1)</source>
+        <translation>Paste Offer (KTSMOFFER1)</translation>
+    </message>
+    <message>
+        <source>Ağdaki Aktif Paylaşımlı Masternode'lar (KTDIP3 v3)</source>
+        <translation>Active On-Chain Shared Masternodes (KTDIP3 v3)</translation>
+    </message>
+    <message>
+        <source>Zincirde henüz kayıtlı v3 Paylaşımlı Masternode yok.</source>
+        <translation>No registered v3 Shared Masternodes on-chain yet.</translation>
+    </message>
+    <message>
+        <source>Gelen Katılım İstekleri (İlanlarınıza Başvuranlar)</source>
+        <translation>Incoming Join Requests (Applicants to Your Offers)</translation>
+    </message>
+    <message>
+        <source>Gönderdiğim Katılım İstekleri</source>
+        <translation>My Outgoing Join Requests</translation>
+    </message>
+    <message>
+        <source>Yerel Shared MN Oturumlarım</source>
+        <translation>My Local Shared MN Sessions</translation>
+    </message>
+    <message>
+        <source>Henüz bekleyen katılım isteği veya kayıtlı Shared MN oturumu bulunmuyor.</source>
+        <translation>No pending join requests or saved Shared MN sessions yet.</translation>
+    </message>
+    <message>
+        <source>İlan</source>
+        <translation>Offer</translation>
+    </message>
+    <message>
+        <source>Slot / Pay</source>
+        <translation>Slot / Share</translation>
+    </message>
+    <message>
+        <source>Fon Kanıtı UTXO</source>
+        <translation>Proof-of-Funds UTXO</translation>
+    </message>
+    <message>
+        <source>Katılımcı / Ödül Adresi</source>
+        <translation>Participant / Payout</translation>
+    </message>
+    <message>
+        <source>Benim İlanım</source>
+        <translation>My Offer</translation>
+    </message>
+    <message>
+        <source>%1 Ortaklı MN • %2 Açık Slot</source>
+        <translation>%1-Partner MN • %2 Open</translation>
+    </message>
+    <message>
+        <source> • %1'den</source>
+        <translation> • from %1</translation>
+    </message>
+    <message>
+        <source>✓ Fon Kanıtlı</source>
+        <translation>✓ Proof-of-Funds</translation>
+    </message>
+    <message>
+        <source>%1 Katılım İsteği</source>
+        <translation>%1 Join Request(s)</translation>
+    </message>
+    <message>
+        <source>Koord. %%1</source>
+        <translation>Coord. %1%</translation>
+    </message>
+    <message>
+        <source>Slot %1: %%2</source>
+        <translation>Slot %1: %2%</translation>
+    </message>
+    <message>
+        <source>Yönetici: %1/%2</source>
+        <translation>Admin: %1/%2</translation>
+    </message>
+    <message>
+        <source>Acil Kilit: %1 blok (%2 g)</source>
+        <translation>Emergency Lock: %1 blk (%2 d)</translation>
+    </message>
+    <message>
+        <source>✓ Bakiyeniz Uygun</source>
+        <translation>✓ Eligible Balance</translation>
+    </message>
+    <message>
+        <source>Min %1 tek UTXO (≥15 onay)</source>
+        <translation>Min %1 single UTXO (≥15 confs)</translation>
+    </message>
+    <message>
+        <source>İletişim:</source>
+        <translation>Contact:</translation>
+    </message>
+    <message>
+        <source>İstekleri Gör (%1)</source>
+        <translation>View Requests (%1)</translation>
+    </message>
+    <message>
+        <source>İlanı İptal Et</source>
+        <translation>Cancel Offer</translation>
+    </message>
+    <message>
+        <source>Tek Tıkla Katıl</source>
+        <translation>Quick Join</translation>
+    </message>
+    <message>
+        <source>Sihirbazda Aç</source>
+        <translation>Open in Wizard</translation>
+    </message>
+    <message>
+        <source>Kopyala</source>
+        <translation>Copy</translation>
+    </message>
+    <message>
+        <source>Kabul Et &amp;&amp; Ekle</source>
+        <translation>Accept &amp;&amp; Add</translation>
+    </message>
+    <message>
+        <source>Oturumu Aç</source>
+        <translation>Open Session</translation>
+    </message>
+    <message>
+        <source>Devam Et</source>
+        <translation>Resume</translation>
+    </message>
+    <message>
+        <source>Sil</source>
+        <translation>Delete</translation>
+    </message>
+    <message>
+        <source>Oturumu Sil?</source>
+        <translation>Delete Session?</translation>
+    </message>
+    <message>
+        <source>Seçili Shared MN oturum kaydı (%1) yerel diskten kaldırılacak. Devam edilsin mi?</source>
+        <translation>Selected Shared MN session (%1) will be removed from disk. Continue?</translation>
+    </message>
+    <message>
+        <source>Hızlı Açık Shared MN İlanı Yayınla</source>
+        <translation>Quick Publish Open Shared MN Offer</translation>
+    </message>
+    <message>
+        <source>Paylaşımlı MN İlanına Tek Tıkla Katıl</source>
+        <translation>Quick Join Shared MN Offer</translation>
+    </message>
+    <message>
+        <source>İlanı İptal Et?</source>
+        <translation>Cancel Offer?</translation>
+    </message>
+    <message>
+        <source>Vazgeç</source>
+        <translation>Keep Offer</translation>
+    </message>
+    <message>
+        <source>İmzala &amp;&amp; Ağa Yayınla</source>
+        <translation>Sign &amp;&amp; Broadcast</translation>
+    </message>
+    <message>
+        <source>Kimlik Üret &amp;&amp; İstek Gönder</source>
+        <translation>Generate ID &amp;&amp; Send Request</translation>
+    </message>
+    <message>
+        <source>Doğrula &amp;&amp; İçe Aktar</source>
+        <translation>Verify &amp;&amp; Import</translation>
+    </message>
 </context>
 <context>
     <name>SharedMNWizardDialog</name>
+    <message>
+        <source>Bu ilan (%1) için mevcut yerel oturumunuz yüklendi.</source>
+        <translation>Loaded your existing local session for this offer (%1).</translation>
+    </message>
     <message>
         <source>Aktif MuSig2 Oturumunu Kapat?</source>
         <translation>Close Active MuSig2 Session?</translation>

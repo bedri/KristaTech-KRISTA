@@ -13,7 +13,7 @@
  * network protocol versioning
  */
 
-static const int PROTOCOL_VERSION = 71012;
+static const int PROTOCOL_VERSION = 71013;
 
 //! initial proto version, to be increased after version/verack negotiation
 static const int INIT_PROTO_VERSION = 209;
@@ -26,6 +26,9 @@ static const int MIN_PEER_PROTO_VERSION = 71012;
 
 //! Shared Masternode open offer announcements (shmnoffer / MSG_SHMN_OFFER) start in this version
 static const int SHMN_OFFER_PROTO_VERSION = 71011;
+
+//! Shared Masternode join requests and offer cancellations (shmnjoin / shmnocancel) start in this version
+static const int SHMN_JOIN_PROTO_VERSION = 71013;
 
 //! masternodes older than this proto version use old strMessage format for mnannounce
 static const int MIN_PEER_MNANNOUNCE = 70017;

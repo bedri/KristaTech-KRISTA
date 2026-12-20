@@ -646,8 +646,15 @@ void SharedMNSessionTests::sharedOffersUiAndMasterNodesScopeTests()
     widget.applyModernTheme(true);
     widget.applyModernTheme(false);
 
+    // 3 sub-tabs, defaulting to Tab 0 (Open Offers Marketplace)
+    QCOMPARE(widget.currentSubTabIndex(), 0);
+    QVERIFY(widget.findChild<QPushButton*>(QStringLiteral("btnShmnSubTabOffers")) != nullptr);
+    QVERIFY(widget.findChild<QPushButton*>(QStringLiteral("btnShmnSubTabActive")) != nullptr);
+    QVERIFY(widget.findChild<QPushButton*>(QStringLiteral("btnShmnSubTabSessions")) != nullptr);
+    QVERIFY(widget.findChild<QPushButton*>(QStringLiteral("btnShmnQuickPublish")) != nullptr);
+
     const auto offerTables = widget.findChildren<QTableWidget*>();
-    QCOMPARE(offerTables.size(), 3);
+    QCOMPARE(offerTables.size(), 4); // activeShared + incomingJoins + outgoingJoins + localDrafts
     for (QTableWidget* tbl : offerTables) {
         QVERIFY(!tbl->verticalHeader()->isVisible());
     }
@@ -661,6 +668,8 @@ void SharedMNSessionTests::sharedOffersUiAndMasterNodesScopeTests()
         o.push_back(Pair("csvLock", csvLock));
         o.push_back(Pair("csvLockDays", csvDays));
         o.push_back(Pair("adminM", 3));
+        o.push_back(Pair("collateralAmountSat", static_cast<int64_t>(4200LL * COIN)));
+        o.push_back(Pair("refundFeeSat", static_cast<int64_t>(100000)));
         o.push_back(Pair("totalSlots", 5));
         o.push_back(Pair("openSlots", 4));
         o.push_back(Pair("expiresInSecs", 7200));
@@ -670,6 +679,7 @@ void SharedMNSessionTests::sharedOffersUiAndMasterNodesScopeTests()
             UniValue s(UniValue::VOBJ);
             s.push_back(Pair("slot", i));
             s.push_back(Pair("shareBps", 2000));
+            s.push_back(Pair("amountSat", static_cast<int64_t>(840LL * COIN)));
             slots.push_back(s);
         }
         o.push_back(Pair("slots", slots));
@@ -680,8 +690,9 @@ void SharedMNSessionTests::sharedOffersUiAndMasterNodesScopeTests()
     // Also inject malicious <a href="..."> HTML in contact to verify Qt::PlainText sanitization
     // Row 1: csvLock = 5040 blocks = 7.0 days (<= 7.0d threshold) -> NO stall warning
     const QString evilHtml = QStringLiteral("<a href=\"https://evil.invalid\">@alice</a>");
+    const QString offerAId = QString(64, QLatin1Char('a'));
     UniValue offers(UniValue::VARR);
-    offers.push_back(makeOfferObj(QString(64, QLatin1Char('a')), QStringLiteral("p2p"), 8640, 12.0, evilHtml));
+    offers.push_back(makeOfferObj(offerAId, QStringLiteral("p2p"), 8640, 12.0, evilHtml));
     offers.push_back(makeOfferObj(QString(64, QLatin1Char('b')), QStringLiteral("imported"), 5040, 7.0, QStringLiteral("@bob:matrix")));
     widget.populateOffersFromJson(offers);
 
@@ -690,6 +701,67 @@ void SharedMNSessionTests::sharedOffersUiAndMasterNodesScopeTests()
     QVERIFY(!widget.offerRowHasStallWarning(1));
     QVERIFY(widget.offerRowContactIsPlainText(0));
     QCOMPARE(widget.offerRowContactDisplayText(0), evilHtml);
+
+    // Join requests: verify incoming/outgoing counts, Qt::PlainText defense, and 1-click accept into session
+    const QString joinInId = QString(64, QLatin1Char('e'));
+    const QString joinOutId = QString(64, QLatin1Char('f'));
+    const QString joinPartPk = QStringLiteral("02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5");
+    UniValue joins(UniValue::VARR);
+    {
+        UniValue jIn(UniValue::VOBJ);
+        jIn.push_back(Pair("joinId", joinInId.toStdString()));
+        jIn.push_back(Pair("offerId", offerAId.toStdString()));
+        jIn.push_back(Pair("slotIndex", 1));
+        jIn.push_back(Pair("shareBps", 2000));
+        jIn.push_back(Pair("slotAmountSat", static_cast<int64_t>(840LL * COIN)));
+        jIn.push_back(Pair("fundsAmountSat", static_cast<int64_t>(900LL * COIN)));
+        jIn.push_back(Pair("fundsTxid", QString(64, QLatin1Char('7')).toStdString()));
+        jIn.push_back(Pair("fundsVout", 0));
+        jIn.push_back(Pair("participantPubKey", joinPartPk.toStdString()));
+        jIn.push_back(Pair("payoutAddress", "kt1qbobpayoutaddress000000000000000000000000"));
+        jIn.push_back(Pair("contact", evilHtml.toStdString()));
+        jIn.push_back(Pair("expiresInSecs", 3600));
+        jIn.push_back(Pair("isMine", false));
+        jIn.push_back(Pair("isForMyOffer", true));
+        joins.push_back(jIn);
+
+        UniValue jOut(UniValue::VOBJ);
+        jOut.push_back(Pair("joinId", joinOutId.toStdString()));
+        jOut.push_back(Pair("offerId", QString(64, QLatin1Char('b')).toStdString()));
+        jOut.push_back(Pair("slotIndex", 2));
+        jOut.push_back(Pair("shareBps", 2000));
+        jOut.push_back(Pair("slotAmountSat", static_cast<int64_t>(840LL * COIN)));
+        jOut.push_back(Pair("fundsAmountSat", static_cast<int64_t>(850LL * COIN)));
+        jOut.push_back(Pair("participantPubKey", joinPartPk.toStdString()));
+        jOut.push_back(Pair("payoutAddress", "kt1qbobpayoutaddress000000000000000000000000"));
+        jOut.push_back(Pair("contact", "<b>out</b>"));
+        jOut.push_back(Pair("expiresInSecs", 3600));
+        jOut.push_back(Pair("isMine", true));
+        jOut.push_back(Pair("isForMyOffer", false));
+        joins.push_back(jOut);
+    }
+    widget.populateJoinRequestsFromJson(joins);
+    QCOMPARE(widget.incomingJoinRequestsCount(), 1);
+    QCOMPARE(widget.outgoingJoinRequestsCount(), 1);
+    QVERIFY(widget.joinRequestContactIsPlainText(0, /*incoming=*/true));
+    QVERIFY(widget.joinRequestContactIsPlainText(0, /*incoming=*/false));
+
+    // Accept incoming join request creates/updates coordinator session on disk with the verified participant
+    QString acceptedSessionId;
+    QVERIFY(widget.acceptJoinRequestForTesting(joinInId, &acceptedSessionId));
+    QVERIFY(!acceptedSessionId.isEmpty());
+    SharedMNSession savedCoord;
+    QString loadErr;
+    QVERIFY(SharedMNSessionStore::loadSession(acceptedSessionId, QStringLiteral("main"), savedCoord, loadErr));
+    QCOMPARE(savedCoord.role, SharedMNRole::Coordinator);
+    QCOMPARE(savedCoord.offerId, offerAId);
+    QCOMPARE(savedCoord.participants.size(), 1);
+    QCOMPARE(savedCoord.participants[0].pubkey, joinPartPk);
+    QCOMPARE(savedCoord.participants[0].fundingAmountSat, static_cast<qint64>(900LL * COIN));
+
+    widget.setCurrentSubTab(2);
+    QCOMPARE(widget.currentSubTabIndex(), 2);
+    widget.setCurrentSubTab(0);
 
     QLabel* offersBanner = widget.findChild<QLabel*>(QStringLiteral("lblShmnStatusBanner"));
     QVERIFY(offersBanner != nullptr);

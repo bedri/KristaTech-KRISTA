@@ -13,6 +13,7 @@
 
 #include "adam.h"
 #include "arith_uint256.h"
+#include "base58.h"
 #include "blockencodings.h"
 #include "chainparams.h"
 #include "consensus/merkle.h"
@@ -922,8 +923,87 @@ BOOST_AUTO_TEST_CASE(DoS_shmnoffer_p2p_relay_version_gate_and_ratelimit)
         BOOST_CHECK_GE(statsBad.nMisbehavior, 60);
     }
 
+    // 3. SHMNJOIN / SHMNOFFERCANCEL version gate (71012 legacy vs 71013 upgraded)
+    CKey kJoinFunds, kJoinPart;
+    kJoinFunds.MakeNewKey(true);
+    kJoinPart.MakeNewKey(true);
+    const COutPoint joinFundsOut(InsecureRand256(), 2);
+    {
+        LOCK(cs_main);
+        pcoinsTip->AddCoin(joinFundsOut, Coin(CTxOut(2000 * COIN, GetScriptForDestination(WitnessV0KeyHash(kJoinFunds.GetPubKey().GetID()))), nTipHeight - 30, false, false), false);
+    }
+    sharedmn::CSharedMNJoinRequest joinReq;
+    joinReq.nNetworkMagic = sharedmn::GetActiveNetworkMagic();
+    joinReq.offerId = localOffer.GetId();
+    joinReq.nSlotIndex = 1;
+    joinReq.fundsPubKey = kJoinFunds.GetPubKey();
+    joinReq.fundsOutpoint = joinFundsOut;
+    joinReq.participantPubKey = kJoinPart.GetPubKey();
+    joinReq.strPayoutAddress = EncodeDestination(WitnessV0KeyHash(kJoinPart.GetPubKey().GetID()));
+    joinReq.strContact = "joiner";
+    joinReq.nCreatedTime = nNow;
+    joinReq.nExpiresAt = nNow + 1800;
+    BOOST_REQUIRE(joinReq.Sign(kJoinFunds));
+    {
+        CDataStream ssJoin(SER_NETWORK, PROTOCOL_VERSION);
+        ssJoin << joinReq;
+        PushV1WireMessage(newPeer, NetMsgType::SHMNJOIN, ssJoin.str(), *connman);
+        BOOST_CHECK(sharedmn::g_sharedMNOffers.HaveJoinRequest(joinReq.GetId()));
+    }
+
+    // 71012 peer must NOT receive MSG_SHMN_JOIN or MSG_SHMN_OFFER_CANCEL on VERACK
+    CAddress addr71012(ip(0xa0b0c205), NODE_NONE);
+    CNode peer71012(id++, NODE_NETWORK, 0, INVALID_SOCKET, addr71012, 0, 0, "", true);
+    peer71012.fV2AutoDetect = false;
+    peer71012.fV2Transport = false;
+    peer71012.SetSendVersion(SHMN_JOIN_PROTO_VERSION - 1);
+    GetNodeSignals().InitializeNode(&peer71012, *connman);
+    peer71012.nVersion = SHMN_JOIN_PROTO_VERSION - 1;
+    PushV1WireMessage(peer71012, NetMsgType::VERACK, "", *connman);
+    {
+        LOCK(peer71012.cs_inventory);
+        for (const CInv& inv : peer71012.vInventoryToSend) {
+            BOOST_CHECK(inv.type != MSG_SHMN_JOIN);
+            BOOST_CHECK(inv.type != MSG_SHMN_OFFER_CANCEL);
+        }
+    }
+
+    // Invalid signature on SHMNJOIN (distinct ID not already in pool) penalizes peer
+    sharedmn::CSharedMNJoinRequest badJoin = joinReq;
+    badJoin.nCreatedTime = nNow + 1;
+    badJoin.strContact = "bad-joiner";
+    BOOST_REQUIRE(badJoin.Sign(kJoinFunds));
+    badJoin.vchSig[0] ^= 0xff;
+    {
+        CNodeStateStats beforeStats;
+        BOOST_REQUIRE(GetNodeStateStats(badPeer.GetId(), beforeStats));
+        CDataStream ssBadJoin(SER_NETWORK, PROTOCOL_VERSION);
+        ssBadJoin << badJoin;
+        PushV1WireMessage(badPeer, NetMsgType::SHMNJOIN, ssBadJoin.str(), *connman);
+        CNodeStateStats afterStats;
+        BOOST_REQUIRE(GetNodeStateStats(badPeer.GetId(), afterStats));
+        BOOST_CHECK_GE(afterStats.nMisbehavior, beforeStats.nMisbehavior + 20);
+    }
+
+    // Valid SHMNOFFERCANCEL removes offer + join request
+    sharedmn::CSharedMNOfferCancel cancelMsg;
+    cancelMsg.nNetworkMagic = sharedmn::GetActiveNetworkMagic();
+    cancelMsg.offerId = localOffer.GetId();
+    cancelMsg.coordinatorPubKey = kLocal.GetPubKey();
+    cancelMsg.nCancelTime = nNow + 10;
+    BOOST_REQUIRE(cancelMsg.Sign(kLocal));
+    {
+        CDataStream ssCancel(SER_NETWORK, PROTOCOL_VERSION);
+        ssCancel << cancelMsg;
+        PushV1WireMessage(newPeer, NetMsgType::SHMNOFFERCANCEL, ssCancel.str(), *connman);
+        BOOST_CHECK(sharedmn::g_sharedMNOffers.IsOfferCancelled(localOffer.GetId()));
+        BOOST_CHECK(!sharedmn::g_sharedMNOffers.HaveOffer(localOffer.GetId()));
+        BOOST_CHECK(!sharedmn::g_sharedMNOffers.HaveJoinRequest(joinReq.GetId()));
+    }
+
     bool fUpdate = false;
     GetNodeSignals().FinalizeNode(oldPeer.GetId(), fUpdate);
+    GetNodeSignals().FinalizeNode(peer71012.GetId(), fUpdate);
     GetNodeSignals().FinalizeNode(newPeer.GetId(), fUpdate);
     GetNodeSignals().FinalizeNode(badPeer.GetId(), fUpdate);
     sharedmn::g_sharedMNOffers.Clear();

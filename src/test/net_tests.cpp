@@ -211,8 +211,18 @@ BOOST_AUTO_TEST_CASE(c1_h9_m9_net_hardening_regression)
     BOOST_CHECK(CInv(MSG_SHMN_OFFER, uint256()).IsKnownType());
     BOOST_CHECK_EQUAL(std::string(CInv(MSG_SHMN_OFFER, uint256()).GetCommand()), std::string(NetMsgType::SHMNOFFER));
     BOOST_CHECK_EQUAL(CInv(NetMsgType::SHMNOFFER, uint256()).type, static_cast<int>(MSG_SHMN_OFFER));
+    BOOST_CHECK(!CInv(MSG_SHMN_JOIN, uint256()).IsMasterNodeType());
+    BOOST_CHECK(CInv(MSG_SHMN_JOIN, uint256()).IsKnownType());
+    BOOST_CHECK_EQUAL(std::string(CInv(MSG_SHMN_JOIN, uint256()).GetCommand()), std::string(NetMsgType::SHMNJOIN));
+    BOOST_CHECK_EQUAL(CInv(NetMsgType::SHMNJOIN, uint256()).type, static_cast<int>(MSG_SHMN_JOIN));
+    BOOST_CHECK(!CInv(MSG_SHMN_OFFER_CANCEL, uint256()).IsMasterNodeType());
+    BOOST_CHECK(CInv(MSG_SHMN_OFFER_CANCEL, uint256()).IsKnownType());
+    BOOST_CHECK_EQUAL(std::string(CInv(MSG_SHMN_OFFER_CANCEL, uint256()).GetCommand()), std::string(NetMsgType::SHMNOFFERCANCEL));
+    BOOST_CHECK_EQUAL(CInv(NetMsgType::SHMNOFFERCANCEL, uint256()).type, static_cast<int>(MSG_SHMN_OFFER_CANCEL));
     const std::vector<std::string>& allMsgs = getAllNetMessageTypes();
     BOOST_CHECK(std::find(allMsgs.begin(), allMsgs.end(), std::string(NetMsgType::SHMNOFFER)) != allMsgs.end());
+    BOOST_CHECK(std::find(allMsgs.begin(), allMsgs.end(), std::string(NetMsgType::SHMNJOIN)) != allMsgs.end());
+    BOOST_CHECK(std::find(allMsgs.begin(), allMsgs.end(), std::string(NetMsgType::SHMNOFFERCANCEL)) != allMsgs.end());
     BOOST_CHECK(!CInv(6, uint256()).IsKnownType());
     BOOST_CHECK(!CInv(6, uint256()).IsMasterNodeType());
 

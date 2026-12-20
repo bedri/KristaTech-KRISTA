@@ -242,6 +242,16 @@ extern const char* FEEFILTER;
  */
 extern const char* SHMNOFFER;
 /**
+ * KTIP-0013 signed co-owner join request for an open shared masternode offer.
+ * @since protocol version 71013 (SHMN_JOIN_PROTO_VERSION).
+ */
+extern const char* SHMNJOIN;
+/**
+ * KTIP-0013 signed coordinator cancellation for an open shared masternode offer.
+ * @since protocol version 71013 (SHMN_JOIN_PROTO_VERSION).
+ */
+extern const char* SHMNOFFERCANCEL;
+/**
  * Indicates that a node can receive BIP155 addrv2 messages.
  */
 extern const char* SENDADDRV2;
@@ -432,6 +442,8 @@ enum {
     MSG_DSTX                        = 16,
     MSG_CMPCT_BLOCK                 = 20,
     MSG_SHMN_OFFER                  = 21,
+    MSG_SHMN_JOIN                   = 22,
+    MSG_SHMN_OFFER_CANCEL           = 23,
     MSG_WITNESS_BLOCK               = MSG_BLOCK | MSG_WITNESS_FLAG,
     MSG_WITNESS_TX                  = MSG_TX | MSG_WITNESS_FLAG,
     MSG_FILTERED_WITNESS_BLOCK      = MSG_FILTERED_BLOCK | MSG_WITNESS_FLAG,

@@ -826,12 +826,13 @@ public:
     {
         {
             LOCK(cs_inventory);
-            if ((inv.type == MSG_TX || inv.type == MSG_WTX || inv.type == MSG_SHMN_OFFER) && filterInventoryKnown.contains(inv.hash))
+            const bool fIsShmnMsg = (inv.type == MSG_SHMN_OFFER || inv.type == MSG_SHMN_JOIN || inv.type == MSG_SHMN_OFFER_CANCEL);
+            if ((inv.type == MSG_TX || inv.type == MSG_WTX || fIsShmnMsg) && filterInventoryKnown.contains(inv.hash))
                 return;
-            if (inv.type == MSG_SHMN_OFFER &&
+            if (fIsShmnMsg &&
                 std::find_if(vInventoryToSend.begin(), vInventoryToSend.end(),
                              [&inv](const CInv& existing) {
-                                 return existing.type == MSG_SHMN_OFFER && existing.hash == inv.hash;
+                                 return existing.type == inv.type && existing.hash == inv.hash;
                              }) != vInventoryToSend.end()) {
                 return;
             }

@@ -109,6 +109,9 @@ public:
 
     /** Banlist did change. */
     boost::signals2::signal<void (void)> BannedListChanged;
+
+    /** KTIP-0013 shared masternode open offers or join requests changed. */
+    boost::signals2::signal<void (void)> NotifySharedMNOfferChanged;
 };
 
 extern CClientUIInterface uiInterface;

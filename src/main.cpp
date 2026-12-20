@@ -4807,6 +4807,7 @@ bool ActivateBestChain(CValidationState& state, const CBlock* pblock, bool fAlre
         const CBlockIndex *pindexFork;
         std::list<CTransaction> txConflicted;
         bool fInitialDownload;
+        size_t nRemovedOffers = 0;
         while (true) {
             TRY_LOCK(cs_main, lockMain);
             if (!lockMain) {
@@ -4829,7 +4830,7 @@ bool ActivateBestChain(CValidationState& state, const CBlock* pblock, bool fAlre
             fInitialDownload = IsInitialBlockDownload();
 
             if (pindexOldTip != pindexNewTip && pcoinsTip && pindexNewTip) {
-                sharedmn::g_sharedMNOffers.RemoveStale(*pcoinsTip, pindexNewTip->nHeight, GetAdjustedTime());
+                nRemovedOffers = sharedmn::g_sharedMNOffers.RemoveStale(*pcoinsTip, pindexNewTip->nHeight, GetAdjustedTime());
             }
 
             // throw all transactions though the signal-interface
@@ -4846,6 +4847,10 @@ bool ActivateBestChain(CValidationState& state, const CBlock* pblock, bool fAlre
 
         // When we reach this point, we switched to a new tip (stored in pindexNewTip).
         // Notifications/callbacks that can run without cs_main
+        if (nRemovedOffers > 0) {
+            sharedmn::PersistSharedMNOffersToDisk();
+            uiInterface.NotifySharedMNOfferChanged();
+        }
         if(connman)
             connman->SetBestHeight(pindexNewTip->nHeight);
 
